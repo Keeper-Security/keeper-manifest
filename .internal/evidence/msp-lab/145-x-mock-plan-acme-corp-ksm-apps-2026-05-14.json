@@ -1,0 +1,78 @@
+{
+  "manifest_name": "acme-corp",
+  "summary": {
+    "create": 4,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "corp-power-ksm",
+    "corp-end-ksm",
+    "corp-power-otat",
+    "corp-end-otat"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "corp-end-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme Corp \u2014 End User KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "corp-end-ksm",
+        "name": "Acme Corp \u2014 End User KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "corp-power-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme Corp \u2014 Power User KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "corp-power-ksm",
+        "name": "Acme Corp \u2014 Power User KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "corp-end-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme Corp \u2014 End User OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "corp-end-otat",
+        "name": "Acme Corp \u2014 End User OTAT",
+        "app_uid_ref": "keeper-ksm:apps:corp-end-ksm",
+        "one_time": true
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "corp-power-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme Corp \u2014 Power User OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "corp-power-otat",
+        "name": "Acme Corp \u2014 Power User OTAT",
+        "app_uid_ref": "keeper-ksm:apps:corp-power-ksm",
+        "one_time": true
+      },
+      "reason": null
+    }
+  ]
+}

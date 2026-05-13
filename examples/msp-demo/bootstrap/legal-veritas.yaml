@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Veritas Compliance Group (Legal)
+# Domain: @augenblik.eu
+# Admin email: admin-veritas@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Legal demo — PAM + compliance for a regulatory advisory firm"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "legal"
+
+target_mc: "Veritas Compliance Group"
+
+admin_bootstraps:
+  - uid_ref: veritas-it-admin
+    email: admin-veritas@augenblik.eu
+    name: "Veritas IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "VeritasCompliance"

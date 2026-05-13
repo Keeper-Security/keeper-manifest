@@ -1,0 +1,43 @@
+# ============================================================
+# Demo — JIT access + rotation policies
+# Shows: jit-access.v1, rotation-policy.v1, keeper-saas-rotation.v1
+# ============================================================
+
+# ── JIT access policy ────────────────────────────────────────
+schema: jit-access.v1
+name: demo-jit-policies
+version: "1"
+manager: keeper-manifest-demo
+
+policies:
+  - name: demo-linux-emergency-ssh
+    description: "JIT emergency SSH to demo bastion — 30 min window, requires approval"
+    resources:
+      - uid_ref: res.demo.linux-bastion
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 30
+      max_extensions: 1
+    approval:
+      mode: single
+      approvers:
+        - "admin@acme.com"
+    audit_log: true
+    auto_revoke: true
+
+  - name: demo-db-breakglass
+    description: "JIT break-glass DB access — 15 min, no extension"
+    resources:
+      - uid_ref: res.demo.pg-app
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 15
+      max_extensions: 0
+    approval:
+      mode: single
+      approvers:
+        - "admin@acme.com"
+    audit_log: true
+    auto_revoke: true

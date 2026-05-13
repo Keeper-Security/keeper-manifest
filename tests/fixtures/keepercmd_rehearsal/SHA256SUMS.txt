@@ -1,0 +1,5 @@
+# SHA256SUMS — keeperCMD rehearsal-16 fixture (anonymized, no real credentials)
+# Format: <sha256hex>  <filename>
+# Placeholder. The D1 real fixture from upstream will populate per-record digests.
+# For A1 Tier 1 offline smoke, SHA256SUMS validation is tested via synthetic tamper
+# (see tests/test_red_team_run_dir.py TestScenario02ManifestCsvTamper)

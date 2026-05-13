@@ -1,0 +1,37 @@
+# =============================================================
+# Negative demo: attempts to delete two locked records.
+#
+# Planner refuses with LockedResourceError before any apply.
+# Operator must edit 07-locked-records-demo.yaml to set
+# `lock.mode: off` on the records they want to mutate FIRST,
+# commit the change for code review, then re-apply.
+#
+# Live tenant flow:
+#   1. apply 07-locked-records-demo.yaml (records exist + sealed)
+#   2. apply 07b-attempt-delete-locked.yaml (this file)
+#      → planner sees DELETE rows for the omitted uid_refs
+#      → lock gate refuses, exit 5 (CapabilityError / LockedResourceError)
+# =============================================================
+schema: keeper-vault.v1
+
+lock:
+  mode: enforce
+  unlock: gitops
+  reason: "Demo: refuse DELETE of sealed records omitted from this manifest."
+  sealed_at: "2026-05-15T07:00:00Z"
+
+records:
+  - uid_ref: rec.craig.demo-unlocked-example
+    title: "Marketing API token (mutable)"
+    type: login
+    lock:
+      mode: "off"
+    fields:
+      - type: login
+        value: ["marketing-api"]
+      - type: password
+        value: ["DEMO_ROTATE_ME"]
+
+  # Note: rec.craig.demo-locked-prod-cred and
+  # rec.craig.demo-locked-signing-key are intentionally OMITTED.
+  # The planner detects this as DELETE for both → refuse.

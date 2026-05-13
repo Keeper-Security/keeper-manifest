@@ -1,0 +1,107 @@
+# =============================================================
+# keeper-vault.v1 — acme-healthcare demo vault records
+#
+# Three records demonstrating healthcare-appropriate lock posture:
+#   1. hc-orientation       — type: login, no lock (readable welcome)
+#   2. hc-hipaa-policy-doc  — type: generalNote, no lock (compliance reference)
+#   3. hc-phi-credential    — type: login, lock.mode: enforce,
+#                             unlock: workflow_approval (forward-looking demo)
+#
+# lock.mode: enforce + unlock: workflow_approval — declared as design intent.
+# workflow_approval unlock is a forward-looking schema field; the planner
+# accepts it but operator approval workflows require Keeper workflow API
+# (upstream gap, classified 2026-05-14 in preview-gated audit). The lock
+# still applies — planner refuses unilateral mutations; the approval
+# workflow path is the desired future unlock gate.
+#
+# Apply: MC scope for acme-healthcare.
+# =============================================================
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.hc.orientation
+    type: login
+    title: "Read this first — AcmeHealthcare Keeper Manifest Demo"
+    notes: "Orientation record for acme-healthcare MC. Shows HIPAA governance posture."
+    fields:
+      - type: login
+        value: ["hc-admin@augenblik.eu"]
+      - type: password
+        value: ["SEE_BOOTSTRAP_STASHED_RECORD_IN_MSP_ADMIN_VAULT"]
+      - type: url
+        value: ["https://github.com/Keeper-Security/keeper-manifest"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            Welcome to the AcmeHealthcare Keeper Manifest demo environment.
+
+            This environment demonstrates:
+            - HIPAA-aligned enterprise governance: strict 2FA, import/export controls
+            - Policy enforcement: 14-char minimum passwords (§164.308(a)(5))
+            - PHI-adjacent credential protection: enforce lock + workflow approval gate
+            - Audit trail: all manifest changes in git history
+            - Role separation: Compliance Officer vs Clinical Staff
+
+            Node hierarchy: Clinical / Compliance / IT
+            Custom roles: HC Compliance Officer | HC Clinical Staff
+
+  - uid_ref: rec.hc.hipaa-policy-doc
+    type: generalNote
+    title: "AcmeHealthcare — HIPAA Policy Reference"
+    fields:
+      - type: multiline
+        label: Policy
+        value:
+          - |
+            ACME HEALTHCARE — HIPAA SECURITY RULE COMPLIANCE POLICY
+            Effective: 2026-05-15
+
+            1. Access Controls (§164.312(a)(1))
+               All workforce members have unique user credentials.
+               Role-based access via keeper-manifest keeper-enterprise.v1 roles.
+
+            2. Audit Controls (§164.312(b))
+               All session recordings retained per Keeper Vault.
+               Manifest git history provides change audit trail.
+
+            3. Authentication (§164.312(d))
+               All users require TOTP second factor (enrol_totp: true).
+               Minimum password: 14 characters with complexity requirements.
+
+            4. Transmission Security (§164.312(e)(1))
+               All PAM sessions encrypted (SSL enforced on DB resources).
+               KSM tokens use short TTL (300s maximum).
+
+            5. PHI-Adjacent Credentials (§164.308(a)(3))
+               Credentials with PHI access locked with enforce + workflow_approval.
+               No unilateral mutation — requires approval workflow gate.
+
+            6. Import/Export Controls
+               restrict_import: on / restrict_export: on for all clinical roles.
+               Prevents unauthorized data extraction from Keeper vault.
+
+  - uid_ref: rec.hc.phi-credential
+    type: login
+    title: "AcmeHealthcare — EHR System Admin (PHI-adjacent, SEALED)"
+    lock:
+      mode: enforce
+      unlock: workflow_approval
+      reason: "PHI-adjacent EHR system credential. Requires approval workflow to unlock. Demonstrates HIPAA §164.308(a)(3) access control gate."
+      sealed_at: "2026-05-15T11:00:00Z"
+    fields:
+      - type: login
+        value: ["ehr-admin"]
+      - type: password
+        value: ["REPLACE_AFTER_EHR_PROVISIONING"]
+      - type: url
+        value: ["https://ehr.acme-healthcare.internal/admin"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            EHR system administrator credential.
+            PHI-adjacent: grants access to patient record management.
+            Lock mode: enforce + workflow_approval (HIPAA §164.308(a)(3)).
+            Unlock requires: operator approval workflow (forward-looking — workflow API GA pending).
+            Current behavior: planner blocks unilateral mutations; apply requires KEEPER_MANIFEST_UNLOCK override.

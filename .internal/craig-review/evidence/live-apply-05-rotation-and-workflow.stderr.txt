@@ -1,0 +1,4 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+Successfully authenticated with Master Password
+provider error: [rotation_policy uid_ref=keeper-vault:records:rec.craig.demo-rotation-target] rotation-policy.v1 apply failed: AttributeError: 'NoneType' object has no attribute 'subfolders'. Next: verify the PAM record UID/path, optional resource/config UIDs, schedule payload, and Commander session permissions
+  kwargs: {'record_name': 'keeper-vault:records:rec.craig.demo-rotation-target', 'force': True, 'schedule_cron_data': ['0 5 * * 1'], 'enable': True, 'disable': False}

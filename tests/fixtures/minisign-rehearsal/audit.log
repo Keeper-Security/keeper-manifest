@@ -1,0 +1,5 @@
+{"event": "MIGRATION_START", "prev_hash": "", "sequence": 1, "signature": "5ab89635e2e4040122ebc81c94cbd8125c67478a228f3001041d6800e640d82a", "timestamp": "2026-05-10T00:00:01Z"}
+{"event": "RECORD_EXPORT", "prev_hash": "3598c540993ca24516d57007ca15270744d306de2569088424e19feaec636f34", "sequence": 2, "signature": "af34eb3d02bd9cd1b53d20f17137632275c50d377a3e92ce75afe327da96a958", "timestamp": "2026-05-10T00:00:02Z"}
+{"event": "MANIFEST_WRITE", "prev_hash": "13687758ce46f981b9f8a23adedc6e69025e2a0ff237d4f124e8cd5984dd4432", "sequence": 3, "signature": "234cb85f7b3416527b79bb970d4ab4e0c352b431b576e66ff48ef9a97ba5cb04", "timestamp": "2026-05-10T00:00:03Z"}
+{"event": "SHA256SUMS_PREPARE", "prev_hash": "7c6dd1d63edb86edd87e18f93c247456b4c7156ec07d6194d2209da14614fa46", "sequence": 4, "signature": "4b4a50ec52762f8d113291c64a5cd0cd91bc80a9681b2f2f4e2161c2190f7b7b", "timestamp": "2026-05-10T00:00:04Z"}
+{"event": "MIGRATION_COMPLETE", "prev_hash": "79ad726517f2bf2685c9c642d31fd4a34608f6903f434e4214e4b5240ba709cc", "sequence": 5, "signature": "ca5a262bf21248ad109336176640ebab3a1651abb7f2bf9861589de17ed6488b", "timestamp": "2026-05-10T00:00:05Z"}

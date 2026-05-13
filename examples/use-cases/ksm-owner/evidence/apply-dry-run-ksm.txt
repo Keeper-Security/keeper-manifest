@@ -1,0 +1,20 @@
+                              Plan: acme-ksm-apps                               
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ ksm_app        │ ksm.app.acme… │ ACME Platform  │ -          │      │
+│        │                │               │ Automation —   │            │      │
+│        │                │               │ KSM App        │            │      │
+│ create │ ksm_token      │ ksm.token.ac… │ acme-platform… │ -          │      │
+│ create │ ksm_config_ou… │ config:keepe… │ artifacts/ksm… │ -          │      │
+│ create │ ksm_record_sh… │ share:keeper… │ keeper-ksm:ap… │ -          │      │
+│        │                │               │ ->             │            │      │
+│        │                │               │ keeper-vault:… │            │      │
+│ create │ ksm_record_sh… │ share:keeper… │ keeper-ksm:ap… │ -          │      │
+│        │                │               │ ->             │            │      │
+│        │                │               │ keeper-vault:… │            │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++5 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+
+EXIT=2

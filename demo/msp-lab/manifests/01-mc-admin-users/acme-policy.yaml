@@ -1,0 +1,34 @@
+# ============================================================
+# MSP Lab Demo — MC admin invite manifest (per-MC)
+# MC:                acme-policy
+# mc_enterprise_id:  329111
+# Plan / seats:      enterprisePlus / 10
+# ------------------------------------------------------------
+# Purpose: invite ONE admin user into the acme-policy MC tenant so the operator
+# can run per-MC manifests (compliance-bundle, keeper-enterprise roles + policy)
+# as MC-level admin.
+#
+# Apply path (Phase D, gated):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply demo/msp-lab/manifests/01-mc-admin-users/acme-policy.yaml --json
+#
+# Provider behaviour (verified by Phase C2/C3 patches):
+#   - target_mc=329111 → provider switches into acme-policy scope, sends invite,
+#     switches back to MSP.
+#
+# Invite-routing convention: acme-<mc-slug>-admin@acme.com
+#
+# Phase D-post pointer: role attach lives in
+#   demo/msp-lab/manifests/02-mc-admin-roles/acme-policy.yaml (TBA), gated on
+#   invite acceptance.
+#
+# Node placement: node_uid_ref omitted → defaults to MC root node.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329111
+
+users:
+  - uid_ref: acme-policy-admin
+    email: acme-policy-admin@acme.com
+    name: Acme Policy Admin

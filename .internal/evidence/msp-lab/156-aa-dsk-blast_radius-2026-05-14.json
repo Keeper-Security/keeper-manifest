@@ -1,0 +1,34 @@
+{
+  "_tool": "dsk.blast_radius",
+  "_args": {"record_uid": "rec.db.prod"},
+  "_invoked_at": "2026-05-14T14:50:40Z",
+  "_invoked_via": "CallMcpTool",
+  "_server": "user-dsk-mcp",
+  "_status": "green",
+  "result": {
+    "record": {
+      "uid": "rec.db.prod",
+      "title": "Production Database Login",
+      "kind": "credential",
+      "principals": ["p.alice", "team.ops"],
+      "rotation_settings": {"cadence_days": 30, "method": "mock"},
+      "refusals_active": [],
+      "redacted": true
+    },
+    "downstream_principals": ["p.alice", "team.ops"],
+    "downstream_records": ["rec.api.deploy"],
+    "dependency_graph": {
+      "nodes": [
+        {"id": "rec.db.prod", "kind": "record"},
+        {"id": "p.alice", "kind": "principal"},
+        {"id": "team.ops", "kind": "principal"},
+        {"id": "rec.api.deploy", "kind": "record"}
+      ],
+      "edges": [
+        {"from": "rec.db.prod", "to": "p.alice", "relationship": "grants"},
+        {"from": "rec.db.prod", "to": "team.ops", "relationship": "grants"}
+      ]
+    },
+    "redacted": true
+  }
+}

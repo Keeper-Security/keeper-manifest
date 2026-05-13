@@ -1,0 +1,35 @@
+2026-05-14 15:29:03,882 INFO KSM creds loaded for msawczyn+msplab@acme-demo.com
+2026-05-14 15:29:03,885 INFO Logging in to Keeper as msawczyn+msplab@acme-demo.com
+Successfully authenticated with Master Password
+2026-05-14 15:29:11,795 INFO MSP login OK; starting orphan deletions
+2026-05-14 15:29:11,796 INFO [1/5] SwitchToMc(329108) for msawczyn+acme-corp-admin@augenblik.eu
+2026-05-14 15:29:16,263 INFO Switched to MC 'acme-corp'
+2026-05-14 15:29:16,263 WARNING User msawczyn+acme-corp-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:29:16,699 INFO Switched back to MSP
+2026-05-14 15:29:16,699 ERROR [1/5] delete FAILED for msawczyn+acme-corp-admin@augenblik.eu (mc=329108): enterprise-user: No such user(s)
+2026-05-14 15:29:22,704 INFO [2/5] SwitchToMc(329110) for msawczyn+acme-pam-admin@augenblik.eu
+2026-05-14 15:29:26,416 INFO Switched to MC 'acme-pam'
+2026-05-14 15:29:26,416 WARNING User msawczyn+acme-pam-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:29:26,841 INFO Switched back to MSP
+2026-05-14 15:29:26,841 ERROR [2/5] delete FAILED for msawczyn+acme-pam-admin@augenblik.eu (mc=329110): enterprise-user: No such user(s)
+2026-05-14 15:29:32,846 INFO [3/5] SwitchToMc(329111) for msawczyn+acme-policy-admin@augenblik.eu
+2026-05-14 15:29:37,555 INFO Switched to MC 'acme-policy'
+2026-05-14 15:29:37,555 WARNING User msawczyn+acme-policy-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:29:37,975 INFO Switched back to MSP
+2026-05-14 15:29:37,976 ERROR [3/5] delete FAILED for msawczyn+acme-policy-admin@augenblik.eu (mc=329111): enterprise-user: No such user(s)
+2026-05-14 15:29:43,979 INFO [4/5] SwitchToMc(329109) for msawczyn+acme-msp-child-admin@augenblik.eu
+2026-05-14 15:29:47,965 INFO Switched to MC 'acme-msp-child'
+2026-05-14 15:29:47,966 WARNING User msawczyn+acme-msp-child-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:29:50,222 INFO Switched back to MSP
+2026-05-14 15:29:50,222 ERROR [4/5] delete FAILED for msawczyn+acme-msp-child-admin@augenblik.eu (mc=329109): enterprise-user: No such user(s)
+2026-05-14 15:29:56,225 INFO [5/5] SwitchToMc(329107) for msawczyn+acme-agents-admin@augenblik.eu
+2026-05-14 15:30:03,458 INFO Switched to MC 'acme-agents'
+2026-05-14 15:30:03,459 WARNING User msawczyn+acme-agents-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:30:03,967 INFO Switched back to MSP
+2026-05-14 15:30:03,967 ERROR [5/5] delete FAILED for msawczyn+acme-agents-admin@augenblik.eu (mc=329107): enterprise-user: No such user(s)
+2026-05-14 15:30:03,967 ERROR teardown completed with 5 failure(s):
+2026-05-14 15:30:03,967 ERROR   mc=329108 email=msawczyn+acme-corp-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:30:03,967 ERROR   mc=329110 email=msawczyn+acme-pam-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:30:03,967 ERROR   mc=329111 email=msawczyn+acme-policy-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:30:03,967 ERROR   mc=329109 email=msawczyn+acme-msp-child-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:30:03,967 ERROR   mc=329107 email=msawczyn+acme-agents-admin@augenblik.eu reason=enterprise-user: No such user(s)

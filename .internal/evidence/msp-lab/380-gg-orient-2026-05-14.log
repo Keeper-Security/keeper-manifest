@@ -1,0 +1,108 @@
+=== GG Orient Log 2026-05-14 ===
+
+--- git log --oneline -5 ---
+f97cae1 hygiene: untrack docs/co-orchestrator-watcher.log + add to .gitignore
+b38be56 quality: L076 tripwire — allow RR protocol doc for co-orchestrator commits
+7c1541e co-orchestrator: embed Reflect-and-Reorient (RR) gate in prompts
+0824942 co-orchestrator: Reflect-and-Reorient (RR) protocol mandate
+d9e2cc0 migration: SIBLING-M Wave 3 IN FLIGHT — GG+HH dispatched
+
+--- ls demo/msp-lab/manifests/07-mc-mcp-views/ ---
+acme-agents-mcp-view.yaml
+acme-corp-mcp-view.yaml
+acme-msp-child-mcp-view.yaml
+acme-pam-mcp-view.yaml
+acme-policy-mcp-view.yaml
+
+--- cat demo/msp-lab/manifests/07-mc-mcp-views/acme-pam-mcp-view.yaml ---
+# MCP server view manifest for acme-pam MC
+# Used with: KEEPER_MANIFEST_MCP_MANIFEST=<this file> keeper-manifest mcp serve
+# or:        ./demo/msp-lab/scripts/with-mcp-view.sh acme-pam
+#
+# MC:                acme-pam
+# mc_enterprise_id:  329110
+# Personas:          pam-operator, pam-rotator (X tier-04 dogfood matrix)
+# Authored:          DD dispatch, 2026-05-14
+#
+# Read-only view manifest — no credentials or secrets here.
+# Closes AA gap M-7 (per-MC MCP view manifest).
+
+mc_slug: acme-pam
+mc_id: "329110"
+
+principals:
+  - uid_ref: "p.pam-operator"
+    name: "PAM Operator"
+    type: enterprise_user
+    email: "msawczyn+acme-pam-op@augenblik.eu"
+    intended_external_role: "Privileged Manager (deferred — gap-F)"
+
+  - uid_ref: "p.pam-rotator"
+    name: "PAM Rotator"
+    type: enterprise_user
+    email: "msawczyn+acme-pam-rot@augenblik.eu"
+
+records:
+  - uid_ref: "rec.pam-op-ksm"
+    title: "PAM Operator KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 30
+
+  - uid_ref: "rec.pam-rot-ksm"
+    title: "PAM Rotator KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 30
+
+  - uid_ref: "rec.pam-connection"
+    title: "PAM Connection Profile"
+    type: pam_connection
+    rotation_settings:
+      cadence_days: 90
+
+grants:
+  - principal_uid_ref: "p.pam-operator"
+    record_uid_ref: "rec.pam-op-ksm"
+    role: owner
+
+  - principal_uid_ref: "p.pam-operator"
+    record_uid_ref: "rec.pam-connection"
+    role: owner
+
+  - principal_uid_ref: "p.pam-rotator"
+    record_uid_ref: "rec.pam-rot-ksm"
+    role: owner
+
+refusals: []
+
+--- ls keeper-manifest-mcp-server/keeper_manifest_mcp_server/tools/ ---
+SCAFFOLD.md
+__init__.py
+__pycache__
+blast_radius.py
+km_apply_dry.py
+km_describe_family.py
+km_list_families.py
+km_plan.py
+km_validate.py
+manifest_inspect.py
+plan_propose.py
+refusal_explain.py
+
+--- Tool metadata check ---
+TOOL_COUNT: 14
+ - keeper-manifest.list_records
+ - keeper-manifest.inspect_record
+ - keeper-manifest.list_principals
+ - keeper-manifest.blast_radius
+ - keeper-manifest.refusal_explain
+ - keeper-manifest.propose_rotation
+ - keeper-manifest.propose_revoke
+ - keeper-manifest.propose_offboard
+ - keeper-manifest.policy_check
+ - keeper-manifest.validate_manifest
+ - keeper-manifest.plan_manifest
+ - keeper-manifest.apply_manifest_dry
+ - keeper-manifest.list_families
+ - keeper-manifest.describe_family

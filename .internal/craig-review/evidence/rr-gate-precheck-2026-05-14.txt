@@ -1,0 +1,45 @@
+=== RR gate precheck — 2026-05-14T21:10:01Z ===
+HEAD: 76e8fcafe41e1743db8061b9b5d2179a5165795c
+KEEPER_CONFIG: /Users/martin/.keeper/msp-target-commander-config.json
+
+--- Commander config introspection ---
+user= msawczyn+msplab@acme-demo.com
+server= keepersecurity.com
+has_session_token= False
+has_device_token= True
+clone_code_present= True
+
+--- Live plan attempt (00-msp-add-craig-review) ---
+$ python3 -m keeper_manifest.cli plan .internal/craig-review/manifests/00-msp-add-craig-review.yaml --provider commander --json
+discovery failed: EnvLoginHelper missing env vars: KEEPER_EMAIL, KEEPER_PASSWORD, KEEPER_TOTP_SECRET. Next: export KEEPER_EMAIL / KEEPER_PASSWORD / KEEPER_TOTP_SECRET (base32 secret, not a 6-digit code), or point KEEPER_MANIFEST_LOGIN_HELPER at a custom helper
+
+--- KEEPER_EMAIL/KEEPER_PASSWORD/KEEPER_TOTP_SECRET state ---
+KEEPER_EMAIL=<unset>
+KEEPER_PASSWORD=<unset>
+KEEPER_TOTP_SECRET=<unset>
+KEEPER_MANIFEST_LOGIN_HELPER=<unset>
+
+--- doctor view ---
+┏━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Check                   ┃ Status  ┃ Notes                                    ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ Python version          │ ✓ ok    │ 3.14.5                                   │
+│ keepercommander         │ ✓ ok    │ 18.0.0                                   │
+│ keeper-manifest version │ ✓ ok    │ 0.1.0                                    │
+│ KEEPER_EMAIL            │ ○ unset │ optional; use docs/LOGIN.md patterns     │
+│ KEEPER_TOTP_SECRET      │ ○ unset │ optional when not using TOTP             │
+│ KEEPER_MANIFEST_PREVIEW │ ○ off   │ set KEEPER_MANIFEST_PREVIEW=1 for        │
+│                         │         │ preview families                         │
+└─────────────────────────┴─────────┴──────────────────────────────────────────┘
+
+--- Provider auth path (why config-only is insufficient) ---
+keeper_manifest/providers/_commander_mixins/transport.py::_get_keeper_params() always
+constructs a LoginHelper (default EnvLoginHelper) and calls helper.keeper_login(),
+which calls keepercommander.api.login(params, login_ui=...) with explicit email/
+password/TOTP. The on-disk KEEPER_CONFIG provides device_token + clone_code so
+persistent-login can complete WITHOUT re-registering a device, but the helper
+still REQUIRES email/password/TOTP env vars (or a KSM record / custom helper)
+to drive that re-login. A pre-existing session_token in the JSON is not consumed.
+
+Conclusion: live-plan-00-status=auth-fail (forbidden by RR gate)
+Decision:    ABORT before any other action.

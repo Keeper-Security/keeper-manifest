@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/msp-environment/v1.json",
+  "title": "msp-environment.v1",
+  "description": "MSP parent manifest: managed companies slice 1. P0 registry + scaffold; plan/apply deferred. See docs/MSP_FAMILY_DESIGN.md.",
+  "x-keeper-live-proof": {
+    "status": "live-proven",
+    "since_pin": "6054d05",
+    "evidence": [
+      "MSP lab: five managed companies created via MSP commands (2026-05-14)",
+      "Idempotent replan: five NOOP rows after drift normalization (2026-05-14)",
+      "Commander apply transcript archived for regression (2026-05-14)",
+      "Clean replan JSON fixture used in CI (2026-05-14)"
+    ],
+    "last_verified": "2026-05-14",
+    "notes": "validate + plan + apply + import live-proven 2026-05-14. Typed models, drift-normalising diff (file_plan slug -> MSP_FILE_PLANS; plan-tier auto-bundles tolerated; mc_enterprise_id excluded — R2 patches), Commander apply via MSPAddCommand/MSPUpdateCommand/MSPRemoveCommand, and import via adopt_managed_companies on the KSM mixin are wired and exercised against the lab tenant. 5xnoop clean replan (INDEX row 08) is the canonical idempotency proof."
+  },
+  "type": "object",
+  "required": ["schema", "name", "managed_companies"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "msp-environment.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "manager": {
+      "type": "string"
+    },
+    "managed_companies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/managed_company"
+      }
+    },
+    "policies": {
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "addon": {
+      "type": "object",
+      "required": ["name", "seats"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seats": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "managed_company": {
+      "type": "object",
+      "required": ["name", "plan", "seats"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "plan": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seats": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "file_plan": {
+          "type": ["string", "null"]
+        },
+        "addons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/addon"
+          }
+        }
+      }
+    }
+  }
+}

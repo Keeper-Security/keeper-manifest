@@ -1,0 +1,138 @@
+# ============================================================
+# MSP Lab Demo — MC provisioning manifest
+# Tenant (MSP parent): msplab-admin@acme.com
+#   Credentials via KSM record gu9SvWBHRlPsmRhtjvRX9A
+#   ("Lab Master ADMIN msplab-admin@acme.com")
+# Provisions: 5 managed companies covering the demo scenario set
+# Apply: keeper-manifest --provider commander apply demo/msp-lab/manifests/00-msp-environment.yaml
+# Idempotent: re-apply is a no-op (verified post R2 patches 2026-05-14). All file_plans
+#   use STORAGE_1TB (Commander plan-tier default for businessPlus/enterprisePlus).
+#   Addon lists use manifest-subset semantics by default — Commander's plan-tier
+#   auto-bundled addons (enterprise_audit_and_reporting, enterprise_breach_watch,
+#   keeper_endpoint_privilege_manager) are tolerated and not stripped.
+# ============================================================
+#
+# Family release-status awareness:
+# - msp-environment.v1 itself: apply + idempotent re-plan live-proven 2026-05-14
+#   (schema `x-keeper-live-proof.status: live-proven`, `since_pin: 6054d05`; evidence INDEX #04/#08).
+# - Per-MC families declared later (vault, pam, policy, ksm, etc.) follow their own
+#   release-status taxonomy: supported-verified / closing-ksm-wiring-needed /
+#   closing-live-evidence-needed / tracking-upstream-* .
+#
+# Families that will be APPLIED into the resulting MCs (supported + closing):
+#   - keeper-vault.v1, keeper-vault-sharing.v1, keeper-ksm.v1, keeper-enterprise.v1
+#   - pam-environment.v1
+#   - msp-environment.v1 (nested MSP-child case)
+#   - keeper-tunnel.v1 (KSM wiring needed — Keeper Tunnel is GA upstream per Confluence pages 3012263987, 3508830468, 3161980995)
+#   - compliance-bundle.v1, spiffe-binding.v1
+#
+# Families that will be STUBBED as roadmap-tracking inside the relevant MCs:
+#   - keeper-drive.v1            (Keeper Drive NOT GA upstream: FeatureFlag.KEEPER_DRIVE, V1 still in design)
+#   - ai-agent.v1 / nhi-agent.v1 (KEPM v2.0/2.1/2.2 roadmap; PM-997 in development)
+#   - ai-agent-trust-chain.v1, keeper-agent-kit.v1, keeper-ai-policy.v1 (same KEPM v2.x roadmap)
+#   - mcp-server-allowlist.v1, mcp-secrets-binding.v1 (agent-side, also pre-GA)
+#   - msp-transfer.v1            (Commander verbs mc-transfer-* designed 2025-11-24, not in master)
+
+schema: msp-environment.v1
+name: keeper-manifest-demo-msp-lab
+manager: "Keeper Manifest Demo MSP Lab"
+
+managed_companies:
+  # ────────────────────────────────────────────────────────────
+  # MC 1 — acme-corp
+  # Scenario: baseline enterprise tenant; vault + sharing + KSM + enterprise (users/roles/teams)
+  # Apply set: keeper-vault.v1, keeper-vault-sharing.v1, keeper-ksm.v1, keeper-enterprise.v1
+  # Roadmap stubs: keeper-drive.v1 (Keeper Drive not GA)
+  # ────────────────────────────────────────────────────────────
+  - name: acme-corp
+    plan: enterprisePlus
+    seats: 25
+    file_plan: STORAGE_1TB
+    addons:
+      - name: secrets_manager
+        seats: 0
+      - name: enterprise_breach_watch
+        seats: 0
+      - name: compliance_report
+        seats: 0
+
+  # ────────────────────────────────────────────────────────────
+  # MC 2 — acme-pam
+  # Scenario: PAM showcase wired to Rocky F2 stack
+  # Apply set: pam-environment.v1 (gateway ref + Linux/MySQL/Postgres/LDAP/RBI resources),
+  #   keeper-tunnel.v1 (KSM wiring needed — GA upstream)
+  # Rocky targets: ec2-user-keeper-gateway-1, dsk-demo-f2-linux-01,
+  #   dsk-demo-f2-mysql-01, dsk-demo-f2-pg-01, dsk-demo-f2-ldap-01, rbi-target-portal
+  # Roadmap stubs: rotation-policy.v1, keeper-workflow.v1 (Commander Workflow Support in dev per 1.8.0 release tracker)
+  # ────────────────────────────────────────────────────────────
+  - name: acme-pam
+    plan: businessPlus
+    seats: 10
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 10
+      - name: connection_manager
+        seats: 10
+      - name: secrets_manager
+        seats: 0
+      - name: password_rotation
+        seats: 0
+      - name: remote_browser_isolation
+        seats: 10
+
+  # ────────────────────────────────────────────────────────────
+  # MC 3 — acme-policy
+  # Scenario: compliance + policy + reporting baseline
+  # Apply set: compliance-bundle.v1, keeper-enterprise.v1 (roles + policy)
+  # Roadmap stubs: dora-profile.v1, cmmc-profile.v1, ai-act-profile.v1, pqc-policy.v1 (compliance profiles pending design freeze)
+  # ────────────────────────────────────────────────────────────
+  - name: acme-policy
+    plan: enterprisePlus
+    seats: 10
+    file_plan: STORAGE_1TB
+    addons:
+      - name: compliance_report
+        seats: 0
+      - name: enterprise_audit_and_reporting
+        seats: 0
+      - name: secrets_manager
+        seats: 0
+
+  # ────────────────────────────────────────────────────────────
+  # MC 4 — acme-msp-child
+  # Scenario: nested-MSP scenario; this MC itself receives an msp-environment.v1 manifest
+  #   in a follow-up apply (multi-tier MSP demo). Smaller footprint.
+  # Apply set: msp-environment.v1 (nested), keeper-vault.v1
+  # Roadmap stubs: msp-transfer.v1 (Commander mc-transfer-* verbs designed Nov 2025, unshipped)
+  # ────────────────────────────────────────────────────────────
+  - name: acme-msp-child
+    plan: business
+    seats: 5
+    file_plan: STORAGE_100GB  # business-plan default (1TB is the business+/enterprisePlus default)
+    addons:
+      - name: secrets_manager
+        seats: 0
+
+  # ────────────────────────────────────────────────────────────
+  # MC 5 — acme-agents
+  # Scenario: agentic / NHI baseline. Mostly roadmap-tracking — Keeper hasn't shipped
+  #   the agent/NHI features yet (KEPM v2.0 MVP in dev). What IS demo-eligible today:
+  #   spiffe-binding.v1 (workload identity), keeper-ksm.v1 (NHI uses KSM app devices).
+  # Apply set: keeper-ksm.v1, spiffe-binding.v1, keeper-vault.v1
+  # Roadmap stubs: ai-agent.v1, nhi-agent.v1, ai-agent-trust-chain.v1,
+  #   keeper-agent-kit.v1, keeper-ai-policy.v1, agent-memory-policy.v1,
+  #   agentic-skill-policy.v1, mcp-server-allowlist.v1, mcp-secrets-binding.v1,
+  #   workflow-gate.v1, slack-approval-gate.v1, itsm-approval-gate.v1, ai-token.v1
+  # ────────────────────────────────────────────────────────────
+  - name: acme-agents
+    plan: enterprisePlus
+    seats: 5
+    file_plan: STORAGE_1TB
+    addons:
+      - name: secrets_manager
+        seats: 0
+      - name: privileged_access_manager
+        seats: 5
+      - name: enterprise_breach_watch
+        seats: 0

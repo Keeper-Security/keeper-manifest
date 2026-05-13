@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Stackwise Labs (SaaS & Tech)
+# Domain: @augenblik.eu
+# Admin email: admin-stackwise@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "SaaS demo — KSM-heavy CI/CD secrets management for a dev tooling company"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "saas-tech"
+
+target_mc: "Stackwise Labs"
+
+admin_bootstraps:
+  - uid_ref: stackwise-it-admin
+    email: admin-stackwise@augenblik.eu
+    name: "Stackwise IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "StackwiseLabs"

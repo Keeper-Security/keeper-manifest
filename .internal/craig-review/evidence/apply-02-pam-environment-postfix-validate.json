@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "family": "pam-environment.v1",
+  "mode": "pam_full",
+  "manifest_name": "craig-review-pam",
+  "uid_ref_count": 17,
+  "stages_completed": [
+    "json_schema",
+    "semantic_rules",
+    "typed_model",
+    "uid_ref_graph"
+  ],
+  "online": false
+}

@@ -1,0 +1,40 @@
+# =============================================================
+# MSP target admin bootstrap — MC: acme-saas
+#
+# Three personas for the SaaS/DevOps archetype:
+#   saas-devops-lead   — Keeper Admin, TOTP (the operator)
+#   saas-platform-eng  — non-admin (DevOps role, KSM consumer)
+#   saas-svc-account   — non-admin (NHI / service account persona)
+#
+# Apply as MSP parent identity; target_mc routes into the MC.
+# =============================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "SaaS/DevOps archetype demo — KSM, NHI, AI broker, secrets management"
+  operator: "msawczyn+msplab@acme-demo.com"
+  created_for: "Keeper Manifest persona environments demo 2026-05"
+  ticket: "internal/persona-envs-2026-05"
+
+target_mc: acme-saas
+
+admin_bootstraps:
+  - uid_ref: saas-devops-lead
+    email: saas-devops-lead@augenblik.eu
+    name: "SaaS DevOps Lead"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "AcmeSaaS"
+
+  - uid_ref: saas-platform-eng
+    email: saas-platform-eng@augenblik.eu
+    name: "SaaS Platform Engineer"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "AcmeSaaS"
+
+  - uid_ref: saas-svc-account
+    email: saas-svc-account@augenblik.eu
+    name: "SaaS Service Account"
+    admin: false
+    enrol_totp: false

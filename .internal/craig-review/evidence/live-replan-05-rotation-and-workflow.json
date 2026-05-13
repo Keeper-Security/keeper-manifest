@@ -1,0 +1,32 @@
+{
+  "manifest_name": "craig-review-rotation-demo",
+  "summary": {
+    "create": 0,
+    "update": 1,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "keeper-vault:records:rec.craig.demo-rotation-target"
+  ],
+  "changes": [
+    {
+      "kind": "update",
+      "uid_ref": "keeper-vault:records:rec.craig.demo-rotation-target",
+      "resource_type": "rotation_policy",
+      "title": "craig-demo-login-rotation",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "policy_name": "craig-demo-login-rotation",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-rotation-target",
+        "enabled": true,
+        "schedule_type": "CRON",
+        "schedule_cron": "0 5 * * 1",
+        "password_policy": "***redacted***"
+      },
+      "reason": null
+    }
+  ]
+}

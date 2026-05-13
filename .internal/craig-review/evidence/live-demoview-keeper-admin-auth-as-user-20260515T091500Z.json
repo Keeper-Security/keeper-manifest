@@ -1,0 +1,12 @@
+{
+  "step": "auth-as-user",
+  "captured_at": "2026-05-15T09:17:31Z",
+  "mc_name": "craig-review",
+  "user_email": "demoview@augenblik.eu",
+  "record_uid": "bKJ3p5UdopFeVT7w54qaVw",
+  "otp_source": "stash-record-password-field",
+  "outcome": "capability_error",
+  "error_reason": "device approval did not stick for demoview@augenblik.eu after 2 attempts: RuntimeError: device_needs_approval",
+  "error_next_action": "operator must run `enterprise device-approve demoview@augenblik.eu` in an interactive Admin Console session and then re-run apply",
+  "error_type": "CapabilityError"
+}

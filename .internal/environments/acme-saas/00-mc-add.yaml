@@ -1,0 +1,32 @@
+# =============================================================
+# Additive MSP manifest — provisions MC "acme-saas" under MSP lab.
+#
+# Persona: SaaS/DevOps shop. KSM-heavy, NHI, AI broker, secrets management.
+# Features: KSM, rotation, PAM (tunneling for DB access), secrets governance.
+# =============================================================
+schema: msp-environment.v1
+name: msp-add-acme-saas
+manager: "Keeper Manifest Demo MSP Lab"
+
+managed_companies:
+  - name: acme-saas
+    plan: businessPlus
+    seats: 25
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 10
+      - name: connection_manager
+        seats: 10
+      - name: secrets_manager
+        seats: 25
+      - name: password_rotation
+        seats: 25
+      - name: remote_browser_isolation
+        seats: 0
+      - name: enterprise_audit_and_reporting
+        seats: 0
+      - name: enterprise_breach_watch
+        seats: 0
+      - name: keeper_endpoint_privilege_manager
+        seats: 25

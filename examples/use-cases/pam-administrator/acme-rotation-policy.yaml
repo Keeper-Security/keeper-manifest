@@ -1,0 +1,23 @@
+
+# Rotation intent for the bastion PAM machine row declared in acme-pam-baseline.yaml.
+schema: rotation-policy.v1
+name: acme-bastion-rotation
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: acme-linux-bastion-rotation
+    description: "Rotate bastion local accounts on a nightly window"
+    applies_to:
+      - res.acme.bastion
+    schedule:
+      type: cron
+      cron: "0 4 * * *"
+      window_start: "03:00"
+      window_end: "05:00"
+    notification:
+      mode: email
+      target: "pam-ops@acme.com"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true

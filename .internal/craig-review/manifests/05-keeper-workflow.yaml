@@ -1,0 +1,25 @@
+# =============================================================
+# keeper-workflow.v1 — approval gate for the rotation demo record
+#
+# Pairs with 05-rotation-and-workflow.yaml: rotation schedule targets
+# rec.craig.demo-rotation-target; this workflow requires an MSP operator
+# (Martin's lab identity) to approve before access/rotation workflows fire.
+# Apply in MC scope for craig-review (same phase as rotation policy).
+# =============================================================
+schema: keeper-workflow.v1
+
+approvers:
+  - uid_ref: approver.craig.msp-operator
+    name: MSP lab operator
+    email: msawczyn+msplab@acme-demo.com
+
+workflows:
+  - uid_ref: wf.craig.rotation-target-approval
+    name: Craig demo — approve before rotation-target changes
+    resource_uid_ref: keeper-vault:records:rec.craig.demo-rotation-target
+    approver_uid_refs:
+      - keeper-workflow:approvers:approver.craig.msp-operator
+    enabled: true
+
+requests: []
+states: []

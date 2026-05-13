@@ -1,0 +1,33 @@
+schema: agent-memory-policy.v1
+name: acme-agent-memory-policy
+
+policies:
+  - uid_ref: mem.coding-agents
+    name: Coding Agent Memory Policy
+    applies_to_agent_refs:
+      - nhi.codex-cicd
+      - nhi.claude-code-dev
+      - nhi.copilot-enterprise
+    isolation_mode: session
+    max_context_tokens: 32000
+    allow_cross_session_recall: false
+    allow_web_content_in_memory: false
+    sanitize_html: true
+    sanitize_markdown_links: true
+    goal_lock_enabled: true
+    max_instruction_depth: 40
+    tags:
+      owasp: "A3-A4"
+      risk: medium
+
+  - uid_ref: mem.security-review-agent
+    name: Security Review Agent Memory
+    isolation_mode: session
+    max_context_tokens: 16000
+    allow_web_content_in_memory: false
+    allow_file_content_in_memory: true
+    goal_lock_enabled: true
+    max_instruction_depth: 20
+    tags:
+      owasp: "A3-A4"
+      risk: high

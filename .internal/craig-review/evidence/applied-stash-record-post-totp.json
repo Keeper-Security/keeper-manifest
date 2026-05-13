@@ -1,0 +1,23 @@
+{
+  "stash_record_uid": "bKJ3p5UdopFeVT7w54qaVw",
+  "user": "demoview@augenblik.eu",
+  "totp_enrolled_server_side": false,
+  "oneTimeCode_field_populated": true,
+  "totp_issuer": "Keeper Manifest",
+  "captured_at": "2026-05-15T07:39:07Z",
+  "captured_via": "remediate_demoview_totp.py against MSP operator vault via KSM-bus auth",
+  "remediation_runs": [
+    {
+      "run_at": "2026-05-15T07:38:08Z",
+      "action": "added_otpauth_uri",
+      "oneTimeCode_field_populated_after": true
+    },
+    {
+      "run_at": "2026-05-15T07:39:07Z",
+      "action": "noop_already_enrolled",
+      "oneTimeCode_field_populated_after": true
+    }
+  ],
+  "operator_next_step": "Use Keeper One-Time Share on this record to deliver the master password AND the oneTimeCode (otpauth URI) to demoview. She enrols the seed in her authenticator app at first login, then the account is TOTP-protected.",
+  "secret_handling_note": "The base32 TOTP seed lives only inside the stash record's oneTimeCode typed field (otpauth:// URI). This evidence file records existence only, never the seed value itself."
+}

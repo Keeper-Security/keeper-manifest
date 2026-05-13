@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Helix Diagnostics Inc (Healthcare)
+# Domain: @augenblik.eu
+# Admin email: admin-helix@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Healthcare demo — PAM + HIPAA compliance for a diagnostics lab"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "healthcare"
+
+target_mc: "Helix Diagnostics Inc"
+
+admin_bootstraps:
+  - uid_ref: helix-it-admin
+    email: admin-helix@augenblik.eu
+    name: "Helix IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "HelixDiagnostics"

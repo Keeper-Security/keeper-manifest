@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/epm-policy.v1.schema.json",
+  "title": "epm-policy.v1",
+  "description": "Endpoint Privilege Management application control policies (Commander 18.0.0 PedmPolicyAddCommand). Declarative elevation rules per group.",
+  "x-keeper-live-proof": {
+    "status": "preview-gated",
+    "evidence": "Commander 18.0.0 PedmPolicyAddCommand",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Plan guard removed 2026-05-16; schema wired; apply dispatches to PedmPolicyAddCommand; not yet live-proven against a PEDM tenant."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"type": "string", "const": "epm-policy.v1"},
+    "name": {"type": "string", "minLength": 1},
+    "version": {"type": "string", "default": "1"},
+    "manager": {"type": "string"},
+    "default_policies": {
+      "type": "array",
+      "default": [],
+      "items": {"type": "string"}
+    },
+    "policies": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/epm_policy"}
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "epm_application_rule": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": true,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "effect": {"type": "string", "enum": ["audit", "deny", "elevate"]},
+        "platform": {"type": "string", "enum": ["windows", "macos", "linux", "all"]},
+        "match_path": {"type": "string"},
+        "match_hash": {"type": "string"},
+        "match_publisher": {"type": "string"},
+        "require_justification": {"type": "boolean"},
+        "notify": {"type": "boolean"}
+      }
+    },
+    "epm_policy": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": true,
+      "properties": {
+        "uid_ref": {"$ref": "#/$defs/uid_ref"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "policy_type": {"type": "string"},
+        "status": {"type": "string"},
+        "control": {"type": "string"},
+        "default_policy_category": {"type": "string"},
+        "applies_to_groups": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "rules": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/epm_application_rule"}
+        },
+        "default_effect": {"type": "string", "enum": ["audit", "deny", "elevate"]},
+        "audit_log": {"type": "boolean"}
+      }
+    }
+  }
+}

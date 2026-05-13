@@ -1,0 +1,89 @@
+# =============================================================
+# keeper-vault.v1 — demo vault rows for Craig Review MC
+#
+# MC scope at apply time:
+#   KEEPER_MANIFEST_TARGET_MC=craig-review keeper-manifest apply ...
+#
+# Cross-reference: PAM resources use administrative pamUsers with distinct
+# passwords; vault rows below are mirror/read-model placeholders for humans and
+# KSM — reconcile with live Commander/PAM after apply.
+# =============================================================
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.craig.demo-readme
+    type: login
+    title: "Read this first — Keeper Manifest demo"
+    notes: "Orientation record for Craig Review MC. Links public docs + internal demo package paths."
+    fields:
+      - type: login
+        value: ["demoview@augenblik.eu"]
+      - type: password
+        value: ["SEE_BOOTSTRAP_STASHED_RECORD_IN_MSP_ADMIN_VAULT"]
+      - type: url
+        value: ["https://github.com/Keeper-Security/keeper-manifest"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            Welcome to the Keeper Manifest Craig Review demo MC.
+            Explore RBI sessions (MSP vs MC Web UI), CLI validate/plan/apply,
+            and MCP integrations documented under .internal/craig-review/README.md.
+
+  - uid_ref: rec.craig.demo-bastion-creds
+    type: login
+    title: "Craig demo — Linux bastion (SSH)"
+    fields:
+      - type: login
+        value: ["root"]
+      - type: password
+        value: ["REPLACE_AFTER_PAM_APPLY_OR_ROTATION"]
+      - type: host
+        value:
+          - hostName: "10.120.0.11"
+            port: "22"
+      - type: multiline
+        label: Notes
+        value:
+          - "Mirrors pamUser pamuser.craig.bastion-root on res.craig.demo-bastion."
+
+  - uid_ref: rec.craig.demo-mysql-creds
+    type: login
+    title: "Craig demo — MySQL administrative login"
+    fields:
+      - type: login
+        value: ["pam_mysql"]
+      - type: password
+        value: ["REPLACE_AFTER_PAM_APPLY_OR_ROTATION"]
+      - type: url
+        value: ["mysql://10.120.0.20:3306/demo"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Mirrors pamUser pamuser.craig.mysql-admin on res.craig.demo-mysql."
+
+  - uid_ref: rec.craig.demo-rotation-target
+    type: login
+    title: "Craig demo — rotation policy target"
+    fields:
+      - type: login
+        value: ["demo-rotation-svc"]
+      - type: password
+        value: ["ROTATION_DEMO_PLACEHOLDER"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Attached to rotation-policy.v1 schedule for demo purposes (offline scaffold)."
+
+  - uid_ref: rec.craig.demo-app01-creds
+    type: login
+    title: "Craig demo — Linux app01 (SSH)"
+    fields:
+      - type: login
+        value: ["ubuntu"]
+      - type: password
+        value: ["REPLACE_AFTER_PAM_APPLY"]
+      - type: host
+        value:
+          - hostName: "10.120.0.12"
+            port: "22"

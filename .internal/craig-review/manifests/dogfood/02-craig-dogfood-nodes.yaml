@@ -1,0 +1,25 @@
+# ============================================================
+# Tier B — craig-review node hierarchy for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Mirrors Tier A's structure inside the craig-review MC.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: craig-review
+
+nodes:
+  - uid_ref: craig-root
+    name: "craig-review"
+    external: true
+
+  - uid_ref: dogfood-engineering
+    name: "dogfood-engineering"
+    parent_uid_ref: keeper-enterprise:nodes:craig-root
+
+  - uid_ref: dogfood-engineering-platform
+    name: "platform"
+    parent_uid_ref: keeper-enterprise:nodes:dogfood-engineering
+
+  - uid_ref: dogfood-engineering-security
+    name: "security"
+    parent_uid_ref: keeper-enterprise:nodes:dogfood-engineering

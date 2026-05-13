@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Cardeon Medical Systems (Healthcare)
+# Domain: @augenblik.eu
+# Admin email: admin-cardeon@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Healthcare demo — PAM for a cardiac device manufacturer"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "healthcare"
+
+target_mc: "Cardeon Medical Systems"
+
+admin_bootstraps:
+  - uid_ref: cardeon-it-admin
+    email: admin-cardeon@augenblik.eu
+    name: "Cardeon IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "CardeonMedical"

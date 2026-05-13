@@ -1,0 +1,45 @@
+# ============================================================
+# Tier B — craig-review custom roles for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Two custom roles inside the craig-review MC (mc_enterprise_id=329236),
+# anchored at the MC root node (id=1414057852665858):
+#
+#   - "Platform Engineer" — operator persona
+#   - "Auditor"           — read-only persona
+#
+# The canonical "Keeper Administrator" role already exists in the MC
+# (id=1414057852665860) and is referenced `external: true` elsewhere.
+#
+# Apply path: target_mc selector switches Commander into the MC via
+# SwitchToMcCommand, then runs EnterpriseRoleCommand inside the MC.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: craig-review
+
+nodes:
+  - uid_ref: craig-root
+    name: "craig-review"
+    external: true
+
+roles:
+  - uid_ref: platform-engineer
+    name: "Platform Engineer"
+    node_uid_ref: keeper-enterprise:nodes:craig-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_rotate_credentials: true
+      allow_configure_pam_tunneling_settings: true
+      allow_launch_pam_tunnels: true
+      allow_view_kcm_recordings: true
+      allow_secrets_manager: true
+
+  - uid_ref: auditor
+    name: "Auditor"
+    node_uid_ref: keeper-enterprise:nodes:craig-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_view_kcm_recordings: true
+      allow_view_rbi_recordings: true

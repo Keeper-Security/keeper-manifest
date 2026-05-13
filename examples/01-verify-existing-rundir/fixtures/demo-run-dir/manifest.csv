@@ -1,0 +1,5 @@
+# columns 1-6 canonical OUTPUT_CONTRACT v1.1; columns 7-10 demo-only extras
+source_uid,target_uid,title,type,status,timestamp,folder_path,shared_folder_uid,owner_email,dsk_adoptable
+SRC_AAA111bbb222cc,AAA111bbb222ccc333d,Demo-Login-1,login,paired,2026-05-09T00:00:01Z,/Shared/Engineering,SF_ENG_001,alice@acme.demo,true
+SRC_BBB222ccc333dd,BBB222ccc333ddd444e,Demo-Login-2,login,paired,2026-05-09T00:00:02Z,/Shared/Engineering,SF_ENG_001,bob@acme.demo,true
+SRC_CCC333ddd444ee,CCC333ddd444eee555f,Demo-Note-1,secureNote,paired,2026-05-09T00:00:03Z,/Shared/HR,SF_HR_001,carol@acme.demo,true

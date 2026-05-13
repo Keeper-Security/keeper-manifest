@@ -1,0 +1,25 @@
+2026-05-14 15:45:56,073 INFO KSM creds loaded for msawczyn+msplab@acme-demo.com
+2026-05-14 15:46:01,077 INFO Logging in to Keeper as msawczyn+msplab@acme-demo.com
+Successfully authenticated with Master Password
+2026-05-14 15:46:11,801 INFO MSP login OK; starting orphan deletions at MSP-parent scope
+2026-05-14 15:46:11,801 INFO [1/5] enterprise-user --delete msawczyn+acme-corp-admin@augenblik.eu (mc tag: 329108, scope: MSP-parent)
+2026-05-14 15:46:11,801 WARNING User msawczyn+acme-corp-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:46:11,802 ERROR [1/5] delete FAILED for msawczyn+acme-corp-admin@augenblik.eu (mc tag: 329108): enterprise-user: No such user(s)
+2026-05-14 15:46:17,807 INFO [2/5] enterprise-user --delete msawczyn+acme-pam-admin@augenblik.eu (mc tag: 329110, scope: MSP-parent)
+2026-05-14 15:46:17,807 WARNING User msawczyn+acme-pam-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:46:17,807 ERROR [2/5] delete FAILED for msawczyn+acme-pam-admin@augenblik.eu (mc tag: 329110): enterprise-user: No such user(s)
+2026-05-14 15:46:23,812 INFO [3/5] enterprise-user --delete msawczyn+acme-policy-admin@augenblik.eu (mc tag: 329111, scope: MSP-parent)
+2026-05-14 15:46:23,812 WARNING User msawczyn+acme-policy-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:46:23,812 ERROR [3/5] delete FAILED for msawczyn+acme-policy-admin@augenblik.eu (mc tag: 329111): enterprise-user: No such user(s)
+2026-05-14 15:46:29,813 INFO [4/5] enterprise-user --delete msawczyn+acme-msp-child-admin@augenblik.eu (mc tag: 329109, scope: MSP-parent)
+2026-05-14 15:46:29,813 WARNING User msawczyn+acme-msp-child-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:46:29,813 ERROR [4/5] delete FAILED for msawczyn+acme-msp-child-admin@augenblik.eu (mc tag: 329109): enterprise-user: No such user(s)
+2026-05-14 15:46:35,818 INFO [5/5] enterprise-user --delete msawczyn+acme-agents-admin@augenblik.eu (mc tag: 329107, scope: MSP-parent)
+2026-05-14 15:46:35,819 WARNING User msawczyn+acme-agents-admin@augenblik.eu is not found: Skipping
+2026-05-14 15:46:35,819 ERROR [5/5] delete FAILED for msawczyn+acme-agents-admin@augenblik.eu (mc tag: 329107): enterprise-user: No such user(s)
+2026-05-14 15:46:35,819 ERROR teardown completed with 5 failure(s):
+2026-05-14 15:46:35,819 ERROR   mc=329108 email=msawczyn+acme-corp-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:46:35,819 ERROR   mc=329110 email=msawczyn+acme-pam-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:46:35,819 ERROR   mc=329111 email=msawczyn+acme-policy-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:46:35,819 ERROR   mc=329109 email=msawczyn+acme-msp-child-admin@augenblik.eu reason=enterprise-user: No such user(s)
+2026-05-14 15:46:35,819 ERROR   mc=329107 email=msawczyn+acme-agents-admin@augenblik.eu reason=enterprise-user: No such user(s)

@@ -1,0 +1,25 @@
+# =============================================================
+# msp-target-admin-bootstrap.v1 — per-MC demoview user (acme-saas)
+#
+# Creates demoview-saas@augenblik.eu directly in the acme-saas MC.
+# See acme-fintech/11-demoview-bootstrap.yaml for the strategy
+# rationale (reserved-domain bypass, admin: true inline role attach,
+# enrol_totp: true with seed-stash fallback).
+# =============================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Per-MC demoview user — eliminates invite-acceptance dependency"
+  operator: "msawczyn+msplab@acme-demo.com"
+  created_for: "Keeper Manifest Craig review demo 2026-05"
+  ticket: "internal/persona-envs-demoview-2026-05"
+
+target_mc: acme-saas
+
+admin_bootstraps:
+  - uid_ref: demoview-saas
+    email: demoview-saas@augenblik.eu
+    name: "Demo Viewer — SaaS"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "AcmeSaaS-DemoView"

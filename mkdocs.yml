@@ -1,0 +1,90 @@
+site_name: keeper-manifest
+site_description: Declarative substrate for Keeper. validate, plan, apply.
+site_url: https://keeper-security.github.io/keeper-manifest/
+repo_url: https://github.com/Keeper-Security/keeper-manifest
+repo_name: Keeper-Security/keeper-manifest
+
+validation:
+  nav:
+    omitted_files: ignore
+  links:
+    not_found: ignore
+    unrecognized_links: ignore
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.tabs
+    - search.suggest
+    - content.code.copy
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Documentation index: README.md
+  - Getting started:
+      - Quick start: start/QUICK_START.md
+      - Onboarding: start/onboarding.md
+      - Installation: start/INSTALLATION.md
+      - Hands-on Demo: start/DEMO.md
+      - Migrating from raw keeperCMD: integrations/migration-from-raw-keepercmd.md
+      - Glossary: glossary.md
+  - Architecture:
+      - Overview: architecture/overview.md
+      - Data flow: architecture/data-flow.md
+      - Audit chain: architecture/audit-chain.md
+      - ADRs: adr/README.md
+      - ADR-0001 Pydantic vault models: adr/ADR-0001-pydantic-vault-models.md
+      - ADR-0002 Commander subprocesses: adr/ADR-0002-subprocess-commander-operations.md
+      - ADR-0003 MCP tier guidance: adr/ADR-0003-tier-placement-guidance.md
+      - ADR-0004 Library-provider gate: adr/ADR-0004-library-provider-gate.md
+      - ADR-0005 Suspect markers: adr/ADR-0005-fail-closed-suspect-markers.md
+      - ADR-0006 Per-agent MCP tokens: adr/ADR-0006-per-agent-mcp-tokens.md
+      - ADR-0007 Audit log chain: adr/ADR-0007-audit-log-sha256-chain.md
+  - Security:
+      - Threat model: security/threat-model.md
+      - Minisign integration flow: security/minisign-integration-flow.md
+      - Resource limits audit: security/resource-limits-audit.md
+  - Compliance:
+      - Control mapping: compliance/control-mapping.md
+  - Operations:
+      - Publishing: operations/publishing.md
+      - Testing: operations/testing.md
+      - Observability: operations/observability.md
+      - Output contract runbook: operations/output-contract-runbook.md
+      - Require output signature: security/require-output-signature.md
+      - Runbooks:
+          - Routine verification: operations/runbooks/01-routine-verification.md
+          - Incident suspect marker: operations/runbooks/02-incident-suspect-marker.md
+          - Rollback after failed import: operations/runbooks/03-rollback-after-failed-import.md
+  - Quality:
+      - Coverage gap analysis: quality/coverage-gap-analysis.md
+      - Dependency hygiene: quality/dependency-hygiene.md
+      - Fuzz coverage: quality/fuzz-coverage.md
+      - Strict typing prep: quality/typing.md
+  - Capabilities:
+      - Capability status: capabilities/CAPABILITY_STATUS.md
+      - Per-family matrix: capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md
+  - Roadmap & ADRs:
+      - Roadmap: capabilities/ROADMAP.md
+      - V2 decisions: adr/v2-roadmap-decisions.md
+      - JIT support boundary: adr/jit-support-boundary.md
+      - Gateway create projects design: adr/gateway-create-projects-design.md
+      - Architecture intent vs reality: architecture/intent-vs-reality.md
+  - Positioning:
+      - Pitch: about/PITCH.md
+      - Executive summary: about/PITCH_EXEC_SUMMARY.md
+      - Positioning: about/POSITIONING.md
+      - Demo: start/DEMO.md

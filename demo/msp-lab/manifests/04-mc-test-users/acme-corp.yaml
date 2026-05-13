@@ -1,0 +1,70 @@
+# ============================================================
+# MC test-user bootstraps — Acme Corp — 2026-05-14
+# MC:                acme-corp
+# mc_enterprise_id:  329108
+# Personas:          corp-power-user (will receive admin role) +
+#                    corp-end-user   (no admin role)
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 04 (subagent-X-2026-05-14).
+# Re-uses the msp-target-admin-bootstrap.v1 family for BOTH personas
+# because the underlying Commander verb (CreateEnterpriseUserCommand)
+# provisions an active enterprise user with a server-stashed master
+# password regardless of admin status — admin-ness is purely a
+# function of the role attach in tier 05. The family name is therefore
+# misleading; see the gap audit (gap-C: family rename / sibling family
+# msp-target-user-bootstrap.v1) at:
+#   docs/msp/keeper-manifest-dogfood-gap-audit-2026-05-14.md
+#
+# Apply path (deferred to follow-up dispatch — see tier ordering):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply \
+#       demo/msp-lab/manifests/04-mc-test-users/acme-corp.yaml --json
+#
+# Apply ordering: must follow 01-mc-admin-bootstraps/acme-corp.yaml's
+# successful apply (G4-retry); the MC admin must exist + be active in
+# the MC before further user provisioning lands cleanly.
+#
+# Test-surface intent (consumed by tier 05 + 06):
+#   - corp-power-user — receives "Keeper Administrator" role (external
+#     adoption marker); exercises the Phase F email-secondary-key match
+#     for active-not-invited users.
+#   - corp-end-user   — no role attach; exercises end-user vault and
+#     KSM-consumer flows. Defers PAM operator + compliance-officer
+#     personas pending external-role discovery family (gap-F).
+#
+# Persona email convention (mirrors 01-mc-admin-bootstraps):
+#   acme-corp-<persona-suffix>-admin@acme.com
+#   The +<...> subaddress disambiguates personas in the operator inbox
+#   without requiring extra mailboxes.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329108
+
+metadata:
+  authored_by: subagent-x-2026-05-14
+  authored_at: "2026-05-14"
+  description: |
+    Dogfooding test matrix tier 04 — Acme Corp test users.
+    Provisions two test-user personas via CreateEnterpriseUserCommand
+    (active-from-jump, server-stashed master password). Both personas
+    are subsequently optionally bound to roles in tier 05 and to
+    per-user KSM apps in tier 06.
+  personas:
+    - corp-power-user
+    - corp-end-user
+  family_repurpose_note: |
+    msp-target-admin-bootstrap.v1 used for non-admin user as well.
+    The Commander verb is admin-agnostic; admin-ness derives from
+    role attach (tier 05). Gap-C tracks the family rename / sibling.
+  follow_up_dispatch: G4-retry-then-test-matrix-apply
+
+admin_bootstraps:
+  - uid_ref: corp-power-user
+    email: acme-corp-power-admin@acme.com
+    name: Acme Corp Power User
+    admin: true
+  - uid_ref: corp-end-user
+    email: acme-corp-end-admin@acme.com
+    name: Acme Corp End User
+    admin: false

@@ -1,0 +1,84 @@
+{
+  "manifest_name": "03-keeper-ksm",
+  "summary": {
+    "create": 4,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "ksm.craig.demo",
+    "tok.craig.demo-bootstrap",
+    "dev.craig.demo-ci",
+    "_ksm_share:keeper-ksm:apps:ksm.craig.demo|keeper-vault:records:rec.craig.demo-readme"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "ksm.craig.demo",
+      "resource_type": "ksm_app",
+      "title": "craig-review-demo-app",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "ksm.craig.demo",
+        "name": "craig-review-demo-app",
+        "scopes": [
+          "CONFIGURATION",
+          "RECORD"
+        ],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "tok.craig.demo-bootstrap",
+      "resource_type": "ksm_token",
+      "title": "craig-review-bootstrap-otat",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "tok.craig.demo-bootstrap",
+        "name": "craig-review-bootstrap-otat",
+        "app_uid_ref": "keeper-ksm:apps:ksm.craig.demo",
+        "one_time": true,
+        "expiry": "24h"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "dev.craig.demo-ci",
+      "resource_type": "ksm_client",
+      "title": "craig-review-ci-runner",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "dev.craig.demo-ci",
+        "app_uid_ref": "keeper-ksm:apps:ksm.craig.demo",
+        "name": "craig-review-ci-runner",
+        "count": 1,
+        "unlock_ip": false,
+        "first_access_expires_in_min": 60,
+        "client_type": 1
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share:keeper-ksm:apps:ksm.craig.demo:keeper-vault:records:rec.craig.demo-readme",
+      "resource_type": "ksm_record_share",
+      "title": "keeper-ksm:apps:ksm.craig.demo -> keeper-vault:records:rec.craig.demo-readme",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "app_uid_ref": "keeper-ksm:apps:ksm.craig.demo",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-readme",
+        "editable": false
+      },
+      "reason": null
+    }
+  ]
+}

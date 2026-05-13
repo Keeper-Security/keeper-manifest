@@ -1,0 +1,16 @@
+# Example: keeper-saas-rotation.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperSaasRotation metadata.name: aws-iam-key-rotation
+schema: keeper-saas-rotation.v1
+
+rotations:
+  - uid_ref: aws-iam-ci-keys
+    name: aws-iam-access-key-rotation
+    provider: aws
+    schedule: "0 4 * * 0"
+    enabled: true
+
+bindings:
+  - uid_ref: bind-aws-ci-iam
+    rotation_uid_ref: keeper-saas-rotation:rotations:aws-iam-ci-keys
+    record_uid_ref: keeper-vault:records:acme-ci-iam-user
+    account: ci-deployer

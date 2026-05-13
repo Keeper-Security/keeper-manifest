@@ -1,0 +1,586 @@
+"""Credential reference resolution for manifest fields (Tier 2).
+
+Allows manifest authors to write a *reference* to a KSM record or environment
+variable instead of embedding a credential value.  The actual secret is fetched
+at apply time and never stored in the manifest YAML or git history.
+
+Reference notation
+──────────────────
+
+KSM references  (``password_ksm_ref`` / ``value_ksm_ref``)::
+
+    "<record_uid>"                      → field_type = "password"
+    "<record_uid>:<field_type>"         → explicit field type
+    "<record_uid>:<field_type>:<label>" → disambiguate by custom label
+
+Environment-variable references  (``password_env_ref`` / ``value_env_ref``)::
+
+    "<VAR_NAME>"                        → os.environ["VAR_NAME"]
+
+Manifest fields that trigger resolution
+────────────────────────────────────────
+
+PAM user / login records (``pam-environment.v1``):
+
+    password_ksm_ref   →  password
+    password_env_ref   →  password
+    otp_ksm_ref        →  otp
+    otp_env_ref        →  otp
+
+Vault typed fields (``keeper-vault.v1``):
+
+    value_ksm_ref      →  value  (wrapped in a single-element list)
+    value_env_ref      →  value  (wrapped in a single-element list)
+
+Plan vs apply behaviour
+────────────────────────
+* ``plan`` / ``validate`` — refs are **not** resolved.  The reference notation
+  is displayed as-is so the plan is safe to read without KSM credentials.
+* ``apply`` — :func:`resolve_manifest_credentials` must be called before the
+  provider receives the manifest.  It substitutes every ref with the live value.
+
+Usage::
+
+    from keeper_manifest.core.credential_refs import (
+        CredentialResolver,
+        resolve_manifest_credentials,
+    )
+
+    resolver = CredentialResolver()          # auto-discovers KSM config
+    resolved = resolve_manifest_credentials(manifest_dict, resolver)
+    # resolved is a deep copy — original manifest_dict is unchanged.
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from keeper_manifest.core.errors import CapabilityError
+
+# ── Reference parsing ─────────────────────────────────────────────────────────
+
+# All manifest key names whose values are credential references, not values.
+# These must be excluded from the credential-leakage scanner in sealed.py.
+CREDENTIAL_REF_KEYS: frozenset[str] = frozenset({
+    "password_ksm_ref",
+    "password_env_ref",
+    "otp_ksm_ref",
+    "otp_env_ref",
+    "value_ksm_ref",
+    "value_env_ref",
+})
+
+# Target field a ref resolves to (ref_key → manifest_field)
+_REF_TARGET: dict[str, str] = {
+    "password_ksm_ref": "password",
+    "password_env_ref": "password",
+    "otp_ksm_ref": "otp",
+    "otp_env_ref": "otp",
+    "value_ksm_ref": "value",
+    "value_env_ref": "value",
+}
+
+_ENV_PREFIX = re.compile(r"^env:", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class KsmRef:
+    """Parsed KSM credential reference."""
+    uid: str
+    field_type: str = "password"
+    label: str | None = None
+
+    def notation(self) -> str:
+        parts = [self.uid, self.field_type]
+        if self.label:
+            parts.append(self.label)
+        return ":".join(parts)
+
+    def display(self) -> str:
+        """Human-readable display string (UID abbreviated for logs)."""
+        uid_prefix = self.uid[:8] + "..." if len(self.uid) > 8 else self.uid
+        label_part = f":{self.label}" if self.label else ""
+        return f"ksm:{uid_prefix}:{self.field_type}{label_part}"
+
+
+@dataclass(frozen=True)
+class EnvRef:
+    """Parsed environment-variable credential reference."""
+    var_name: str
+
+    def notation(self) -> str:
+        return self.var_name
+
+    def display(self) -> str:
+        return f"env:{self.var_name}"
+
+
+CredentialRef = KsmRef | EnvRef
+
+
+def parse_ref(notation: str) -> CredentialRef:
+    """Parse a credential reference notation string.
+
+    Accepted forms::
+
+        "RECORD_UID"                  →  KsmRef(uid, field_type="password")
+        "RECORD_UID:field_type"       →  KsmRef(uid, field_type)
+        "RECORD_UID:field_type:label" →  KsmRef(uid, field_type, label)
+        "VAR_NAME"                    →  EnvRef(var_name)  (if no ':' and looks like env var)
+
+    The heuristic for KSM vs env-var: KSM UIDs are 22-character base64url
+    strings; env var names are UPPER_SNAKE_CASE.  When ambiguous, prefer KSM
+    unless the notation contains only uppercase letters, digits, and underscores.
+    """
+    if not notation or not notation.strip():
+        raise ValueError("credential ref notation must not be empty")
+
+    s = notation.strip()
+
+    # env:VAR_NAME explicit prefix
+    if _ENV_PREFIX.match(s):
+        var = s[4:].strip()
+        if not var:
+            raise ValueError(f"env: ref missing variable name: {s!r}")
+        return EnvRef(var_name=var)
+
+    # Plain env-var heuristic: no colons AND matches UPPER_SNAKE env var pattern
+    if ":" not in s and re.fullmatch(r"[A-Z][A-Z0-9_]*", s):
+        return EnvRef(var_name=s)
+
+    # KSM: "UID" or "UID:field_type" or "UID:field_type:label"
+    parts = s.split(":", 2)
+    uid = parts[0].strip()
+    field_type = parts[1].strip() if len(parts) > 1 else "password"
+    label = parts[2].strip() if len(parts) > 2 else None
+    if not uid:
+        raise ValueError(f"KSM ref notation has empty UID: {s!r}")
+    if not field_type:
+        field_type = "password"
+    return KsmRef(uid=uid, field_type=field_type, label=label or None)
+
+
+# ── Resolver ──────────────────────────────────────────────────────────────────
+
+class CredentialResolver:
+    """Resolve credential references to actual values.
+
+    KSM client is lazy-initialised on first use.  Pass ``ksm_config_path``
+    to override the default config discovery (env vars → ``~/.keeper/ksm-config.json``).
+
+    Example::
+
+        resolver = CredentialResolver()
+        value = resolver.resolve(parse_ref("AbCdEf1234567890123456"))
+        value = resolver.resolve(parse_ref("AbCdEf1234567890123456:login"))
+        value = resolver.resolve(parse_ref("MY_ENV_VAR"))
+    """
+
+    def __init__(self, ksm_config_path: str | None = None) -> None:
+        self._ksm_config_path = ksm_config_path
+        self._store: Any | None = None
+
+    def _ksm_store(self) -> Any:
+        if self._store is None:
+            from keeper_manifest.secrets.ksm import KsmSecretStore
+            self._store = KsmSecretStore(config_path=self._ksm_config_path)
+        return self._store
+
+    def resolve(self, ref: CredentialRef) -> str:
+        """Fetch the actual credential value for *ref*.
+
+        Raises :class:`CapabilityError` (provider-grade) if resolution fails.
+        Never returns ``None`` or ``""`` — missing values are an error.
+        """
+        if isinstance(ref, EnvRef):
+            return self._resolve_env(ref)
+        if isinstance(ref, KsmRef):
+            return self._resolve_ksm(ref)
+        raise TypeError(f"unknown ref type: {type(ref)!r}")
+
+    def _resolve_env(self, ref: EnvRef) -> str:
+        value = os.environ.get(ref.var_name)
+        if not value:
+            raise CapabilityError(
+                reason=f"environment variable {ref.var_name!r} is not set or empty",
+                next_action=(
+                    f"export {ref.var_name}=<value> before running apply, "
+                    "or switch to a KSM ref (password_ksm_ref)"
+                ),
+            )
+        return value
+
+    def _resolve_ksm(self, ref: KsmRef) -> str:
+        store = self._ksm_store()
+        value = store.field(ref.uid, ref.field_type, label=ref.label)
+        if not value:
+            label_hint = f" label={ref.label!r}" if ref.label else ""
+            raise CapabilityError(
+                reason=(
+                    f"KSM record {ref.uid[:8]}... field {ref.field_type!r}"
+                    f"{label_hint} is empty"
+                ),
+                next_action=(
+                    "populate the field in Keeper Web UI, or check the field_type / label"
+                ),
+            )
+        return str(value)
+
+    def list_records(self) -> list[dict[str, Any]]:
+        """Return a summary of all records visible to the KSM application.
+
+        Used by ``keeper-manifest ksm-ref list``.  No credential values
+        are returned — only UIDs, titles, and available field shapes.
+        """
+        store = self._ksm_store()
+        try:
+            records = store.client().get_secrets()
+        except Exception as exc:
+            raise CapabilityError(
+                reason=f"KSM list failed: {exc}",
+                next_action="check KSM config and application permissions",
+            ) from exc
+        rows = []
+        for rec in records or []:
+            fields_info = []
+            for entry in (rec.dict.get("fields") or []):
+                ftype = entry.get("type") or ""
+                flabel = entry.get("label") or ""
+                has_value = bool(entry.get("value"))
+                fields_info.append({
+                    "type": ftype,
+                    "label": flabel,
+                    "has_value": has_value,
+                    "notation": f"{rec.uid}:{ftype}" + (f":{flabel}" if flabel else ""),
+                })
+            rows.append({
+                "uid": rec.uid,
+                "uid_prefix": rec.uid[:8] + "...",
+                "title": rec.title or "",
+                "fields": fields_info,
+            })
+        return rows
+
+
+# ── Manifest walker ───────────────────────────────────────────────────────────
+
+# Keys on a dict that hold a ref whose target should live on the same dict.
+_SIBLING_REF_KEYS: tuple[str, ...] = (
+    "password_ksm_ref", "password_env_ref",
+    "otp_ksm_ref", "otp_env_ref",
+)
+
+# Keys on a vault typed-field dict that point to the `value` array.
+_VALUE_REF_KEYS: tuple[str, ...] = ("value_ksm_ref", "value_env_ref")
+
+
+def has_credential_refs(manifest_dict: dict[str, Any]) -> bool:
+    """Return True if the manifest contains any credential reference keys."""
+    return bool(_collect_refs(manifest_dict))
+
+
+def describe_refs(manifest_dict: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return a list of ``{path, ref_key, notation, parsed}`` for all refs found.
+
+    Used by ``plan`` output and ``ksm-ref scan`` to annotate what will be resolved.
+    """
+    return _collect_refs(manifest_dict)
+
+
+def resolve_manifest_credentials(
+    manifest_dict: dict[str, Any],
+    resolver: CredentialResolver,
+) -> dict[str, Any]:
+    """Return a deep copy of *manifest_dict* with all credential refs resolved.
+
+    Resolves in place on the copy.  Original is untouched.
+    Raises :class:`CapabilityError` on the first resolution failure.
+    """
+    result = copy.deepcopy(manifest_dict)
+    _resolve_node(result, resolver, "")
+    return result
+
+
+# ── Internal helpers ──────────────────────────────────────────────────────────
+
+def _collect_refs(node: Any, path: str = "") -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    if isinstance(node, dict):
+        for ref_key in (*_SIBLING_REF_KEYS, *_VALUE_REF_KEYS):
+            if ref_key in node:
+                notation = str(node[ref_key] or "")
+                findings.append({
+                    "path": f"{path}.{ref_key}" if path else ref_key,
+                    "ref_key": ref_key,
+                    "target": _REF_TARGET.get(ref_key, ref_key.replace("_ksm_ref", "").replace("_env_ref", "")),
+                    "notation": notation,
+                })
+        for k, v in node.items():
+            if k not in CREDENTIAL_REF_KEYS:
+                child_path = f"{path}.{k}" if path else k
+                findings.extend(_collect_refs(v, child_path))
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            findings.extend(_collect_refs(item, f"{path}[{i}]"))
+    return findings
+
+
+def _resolve_node(node: Any, resolver: CredentialResolver, path: str) -> None:
+    if isinstance(node, dict):
+        _resolve_dict(node, resolver, path)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            _resolve_node(item, resolver, f"{path}[{i}]")
+
+
+def _resolve_dict(d: dict[str, Any], resolver: CredentialResolver, path: str) -> None:
+    # Sibling refs: resolved value replaces the target key on the same dict
+    for ref_key in _SIBLING_REF_KEYS:
+        if ref_key not in d:
+            continue
+        notation = str(d.pop(ref_key))
+        if not notation.strip():
+            continue
+        target = _REF_TARGET[ref_key]
+        ref = parse_ref(notation)
+        d[target] = resolver.resolve(ref)
+        # Remove generate: true — the ref supersedes it and it's now misleading
+        if ref_key in ("password_ksm_ref", "password_env_ref"):
+            d.pop("generate", None)
+
+    # Value refs on vault typed fields
+    for ref_key in _VALUE_REF_KEYS:
+        if ref_key not in d:
+            continue
+        notation = str(d.pop(ref_key))
+        if not notation.strip():
+            continue
+        ref = parse_ref(notation)
+        resolved = resolver.resolve(ref)
+        d["value"] = [resolved]
+
+    # Recurse into children
+    for k, v in d.items():
+        if k in CREDENTIAL_REF_KEYS:
+            continue
+        child_path = f"{path}.{k}" if path else k
+        _resolve_node(v, resolver, child_path)
+
+
+# ── Title-similarity matcher (used by ksm-ref inject) ────────────────────────
+
+def _normalize_title(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def score_title_match(manifest_title: str, ksm_title: str) -> float:
+    """Return 0–1 similarity score between two record titles.
+
+    Uses simple substring containment plus token overlap.  Good enough
+    for the inject workflow; not a fuzzy-match library dependency.
+    """
+    a = _normalize_title(manifest_title)
+    b = _normalize_title(ksm_title)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if a in b or b in a:
+        return 0.8
+    # token overlap
+    tokens_a = set(re.findall(r"[a-z0-9]{3,}", a))
+    tokens_b = set(re.findall(r"[a-z0-9]{3,}", b))
+    if not tokens_a or not tokens_b:
+        return 0.0
+    overlap = len(tokens_a & tokens_b) / max(len(tokens_a), len(tokens_b))
+    return overlap
+
+
+# ── Manifest-field scanner (used by ksm-ref scan + inject) ──────────────────
+
+@dataclass
+class ManifestCredentialField:
+    """A credential field in a manifest that could be backed by a KSM ref."""
+    path: str                    # dot-path in the manifest
+    uid_ref: str                 # the uid_ref of the enclosing record
+    title: str                   # the title of the enclosing record
+    current_pattern: str         # "generate", "empty", "plain", "ksm_ref", "env_ref"
+    ref_key: str                 # which ref key to inject (e.g. "password_ksm_ref")
+    current_ref: str = ""        # existing ref notation if already linked
+
+
+def scan_manifest_credential_fields(manifest_dict: dict[str, Any]) -> list[ManifestCredentialField]:
+    """Find all credential fields in a manifest and describe their current state.
+
+    Returns one entry per credential field, indicating whether it:
+    - is already backed by a KSM ref
+    - uses ``generate: true``
+    - is empty
+    - contains a plain value (potential security issue)
+    """
+    fields: list[ManifestCredentialField] = []
+    _scan_for_cred_fields(manifest_dict, "", fields)
+    return fields
+
+
+def _scan_for_cred_fields(
+    node: Any,
+    path: str,
+    results: list[ManifestCredentialField],
+) -> None:
+    if isinstance(node, dict):
+        _scan_dict_for_cred_fields(node, path, results)
+    elif isinstance(node, list):
+        for i, item in enumerate(node):
+            _scan_for_cred_fields(item, f"{path}[{i}]", results)
+
+
+_SAFE_VAULT_FIELD_TYPES_FOR_SCAN: frozenset[str] = frozenset({
+    "login", "url", "name", "text", "email", "phone",
+    "host", "port", "date", "label",
+})
+
+
+def _scan_dict_for_cred_fields(
+    d: dict[str, Any],
+    path: str,
+    results: list[ManifestCredentialField],
+) -> None:
+    node_type = str(d.get("type") or "").lower()
+    uid_ref = str(d.get("uid_ref") or "")
+    title = str(d.get("title") or uid_ref or path.rsplit(".", 1)[-1])
+
+    # PAM user / login records
+    if node_type in ("pamuser", "login"):
+        _add_pam_cred_field(d, path, uid_ref, title, "password", "password_ksm_ref", results)
+        if node_type == "pamuser":
+            _add_pam_cred_field(d, path, uid_ref, title, "otp", "otp_ksm_ref", results)
+        return
+
+    # Vault typed field: {"type": "...", "value": [...]}
+    if "type" in d and ("value" in d or "value_ksm_ref" in d or "value_env_ref" in d):
+        ft = node_type.replace("_", "").replace("-", "")
+        if ft not in _SAFE_VAULT_FIELD_TYPES_FOR_SCAN:
+            _add_vault_cred_field(d, path, uid_ref, title, results)
+        return
+
+    for k, v in d.items():
+        _scan_for_cred_fields(v, f"{path}.{k}" if path else k, results)
+
+
+def _add_pam_cred_field(
+    d: dict,
+    path: str,
+    uid_ref: str,
+    title: str,
+    field_name: str,
+    ref_key: str,
+    results: list,
+) -> None:
+    existing_ksm = d.get(ref_key, "")
+    existing_env = d.get(field_name.replace("password", "password_env") + "_ref", "")
+    existing_ref = existing_ksm or existing_env
+
+    if existing_ref:
+        pattern = "ksm_ref" if existing_ksm else "env_ref"
+    elif d.get("generate"):
+        pattern = "generate"
+    elif not d.get(field_name):
+        pattern = "empty"
+        if "rotation_settings" in d:
+            return  # rotation handles it — not a candidate for KSM ref
+    else:
+        pattern = "plain"
+
+    results.append(ManifestCredentialField(
+        path=f"{path}.{field_name}",
+        uid_ref=uid_ref,
+        title=title,
+        current_pattern=pattern,
+        ref_key=ref_key,
+        current_ref=str(existing_ref),
+    ))
+
+
+def _add_vault_cred_field(
+    d: dict,
+    path: str,
+    uid_ref: str,
+    title: str,
+    results: list,
+) -> None:
+    ksm_ref = d.get("value_ksm_ref", "")
+    env_ref = d.get("value_env_ref", "")
+    existing_ref = ksm_ref or env_ref
+
+    value = d.get("value") or []
+    if existing_ref:
+        pattern = "ksm_ref" if ksm_ref else "env_ref"
+    elif not value or value == []:
+        pattern = "empty"
+    else:
+        pattern = "plain"
+
+    label = d.get("label") or ""
+    field_label = f"{d.get('type', 'field')}{'/' + label if label else ''}"
+
+    results.append(ManifestCredentialField(
+        path=f"{path}.value",
+        uid_ref=uid_ref,
+        title=f"{title} [{field_label}]",
+        current_pattern=pattern,
+        ref_key="value_ksm_ref",
+        current_ref=str(existing_ref),
+    ))
+
+
+# ── Manifest writer (used by ksm-ref inject) ─────────────────────────────────
+
+def inject_ref_into_manifest(
+    manifest_dict: dict[str, Any],
+    *,
+    uid_ref: str,
+    ref_key: str,
+    notation: str,
+    field_type: str = "password",
+) -> dict[str, Any]:
+    """Return a deep copy with a credential ref injected at the specified uid_ref.
+
+    Removes the plain ``password`` / ``value`` field (if present) when injecting
+    the ref, and removes ``generate: true`` (since a ref supersedes it).
+    """
+    result = copy.deepcopy(manifest_dict)
+    _inject_into_node(result, uid_ref=uid_ref, ref_key=ref_key, notation=notation, field_type=field_type)
+    return result
+
+
+def _inject_into_node(
+    node: Any,
+    uid_ref: str,
+    ref_key: str,
+    notation: str,
+    field_type: str,
+) -> bool:
+    """Return True if injection happened."""
+    if isinstance(node, dict):
+        if node.get("uid_ref") == uid_ref:
+            node[ref_key] = notation
+            # Remove superseded fields
+            target = _REF_TARGET.get(ref_key, "")
+            if target and target in node:
+                del node[target]
+            if "generate" in node and ref_key in ("password_ksm_ref", "password_env_ref"):
+                del node["generate"]
+            return True
+        for v in node.values():
+            if _inject_into_node(v, uid_ref=uid_ref, ref_key=ref_key, notation=notation, field_type=field_type):
+                return True
+    elif isinstance(node, list):
+        for item in node:
+            if _inject_into_node(item, uid_ref=uid_ref, ref_key=ref_key, notation=notation, field_type=field_type):
+                return True
+    return False

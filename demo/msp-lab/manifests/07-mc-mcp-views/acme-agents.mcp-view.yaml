@@ -1,0 +1,65 @@
+# MCP server view manifest for acme-agents MC
+# Used with: KEEPER_MANIFEST_MCP_MANIFEST=<this file> keeper-manifest mcp serve
+# or:        ./demo/msp-lab/scripts/with-mcp-view.sh acme-agents
+#
+# MC:                acme-agents
+# mc_enterprise_id:  329107
+# Personas:          agent-bot, agent-rotator (X tier-04 dogfood matrix)
+# Authored:          DD dispatch, 2026-05-14
+#
+# Read-only view manifest — no credentials or secrets here.
+# Closes AA gap M-7 (per-MC MCP view manifest).
+# Note: acme-agents has 5 seat limit — smallest MC; both NHI personas
+#       operate without admin role (KSM-only access).
+
+mc_slug: acme-agents
+mc_id: "329107"
+
+principals:
+  - uid_ref: "p.agent-bot"
+    name: "Acme Agents Bot"
+    type: nhi_agent
+    email: "acme-agent-bot-admin@acme.com"
+    intended_external_role: "(no admin role — KSM-only NHI)"
+
+  - uid_ref: "p.agent-rotator"
+    name: "Acme Agents Rotator"
+    type: nhi_agent
+    email: "acme-agent-rot-admin@acme.com"
+    intended_external_role: "(no admin role — KSM-only NHI)"
+
+records:
+  - uid_ref: "rec.agent-bot-ksm"
+    title: "Agent Bot KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 14
+    tier06_otat: "corp-bot-otat"
+
+  - uid_ref: "rec.agent-rot-ksm"
+    title: "Agent Rotator KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 14
+    tier06_otat: "corp-rot-otat"
+
+  - uid_ref: "rec.rotation-policy"
+    title: "Agent Rotation Policy"
+    type: rotation_policy
+    families:
+      - rotation-policy.v1
+
+grants:
+  - principal_uid_ref: "p.agent-bot"
+    record_uid_ref: "rec.agent-bot-ksm"
+    role: owner
+
+  - principal_uid_ref: "p.agent-rotator"
+    record_uid_ref: "rec.agent-rot-ksm"
+    role: owner
+
+  - principal_uid_ref: "p.agent-rotator"
+    record_uid_ref: "rec.rotation-policy"
+    role: owner
+
+refusals: []

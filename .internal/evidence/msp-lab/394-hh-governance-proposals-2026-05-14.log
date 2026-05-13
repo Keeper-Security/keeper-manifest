@@ -1,0 +1,148 @@
+Loaded manifest: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging/demo/msp-lab/manifests/07-mc-mcp-views/acme-pam-mcp-view.yaml
+  Principals: ['p.pam-operator', 'p.pam-rotator']
+  Records: ['rec.pam-op-ksm', 'rec.pam-rot-ksm', 'rec.pam-connection']
+  Grants: 3 top-level grant entries
+
+--- policy_check pre-flight ---
+{
+  "status": "ok",
+  "violations": [],
+  "count": 0,
+  "opa_result": null,
+  "cedar_result": null,
+  "mutation": false
+}
+
+--- blast_radius('rec.pam-op-ksm') ---
+{
+  "record_uid": "rec.pam-op-ksm",
+  "record": {
+    "uid_ref": "rec.pam-op-ksm",
+    "title": "PAM Operator KSM App",
+    "type": "ksm_app",
+    "rotation_settings": {
+      "cadence_days": 30
+    }
+  },
+  "downstream_records": [],
+  "principals": [],
+  "edges": [],
+  "mutation": false
+}
+
+--- propose_rotation('rec.pam-op-ksm') ---
+{
+  "plan": {
+    "record_uid": "rec.pam-op-ksm",
+    "action": "rotate",
+    "reason": "scheduled 90-day rotation",
+    "blast_radius_summary": {
+      "downstream_count": 0,
+      "principal_count": 0,
+      "edge_count": 0
+    }
+  },
+  "receipt": {
+    "sha256": "48404b0ed9a134938da0c9779e3bd3b2339b4fdf3cf80f3486425bd837a4f143",
+    "timestamp_utc": "2026-05-14T16:11:40Z",
+    "tool": "propose_rotation",
+    "inputs": {
+      "record_uid": "rec.pam-op-ksm",
+      "reason": "scheduled 90-day rotation"
+    },
+    "signed_by_server": false,
+    "applied": false
+  },
+  "applied": false
+}
+  receipt sha256: 48404b0ed9a134938da0c9779e3bd3b2339b4fdf3cf80f3486425bd837a4f143
+
+--- propose_rotation (REPEAT — determinism check) ---
+  DETERMINISTIC: sha256 stable across runs (48404b0ed9a13493...)
+  Run 1 timestamp: 2026-05-14T16:11:40Z
+  Run 2 timestamp: 2026-05-14T16:11:41Z
+
+--- propose_revoke('p.pam-operator') ---
+{
+  "plan": {
+    "principal_uid": "p.pam-operator",
+    "action": "revoke",
+    "reason": "offboarding test persona"
+  },
+  "receipt": {
+    "sha256": "e89626d5ffe1a6aa0b026042305a001d2ad8176a765ec69e9eeccebc27ac57f2",
+    "timestamp_utc": "2026-05-14T16:11:41Z",
+    "tool": "propose_revoke",
+    "inputs": {
+      "principal_uid": "p.pam-operator",
+      "reason": "offboarding test persona"
+    },
+    "signed_by_server": false,
+    "applied": false
+  },
+  "applied": false
+}
+  receipt sha256: e89626d5ffe1a6aa0b026042305a001d2ad8176a765ec69e9eeccebc27ac57f2
+
+--- propose_offboard('p.pam-operator') ---
+{
+  "plan": {
+    "principal_uid": "p.pam-operator",
+    "action": "offboard",
+    "revoke_grants": [],
+    "disable_principal": true
+  },
+  "receipt": {
+    "sha256": "9ede75df49779e6a3f2ffdeb413d68384ae9b5d5ca8ac486cdbaf3693f14b2c7",
+    "timestamp_utc": "2026-05-14T16:11:41Z",
+    "tool": "propose_offboard",
+    "inputs": {
+      "principal_uid": "p.pam-operator"
+    },
+    "signed_by_server": false,
+    "applied": false
+  },
+  "applied": false
+}
+
+--- build_audit_entry ---
+{
+  "audit_entry": {
+    "verb": "propose_revoke",
+    "actor": "hh-governance-smoke",
+    "target": "p.pam-operator",
+    "outcome": "proposal_generated",
+    "detail": {
+      "receipt_sha256": "e89626d5ffe1a6aa0b026042305a001d2ad8176a765ec69e9eeccebc27ac57f2"
+    }
+  },
+  "receipt": {
+    "sha256": "ed8bfa16d8d8a6f920fdd17e384e778e5071a10c958659afa6d29ad85d1edb2c",
+    "timestamp_utc": "2026-05-14T16:11:41Z",
+    "tool": "audit.propose_revoke",
+    "inputs": {
+      "verb": "propose_revoke",
+      "actor": "hh-governance-smoke",
+      "target": "p.pam-operator",
+      "outcome": "proposal_generated",
+      "detail": {
+        "receipt_sha256": "e89626d5ffe1a6aa0b026042305a001d2ad8176a765ec69e9eeccebc27ac57f2"
+      }
+    },
+    "signed_by_server": false,
+    "applied": false
+  }
+}
+
+============================================================
+HH GOVERNANCE VERB LIVE — SUMMARY
+============================================================
+Tools exercised: 7/7 (policy_check, blast_radius, propose_rotation x2, propose_revoke, propose_offboard, audit_log)
+Receipt determinism: STABLE
+All applied=False: CONFIRMED (all assertions passed)
+No tenant mutations: CONFIRMED (governance engine is read+propose only)
+rec_uid used: rec.pam-op-ksm
+principal_uid used: p.pam-operator
+propose_rotation sha256 (run 1): 48404b0ed9a134938da0c9779e3bd3b2339b4fdf3cf80f3486425bd837a4f143
+propose_rotation sha256 (run 2): 48404b0ed9a134938da0c9779e3bd3b2339b4fdf3cf80f3486425bd837a4f143
+============================================================

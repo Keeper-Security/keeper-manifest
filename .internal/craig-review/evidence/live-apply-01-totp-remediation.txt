@@ -1,0 +1,8 @@
+2026-05-15 08:38:02,309 [remediate_demoview_totp] INFO: KSM auth resolved for msawczyn+msplab@acme-demo.com
+2026-05-15 08:38:02,309 [root] INFO: Logging in to Keeper as msawczyn+msplab@acme-demo.com
+Successfully authenticated with Master Password
+2026-05-15 08:38:06,739 [remediate_demoview_totp] INFO: Commander session established; syncing vault
+
+ Syncing...
+2026-05-15 08:38:07,824 [remediate_demoview_totp] INFO: Writing oneTimeCode field to stash record bKJ3p5UdopFeVT7w54qaVw
+2026-05-15 08:38:08,756 [remediate_demoview_totp] INFO: Remediation complete — evidence at .internal/craig-review/evidence/applied-stash-record-post-totp.json

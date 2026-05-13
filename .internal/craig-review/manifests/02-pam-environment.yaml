@@ -1,0 +1,279 @@
+# =============================================================
+# PAM environment — Craig Review MC (apply with MC scope; see SCAFFOLD.md).
+#
+# RBI / Keeper Manifest Web UI — operator prerequisites
+# -------------------------------------------------------------
+# Two loopback Keeper Manifest web UI processes are expected on the gateway
+# host (or wherever RBI resolves HTTP):
+#
+#   A — MSP scope (default):
+#       keeper-manifest webui --port 8080
+#
+#   B — MC scope (required before MC RBI sessions work):
+#       KEEPER_MANIFEST_TARGET_MC=craig-review keeper-manifest webui --port 8081
+#
+# RBI URLs below use http://127.0.0.1:8080/ and http://127.0.0.1:8081/ from
+# that host. Replace hosts if you bind elsewhere (requires matching RBI URL +
+# allowed_url_patterns).
+#
+# Demo-runner host reuse (2026-05-15)
+# -------------------------------------------------------------
+# `res.craig.demo-runner` (the Craig Demo Terminal SSH target Craig connects
+# to) targets `127.0.0.1:22` — i.e. the SAME Rocky gateway host that the
+# Keeper PAM gateway daemon already runs on. The gateway tunnels SSH to
+# itself via loopback. This avoids provisioning a new VM (operator
+# constraint) at the cost of demo workload sharing the gateway box; see
+# `.internal/craig-review/ROCKY-GATEWAY-EXTENSION.md` for the trade-off
+# analysis and concurrent-use guidance.
+#
+# Lab connectivity values (hosts/credentials) are placeholders — align with
+# your Rocky/lab inventory before commander apply.
+# =============================================================
+schema: pam-environment.v1
+version: "1"
+name: craig-review-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.craig.pam-users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.craig.pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.craig-prod
+    name: "Craig Review — PAM Gateway"
+    mode: create
+    ksm_application_name: "craig-review-pam-gateway"
+
+pam_configurations:
+  - uid_ref: cfg.craig-prod
+    environment: local
+    title: "Craig Review — Core PAM Configuration"
+    gateway_uid_ref: gw.craig-prod
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "on"
+      graphical_session_recording: "on"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: craig-review-net
+    network_cidr: 10.120.0.0/24
+
+users:
+  - uid_ref: pamuser.craig.rbi-local
+    type: login
+    title: "Craig Review — Local Manifest UI (autofill optional)"
+    login: "manifest-operator-local"
+    password: "REPLACE_ME_ON_FIRST_APPLY"
+
+resources:
+  - uid_ref: res.craig.demo-bastion
+    type: pamMachine
+    title: "craig-demo-linux-bastion"
+    pam_configuration_uid_ref: cfg.craig-prod
+    shared_folder: resources
+    host: 10.120.0.11
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        rotation: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.craig.bastion-root
+    users:
+      - uid_ref: pamuser.craig.bastion-root
+        type: pamUser
+        title: "craig-bastion-root"
+        login: root
+        password: "REPLACE_ME_ON_FIRST_APPLY"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 3 * * 0"
+          password_complexity: "32,5,5,5,5"
+
+  - uid_ref: res.craig.demo-app01
+    type: pamMachine
+    title: "craig-demo-linux-app01"
+    pam_configuration_uid_ref: cfg.craig-prod
+    shared_folder: resources
+    host: 10.120.0.12
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        rotation: "off"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.craig.app01-admin
+    users:
+      - uid_ref: pamuser.craig.app01-admin
+        type: pamUser
+        title: "craig-app01-admin"
+        login: ubuntu
+        password: "REPLACE_ME_ON_FIRST_APPLY"
+
+  - uid_ref: res.craig.demo-win01
+    type: pamMachine
+    title: "craig-demo-windows-rdp"
+    pam_configuration_uid_ref: cfg.craig-prod
+    shared_folder: resources
+    host: 10.120.0.13
+    port: "3389"
+    ssl_verification: false
+    operating_system: Windows
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        rotation: "off"
+      connection:
+        protocol: rdp
+        port: "3389"
+        administrative_credentials_uid_ref: pamuser.craig.win-admin
+        security: nla
+    users:
+      - uid_ref: pamuser.craig.win-admin
+        type: pamUser
+        title: "craig-windows-admin"
+        login: Administrator
+        password: "REPLACE_ME_ON_FIRST_APPLY"
+
+  - uid_ref: res.craig.demo-mysql
+    type: pamDatabase
+    title: "craig-demo-mysql"
+    pam_configuration_uid_ref: cfg.craig-prod
+    shared_folder: resources
+    database_type: mysql
+    database_id: craig-demo-db
+    host: 10.120.0.20
+    port: "3306"
+    use_ssl: false
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        rotation: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+        default_database: demo
+        administrative_credentials_uid_ref: pamuser.craig.mysql-admin
+    users:
+      - uid_ref: pamuser.craig.mysql-admin
+        type: pamUser
+        title: "craig-mysql-admin"
+        login: pam_mysql
+        password: "REPLACE_ME_ON_FIRST_APPLY"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 4 * * 0"
+          password_complexity: "32,5,5,5,5"
+
+  - uid_ref: res.craig.webui-msp
+    type: pamRemoteBrowser
+    title: "RBI — Keeper Manifest Web UI (MSP scope)"
+    url: "http://127.0.0.1:8080/"
+    pam_configuration_uid_ref: cfg.craig-prod
+    shared_folder: resources
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+        graphical_session_recording: "on"
+        # 2026-05-15: dropped pending Commander rbi API parity — see CAPSTONE.
+        # `text_session_recording` is detected as upstream-gap on pamRemoteBrowser
+        # rows by `_detect_rbi_upstream_gap_capabilities` (commander_cli.py:1768);
+        # leaving it set surfaces a planner CONFLICT that aborts apply. The
+        # planner emits a warning hint pointing here. Field stays valid on
+        # `pamMachine` resources (e.g. res.craig.demo-runner) per
+        # `_CONNECTION_TUNING_OPTION_KEYS` — only the RBI writer is gated.
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.craig.rbi-local
+        autofill_targets: "input[type='email']\ninput[type='password']"
+        allow_url_manipulation: false
+        allowed_url_patterns: "*"
+        allowed_resource_url_patterns: "*"
+
+  - uid_ref: res.craig.webui-mc
+    type: pamRemoteBrowser
+    title: "RBI — Keeper Manifest Web UI (MC scope)"
+    url: "http://127.0.0.1:8081/"
+    pam_configuration_uid_ref: cfg.craig-prod
+    shared_folder: resources
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+        graphical_session_recording: "on"
+        # 2026-05-15: dropped pending Commander rbi API parity — see CAPSTONE.
+        # Same upstream gap as res.craig.webui-msp above.
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.craig.rbi-local
+        autofill_targets: "input[type='email']\ninput[type='password']"
+        allow_url_manipulation: false
+        allowed_url_patterns: "*"
+        allowed_resource_url_patterns: "*"
+
+  # ---------------------------------------------------------------
+  # Craig Demo Terminal — main-flow SSH entry point (2026-05-15).
+  # Targets 127.0.0.1 so the PAM gateway tunnels SSH to itself via
+  # loopback — overlay on the existing Rocky gateway host (see
+  # ROCKY-GATEWAY-EXTENSION.md). All sessions captured by Keeper's
+  # text session recording (graphical recording off — text-only).
+  # ---------------------------------------------------------------
+  - uid_ref: res.craig.demo-runner
+    type: pamMachine
+    title: "Craig Demo Terminal"
+    pam_configuration_uid_ref: cfg.craig-prod
+    shared_folder: resources
+    host: 127.0.0.1
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "off"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.craig.demo-runner-admin
+    users:
+      - uid_ref: pamuser.craig.demo-runner-admin
+        type: pamUser
+        title: "craig-demo-runner-admin"
+        login: keeper-demo
+        password: "REPLACE_ME_ON_GATEWAY_OVERLAY_INSTALL"

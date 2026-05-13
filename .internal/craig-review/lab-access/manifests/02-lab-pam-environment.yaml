@@ -1,0 +1,173 @@
+# =============================================================
+# pam-environment.v1 — PAM resources for msawczyn+lab@acme-demo.com
+#
+# Requires: Keeper enterprise with PAM enabled for the +lab user.
+# If +lab is a standalone personal vault, use manifest 01 only.
+#
+# Delivers:
+#   • One RBI (Remote Browser Isolation) resource for the DSK WebUI
+#     running on Rocky at http://webui:8765/ (Docker DNS, gateway-net).
+#   • One SSH pamMachine resource for the Rocky CLI terminal —
+#     ec2-user@10.16.9.34 with dsk CLI pre-installed.
+#
+# Reality check (2026-05-15 tunnel inspection):
+#   • There is only ONE WebUI on Rocky (MSP scope, msplab config).
+#     No separate MC-scope instance exists. MC scope is NOT a separate port.
+#   • The RBI URL must be http://webui:8765/ (Docker internal DNS), NOT
+#     http://127.0.0.1:8765/ — the PAM gateway reaches the WebUI container
+#     via Docker's gateway-net network where the container alias is "webui".
+#   • The WebUI bearer-token autofill selector is input#bearerTokenDrawer
+#     (confirmed from existing mmjwsH-Immo9AUAGa47axQ record).
+#   • The "Do not touch" gateway (UID 4Gkl3M9nSU-gR5N7sSg9TQ) on Rocky
+#     is the correct gateway. DO NOT create a new gateway.
+#   • The PAM tunnel to CzYUVX3cW3YOkEu2Jt4bQA (Lab Rocky SSH) was
+#     verified working on 2026-05-15 after the user fixed the gateway config.
+#
+# Rocky PAM gateway prerequisites (already in place — do not change):
+#   1. Keeper PAM gateway running as "Do not touch" (4Gkl3M9nSU-gR5N7sSg9TQ)
+#   2. Gateway container on docker network ec2-user_gateway-net
+#   3. DSK WebUI container on same network with alias "webui"
+#   4. No additional install steps needed — tunnel was confirmed working.
+#
+# Validate offline:
+#   keeper-manifest validate \
+#     .internal/craig-review/lab-access/manifests/02-lab-pam-environment.yaml
+#
+# Apply as +lab user:
+#   keeper-manifest --provider commander plan \
+#     .internal/craig-review/lab-access/manifests/02-lab-pam-environment.yaml
+#   KEEPER_CONFIG=~/.keeper/msp-commander-config.json \
+#   keeper-manifest apply --provider commander --ack-sealed --auto-approve \
+#     .internal/craig-review/lab-access/manifests/02-lab-pam-environment.yaml
+#
+# After apply: set the WebUI bearer token by editing pamuser.lab.webui-token
+# in the vault with the value from KEEPER_MANIFEST_WEBUI_TOKEN on Rocky
+# (run: keeper pam tunnel <res.lab.rocky-cli uid> then
+#  grep KEEPER_MANIFEST_WEBUI_TOKEN /opt/dsk-demo/compose/webui.yml).
+#
+# BUG-34 (2026-05-16): The "Do not touch" gateway (4Gkl3M9nSU-gR5N7sSg9TQ)
+# is in the msawczyn+lab@acme-demo.com enterprise. From the +msplab session
+# (msp-commander-config.json) pam gateway list never returns that gateway so
+# reference_existing by name fails. Fix: use mode:reference_existing + keeper_uid
+# on the PAM config and drop the gateway declaration. Resources are added to the
+# Healthcare PAM project (GW-HEALTHCARE-01, ONLINE) which is also on Rocky and
+# on ec2-user_gateway-net, so WebUI and SSH resources resolve identically.
+# =============================================================
+schema: pam-environment.v1
+version: "1"
+name: lab-access-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.lab.pam-users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.lab.pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways: []
+
+pam_configurations:
+  # References the existing "Healthcare — Core PAM Configuration" which is
+  # linked to GW-HEALTHCARE-01 (ONLINE on Rocky, ec2-user_gateway-net).
+  # GW-HEALTHCARE-01 can reach the WebUI container (alias "webui:8765") and
+  # the Rocky host (10.16.9.34:22) on the same Docker bridge network.
+  # Switching from the "Do not touch" gateway to GW-HEALTHCARE-01 is safe
+  # because both run on the same Rocky VPS and on the same Docker network.
+  # BUG-34 fix: reference_existing + keeper_uid bypasses pam gateway list
+  # which is empty for cross-enterprise (msplab vs. lab) gateway lookups.
+  - uid_ref: cfg.lab.rocky
+    mode: reference_existing
+    keeper_uid: "PpviosA86gFlOwQk3mSLlg"  # Healthcare — Core PAM Configuration
+
+users:
+  # Bearer token autofill record for the DSK WebUI RBI session.
+  # The WebUI uses a shared bearer token (not per-user auth).
+  # Set password = value of DSK_WEBUI_TOKEN from /opt/dsk-demo/.env.local on Rocky.
+  - uid_ref: pamuser.lab.webui-token
+    type: login
+    title: "DSK WebUI — bearer token (RBI autofill)"
+    password: "8801794b24b4997eb181ee30ab6394983a13565e97b729f44dc7cf07c05e017c"
+
+resources:
+
+  # ------------------------------------------------------------------
+  # A — DSK WebUI (RBI)
+  #
+  # URL is http://webui:8765/ — Docker internal DNS on gateway-net.
+  # The PAM gateway container reaches the WebUI container by the
+  # alias "webui" defined in /opt/dsk-demo/compose/webui.yml.
+  #
+  # Autofill target: input#bearerTokenDrawer (confirmed from live vault
+  # record mmjwsH-Immo9AUAGa47axQ dsk-demo-20260507-webui-rbi).
+  #
+  # NOTE: An equivalent record (dsk-demo-20260507-webui-rbi) already
+  # exists in this vault. This record is a named lab-access duplicate
+  # so Craig's folder is self-contained. Either record opens the same UI.
+  # ------------------------------------------------------------------
+  - uid_ref: res.lab.webui-msp
+    type: pamRemoteBrowser
+    title: "DSK WebUI — MSP scope (RBI)"
+    url: "http://webui:8765/"
+    pam_configuration_uid_ref: cfg.lab.rocky
+    shared_folder: resources
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+        graphical_session_recording: "on"
+        # NOTE: text_session_recording is not valid on pamRemoteBrowser — omitted.
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.lab.webui-token
+        # Confirmed autofill target from existing webui-rbi record.
+        autofill_targets:
+          - "input#bearerTokenDrawer"
+        allow_url_manipulation: false
+        allowed_url_patterns: "*"
+        allowed_resource_url_patterns: "*"
+
+  # ------------------------------------------------------------------
+  # B — Rocky CLI terminal (SSH, optional)
+  #
+  # ec2-user is the admin user on Rocky with dsk CLI pre-installed.
+  # Note: keeper-demo user does NOT exist on this host.
+  # The SSH key for ec2-user is in KSM as "Lab Rocky — SSH Key".
+  #
+  # Alternatively, use the existing PAM record CzYUVX3cW3YOkEu2Jt4bQA
+  # (Lab Rocky — Terraform Training (SSH)) which was confirmed working.
+  # ------------------------------------------------------------------
+  - uid_ref: res.lab.rocky-cli
+    type: pamMachine
+    title: "Rocky CLI Terminal — ec2-user + dsk"
+    pam_configuration_uid_ref: cfg.lab.rocky
+    shared_folder: resources
+    host: 10.16.9.34
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "off"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.lab.rocky-ec2-user
+    users:
+      - uid_ref: pamuser.lab.rocky-ec2-user
+        type: pamUser
+        title: "ec2-user (Rocky admin + dsk CLI)"
+        login: ec2-user
+        # ec2-user uses SSH key authentication (not password).
+        # Store the private key from KSM "Lab Rocky — SSH Key" in this record
+        # or leave as placeholder and use allow_supply_user: true at connect time.
+        password: "REPLACE_ME_WITH_SSH_KEY_PASSPHRASE_OR_LEAVE_BLANK"

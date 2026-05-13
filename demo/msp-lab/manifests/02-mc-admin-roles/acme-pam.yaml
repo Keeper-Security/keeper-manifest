@@ -1,0 +1,44 @@
+# ============================================================
+# MC role attach — Acme PAM — 2026-05-14
+# MC:                acme-pam
+# mc_enterprise_id:  329110
+# Plan / seats:      businessPlus / 10
+# ------------------------------------------------------------
+# Apply context: admin+msplab MSP admin via with-msp-auth.sh.
+# Sequencing: AFTER operator accepts acme-pam-admin@acme.com
+# invite + sets master password. Until then live apply will silent-no-op
+# the role attach (Commander limitation, DESIGN.md §3); plan output will
+# still show meaningful intent.
+#
+# Uses keeper-enterprise.v1 `external: true` marker (Option 3, landed
+# 2026-05-14) so the role/node rows are adopted by reference, never created.
+# See demo/msp-lab/evidence/23-external-marker-summary-2026-05-14.md.
+#
+# Pairing: this manifest references the user bootstrapped by
+#   demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-pam.yaml
+# The user uid_ref + email MUST stay aligned with the 01-* file.
+#
+# Metadata note: Re-emailed 2026-05-14 to bypass invited-orphan limbo from
+# earlier email-invite path (see evidence 70 RCA + ZZ dispatch). uid_ref +
+# email moved from `acme-pam-admin` → `acme-pam-labadmin`.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329110
+
+nodes:
+  - uid_ref: acme-pam-root
+    name: "Acme PAM"
+    external: true
+
+roles:
+  - uid_ref: keeper-administrator
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:acme-pam-root
+    external: true
+
+users:
+  - uid_ref: acme-pam-labadmin
+    email: acme-pam-admin@acme.com
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-administrator

@@ -1,0 +1,41 @@
+schema: cloud-jit.v1
+name: acme-cloud-jit
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: aws-prod-admin-jit
+    description: "AWS production admin JIT — gated by Keeper PAM session"
+    provider: aws
+    keeper_pam_uid_ref: cfg.aws-prod
+    aws:
+      account_id: "000000000000"
+      permission_set_arn: "arn:aws:sso:::permissionSet/ssoins-placeholder/ps-placeholder"
+      identity_store_id: "d-placeholder000"
+      duration_hours: 2
+    require_keeper_session: true
+    audit_log: true
+
+  - name: azure-subscription-owner-jit
+    description: "Azure subscription owner JIT via PIM — 1h, MFA required"
+    provider: azure
+    keeper_pam_uid_ref: cfg.azure-prod
+    azure:
+      subscription_id: "00000000-0000-0000-0000-000000000000"
+      role_definition_id: "00000000-0000-0000-0000-000000000000"
+      tenant_id: "11111111-1111-1111-1111-111111111111"
+      duration_hours: 1
+      require_mfa: true
+    require_keeper_session: true
+    audit_log: true
+
+  - name: gcp-compute-admin-jit
+    description: "GCP compute admin JIT — 4h window"
+    provider: gcp
+    keeper_pam_uid_ref: cfg.gcp-prod
+    gcp:
+      project_id: acme-production
+      role: roles/compute.admin
+      duration_hours: 4
+    require_keeper_session: true
+    audit_log: true

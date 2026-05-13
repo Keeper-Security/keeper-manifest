@@ -1,0 +1,65 @@
+=== GG MCP Server Start Check 2026-05-14 ===
+
+--- venv location ---
+keeper-manifest CLI: .venv-e2e/bin/keeper-manifest
+
+--- keeper-manifest mcp serve --help ---
+Usage: keeper-manifest mcp serve [OPTIONS]
+
+  Start the Keeper Manifest MCP stdio server (JSON-RPC).
+
+  The MCP server ships in the sibling ``keeper-manifest-mcp-server``
+  distribution. This command auto-detects that package and dispatches to its
+  entry point. If the package is not installed, you'll see a clear install
+  hint.
+
+Options:
+  -h, --help  Show this message and exit.
+
+--- keeper-manifest --version ---
+keeper-manifest, version 0.1.0
+
+--- with-mcp-view.sh contents ---
+#!/usr/bin/env bash
+# with-mcp-view.sh — start the MCP server pointed at a specific MC's view manifest
+#
+# Usage: ./with-mcp-view.sh <mc-slug>
+#   e.g.: ./with-mcp-view.sh acme-corp
+#
+# Closes AA gap M-7 (per-MC MCP view manifest).
+# Authored: DD dispatch, 2026-05-14
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+MC_SLUG="${1:-}"
+
+if [[ -z "$MC_SLUG" ]]; then
+    echo "Usage: $0 <mc-slug>" >&2
+    echo "Available: acme-corp acme-pam acme-policy acme-msp-child acme-agents" >&2
+    exit 1
+fi
+
+--- server import smoke (Python) ---
+SERVER_NAME: keeper-manifest-mcp
+SERVER_DESCRIPTION: Keeper Manifest declarative credential manifest - read + propose, never apply
+TOOL_SPECS count: 14
+  keeper-manifest.list_records
+  keeper-manifest.inspect_record
+  keeper-manifest.list_principals
+  keeper-manifest.blast_radius
+  keeper-manifest.refusal_explain
+  keeper-manifest.propose_rotation
+  keeper-manifest.propose_revoke
+  keeper-manifest.propose_offboard
+  keeper-manifest.policy_check
+  keeper-manifest.validate_manifest
+  keeper-manifest.plan_manifest
+  keeper-manifest.apply_manifest_dry
+  keeper-manifest.list_families
+  keeper-manifest.describe_family
+SERVER_IMPORT: OK
+
+--- MCP server FastMCP import check ---
+FastMCP SDK: AVAILABLE

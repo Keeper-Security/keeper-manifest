@@ -1,0 +1,25 @@
+# =============================================================
+# keeper-enterprise.v1 — explicit Keeper Administrator role attach
+# for demoview-healthcare (idempotent / belt-and-braces)
+#
+# See acme-fintech/12-demoview-role-attach.yaml for rationale.
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-healthcare
+
+nodes:
+  - uid_ref: hc-root
+    name: "acme-healthcare"
+    external: true
+
+roles:
+  - uid_ref: keeper-admin-role-hc
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:hc-root
+    external: true
+
+users:
+  - uid_ref: demoview-healthcare-user
+    email: demoview-healthcare@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-admin-role-hc

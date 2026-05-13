@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/ai-token/v1.json",
+  "title": "ai-token.v1",
+  "description": "Short-lived scoped capability bundles for AI agents and automation \u2014 declare token policies bound to Keeper resources. Packaged JSON Schema aligned with keeper_manifest.core.models_ai_token.AiTokenManifestV1; offline validation; Commander tenant issuance surfaces evolve independently.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:ai-token-v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema aligned with AiTokenManifestV1. Live issuance and rate-limit enforcement await upstream API parity; broker/run offline path is supported."
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "ai-token.v1"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "version": {
+      "default": "1",
+      "title": "Version",
+      "type": "string"
+    },
+    "manager": {
+      "default": "keeper_manifest",
+      "title": "Manager",
+      "type": "string"
+    },
+    "tokens": {
+      "items": {
+        "$ref": "#/$defs/AiCapabilityToken"
+      },
+      "title": "Tokens",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "AiCapabilityToken": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "agent_uid_ref": {
+          "description": "uid_ref of the AI agent identity resource that receives this token",
+          "title": "Agent Uid Ref",
+          "type": "string"
+        },
+        "resources": {
+          "items": {
+            "$ref": "#/$defs/AiTokenResourceBinding"
+          },
+          "title": "Resources",
+          "type": "array"
+        },
+        "workload_identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkloadIdentityBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ttl_seconds": {
+          "default": 900,
+          "description": "Token lifetime in seconds. Static credential tokens: 60s\u20131h. Federation: capped by workload_identity.max_token_lifetime_seconds.",
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Ttl Seconds",
+          "type": "integer"
+        },
+        "revocation": {
+          "$ref": "#/$defs/TokenRevocationTrigger",
+          "default": "any"
+        },
+        "audit_log": {
+          "default": true,
+          "title": "Audit Log",
+          "type": "boolean"
+        },
+        "max_issuances_per_hour": {
+          "default": 10,
+          "description": "Rate-limit: max tokens issued per agent per hour",
+          "minimum": 1,
+          "title": "Max Issuances Per Hour",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "agent_uid_ref"
+      ],
+      "title": "AiCapabilityToken",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "AiTokenResourceBinding": {
+      "properties": {
+        "uid_ref": {
+          "description": "Keeper Manifest uid_ref of the Keeper PAM resource",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/TokenScope",
+          "default": "read"
+        },
+        "allow_secret_fetch": {
+          "default": true,
+          "description": "Allow fetching secrets within the bound resource",
+          "title": "Allow Secret Fetch",
+          "type": "boolean"
+        },
+        "allow_connection": {
+          "default": false,
+          "description": "Allow PAM tunnel/RDP/SSH connection (higher risk)",
+          "title": "Allow Connection",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uid_ref"
+      ],
+      "title": "AiTokenResourceBinding",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "FederationType": {
+      "enum": [
+        "github_actions",
+        "google_wif",
+        "aws_oidc",
+        "azure_wif",
+        "spiffe",
+        "custom"
+      ],
+      "title": "FederationType",
+      "type": "string"
+    },
+    "TokenRevocationTrigger": {
+      "enum": [
+        "expiry",
+        "task_complete",
+        "error",
+        "any"
+      ],
+      "title": "TokenRevocationTrigger",
+      "type": "string"
+    },
+    "TokenScope": {
+      "enum": [
+        "read",
+        "execute",
+        "admin"
+      ],
+      "title": "TokenScope",
+      "type": "string"
+    },
+    "WorkloadIdentityBinding": {
+      "properties": {
+        "federation_type": {
+          "$ref": "#/$defs/FederationType"
+        },
+        "issuer_uri": {
+          "title": "Issuer Uri",
+          "type": "string"
+        },
+        "subject_pattern": {
+          "title": "Subject Pattern",
+          "type": "string"
+        },
+        "audience": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audience"
+        },
+        "max_token_lifetime_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "title": "Max Token Lifetime Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "federation_type",
+        "issuer_uri",
+        "subject_pattern"
+      ],
+      "title": "WorkloadIdentityBinding",
+      "type": "object",
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# =============================================================
+# MSP target admin bootstrap — MC: craig-review (by name; resolves post 00-*).
+#
+# Credential posture: Commander generates a master password and stashes a login
+# row in the MSP operator vault (see MSP lab evidence G4); there is no invite.
+#
+# Apply as MSP parent identity (msawczyn+msplab@… config); target_mc selects the MC.
+# =============================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Demo MC admin for Craig Lurey (Keeper CTO) — Keeper Manifest review"
+  operator: "msawczyn+msplab@acme-demo.com"
+  created_for: "Keeper internal review 2026-05"
+  ticket: "internal/craig-review-2026-05"
+
+target_mc: craig-review
+
+admin_bootstraps:
+  - uid_ref: craig-review-demoview-admin
+    email: demoview@augenblik.eu
+    name: Craig Review Demo Admin

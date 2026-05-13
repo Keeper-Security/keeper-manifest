@@ -1,0 +1,12 @@
+parallel-mc-apply.sh DRY-RUN — would launch 2 parallel plan processes (-j 5):
+
+  [100] slug=acme-corp
+       cmd:   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main --provider commander plan demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-corp.yaml --json
+       json:  demo/msp-lab/evidence/100-w-pilot-acme-corp-plan-2026-05-14.json
+       err:   demo/msp-lab/evidence/100-w-pilot-acme-corp-plan-2026-05-14.err
+  [101] slug=acme-pam
+       cmd:   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main --provider commander plan demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-pam.yaml --json
+       json:  demo/msp-lab/evidence/101-w-pilot-acme-pam-plan-2026-05-14.json
+       err:   demo/msp-lab/evidence/101-w-pilot-acme-pam-plan-2026-05-14.err
+
+DRY-RUN exit 0 (no subprocesses spawned, no live tenant traffic).

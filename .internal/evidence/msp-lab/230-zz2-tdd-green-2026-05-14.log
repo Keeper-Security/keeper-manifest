@@ -1,0 +1,17 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /Users/martin/Downloads/Cursor tests/keeper-manifest-staging/.venv-e2e/bin/python
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, hypothesis-6.152.7, cov-7.1.0, anyio-4.13.0
+collecting ... collected 5 items
+
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_dispatches_admin_bootstrap_to_correct_provider_method PASSED [ 20%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_capability_error_when_provider_lacks_method PASSED [ 40%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_dry_run_passes_through PASSED [ 60%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_matches_in_process_shim_dispatch PASSED [ 80%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_outcomes_contain_no_password PASSED [100%]
+
+============================== 5 passed in 1.04s ===============================

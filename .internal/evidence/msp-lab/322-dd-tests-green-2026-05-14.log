@@ -1,0 +1,51 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging/keeper-manifest-mcp-server
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, cov-7.1.0, asyncio-1.3.0, hypothesis-6.152.4, anyio-4.13.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 38 items
+
+tests/test_km_apply_dry.py::test_km_apply_dry_importable PASSED          [  2%]
+tests/test_km_apply_dry.py::test_km_apply_dry_returns_dict PASSED        [  5%]
+tests/test_km_apply_dry.py::test_km_apply_dry_never_mutates PASSED       [  7%]
+tests/test_km_apply_dry.py::test_km_apply_dry_result_has_applied_false PASSED [ 10%]
+tests/test_km_apply_dry.py::test_km_apply_dry_no_live_calls_by_default PASSED [ 13%]
+tests/test_km_describe_family.py::test_km_describe_family_importable PASSED [ 15%]
+tests/test_km_describe_family.py::test_km_describe_family_known_family PASSED [ 18%]
+tests/test_km_describe_family.py::test_km_describe_family_unknown_family PASSED [ 21%]
+tests/test_km_describe_family.py::test_km_describe_family_returns_dict PASSED [ 23%]
+tests/test_km_describe_family.py::test_km_describe_family_includes_family_id PASSED [ 26%]
+tests/test_km_list_families.py::test_km_list_families_importable PASSED  [ 28%]
+tests/test_km_list_families.py::test_km_list_families_returns_list PASSED [ 31%]
+tests/test_km_list_families.py::test_km_list_families_has_known_families PASSED [ 34%]
+tests/test_km_list_families.py::test_km_list_families_nonempty PASSED    [ 36%]
+tests/test_km_list_families.py::test_km_list_families_returns_strings PASSED [ 39%]
+tests/test_km_plan.py::test_km_plan_importable PASSED                    [ 42%]
+tests/test_km_plan.py::test_km_plan_returns_dict PASSED                  [ 44%]
+tests/test_km_plan.py::test_km_plan_provider_defaults_to_mock PASSED     [ 47%]
+tests/test_km_plan.py::test_km_plan_nonexistent_path_returns_error PASSED [ 50%]
+tests/test_km_plan.py::test_km_plan_no_apply_side_effect PASSED          [ 52%]
+tests/test_km_validate.py::test_km_validate_importable PASSED            [ 55%]
+tests/test_km_validate.py::test_km_validate_rejects_nonexistent_path PASSED [ 57%]
+tests/test_km_validate.py::test_km_validate_valid_manifest PASSED        [ 60%]
+tests/test_km_validate.py::test_km_validate_returns_dict PASSED          [ 63%]
+tests/test_km_validate.py::test_km_validate_no_mutation PASSED           [ 65%]
+tests/test_manifest_inspect.py::test_list_records_returns_redacted_summaries PASSED [ 68%]
+tests/test_manifest_inspect.py::test_inspect_record_returns_principals_and_rotation PASSED [ 71%]
+tests/test_manifest_inspect.py::test_list_principals_can_filter_by_kind PASSED [ 73%]
+tests/test_manifest_inspect.py::test_blast_radius_returns_graph PASSED   [ 76%]
+tests/test_manifest_inspect.py::test_list_records_inline_yaml PASSED     [ 78%]
+tests/test_protocol_compliance.py::test_apply_blocked_constant_is_true PASSED [ 81%]
+tests/test_protocol_compliance.py::test_server_exposes_nine_tools PASSED [ 84%]
+tests/test_protocol_compliance.py::test_fastmcp_tool_shapes_are_json_rpc_compatible PASSED [ 86%]
+tests/test_protocol_compliance.py::test_test_list_tools_cli_outputs_json PASSED [ 89%]
+tests/test_redaction.py::test_redact_masks_sensitive_keys PASSED         [ 92%]
+tests/test_redaction.py::test_redact_text_masks_private_key PASSED       [ 94%]
+tests/test_redaction.py::test_redact_text_passes_normal_strings PASSED   [ 97%]
+tests/test_redaction.py::test_every_tool_redacts_secret_manifest_outputs PASSED [100%]
+
+============================== 38 passed in 1.46s ==============================

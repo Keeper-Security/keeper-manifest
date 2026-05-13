@@ -1,0 +1,66 @@
+# ============================================================
+# MSP target admin bootstrap — Acme Corp — 2026-05-14
+# MC:                acme-corp
+# mc_enterprise_id:  329108
+# Plan / seats:      enterprisePlus / 25
+# ------------------------------------------------------------
+# Purpose: provision ONE admin user inside the acme-corp MC via the
+# CreateEnterpriseUserCommand path (G1+G2). Unlike the rejected email-invite
+# flow (01-mc-admin-users/acme-corp.yaml), this manifest produces an active
+# admin user immediately; Commander stashes a temp master-password vault
+# record into the MSP admin's personal vault (record_uid surfaces as the
+# observable state `stashed_record_uid` post-apply).
+#
+# Apply path (G4, gated):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply \
+#       demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-corp.yaml --json
+#
+# Provider behaviour (verified by G2 smoke, evidence 36-* + 37-*):
+#   - target_mc=329108 → provider enters _with_mc_context(msp_params, 329108)
+#   - binds MSP admin's device_token + device_private_key onto mc_params
+#   - instantiates CreateEnterpriseUserCommand() (lazy import)
+#   - .execute(mc_params, email=..., node=..., name=..., verbose=False)
+#   - api.sync_down(mc_params) + api.query_enterprise(mc_params)
+#   - resolves freshly-provisioned keeper_uid via email lookup
+#   - SwitchToMspCommand restores MSP scope
+#
+# Composition with 02-mc-admin-roles/acme-corp.yaml:
+#   The role-attach manifest (02-*) references the same uid_ref +
+#   canonical email below; Phase F email-as-secondary-key match resolves
+#   the user identity across the two families. Apply 01-bootstraps FIRST,
+#   then 02-roles, so the user exists before role attach is attempted.
+#
+# Pre-teardown plan shape (G3 evidence 41-*):
+#   Live plan emits 1 NOOP because the invited orphan from the rejected
+#   path (01-mc-admin-users) currently occupies this email
+#   (keeper_uid=1413508096851974). Run demo/msp-lab/scripts/teardown-orphan-
+#   invites.sh first (G4) to convert the NOOP into a CREATE.
+#
+# Observable state fields (`keeper_uid`, `stashed_record_uid`) are NOT
+# author-supplied — they are filled in by the apply path.
+#
+# Node placement (`node`) and folder placement (`folder`) deliberately
+# OMITTED so the provider defaults apply: node = MC root, folder = MSP
+# admin's personal user folder.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329108
+
+metadata:
+  authored_by: subagent-g3-2026-05-14
+  authored_at: 2026-05-14
+  description: |
+    MSP target admin bootstrap for the "Acme Corp" Managed Company.
+    Provisions an admin user via CreateEnterpriseUserCommand (bound to the
+    MSP admin's device token); credentials land in the MSP admin vault as a
+    stashed login record. Composes with
+    02-mc-admin-roles/acme-corp.yaml for "Keeper Administrator" role
+    attachment via Phase F email-match.
+    Re-emailed 2026-05-14 to bypass invited-orphan limbo from earlier email-invite path (see evidence 70 RCA + ZZ dispatch).
+
+admin_bootstraps:
+  - uid_ref: acme-corp-labadmin
+    email: acme-corp-admin@acme.com
+    name: Acme Corp Lab Admin

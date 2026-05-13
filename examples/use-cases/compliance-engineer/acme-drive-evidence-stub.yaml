@@ -1,0 +1,7 @@
+# Placeholder Keeper Drive envelope for evidence-folder policy discussions.
+# Apply remains preview/private per CAPABILITY_STATUS — validate + mock plan only here.
+schema: keeper-drive.v1
+
+folders: []
+files: []
+shares: []

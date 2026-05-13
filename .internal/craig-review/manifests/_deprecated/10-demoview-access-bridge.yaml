@@ -1,0 +1,32 @@
+# =============================================================
+# demoview access bridge — acme-fintech MC
+#
+# Strategy: keeper-enterprise.v1 user + role assignment.
+# demoview@augenblik.eu already exists in the MSP tenant (craig-review MC);
+# use enterprise-user invite + Keeper Administrator role attachment
+# to grant Admin Console access in each new persona-env MC.
+#
+# Note: bootstrap path (msp-target-admin-bootstrap.v1) fails for
+# existing cross-MC users because EnterpriseCreateUserCommand
+# re-issues an "auto-create" that's blocked when the email is already
+# registered in another MC. Enterprise invite+role is the correct path.
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-fintech
+
+nodes:
+  - uid_ref: fintech-root
+    name: "acme-fintech"
+    external: true
+
+roles:
+  - uid_ref: keeper-admin-role-fintech
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:fintech-root
+    external: true
+
+users:
+  - uid_ref: demoview-fintech
+    email: demoview@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-admin-role-fintech

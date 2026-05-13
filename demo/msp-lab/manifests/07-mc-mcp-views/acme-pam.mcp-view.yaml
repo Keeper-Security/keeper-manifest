@@ -1,0 +1,60 @@
+# MCP server view manifest for acme-pam MC
+# Used with: KEEPER_MANIFEST_MCP_MANIFEST=<this file> keeper-manifest mcp serve
+# or:        ./demo/msp-lab/scripts/with-mcp-view.sh acme-pam
+#
+# MC:                acme-pam
+# mc_enterprise_id:  329110
+# Personas:          pam-operator, pam-rotator (X tier-04 dogfood matrix)
+# Authored:          DD dispatch, 2026-05-14
+#
+# Read-only view manifest — no credentials or secrets here.
+# Closes AA gap M-7 (per-MC MCP view manifest).
+
+mc_slug: acme-pam
+mc_id: "329110"
+
+principals:
+  - uid_ref: "p.pam-operator"
+    name: "PAM Operator"
+    type: enterprise_user
+    email: "acme-pam-op-admin@acme.com"
+    intended_external_role: "Privileged Manager (deferred — gap-F)"
+
+  - uid_ref: "p.pam-rotator"
+    name: "PAM Rotator"
+    type: enterprise_user
+    email: "acme-pam-rot-admin@acme.com"
+
+records:
+  - uid_ref: "rec.pam-op-ksm"
+    title: "PAM Operator KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 30
+
+  - uid_ref: "rec.pam-rot-ksm"
+    title: "PAM Rotator KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 30
+
+  - uid_ref: "rec.pam-connection"
+    title: "PAM Connection Profile"
+    type: pam_connection
+    rotation_settings:
+      cadence_days: 90
+
+grants:
+  - principal_uid_ref: "p.pam-operator"
+    record_uid_ref: "rec.pam-op-ksm"
+    role: owner
+
+  - principal_uid_ref: "p.pam-operator"
+    record_uid_ref: "rec.pam-connection"
+    role: owner
+
+  - principal_uid_ref: "p.pam-rotator"
+    record_uid_ref: "rec.pam-rot-ksm"
+    role: owner
+
+refusals: []

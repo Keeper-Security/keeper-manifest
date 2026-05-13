@@ -1,0 +1,38 @@
+{
+  "manifest_name": "acme-compliance-policy-baseline",
+  "summary": {
+    "create": 1,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "policy.acme.password.soc2-baseline"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "policy.acme.password.soc2-baseline",
+      "resource_type": "password_policy",
+      "title": "ACME SOC2-oriented password posture",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "policy.acme.password.soc2-baseline",
+        "name": "ACME SOC2-oriented password posture",
+        "role_uid_ref": "role.acme.pam-operator",
+        "description": "Demonstrates Commander-backed non-audit enforcement rows.",
+        "min_length": 16,
+        "min_digits": 1,
+        "min_uppercase": 1,
+        "min_lowercase": 1,
+        "min_special": 1,
+        "policy_type": "password-policy"
+      },
+      "reason": null
+    }
+  ]
+}
+
+EXIT_JSON_COMBINED=2

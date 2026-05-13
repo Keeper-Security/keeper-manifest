@@ -1,0 +1,7 @@
+# Live Commander precheck — captured failure transcript
+# Command:
+#   python3 -m keeper_manifest.cli plan \
+#     .internal/craig-review/manifests/00-msp-add-craig-review.yaml \
+#     --provider commander --json
+
+discovery failed: EnvLoginHelper missing env vars: KEEPER_EMAIL, KEEPER_PASSWORD, KEEPER_TOTP_SECRET. Next: export KEEPER_EMAIL / KEEPER_PASSWORD / KEEPER_TOTP_SECRET (base32 secret, not a 6-digit code), or point KEEPER_MANIFEST_LOGIN_HELPER at a custom helper

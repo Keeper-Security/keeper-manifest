@@ -1,0 +1,159 @@
+# =============================================================
+# pam-environment.v1 — acme-fintech PAM infrastructure
+#
+# Declares:
+#   - 1 PAM gateway (fintech-pam-gateway)
+#   - 1 PAM configuration (session recording ON everywhere)
+#   - 2 Linux servers: bastion + app server
+#   - 1 MySQL database (prod-db)
+#
+# Host placeholders (REPLACE before live apply):
+#   REPLACE_ME_HOST_1   — bastion IP / FQDN
+#   REPLACE_ME_HOST_2   — app server IP / FQDN
+#   REPLACE_ME_DB_HOST  — MySQL host IP / FQDN
+#
+# Session recording: text + graphical ON for all resources.
+# Rotation: weekly cron on bastion root, daily on MySQL admin.
+#
+# Apply: standard MSP creds (no target_mc prefix needed for PAM configs
+# that run at MC scope via --provider commander MC context).
+# =============================================================
+schema: pam-environment.v1
+version: "1"
+name: acme-fintech-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.fintech.pam-users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.fintech.pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.fintech-prod
+    name: "AcmeFinTech — PAM Gateway"
+    mode: create
+    ksm_application_name: "acme-fintech-pam-gateway"
+
+pam_configurations:
+  - uid_ref: cfg.fintech-prod
+    environment: local
+    title: "AcmeFinTech — Core PAM Configuration"
+    gateway_uid_ref: gw.fintech-prod
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "on"
+      graphical_session_recording: "on"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: acme-fintech-net
+    network_cidr: 10.130.0.0/24
+
+resources:
+  - uid_ref: res.fintech.bastion
+    type: pamMachine
+    title: "fintech-linux-bastion"
+    pam_configuration_uid_ref: cfg.fintech-prod
+    shared_folder: resources
+    host: REPLACE_ME_HOST_1
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        rotation: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.fintech.bastion-root
+    users:
+      - uid_ref: pamuser.fintech.bastion-root
+        type: pamUser
+        title: "fintech-bastion-root"
+        login: root
+        password: "REPLACE_ME_ON_FIRST_APPLY"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 3 * * 0"
+          password_complexity: "32,5,5,5,5"
+
+  - uid_ref: res.fintech.app-server
+    type: pamMachine
+    title: "fintech-linux-app"
+    pam_configuration_uid_ref: cfg.fintech-prod
+    shared_folder: resources
+    host: REPLACE_ME_HOST_2
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        rotation: "off"
+        text_session_recording: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.fintech.app-admin
+    users:
+      - uid_ref: pamuser.fintech.app-admin
+        type: pamUser
+        title: "fintech-app-admin"
+        login: ubuntu
+        password: "REPLACE_ME_ON_FIRST_APPLY"
+
+  - uid_ref: res.fintech.prod-db
+    type: pamDatabase
+    title: "fintech-prod-mysql"
+    pam_configuration_uid_ref: cfg.fintech-prod
+    shared_folder: resources
+    database_type: mysql
+    database_id: fintech-prod-db
+    host: REPLACE_ME_DB_HOST
+    port: "3306"
+    use_ssl: true
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        rotation: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+        default_database: fintech_prod
+        administrative_credentials_uid_ref: pamuser.fintech.mysql-admin
+    users:
+      - uid_ref: pamuser.fintech.mysql-admin
+        type: pamUser
+        title: "fintech-mysql-admin"
+        login: fintech_pam_admin
+        password: "REPLACE_ME_ON_FIRST_APPLY"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 4 * * 1"
+          password_complexity: "32,5,5,5,5"

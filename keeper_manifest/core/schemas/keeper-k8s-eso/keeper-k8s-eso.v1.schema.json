@@ -1,0 +1,96 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-k8s-eso/keeper-k8s-eso.v1.schema.json",
+  "title": "keeper-k8s-eso.v1",
+  "description": "Integration manifest for rendering and applying Kubernetes External Secrets Operator resources that read Keeper records through the Keeper Secrets Manager provider. Keeper Manifest validates the boundary and can manage related KSM lifecycle manifests while Kubernetes remains the reconciler.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "docs/K8S_ESO_INTEGRATION.md",
+    "since_pin": "7395c34",
+    "notes": "Plan/apply are implemented via K8sEsoProvider (kubectl), not keepercommander. classify as upstream-gap for Commander live-proof pinning; operator cluster credentials + ESO CRDs are a separate contract from Commander 18.0.0."
+  },
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-k8s-eso.v1"
+    },
+    "eso_stores": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/definitions/eso_store"
+      }
+    },
+    "external_secrets": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/definitions/external_secret"
+      }
+    }
+  },
+  "definitions": {
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "eso_store": {
+      "type": "object",
+      "required": ["name", "ks_uid", "namespace"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "ks_uid": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "namespace": {
+          "$ref": "#/definitions/non_empty_string"
+        }
+      }
+    },
+    "external_secret_data": {
+      "type": "object",
+      "required": ["keeper_uid_ref", "remote_key"],
+      "additionalProperties": false,
+      "properties": {
+        "keeper_uid_ref": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "remote_key": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "property": {
+          "$ref": "#/definitions/non_empty_string"
+        }
+      }
+    },
+    "external_secret": {
+      "type": "object",
+      "required": ["name", "store_ref", "target_k8s_secret", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "store_ref": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "target_k8s_secret": {
+          "$ref": "#/definitions/non_empty_string"
+        },
+        "data": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/definitions/external_secret_data"
+          }
+        }
+      }
+    }
+  }
+}

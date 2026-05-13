@@ -1,0 +1,14 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+Successfully authenticated with Master Password
+Resetting expired Master Password.
+
+WARNING:keeper_manifest.providers.commander.msp_target_admin_bootstrap:auth-as-user failed for dogfood-platform-admin@augenblik.eu: [msp-target-admin-bootstrap.v1] login as dogfood-platform-admin@augenblik.eu succeeded but sync_down failed: KeeperApiError: session_token: Your Keeper session needs to be refreshed. Please logout and login again.. Next: rerun apply, or troubleshoot the Commander transport (network, tenant region, session-token freshness) — falling back to seed-stash
+Resetting expired Master Password.
+
+WARNING:keeper_manifest.providers.commander.msp_target_admin_bootstrap:auth-as-user failed for dogfood-platform-engineer@augenblik.eu: [msp-target-admin-bootstrap.v1] login as dogfood-platform-engineer@augenblik.eu succeeded but sync_down failed: KeeperApiError: session_token: Your Keeper session needs to be refreshed. Please logout and login again.. Next: rerun apply, or troubleshoot the Commander transport (network, tenant region, session-token freshness) — falling back to seed-stash
+Resetting expired Master Password.
+
+WARNING:keeper_manifest.providers.commander.msp_target_admin_bootstrap:auth-as-user failed for dogfood-security-auditor@augenblik.eu: [msp-target-admin-bootstrap.v1] login as dogfood-security-auditor@augenblik.eu succeeded but sync_down failed: KeeperApiError: session_token: Your Keeper session needs to be refreshed. Please logout and login again.. Next: rerun apply, or troubleshoot the Commander transport (network, tenant region, session-token freshness) — falling back to seed-stash
+Resetting expired Master Password.
+
+WARNING:keeper_manifest.providers.commander.msp_target_admin_bootstrap:auth-as-user failed for dogfood-end-user@augenblik.eu: [msp-target-admin-bootstrap.v1] login as dogfood-end-user@augenblik.eu succeeded but sync_down failed: KeeperApiError: session_token: Your Keeper session needs to be refreshed. Please logout and login again.. Next: rerun apply, or troubleshoot the Commander transport (network, tenant region, session-token freshness) — falling back to seed-stash

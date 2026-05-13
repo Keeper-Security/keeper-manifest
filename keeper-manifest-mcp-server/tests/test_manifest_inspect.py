@@ -1,0 +1,61 @@
+"""Manifest inspection tool tests."""
+
+from __future__ import annotations
+
+from helpers import call_tool
+
+
+def test_list_records_returns_redacted_summaries() -> None:
+    payload = call_tool("keeper-manifest.list_records", {})
+    assert payload["redacted"] is True
+    assert [record["uid"] for record in payload["records"]] == ["rec.db.prod", "rec.api.deploy"]
+    assert all(record["redacted"] is True for record in payload["records"])
+    assert all("secret_value" not in record for record in payload["records"])
+
+
+def test_inspect_record_returns_principals_and_rotation() -> None:
+    payload = call_tool("keeper-manifest.inspect_record", {"record_uid": "rec.db.prod"})
+    assert payload["uid"] == "rec.db.prod"
+    assert payload["rotation_settings"]["cadence_days"] == 30
+    assert payload["principals"] == ["p.alice", "team.ops"]
+    assert payload["redacted"] is True
+
+
+def test_list_principals_can_filter_by_kind() -> None:
+    payload = call_tool("keeper-manifest.list_principals", {"kind": "team"})
+    assert payload["principals"] == [{"uid": "team.ops", "name": "Operations", "kind": "team", "grants_count": 2}]
+
+
+def test_blast_radius_returns_graph() -> None:
+    payload = call_tool("keeper-manifest.blast_radius", {"record_uid": "rec.db.prod"})
+    assert payload["record"]["uid"] == "rec.db.prod"
+    assert payload["downstream_principals"] == ["p.alice", "team.ops"]
+    assert payload["downstream_records"] == ["rec.api.deploy"]
+    assert payload["dependency_graph"]["edges"]
+
+
+def test_list_records_inline_yaml(tmp_path, monkeypatch) -> None:
+    """Test with an inline minimal PAM YAML string."""
+    import yaml
+
+    manifest = {
+        "kind": "keeper-manifest-demo.v1",
+        "principals": [{"uid": "p.test", "name": "Test User", "kind": "user"}],
+        "records": [
+            {
+                "uid": "rec.test",
+                "title": "Test Record",
+                "kind": "credential",
+                "scope": "lab",
+                "last_rotated": "2026-01-01",
+                "grants": {"users": ["p.test"]},
+            }
+        ],
+    }
+    manifest_path = tmp_path / "inline.yaml"
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MANIFEST", str(manifest_path))
+    payload = call_tool("keeper-manifest.list_records", {})
+    assert payload["redacted"] is True
+    assert len(payload["records"]) == 1
+    assert payload["records"][0]["uid"] == "rec.test"

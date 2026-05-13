@@ -1,0 +1,36 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, cov-7.1.0, asyncio-1.3.0, hypothesis-6.152.4, anyio-4.13.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 23 items
+
+tests/test_governance_facade.py::test_governance_package_importable PASSED [  4%]
+tests/test_governance_facade.py::test_blast_radius_importable PASSED     [  8%]
+tests/test_governance_facade.py::test_policy_check_importable PASSED     [ 13%]
+tests/test_governance_facade.py::test_proposals_importable PASSED        [ 17%]
+tests/test_governance_facade.py::test_refusal_importable PASSED          [ 21%]
+tests/test_governance_facade.py::test_audit_log_importable PASSED        [ 26%]
+tests/test_governance_facade.py::test_governance_docstring_distinguishes_from_core_model PASSED [ 30%]
+tests/test_governance_facade.py::test_no_apply_in_governance PASSED      [ 34%]
+tests/test_governance_facade_per_family.py::test_vault_governance_propose_rotation_returns_proposal PASSED [ 39%]
+tests/test_governance_facade_per_family.py::test_vault_governance_no_apply_method PASSED [ 43%]
+tests/test_governance_facade_per_family.py::test_vault_governance_propose_rotation_returns_dict_or_proposal PASSED [ 47%]
+tests/test_governance_facade_per_family.py::test_enterprise_governance_mixin_importable PASSED [ 52%]
+tests/test_governance_facade_per_family.py::test_enterprise_governance_has_offboard PASSED [ 56%]
+tests/test_governance_facade_per_family.py::test_enterprise_governance_no_apply PASSED [ 60%]
+tests/test_governance_facade_per_family.py::test_msp_governance_mixin_importable PASSED [ 65%]
+tests/test_governance_facade_per_family.py::test_msp_governance_has_propose_methods PASSED [ 69%]
+tests/test_governance_facade_per_family.py::test_msp_governance_no_apply PASSED [ 73%]
+tests/test_governance_facade_per_family.py::test_pam_extended_governance_mixin_importable PASSED [ 78%]
+tests/test_governance_facade_per_family.py::test_pam_extended_governance_has_propose_rotation PASSED [ 82%]
+tests/test_governance_facade_per_family.py::test_pam_extended_governance_no_apply PASSED [ 86%]
+tests/test_governance_facade_per_family.py::test_rotation_policy_governance_mixin_importable PASSED [ 91%]
+tests/test_governance_facade_per_family.py::test_rotation_policy_governance_has_propose_rotation PASSED [ 95%]
+tests/test_governance_facade_per_family.py::test_rotation_policy_governance_no_apply PASSED [100%]
+
+============================== 23 passed in 0.33s ==============================

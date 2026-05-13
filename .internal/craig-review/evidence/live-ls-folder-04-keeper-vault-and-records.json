@@ -1,0 +1,37 @@
+[
+  {
+    "type": "record",
+    "uid": "LCwVejyVuLauuDN79a0toA",
+    "name": "Craig demo \u2014 Linux app01 (SSH)",
+    "details": "Type: login, Description: ubuntu @ 10.120.0.12:22",
+    "source": "Legacy"
+  },
+  {
+    "type": "record",
+    "uid": "8gkVx98F3pfU8m6peurGgA",
+    "name": "Craig demo \u2014 Linux bastion (SSH)",
+    "details": "Type: login, Description: root @ 10.120.0.11:22",
+    "source": "Legacy"
+  },
+  {
+    "type": "record",
+    "uid": "cNWp98-gJ8VmrrrrUgIb-w",
+    "name": "Craig demo \u2014 MySQL administrative login",
+    "details": "Type: login, Description: pam_mysql @ mysql://10.120.0.20:3306/demo",
+    "source": "Legacy"
+  },
+  {
+    "type": "record",
+    "uid": "MabY21ywFDdF17ttdwdlNA",
+    "name": "Craig demo \u2014 rotation policy target",
+    "details": "Type: login, Description: demo-rotation-svc",
+    "source": "Legacy"
+  },
+  {
+    "type": "record",
+    "uid": "C3Cw7SLY0gPqN26Oy033BQ",
+    "name": "Read this first \u2014 Keeper Manifest demo",
+    "details": "Type: login, Description: demoview@augenblik.eu @ https://github.com/Keeper-Security/keeper-manifest",
+    "source": "Legacy"
+  }
+]

@@ -1,0 +1,35 @@
+# ============================================================
+# MC test-user KSM apps + OTATs — Acme MSP Child — 2026-05-14
+# MC:                acme-msp-child
+# mc_enterprise_id:  329109
+# Personas:          child-admin, child-user
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 06 (re-authored Y₁ gap-A closure 2026-05-14).
+# gap-A CLOSED: target_mc 329109 wires apply to acme-msp-child MC scope.
+# gap-D (owner_user_uid_ref): CLOSED — Y₃.2.
+#
+# Test-surface intent:
+#   child-admin-ksm → KSM app for nested-MSP keeper-enterprise.v1 ops.
+#   child-user-ksm  → KSM app for nested-MSP user-level vault SDK.
+# ============================================================
+
+schema: keeper-ksm.v1
+target_mc: 329109
+
+apps:
+  - uid_ref: child-admin-ksm
+    name: "Acme MSP Child — Admin KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:child-admin
+  - uid_ref: child-user-ksm
+    name: "Acme MSP Child — User KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:child-user
+
+tokens:
+  - uid_ref: child-admin-otat
+    name: "Acme MSP Child — Admin OTAT"
+    app_uid_ref: keeper-ksm:apps:child-admin-ksm
+    one_time: true
+  - uid_ref: child-user-otat
+    name: "Acme MSP Child — User OTAT"
+    app_uid_ref: keeper-ksm:apps:child-user-ksm
+    one_time: true

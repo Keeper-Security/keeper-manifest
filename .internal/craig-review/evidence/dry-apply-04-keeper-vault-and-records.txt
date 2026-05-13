@@ -1,0 +1,1 @@
+discovery failed: CommanderCliProvider has no folder_uid for discover(); pass an explicit folder_uid or run apply_plan() first so the provider can resolve the project Resources folder. Next: pass --folder-uid (or KEEPER_DECLARATIVE_FOLDER), or call apply_plan() first

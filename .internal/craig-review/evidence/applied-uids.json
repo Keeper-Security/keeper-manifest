@@ -1,0 +1,164 @@
+{
+  "run_id": "craig-review-live-apply-resume-2026-05-14T23:55Z",
+  "head_at_start": "0e07bb6",
+  "phase_a_commit": "558c07d",
+  "phase_a_followup_commit": "15074fb",
+  "ksm_creds_record_uid": "gu9SvWBHRlPsmRhtjvRX9A",
+  "operator_login": "msawczyn+msplab@acme-demo.com",
+  "new_admin_login": "demoview@augenblik.eu",
+  "operator_project_folder": {
+    "name": "keeper-manifest",
+    "uid": "pil8SYlU73pdHBFl9EqXww",
+    "auto_created_in_run": "craig-review-live-apply-resume-2026-05-14T23:55Z",
+    "created_by": "Patch 1 _ensure_operator_project_folder (commit 558c07d)",
+    "pin_via": "export KEEPER_DECLARATIVE_FOLDER=pil8SYlU73pdHBFl9EqXww"
+  },
+  "applied": {
+    "managed_companies": [
+      {
+        "uid_ref": "craig-review",
+        "name": "craig-review",
+        "mc_enterprise_id": 329236,
+        "manifest": "00-msp-add-craig-review.yaml",
+        "applied_in_run": "earlier run 2026-05-14T22:28Z (commit 434a916)",
+        "idempotent": true
+      }
+    ],
+    "admin_users": [
+      {
+        "uid_ref": "craig-review-demoview-admin",
+        "email": "demoview@augenblik.eu",
+        "name": "Craig Review Demo Admin",
+        "keeper_uid": "1414057852665863",
+        "target_mc": "craig-review",
+        "manifest": "01-bootstrap-craig-admin.yaml",
+        "applied_at": "2026-05-14T23:05Z",
+        "stash_record_uid": "bKJ3p5UdopFeVT7w54qaVw",
+        "stash_record_title": "Keeper Account: demoview@augenblik.eu",
+        "totp_enrolled": false,
+        "idempotent": true
+      }
+    ],
+    "vault_records": [
+      {
+        "uid_ref": "rec.craig.demo-readme",
+        "title": "Read this first — Keeper Manifest demo",
+        "keeper_uid": "C3Cw7SLY0gPqN26Oy033BQ",
+        "folder_uid": "pil8SYlU73pdHBFl9EqXww",
+        "manifest": "04-keeper-vault-and-records.yaml",
+        "applied_at": "2026-05-14T23:39Z",
+        "marker_written": true,
+        "idempotent": true
+      },
+      {
+        "uid_ref": "rec.craig.demo-bastion-creds",
+        "title": "Craig demo — Linux bastion (SSH)",
+        "keeper_uid": "8gkVx98F3pfU8m6peurGgA",
+        "folder_uid": "pil8SYlU73pdHBFl9EqXww",
+        "manifest": "04-keeper-vault-and-records.yaml",
+        "applied_at": "2026-05-14T23:39Z",
+        "marker_written": true,
+        "idempotent": true
+      },
+      {
+        "uid_ref": "rec.craig.demo-mysql-creds",
+        "title": "Craig demo — MySQL administrative login",
+        "keeper_uid": "cNWp98-gJ8VmrrrrUgIb-w",
+        "folder_uid": "pil8SYlU73pdHBFl9EqXww",
+        "manifest": "04-keeper-vault-and-records.yaml",
+        "applied_at": "2026-05-14T23:39Z",
+        "marker_written": true,
+        "idempotent": true
+      },
+      {
+        "uid_ref": "rec.craig.demo-rotation-target",
+        "title": "Craig demo — rotation policy target",
+        "keeper_uid": "MabY21ywFDdF17ttdwdlNA",
+        "folder_uid": "pil8SYlU73pdHBFl9EqXww",
+        "manifest": "04-keeper-vault-and-records.yaml",
+        "applied_at": "2026-05-14T23:39Z",
+        "marker_written": true,
+        "idempotent": true
+      },
+      {
+        "uid_ref": "rec.craig.demo-app01-creds",
+        "title": "Craig demo — Linux app01 (SSH)",
+        "keeper_uid": "LCwVejyVuLauuDN79a0toA",
+        "folder_uid": "pil8SYlU73pdHBFl9EqXww",
+        "manifest": "04-keeper-vault-and-records.yaml",
+        "applied_at": "2026-05-14T23:39Z",
+        "marker_written": true,
+        "idempotent": true
+      }
+    ],
+    "pam_resources": [],
+    "ksm_apps": [],
+    "ksm_clients": [],
+    "ksm_tokens": [],
+    "rotation_policies": [],
+    "workflows": [],
+    "ai_tokens": []
+  },
+  "orphans": [
+    {
+      "kind": "ksm_app",
+      "uid_ref": "ksm.craig.demo",
+      "name": "craig-review-demo-app",
+      "keeper_uid": "D2c_kTXw4ml3e7LFbtkp8Q",
+      "manifest": "03-keeper-ksm.yaml",
+      "created_at": "2026-05-14T23:42Z",
+      "marker_written": false,
+      "reason": "ApplicationRecord vs TypedRecord marker-writer gap; see post-patch-blockers.md §1",
+      "cleanup_command": "keeper secrets-manager app remove --app D2c_kTXw4ml3e7LFbtkp8Q --purge --force"
+    },
+    {
+      "kind": "ksm_app",
+      "uid_ref": null,
+      "name": "06-ai-token-broker Application",
+      "keeper_uid": "YHDMNU4vcf2qzMNLjIJ-MA",
+      "manifest": "06-ai-token-broker.yaml",
+      "created_at": "2026-05-14T23:55Z",
+      "marker_written": false,
+      "records_attached": 1,
+      "reason": "ai-token-broker apply created the KSM app then cascaded into a rotation hook that requires PAM manifest data; see post-patch-blockers.md §5",
+      "cleanup_command": "keeper secrets-manager app remove --app YHDMNU4vcf2qzMNLjIJ-MA --purge --force"
+    }
+  ],
+  "skipped_or_failed_manifests": [
+    {
+      "manifest": "03-keeper-ksm.yaml",
+      "plan_summary": {"create": 4, "update": 0, "delete": 0, "conflict": 0, "noop": 0},
+      "apply_exit": 5,
+      "stop_reason": "KSM ownership-marker writer can't tag ApplicationRecord; see post-patch-blockers.md §1",
+      "live_mutation": "PARTIAL — orphan KSM app D2c_kTXw4ml3e7LFbtkp8Q created"
+    },
+    {
+      "manifest": "02-pam-environment.yaml",
+      "plan_summary": {"create": 13, "update": 0, "delete": 0, "conflict": 2, "noop": 0},
+      "apply_exit": 4,
+      "stop_reason": "2 pamRemoteBrowser conflicts on text_session_recording upstream gap; see post-patch-blockers.md §2",
+      "live_mutation": "NONE — apply refused cleanly on conflicts"
+    },
+    {
+      "manifest": "05-rotation-and-workflow.yaml",
+      "plan_summary": {"create": 0, "update": 1, "delete": 0, "conflict": 0, "noop": 0},
+      "apply_exit": 5,
+      "stop_reason": "rotation-policy.v1 passes logical uid_ref to Commander instead of resolving to Keeper UID; see post-patch-blockers.md §3",
+      "live_mutation": "NONE — atomic-failed pre-write"
+    },
+    {
+      "manifest": "05-keeper-workflow.yaml",
+      "plan_summary": {"create": 2, "update": 0, "delete": 0, "conflict": 0, "noop": 0},
+      "apply_exit": 5,
+      "stop_reason": "keeper-workflow.v1 passes logical uid_ref to Commander instead of resolving to Keeper UID; see post-patch-blockers.md §4",
+      "live_mutation": "NONE — atomic-failed pre-write"
+    },
+    {
+      "manifest": "06-ai-token-broker.yaml",
+      "plan_summary": {"create": 3, "update": 0, "delete": 0, "conflict": 0, "noop": 0},
+      "apply_exit": 5,
+      "stop_reason": "ai-token-broker apply path cascades into rotation hook that requires PAM manifest data; see post-patch-blockers.md §5",
+      "live_mutation": "PARTIAL — orphan KSM app YHDMNU4vcf2qzMNLjIJ-MA created"
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+# =============================================================
+# keeper-vault-sharing.v1 — bridge for demoview vault visibility
+#
+# Purpose
+# -------------------------------------------------------------
+# When the Craig Review demo MC was bootstrapped, the 5 demo records
+# from `04-keeper-vault-and-records.yaml` landed in the OPERATOR's
+# MSP-scope vault under the auto-created project folder
+# `pil8SYlU73pdHBFl9EqXww` (owner: msawczyn+msplab@acme-demo.com).
+#
+# `demoview@augenblik.eu` is the MC craig-review admin and lives in a
+# separate enterprise. Logging in directly as demoview shows an empty
+# personal vault — the records exist in tenant but are not visible in
+# demoview's vault tree because no share grant exists.
+#
+# This manifest declares the share grants that make the 5 demo records
+# visible to demoview at next sync_down. Two stacked paths so the
+# operator can pick the most reliable one for the live tenant:
+#
+#   1. `share_records[]`  — direct user-by-email record share, V9a-live
+#                            (uses Commander `share-record -a grant`).
+#                            Cross-enterprise direct shares supported by
+#                            Keeper API; this is the primary path.
+#
+#   2. `shared_folders[]` + `share_folders[]` — group records into a
+#      shared folder owned by the operator and grant demoview membership.
+#      Cleaner UX (a labelled folder in demoview's sidebar) but the
+#      `share_folders[].kind=record` lifecycle is V9b-pending per
+#      `keeper-vault-sharing.v1.schema.json#x-keeper-live-proof`.
+#      Plan/validate succeed offline; apply may surface CapabilityError
+#      until V9b lands. Authored as parked-but-correct.
+#
+# Apply path
+# -------------------------------------------------------------
+# Validate offline (no auth):
+#
+#     python3 -m keeper_manifest validate \
+#       .internal/craig-review/manifests/08-demoview-sharing.yaml
+#
+# Plan against live tenant (operator credentials required):
+#
+#     python3 -m keeper_manifest --provider commander plan \
+#       .internal/craig-review/manifests/08-demoview-sharing.yaml
+#
+# Apply (idempotent; tries `share_records[]` rows first, then folder
+# rows). Set KEEPER_DECLARATIVE_FOLDER first — without it apply rejects
+# with "keeper-vault-sharing apply requires a marker shared folder uid"
+# (sharing.py:73-86 — same upstream gap as DEMOVIEW-BLOCKER.md §1):
+#
+#     export KEEPER_DECLARATIVE_FOLDER=pil8SYlU73pdHBFl9EqXww
+#     python3 -m keeper_manifest --provider commander apply \
+#       .internal/craig-review/manifests/08-demoview-sharing.yaml \
+#       --auto-approve
+#
+# Cross-enterprise note
+# -------------------------------------------------------------
+# Demoview is a Keeper Administrator of MC `craig-review` (a child
+# enterprise of MSP msplab). Direct record shares (`share-record`)
+# work cross-enterprise per Keeper's record-sharing API; the granted
+# user simply receives the record into their vault on next sync_down.
+# If `share-record` rejects on a "user not found in directory" path,
+# fall back to operator path: open the stash record
+# `bKJ3p5UdopFeVT7w54qaVw` in the operator vault and use the One-Time
+# Share UI to send each demo record to demoview manually.
+# =============================================================
+schema: keeper-vault-sharing.v1
+
+# Direct user-by-email shares for the 5 demo records (primary path).
+# Resolves the cross-family record_uid_ref via 04-keeper-vault-and-records.yaml.
+share_records:
+  - uid_ref: share.demoview.demo-readme
+    record_uid_ref: keeper-vault:records:rec.craig.demo-readme
+    user_email: demoview@augenblik.eu
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - uid_ref: share.demoview.demo-bastion
+    record_uid_ref: keeper-vault:records:rec.craig.demo-bastion-creds
+    user_email: demoview@augenblik.eu
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - uid_ref: share.demoview.demo-mysql
+    record_uid_ref: keeper-vault:records:rec.craig.demo-mysql-creds
+    user_email: demoview@augenblik.eu
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - uid_ref: share.demoview.demo-rotation-target
+    record_uid_ref: keeper-vault:records:rec.craig.demo-rotation-target
+    user_email: demoview@augenblik.eu
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - uid_ref: share.demoview.demo-app01
+    record_uid_ref: keeper-vault:records:rec.craig.demo-app01-creds
+    user_email: demoview@augenblik.eu
+    permissions:
+      can_edit: false
+      can_share: false
+
+# Shared folder (parked-but-correct; V9b-pending share_folders kind=record).
+# When V9b lands, the kind=record entries below move the 5 records into a
+# labelled "Craig Review / Demo View" folder in demoview's sidebar — better
+# UX than five orphan shared records. Until then the share_records[] block
+# above is the working path.
+shared_folders:
+  - uid_ref: sf.craig.demoview-vault
+    path: /Craig Review/Demo View
+    defaults:
+      manage_users: false
+      manage_records: false
+      can_edit: false
+      can_share: false
+
+share_folders:
+  # Grantee: demoview as folder member (read-only).
+  - kind: grantee
+    uid_ref: sf.craig.demoview-vault.grantee
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.craig.demoview-vault
+    grantee:
+      kind: user
+      user_email: demoview@augenblik.eu
+    permissions:
+      manage_records: false
+      manage_users: false
+
+  # Records placed in the shared folder (V9b-pending). Keeps the manifest
+  # forward-compatible — when the V9b record-share lifecycle ships, these
+  # rows light up automatically.
+  - kind: record
+    uid_ref: sf.craig.demoview-vault.demo-readme
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.craig.demoview-vault
+    record_uid_ref: keeper-vault:records:rec.craig.demo-readme
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - kind: record
+    uid_ref: sf.craig.demoview-vault.demo-bastion
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.craig.demoview-vault
+    record_uid_ref: keeper-vault:records:rec.craig.demo-bastion-creds
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - kind: record
+    uid_ref: sf.craig.demoview-vault.demo-mysql
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.craig.demoview-vault
+    record_uid_ref: keeper-vault:records:rec.craig.demo-mysql-creds
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - kind: record
+    uid_ref: sf.craig.demoview-vault.demo-rotation-target
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.craig.demoview-vault
+    record_uid_ref: keeper-vault:records:rec.craig.demo-rotation-target
+    permissions:
+      can_edit: false
+      can_share: false
+
+  - kind: record
+    uid_ref: sf.craig.demoview-vault.demo-app01
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.craig.demoview-vault
+    record_uid_ref: keeper-vault:records:rec.craig.demo-app01-creds
+    permissions:
+      can_edit: false
+      can_share: false

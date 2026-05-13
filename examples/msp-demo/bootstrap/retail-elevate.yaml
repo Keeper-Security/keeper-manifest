@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Elevate Commerce Group (Retail)
+# Domain: @augenblik.eu
+# Admin email: admin-elevate@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Retail demo — KSM for API secrets, RBI for vendor portals"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "retail"
+
+target_mc: "Elevate Commerce Group"
+
+admin_bootstraps:
+  - uid_ref: elevate-it-admin
+    email: admin-elevate@augenblik.eu
+    name: "Elevate IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "ElevateCommerce"

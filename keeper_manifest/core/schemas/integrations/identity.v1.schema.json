@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/integrations/identity.v1.schema.json",
+  "title": "keeper-integrations-identity.v1",
+  "description": "Keeper Integrations \u2014 identity provider (SSO/SCIM) configuration for federated authentication.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:keeper-integrations-identity.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-integrations-identity.v1",
+      "description": "Must be 'keeper-integrations-identity.v1'"
+    }
+  }
+}

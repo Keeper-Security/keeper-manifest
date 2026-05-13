@@ -1,0 +1,21 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, cov-7.1.0, asyncio-1.3.0, hypothesis-6.152.4, anyio-4.13.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 8 items
+
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_accepts_manifest_without_target_mc PASSED [ 12%]
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_accepts_target_mc_integer PASSED [ 25%]
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_accepts_target_mc_string PASSED [ 37%]
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_accepts_target_mc_null PASSED [ 50%]
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_rejects_target_mc_empty_string PASSED [ 62%]
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_rejects_target_mc_zero_integer PASSED [ 75%]
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_accepts_target_mc_with_apps PASSED [ 87%]
+tests/test_keeper_ksm_target_mc_schema.py::test_schema_accepts_target_mc_with_tokens PASSED [100%]
+
+============================== 8 passed in 0.31s ===============================

@@ -1,0 +1,15 @@
+{
+  "uid": "SRC001",
+  "record_uid": "TGT001",
+  "title": "Synthetic Admin Login",
+  "$type": "login",
+  "fields": [
+    {
+      "type": "login",
+      "value": [
+        "admin@example.invalid"
+      ]
+    }
+  ],
+  "custom": []
+}

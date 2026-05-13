@@ -1,0 +1,22 @@
+# =============================================================
+# demoview access bridge — acme-saas MC (part 2 of 3)
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-saas
+
+nodes:
+  - uid_ref: saas-root
+    name: "acme-saas"
+    external: true
+
+roles:
+  - uid_ref: keeper-admin-role-saas
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:saas-root
+    external: true
+
+users:
+  - uid_ref: demoview-saas
+    email: demoview@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-admin-role-saas

@@ -1,0 +1,13 @@
+                             Plan: keeper-workflow                              
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ workflow_conf… │ wf.craig.rot… │ Craig demo —   │ -          │      │
+│        │                │               │ approve before │            │      │
+│        │                │               │ rotation-targ… │            │      │
+│        │                │               │ changes        │            │      │
+│ create │ workflow_appr… │ approver.cra… │ MSP lab        │ -          │      │
+│        │                │               │ operator       │            │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++2 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+

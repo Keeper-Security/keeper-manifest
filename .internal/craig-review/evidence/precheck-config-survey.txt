@@ -1,0 +1,71 @@
+# MSP admin credential discovery survey — Craig-review live-apply RR gate
+#
+# Purpose: prove (auditably) that no path resolves to an authenticated
+# Commander session for the msplab tenant on this workstation, so the
+# RR gate abort is grounded in evidence rather than guesswork.
+
+[1] Repo-local runbook / orchestration notes
+    .internal/orchestration/msp-admin-credentials.md          MISSING
+    .internal/runbooks/                                       contains
+        l076-ci-activation.md          (CI hygiene, unrelated)
+        q10-force-push-preflight.md    (release hygiene, unrelated)
+    No file under .internal/ documents a credential source for
+    msawczyn+msplab@augenblik.eu beyond the env-var contract described
+    in .internal/docs/msp-internal/parallel-mc-provisioning.md.
+
+[2] Process environment
+    `env | grep -E '^KEEPER|^KSM'`                            empty
+    KEEPER_EMAIL                                              unset
+    KEEPER_PASSWORD                                           unset
+    KEEPER_TOTP_SECRET                                        unset
+    KEEPER_CONFIG                                             unset
+    KEEPER_MANIFEST_LOGIN_HELPER                              unset
+
+[3] ~/.keeper/ inventory  (mode = 0600)
+    agent-collab-martin-ksm.json        KSM client config — wrong identity
+    caravan-ksm-config.json             KSM client config — wrong identity
+    ksm-config.json                     KSM client config — wrong identity
+    commander-config.json               device-only (no `user`)
+    config.json                         device-only (no `user`)
+    msp-commander-config.json           device-only (no `user`)
+    msp-target-commander-config.json    device-only (no `user`)
+    msplab-msp-admin.json               MISSING  (referenced by every
+                                                 launcher and MCP stub)
+    logging_config.yaml                 logging only
+    sox_323093.db                       local cache, no auth material
+
+    None of the present configs contain a `user` field or a
+    `clone_code`, so no authenticated session is persisted for
+    msawczyn+msplab@augenblik.eu.
+
+[4] keeper-manifest doctor snapshot
+    Python version          3.14.5
+    keepercommander         18.0.0
+    keeper-manifest         0.1.0
+    KEEPER_EMAIL            unset
+    KEEPER_TOTP_SECRET      unset
+    KEEPER_MANIFEST_PREVIEW off
+
+[5] Live provider smoke (the canonical precheck)
+    cmd: python3 -m keeper_manifest.cli plan \
+         .internal/craig-review/manifests/00-msp-add-craig-review.yaml \
+         --provider commander --json
+    exit: 5
+    stderr: "discovery failed: EnvLoginHelper missing env vars:
+             KEEPER_EMAIL, KEEPER_PASSWORD, KEEPER_TOTP_SECRET ..."
+    (full transcript in evidence/precheck-commander-failure.txt)
+
+[6] Offline manifest validation  (sanity — shows the bundle itself is healthy)
+    00-msp-add-craig-review     ok  msp-environment.v1 (1 managed_companies)
+    01-bootstrap-craig-admin    ok  schema-valid (msp-target-admin-bootstrap.v1)
+    02-pam-environment          ok  craig-review-pam (15 uid_refs)
+    03-keeper-ksm               ok  schema-valid (keeper-ksm.v1)
+    04-keeper-vault-and-records ok  vault (5 uid_refs)
+    05-keeper-workflow          ok  schema-valid (keeper-workflow.v1)
+    05-rotation-and-workflow    ok  rotation-policy.v1 (1 targets)
+    06-ai-token-broker          ok  schema-valid (ai-token.v1)
+
+Conclusion: RR gate abort condition #1 ("MSP admin credentials are
+not discoverable") is met. No write was attempted against the live
+tenant. Operator must establish an authenticated session for
+msawczyn+msplab@augenblik.eu and re-invoke this subagent.

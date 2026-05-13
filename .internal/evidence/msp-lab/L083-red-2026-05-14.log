@@ -1,0 +1,93 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, cov-7.1.0, asyncio-1.3.0, hypothesis-6.152.4, anyio-4.13.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 5 items
+
+tests/test_keeper_enterprise_apply_target_mc_framing.py::test_apply_enterprise_user_update_role_attach_with_target_mc_wraps_mc_context PASSED [ 20%]
+tests/test_keeper_enterprise_apply_target_mc_framing.py::test_apply_enterprise_user_update_without_target_mc_skips_mc_context PASSED [ 40%]
+tests/test_keeper_enterprise_apply_target_mc_framing.py::test_apply_enterprise_target_mc_switch_failure_surfaces_capability_error PASSED [ 60%]
+tests/test_keeper_enterprise_apply_target_mc_framing.py::test_cli_apply_enterprise_passes_manifest_keyword FAILED [ 80%]
+tests/test_keeper_enterprise_apply_target_mc_framing.py::test_inprocess_shim_apply_enterprise_matches_cli_manifest_keyword FAILED [100%]
+
+=================================== FAILURES ===================================
+______________ test_cli_apply_enterprise_passes_manifest_keyword _______________
+
+tmp_path = PosixPath('/private/var/folders/y0/n_qg2_ks2xbfjpk645lyzf7h0000gn/T/pytest-of-martin/pytest-2130/test_cli_apply_enterprise_pass0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b5d8f30>
+
+    def test_cli_apply_enterprise_passes_manifest_keyword(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Click ``apply`` must call ``apply_enterprise_plan(..., manifest=bundle.enterprise, ...)``."""
+        from click.testing import CliRunner
+    
+        manifest_path = _enterprise_manifest_yaml(tmp_path)
+        spy = _EnterpriseDispatchSpy(ENTERPRISE_FAMILY)
+        monkeypatch.setattr(cli_main_module, "MockProvider", lambda manifest_name: spy)
+    
+        result = CliRunner().invoke(
+            cli_main_cmd,
+            ["--provider", "mock", "apply", str(manifest_path), "--auto-approve"],
+            catch_exceptions=False,
+        )
+        assert result.exit_code == EXIT_OK, result.output
+        assert spy.enterprise_apply_calls == 1
+        rec = spy.enterprise_apply_records[0]
+>       assert rec["manifest_in_kwargs"] is True
+E       assert False is True
+
+tests/test_keeper_enterprise_apply_target_mc_framing.py:293: AssertionError
+______ test_inprocess_shim_apply_enterprise_matches_cli_manifest_keyword _______
+
+tmp_path = PosixPath('/private/var/folders/y0/n_qg2_ks2xbfjpk645lyzf7h0000gn/T/pytest-of-martin/pytest-2130/test_inprocess_shim_apply_ente0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b6c69c0>
+
+    def test_inprocess_shim_apply_enterprise_matches_cli_manifest_keyword(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``_apply_manifest`` must pass ``manifest=`` the same way as click ``apply``."""
+        manifest_path = _enterprise_manifest_yaml(tmp_path)
+        spy = _EnterpriseDispatchSpy(ENTERPRISE_FAMILY)
+        monkeypatch.setattr(cli_main_module, "MockProvider", lambda manifest_name: spy)
+    
+        exit_code = _apply_manifest(
+            manifest_path,
+            "mock",
+            ApplyOptions(auto_approve=True),
+        )
+        assert exit_code == EXIT_OK
+        assert spy.enterprise_apply_calls == 1
+        rec = spy.enterprise_apply_records[0]
+>       assert rec["manifest_in_kwargs"] is True
+E       assert False is True
+
+tests/test_keeper_enterprise_apply_target_mc_framing.py:315: AssertionError
+----------------------------- Captured stdout call -----------------------------
+                             Plan: l083-enterprise                              
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ enterprise_us… │ l083-cli-dis… │ l083-cli-disp… │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++1 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+                                 Apply results                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref              ┃ Keeper UID           ┃ Details               ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━┩
+│ create │ l083-cli-dispatch-u… │ 7f3afecbfe345ac9b88… │ dry_run=False,        │
+│        │                      │                      │ marker_written=True   │
+└────────┴──────────────────────┴──────────────────────┴───────────────────────┘
+
+=========================== short test summary info ============================
+FAILED tests/test_keeper_enterprise_apply_target_mc_framing.py::test_cli_apply_enterprise_passes_manifest_keyword
+FAILED tests/test_keeper_enterprise_apply_target_mc_framing.py::test_inprocess_shim_apply_enterprise_matches_cli_manifest_keyword
+========================= 2 failed, 3 passed in 0.77s ==========================

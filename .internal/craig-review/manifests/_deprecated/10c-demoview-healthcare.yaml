@@ -1,0 +1,22 @@
+# =============================================================
+# demoview access bridge — acme-healthcare MC (part 3 of 3)
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-healthcare
+
+nodes:
+  - uid_ref: hc-root
+    name: "acme-healthcare"
+    external: true
+
+roles:
+  - uid_ref: keeper-admin-role-hc
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:hc-root
+    external: true
+
+users:
+  - uid_ref: demoview-hc
+    email: demoview@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-admin-role-hc

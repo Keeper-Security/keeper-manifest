@@ -1,0 +1,86 @@
+{
+  "manifest_name": "acme-msp-topology",
+  "summary": {
+    "create": 3,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "ACME Corp HQ",
+    "ACME East Division",
+    "ACME West Division"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "ACME Corp HQ",
+      "resource_type": "managed_company",
+      "title": "ACME Corp HQ",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "name": "ACME Corp HQ",
+        "plan": "enterprise",
+        "seats": 500,
+        "file_plan": "storage_unlimited",
+        "addons": [
+          {
+            "name": "secure_addon_compliance",
+            "seats": 500
+          },
+          {
+            "name": "secure_addon_pam",
+            "seats": 150
+          }
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "ACME East Division",
+      "resource_type": "managed_company",
+      "title": "ACME East Division",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "name": "ACME East Division",
+        "plan": "businessPlus",
+        "seats": 180,
+        "file_plan": "storage_1tb",
+        "addons": [
+          {
+            "name": "secure_addon_pam",
+            "seats": 60
+          }
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "ACME West Division",
+      "resource_type": "managed_company",
+      "title": "ACME West Division",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "name": "ACME West Division",
+        "plan": "enterprise",
+        "seats": 250,
+        "file_plan": "storage_unlimited",
+        "addons": [
+          {
+            "name": "secure_addon_pam",
+            "seats": 80
+          }
+        ]
+      },
+      "reason": null
+    }
+  ]
+}
+
+EXIT_JSON_COMBINED=2

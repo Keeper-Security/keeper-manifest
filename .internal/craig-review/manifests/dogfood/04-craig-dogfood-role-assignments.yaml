@@ -1,0 +1,36 @@
+# ============================================================
+# Tier B — craig-review custom-role attach for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Attaches custom roles to non-admin personas inside craig-review.
+# Same pattern as Tier A's 04-msp-dogfood-role-assignments.yaml.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: craig-review
+
+nodes:
+  - uid_ref: craig-root
+    name: "craig-review"
+    external: true
+
+roles:
+  - uid_ref: platform-engineer
+    name: "Platform Engineer"
+    node_uid_ref: keeper-enterprise:nodes:craig-root
+    external: true
+
+  - uid_ref: auditor
+    name: "Auditor"
+    node_uid_ref: keeper-enterprise:nodes:craig-root
+    external: true
+
+users:
+  - uid_ref: craig-dogfood-platform-engineer
+    email: craig-dogfood-platform-engineer@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:platform-engineer
+
+  - uid_ref: craig-dogfood-security-auditor
+    email: craig-dogfood-security-auditor@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:auditor

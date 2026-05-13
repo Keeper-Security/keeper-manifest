@@ -1,0 +1,56 @@
+
+# Minimal pam-environment used with `keeper-manifest refusal` (offline predicates).
+# Lifted from templates/minimal-lab shapes with ACME uid_refs.
+schema: pam-environment.v1
+version: "1"
+name: acme-refusal-pack
+
+shared_folders:
+  resources:
+    uid_ref: sf.acme.security.review
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.acme.edge
+    name: "ACME Edge Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.acme.edge.local
+    environment: local
+    title: "ACME — Security review PAM configuration"
+    gateway_uid_ref: gw.acme.edge
+    options:
+      connections: "on"
+      rotation: "off"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "off"
+      text_session_recording: "off"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: acme-sec-net
+    network_cidr: 10.88.0.0/24
+
+resources:
+  - uid_ref: res.acme.revault.host
+    type: pamMachine
+    title: "acme-security-bastion"
+    pam_configuration_uid_ref: cfg.acme.edge.local
+    shared_folder: resources
+    host: 10.88.0.10
+    port: "22"
+    ssl_verification: true
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true

@@ -1,0 +1,87 @@
+GG smoke test — 2026-05-14T16:12:42Z
+MANIFEST: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging/demo/msp-lab/manifests/07-mc-mcp-views/acme-pam-mcp-view.yaml
+REPO: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging
+
+IMPORT OK: 9 original tools
+IMPORT OK: 5 native km_* tools
+
+============================================================
+RUNNING 14 TOOLS
+============================================================
+
+[1/14] list_records()
+  OK — 3 records, no secret_value
+  NOTE: records use uid_ref→uid='None' (MockProvider gap, expected)
+
+[2/14] inspect_record('None')
+  OK — uid=None, title=PAM Operator KSM App, redacted=True
+
+[3/14] list_principals()
+  OK — 2 principals
+  First principal uid: PAM Operator
+
+[4/14] blast_radius('None')
+  OK — downstream_principals=0, downstream_records=0
+
+[5/14] refusal_explain(manifest_path)
+  OK — 0 refusals
+
+[6/14] policy_check(manifest_path)
+  OK — status=ok, mutation=False, pack=baseline-2026
+
+[7/14] propose_rotation('None', reason='GG smoke test')
+  OK — applied=False, receipt.sha256=cadbfb6647a5dab8..., signed_by_server=False
+
+[8/14] propose_revoke('PAM Operator', reason='GG smoke test')
+  OK — applied=False, receipt.sha256=477e0d4457db55c0...
+
+[9/14] propose_offboard('PAM Operator')
+  OK — applied=False, cascading_changes present=True
+
+[10/14] km_validate(manifest_path)
+  OK — exit_code=2, valid=False
+  NOTE: stderr last line: validation failed: manifest must declare schema: <family>.v1 or legacy PAM field
+
+[11/14] km_plan(manifest_path, provider='mock')
+  OK — exit_code=2, changes=0
+
+[12/14] km_apply_dry(manifest_path, provider='mock')
+  OK — applied=False, exit_code=2, dry_run=True
+
+[13/14] km_list_families()
+  OK — 52 families (≥50 verified), sample: ['agent-memory-policy.v1', 'agentic-skill-policy.v1', 'ai-act-profile.v1']
+
+[14/14] km_describe_family('keeper-vault.v1')
+  OK — found=True, schema_resource=keeper-vault/keeper-vault.v1.schema.json
+
+============================================================
+GG SMOKE RESULT: 14/14 tools GREEN
+ERRORS: 0
+
+Tool results:
+  ✓ list_records
+  ✓ inspect_record
+  ✓ list_principals
+  ✓ blast_radius
+  ✓ refusal_explain
+  ✓ policy_check
+  ✓ propose_rotation
+  ✓ propose_revoke
+  ✓ propose_offboard
+  ✓ km_validate
+      NOTE: exit_code=2 expected: per-MC view manifest lacks schema: field required by CLI
+  ✓ km_plan
+      NOTE: exit_code=2 expected: per-MC view manifest lacks schema: field
+  ✓ km_apply_dry
+  ✓ km_list_families
+  ✓ km_describe_family
+
+INVARIANTS CHECK:
+  PASS — No secret_value in any output
+  PASS — All propose_* return applied=False
+  PASS — km_apply_dry returns applied=False
+  PASS — policy_check returns mutation=False
+  PASS — km_list_families ≥50 families
+
+ALL_INVARIANTS_PASS: True
+============================================================

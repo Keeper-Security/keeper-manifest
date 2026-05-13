@@ -1,0 +1,31 @@
+{
+  "_tool": "dsk.propose_revoke",
+  "_args": {"principal_uid": "p.bob", "reason": "AA demo climax exercise - simulated principal offboarding"},
+  "_invoked_at": "2026-05-14T14:50:41Z",
+  "_invoked_via": "CallMcpTool",
+  "_server": "user-dsk-mcp",
+  "_status": "green",
+  "result": {
+    "plan_object": {
+      "kind": "dsk.revoke-plan.v1",
+      "provider": "MockProvider",
+      "applied": false,
+      "principal_uid": "p.bob",
+      "reason": "AA demo climax exercise - simulated principal offboarding",
+      "changes": [
+        {"op": "revoke", "record_uid": "rec.api.deploy", "remove": {"users": ["p.bob"]}}
+      ],
+      "next_action": "Review and counter-sign receipt before any separate dsk apply command."
+    },
+    "receipt": {
+      "sha256": "a97c5da11c07d180e4efc844bab1bc412c14adffc5a4dd915a3dd7459425887f",
+      "timestamp": "2026-05-14T14:50:41Z",
+      "tool": "dsk.propose_revoke",
+      "inputs": {"principal_uid": "p.bob", "reason": "AA demo climax exercise - simulated principal offboarding"},
+      "signed_by_server": false
+    },
+    "mock_provider_only": true,
+    "applied": false,
+    "redacted": true
+  }
+}

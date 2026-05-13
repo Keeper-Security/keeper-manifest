@@ -1,0 +1,158 @@
+# ============================================================
+# MSP-lab MASTER manifest — declarative keeper roster (state-of-truth).
+#
+# Replaces the destructive sweep-style `99-teardown.yaml` workflow with
+# a declarative roster: list ONLY the managed companies that must remain.
+# Stale MCs surface as DELETE rows by OMISSION when the diff engine
+# compares this manifest against live MSP-tenant inventory.
+#
+# Lock posture
+# ------------
+# `lock:` at the top of this file is the manifest-level default applied
+# by the family-agnostic pre-loader at
+# `keeper_manifest/core/locks.py:extract_lock_intents`. Resolved via
+# `_resolve_intent` whenever a planned UPDATE/DELETE row has no
+# per-resource override, this default protects every change the planner
+# computes against any of the MCs declared (or omitted) here.
+#
+# Why manifest-level and not per-MC: the `msp-environment.v1` schema's
+# `managed_company` $def currently has `additionalProperties: false` and
+# does not enumerate `uid_ref`. The lock pre-loader only attaches a
+# per-resource lock to items carrying a `uid_ref`. Extending the schema
+# is a separate, follow-up workstream (see the handoff doc); manifest-
+# level locking ships the safety benefit today without altering settled
+# code.
+#
+# Operational consequence: with `mode: enforce, unlock: gitops` ANY plan
+# that surfaces an UPDATE or DELETE against this manifest fails with
+# `LockedResourceError` at the planner gate BEFORE any provider call —
+# including the legitimate one-time stale-MC cleanup. That is the
+# intended dogfooding of the lock feature shipped in commit `acfc34c`.
+#
+# How to apply the one-time stale-MC cleanup (operator-only)
+# ----------------------------------------------------------
+# 1. Plan first (this will refuse — that is the proof the lock works):
+#      demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#        --provider commander plan \
+#        demo/msp-lab/manifests/00-msp-lab-master.yaml \
+#        --allow-delete --json
+#
+# 2. Review the DELETE rows produced by the recon report (operator
+#    sign-off required — see
+#    `.internal/orchestration/lab-cleanup-handoff-<UTC>.md`).
+#
+# 3. Authorise apply via gitops: flip `lock.mode` to `off` BELOW, commit
+#    that change, then run:
+#      demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#        --provider commander apply \
+#        demo/msp-lab/manifests/00-msp-lab-master.yaml \
+#        --allow-delete --json \
+#        > .internal/orchestration/evidence/lab-cleanup-apply-<UTC>.json \
+#        2> .internal/orchestration/evidence/lab-cleanup-apply-<UTC>.stderr
+#
+# 4. Restore `lock.mode: enforce` and commit. The repository is once
+#    again the sealed state-of-truth.
+#
+# Post-apply sanity (expected): a fresh plan emits
+#   {"create":0,"update":0,"delete":0,"conflict":0,"noop":1}
+# (the single NOOP is `craig-review`).
+#
+# Manager value
+# -------------
+# `manager` MUST match `demo/msp-lab/manifests/00-msp-environment.yaml`
+# so the MSP diff engine treats live rows as the same management scope
+# (not `manager_conflict`).
+#
+# Relationship to other files
+# ---------------------------
+# - `demo/msp-lab/manifests/00-msp-environment.yaml` — the original
+#   provisioning manifest (5 MCs). Superseded by this master once
+#   applied; left in tree as historical evidence of how the lab was
+#   stood up.
+# - `demo/msp-lab/manifests/99-teardown.yaml` — destructive empty-list
+#   teardown of all five demo MCs. Left in tree per operator pin
+#   (do NOT delete). The master manifest below is the recommended
+#   replacement for any future cleanup work.
+# - `.internal/craig-review/manifests/00-msp-add-craig-review.yaml` —
+#   the additive manifest that originally created craig-review.
+#   Mirrored here so the master is self-contained.
+# ============================================================
+
+schema: msp-environment.v1
+name: keeper-manifest-msp-lab-master
+manager: "Keeper Manifest Demo MSP Lab"
+
+# Manifest-level lock — applies as the default for any planned
+# UPDATE/DELETE row not overridden per resource. See header for full
+# rationale.
+lock:
+  mode: enforce
+  unlock: gitops
+  reason: >-
+    msp-lab keeper roster — `craig-review` is the customer-shown MC and
+    must remain on the lab tenant. The roster below is the declarative
+    state-of-truth. Future drift attempts (e.g. removing `craig-review`
+    or adding unsanctioned MCs) refuse at the planner gate. The
+    operator unlocks via gitops (flip `lock.mode: off`, commit) only for
+    authorised reconciliations such as the one-time stale-MC cleanup
+    documented in the handoff doc.
+  sealed_at: "2026-05-15T07:54:16Z"
+
+# ────────────────────────────────────────────────────────────
+# KEEPERS — the MCs that must remain on the msplab tenant.
+#
+# The shape below mirrors the LIVE Commander row exactly (verified via
+# `discover_managed_companies` at 2026-05-15T07:54:16Z and persisted to
+# `.internal/orchestration/evidence/lab-cleanup-recon-msp-mcs-20260515T075416Z.json`)
+# so the diff engine sees NOOP, not UPDATE.
+# ────────────────────────────────────────────────────────────
+managed_companies:
+  # MC: craig-review
+  # KEEPER. Customer-facing review MC. Demo admin: demoview@augenblik.eu.
+  # See `.internal/craig-review/README.md` for the demo wiring.
+  - name: craig-review
+    plan: businessPlus
+    seats: 25
+    file_plan: STORAGE_1TB
+    addons:
+      - name: connection_manager
+        seats: 25
+      - name: enterprise_audit_and_reporting
+        seats: 0
+      - name: enterprise_breach_watch
+        seats: 0
+      - name: keeper_endpoint_privilege_manager
+        seats: 50
+      - name: password_rotation
+        seats: 0
+      - name: privileged_access_manager
+        seats: 25
+      - name: remote_browser_isolation
+        seats: 25
+      - name: secrets_manager
+        seats: 0
+
+# ────────────────────────────────────────────────────────────
+# STALE — expressed by OMISSION (the MSP diff engine computes DELETE
+# rows for every live MC absent from `managed_companies` above when
+# `--allow-delete` is set at plan/apply time).
+#
+# Operator-classified DELETE candidates (per recon at 2026-05-15T07:54:16Z):
+#
+#   1. acme-agents                            — operator-named stale
+#   2. acme-corp                              — operator-named stale
+#   3. acme-msp-child                         — operator-named stale
+#   4. acme-pam                               — operator-named stale
+#   5. acme-policy                            — operator-named stale
+#   6. agent-collab-test-source-persistent    — agent-collab-* pattern
+#                                               (0 users, 0 KSM apps)
+#   7. agent-collab-test-target-persistent    — agent-collab-* pattern
+#                                               (10 randomuser-fleet test
+#                                               users, 0 KSM apps)
+#   8. SDK-Test-MC                            — operator-named stale
+#
+# See the recon report at
+# `.internal/orchestration/lab-cleanup-recon-20260515T075416Z.md` for
+# full per-MC user lists and KSM-app counts. Operator MUST sign off on
+# this DELETE set before the cleanup apply.
+# ────────────────────────────────────────────────────────────

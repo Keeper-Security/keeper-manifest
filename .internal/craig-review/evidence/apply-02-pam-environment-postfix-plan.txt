@@ -1,0 +1,49 @@
+
+⚠️  SECURITY WARNING — 02-pam-environment.yaml contains 6 plain-text credential value(s):
+
+   • users[0].password  [password]
+   • resources[0].users[0].password  [password]
+   • resources[1].users[0].password  [password]
+   • resources[2].users[0].password  [password]
+   • resources[3].users[0].password  [password]
+   … and 1 more.
+
+   Preferred patterns:
+   • Rotated users  → omit 'password' (rotation sets it on first run)
+   • Non-rotated    → add 'generate: true' (provider auto-generates)
+   • Bulk seed      → add 'sealed: true' at manifest top + apply with --ack-sealed
+   • Snapshot flow  → keeper-manifest export --split-sealed
+
+                             Plan: craig-review-pam                             
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ gateway        │ gw.craig-prod │ Craig Review — │ -          │      │
+│        │                │               │ PAM Gateway    │            │      │
+│ create │ login          │ pamuser.crai… │ Craig Review — │ -          │      │
+│        │                │               │ Local Manifest │            │      │
+│        │                │               │ UI (autofill   │            │      │
+│        │                │               │ optional)      │            │      │
+│ create │ pam_configura… │ cfg.craig-pr… │ Craig Review — │ -          │      │
+│        │                │               │ Core PAM       │            │      │
+│        │                │               │ Configuration  │            │      │
+│ create │ pamMachine     │ res.craig.de… │ craig-demo-li… │ -          │      │
+│ create │ pamMachine     │ res.craig.de… │ craig-demo-li… │ -          │      │
+│ create │ pamMachine     │ res.craig.de… │ craig-demo-wi… │ -          │      │
+│ create │ pamDatabase    │ res.craig.de… │ craig-demo-my… │ -          │      │
+│ create │ pamRemoteBrow… │ res.craig.we… │ RBI — Keeper   │ -          │      │
+│        │                │               │ Manifest Web   │            │      │
+│        │                │               │ UI (MSP scope) │            │      │
+│ create │ pamRemoteBrow… │ res.craig.we… │ RBI — Keeper   │ -          │      │
+│        │                │               │ Manifest Web   │            │      │
+│        │                │               │ UI (MC scope)  │            │      │
+│ create │ pamMachine     │ res.craig.de… │ Craig Demo     │ -          │      │
+│        │                │               │ Terminal       │            │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-bastion… │ -          │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-app01-a… │ -          │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-windows… │ -          │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-mysql-a… │ -          │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-demo-ru… │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++15 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+

@@ -1,0 +1,42 @@
+Subagent: EE
+Date: 2026-05-14
+Task: Add [mcp] optional-dependency extra to root pyproject.toml
+
+=== GIT DIFF: pyproject.toml ===
+
+diff --git a/pyproject.toml b/pyproject.toml
+index 70b472d..832a9f2 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -92,7 +92,11 @@ service = [
+     "cryptography>=42,<49",
+ ]
+ integrations = []
+-full = ["keeper-manifest[integrations,hcl,spiffe,slack,langchain,ksm]"]
++mcp = [
++    "mcp[cli]>=1.0.0",
++    "keeper-manifest-mcp-server @ file:./keeper-manifest-mcp-server",
++]
++full = ["keeper-manifest[integrations,hcl,spiffe,slack,langchain,ksm,mcp]"]
+
+ [project.scripts]
+ keeper-manifest = "keeper_manifest.cli:main"
+
+=== CHANGE RATIONALE ===
+
+- Added `mcp` entry under [project.optional-dependencies] in root pyproject.toml
+- Build backend: setuptools>=77.0 (file: URL syntax for local path deps is supported)
+- `mcp[cli]>=1.0.0` pulls the MCP SDK with CLI extras (uvicorn, typer, starlette, etc.)
+- `keeper-manifest-mcp-server @ file:./keeper-manifest-mcp-server` installs the sibling
+  distribution at keeper-manifest-mcp-server/ as a local path dependency (PEP 508 direct ref)
+- `full` extra updated to include `mcp` so `pip install keeper-manifest[full]` pulls everything
+- No in-tree keeper_manifest/mcp/ package created — canonical architecture is SIBLING DISTRIBUTION
+
+=== KEEPER-MANIFEST-MCP-SERVER PROFILE ===
+
+Path: keeper-manifest-mcp-server/pyproject.toml
+Package name: keeper-manifest-mcp-server
+Version: 0.1.0
+Build backend: hatchling
+Dependencies: mcp>=1.0.0, pyyaml>=6.0, pydantic>=2.0
+Entry point: keeper-manifest-mcp-server = "keeper_manifest_mcp_server.server:main"

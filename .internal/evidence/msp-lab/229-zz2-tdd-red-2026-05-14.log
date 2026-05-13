@@ -1,0 +1,179 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /Users/martin/Downloads/Cursor tests/keeper-manifest-staging/.venv-e2e/bin/python
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, hypothesis-6.152.7, cov-7.1.0, anyio-4.13.0
+collecting ... collected 5 items
+
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_dispatches_admin_bootstrap_to_correct_provider_method FAILED [ 20%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_capability_error_when_provider_lacks_method FAILED [ 40%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_dry_run_passes_through PASSED [ 60%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_matches_in_process_shim_dispatch FAILED [ 80%]
+tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_outcomes_contain_no_password PASSED [100%]
+
+=================================== FAILURES ===================================
+_____ test_cli_apply_dispatches_admin_bootstrap_to_correct_provider_method _____
+
+tmp_path = PosixPath('/private/var/folders/y0/n_qg2_ks2xbfjpk645lyzf7h0000gn/T/pytest-of-martin/pytest-2111/test_cli_apply_dispatches_admi0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10da8f230>
+
+    def test_cli_apply_dispatches_admin_bootstrap_to_correct_provider_method(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Click ``apply`` MUST invoke ``apply_msp_target_admin_bootstrap_plan``, not ``apply_plan``."""
+        manifest_path = _admin_bootstrap_yaml(tmp_path)
+        spy = _DispatchSpyMockProvider(MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY)
+        monkeypatch.setattr(cli_main_module, "MockProvider", lambda manifest_name: spy)
+    
+        result = _run_cli(
+            [
+                "--provider",
+                "mock",
+                "apply",
+                str(manifest_path),
+                "--auto-approve",
+            ],
+        )
+    
+        assert result.exit_code == EXIT_OK, (
+            f"exit={result.exit_code}; stdout={result.output!r}; "
+            f"apply_plan_calls={spy.apply_plan_calls}; "
+            f"apply_admin_bootstrap_calls={spy.apply_admin_bootstrap_calls}"
+        )
+>       assert spy.apply_admin_bootstrap_calls == 1, (
+            f"expected 1 call to apply_msp_target_admin_bootstrap_plan, got "
+            f"{spy.apply_admin_bootstrap_calls}"
+        )
+E       AssertionError: expected 1 call to apply_msp_target_admin_bootstrap_plan, got 0
+E       assert 0 == 1
+E        +  where 0 = <tests.test_cli_apply_admin_bootstrap_dispatch._DispatchSpyMockProvider object at 0x10d8e1be0>.apply_admin_bootstrap_calls
+
+tests/test_cli_apply_admin_bootstrap_dispatch.py:158: AssertionError
+__ test_cli_apply_admin_bootstrap_capability_error_when_provider_lacks_method __
+
+tmp_path = PosixPath('/private/var/folders/y0/n_qg2_ks2xbfjpk645lyzf7h0000gn/T/pytest-of-martin/pytest-2111/test_cli_apply_admin_bootstrap0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10ec2b360>
+
+    def test_cli_apply_admin_bootstrap_capability_error_when_provider_lacks_method(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Provider lacking ``apply_msp_target_admin_bootstrap_plan`` MUST surface ``CapabilityError``.
+    
+        The error wording is the contract documented in ZZ evidence 227's
+        Option 1 fix sketch and in the in-process shim (lines 2297-2311).
+        """
+        manifest_path = _admin_bootstrap_yaml(tmp_path)
+        provider_without = _ProviderWithoutAdminBootstrapApply(MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY)
+        monkeypatch.setattr(
+            cli_main_module, "MockProvider", lambda manifest_name: provider_without
+        )
+    
+        result = _run_cli(
+            [
+                "--provider",
+                "mock",
+                "apply",
+                str(manifest_path),
+                "--auto-approve",
+            ],
+        )
+    
+>       assert result.exit_code == EXIT_CAPABILITY, (
+            f"expected EXIT_CAPABILITY (5); got exit={result.exit_code}; "
+            f"output={result.output!r}"
+        )
+E       AssertionError: expected EXIT_CAPABILITY (5); got exit=0; output='                      Plan: msp-target-admin-bootstrap.v1                       \n┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓\n┃ Action ┃ Type           ┃ uid_ref        ┃ Title         ┃ Keeper UID ┃ Note ┃\n┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩\n│ create │ msp_target_ad… │ cli-apply-tes… │ msawczyn+cli… │ -          │      │\n└────────┴────────────────┴────────────────┴───────────────┴────────────┴──────┘\n+1 create, ~0 update, -0 delete, !0 conflict, ·0 noop\n\n                              Apply results                               \n┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┓\n┃ Action ┃ uid_ref              ┃ Keeper UID             ┃ Details       ┃\n┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━┩\n│ create │ cli-apply-test-admin │ 5d3ecc4794dc5f238df3d9 │ dry_run=False │\n└────────┴──────────────────────┴────────────────────────┴───────────────┘\n\n'
+E       assert 0 == 5
+E        +  where 0 = <Result okay>.exit_code
+
+tests/test_cli_apply_admin_bootstrap_dispatch.py:204: AssertionError
+_______ test_cli_apply_admin_bootstrap_matches_in_process_shim_dispatch ________
+
+tmp_path = PosixPath('/private/var/folders/y0/n_qg2_ks2xbfjpk645lyzf7h0000gn/T/pytest-of-martin/pytest-2111/test_cli_apply_admin_bootstrap2')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10ece27a0>
+
+    def test_cli_apply_admin_bootstrap_matches_in_process_shim_dispatch(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The two parallel dispatchers MUST resolve to the same provider method.
+    
+        Loads the same manifest through both:
+          a) ``CliRunner().invoke(main, ["apply", ...])`` — click apply path.
+          b) ``_apply_manifest(..., ApplyOptions(auto_approve=True))`` — in-process shim path.
+    
+        Both MUST invoke ``apply_msp_target_admin_bootstrap_plan`` exactly once
+        and NEVER invoke ``apply_plan``. If they diverge, this test fails —
+        catching exactly the bug ZZ found.
+        """
+        manifest_path = _admin_bootstrap_yaml(tmp_path)
+    
+        # Path (a) — click CLI apply.
+        cli_spy = _DispatchSpyMockProvider(MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY)
+        monkeypatch.setattr(cli_main_module, "MockProvider", lambda manifest_name: cli_spy)
+        cli_result = _run_cli(
+            [
+                "--provider",
+                "mock",
+                "apply",
+                str(manifest_path),
+                "--auto-approve",
+            ],
+        )
+        assert cli_result.exit_code == EXIT_OK, (
+            f"click apply path failed: exit={cli_result.exit_code}; output={cli_result.output!r}"
+        )
+    
+        # Path (b) — in-process shim. Re-monkeypatch with a fresh spy so call
+        # counts don't bleed across paths.
+        shim_spy = _DispatchSpyMockProvider(MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY)
+        monkeypatch.setattr(cli_main_module, "MockProvider", lambda manifest_name: shim_spy)
+        shim_exit = _apply_manifest(
+            manifest_path,
+            "mock",
+            ApplyOptions(auto_approve=True),
+        )
+        assert shim_exit == EXIT_OK, f"in-process shim path failed: exit={shim_exit}"
+    
+        # Both paths reach the same family-specific method.
+>       assert cli_spy.apply_admin_bootstrap_calls == shim_spy.apply_admin_bootstrap_calls == 1, (
+            f"click CLI dispatched {cli_spy.apply_admin_bootstrap_calls} call(s); "
+            f"in-process shim dispatched {shim_spy.apply_admin_bootstrap_calls} call(s). "
+            "Expected exactly 1 from each — the parallel dispatchers diverged."
+        )
+E       AssertionError: click CLI dispatched 0 call(s); in-process shim dispatched 1 call(s). Expected exactly 1 from each — the parallel dispatchers diverged.
+E       assert 0 == 1
+E        +  where 0 = <tests.test_cli_apply_admin_bootstrap_dispatch._DispatchSpyMockProvider object at 0x10ec93250>.apply_admin_bootstrap_calls
+E        +  and   1 = <tests.test_cli_apply_admin_bootstrap_dispatch._DispatchSpyMockProvider object at 0x10eea4640>.apply_admin_bootstrap_calls
+
+tests/test_cli_apply_admin_bootstrap_dispatch.py:306: AssertionError
+----------------------------- Captured stdout call -----------------------------
+                      Plan: msp-target-admin-bootstrap.v1                       
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref        ┃ Title         ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ msp_target_ad… │ cli-apply-tes… │ msawczyn+cli… │ -          │      │
+└────────┴────────────────┴────────────────┴───────────────┴────────────┴──────┘
++1 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+                                 Apply results                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref              ┃ Keeper UID            ┃ Details              ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━┩
+│ create │ cli-apply-test-admin │ mock-uid-cli-apply-t… │ dry_run=False,       │
+│        │                      │                       │ resource_type=msp_t… │
+│        │                      │                       │ email=msawczyn+cli-… │
+│        │                      │                       │ target_mc=329108,    │
+│        │                      │                       │ stashed_record_uid=… │
+└────────┴──────────────────────┴───────────────────────┴──────────────────────┘
+
+=========================== short test summary info ============================
+FAILED tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_dispatches_admin_bootstrap_to_correct_provider_method
+FAILED tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_capability_error_when_provider_lacks_method
+FAILED tests/test_cli_apply_admin_bootstrap_dispatch.py::test_cli_apply_admin_bootstrap_matches_in_process_shim_dispatch
+========================= 3 failed, 2 passed in 1.22s ==========================

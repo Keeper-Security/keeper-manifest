@@ -1,0 +1,38 @@
+{
+  "phase": "C-pre-state-probe",
+  "captured_at": "2026-05-15T09:30Z (subagent UK clock)",
+  "subagent": "fix-it-all + Rocky-runner",
+  "intent": "read-only inventory of demoview@augenblik.eu before any mutating step",
+  "abort_reason": "MSP admin Commander config at ~/.keeper/msp-target-commander-config.json contains only {server, device_token, private_key} — no 'user' field, no 'clone_code'. Commander's loginv3 flow refuses to start without params.user, and the username/clone_code state is held by the OS-level secure-storage plugin (keychain) which the unattended subagent cannot read.",
+  "abort_point": "before any pre-state read; no mutation attempted",
+  "blocked_step": "loginv3.LoginV3Flow.login(params) -> raise Exception('Username is required.')",
+  "config_keys_observed": ["server", "device_token", "private_key"],
+  "config_keys_required_for_unattended_login": ["server", "user", "device_token", "private_key", "clone_code"],
+  "what_works_offline": [
+    "Phase A code (commit e524248) is GREEN: 31 new tests, 3297 / 0 failures.",
+    "Phase B documents (commit 039c8de) describe the full live-remediation flow.",
+    "device_approval, auth_as_user, server-side TOTP enrol, role attach are all unit-tested with hookable seams; the operator can drive them interactively against a live Commander session."
+  ],
+  "next_action_for_operator": [
+    "1. Re-hydrate the MSP admin Commander session interactively: `keeper -u msawczyn+msplab@acme-demo.com shell` (this will populate ~/.keeper/msp-target-commander-config.json's user + clone_code via the keychain plugin).",
+    "2. Run a read-only pre-state inventory: `enterprise-user --info demoview@augenblik.eu` and capture stdout to .internal/craig-review/evidence/live-fixitall-pre-state.json.",
+    "3. Pre-approve any pending devices: `enterprise device-approve demoview@augenblik.eu`. (This is Phase A.1 in interactive form.)",
+    "4. Read the current OTP from the stash record bKJ3p5UdopFeVT7w54qaVw (use the operator vault's KSM-bus session).",
+    "5. Run the auth-as-user remediation. Easiest path is to spin up a quick Python harness that imports keeper_manifest.providers._commander_mixins.auth_as_user.authenticate_as_bootstrapped_user and feeds it the OTP. The new password it returns is what you write back to the stash record.",
+    "6. Run the server-side TOTP enrol (Phase A.3) by invoking `_try_enrol_totp_via_auth_as_user` against the freshly-authenticated session OR by using Commander's interactive `2fa` command in the demoview session.",
+    "7. Switch context: `switch-to-mc craig-review`.",
+    "8. Attach role: `enterprise-user --add-role 'Keeper Administrator' demoview@augenblik.eu`.",
+    "9. Capture post-state: `enterprise-user --info demoview@augenblik.eu` -> expect tfa_enabled: true, roles: ['Keeper Administrator']."
+  ],
+  "why_unattended_path_is_blocked": "The Cursor IDE subagent runs without an interactive TTY. Commander's loginv3 flow requires the keychain-stored clone_code OR an interactive password prompt; neither is reachable here. The dispatch's 'evidence-only, no rollback' posture is satisfied by the abort + remediation plan in this file rather than by partial mutation against the tenant.",
+  "code_readiness": {
+    "device_approval.py": "ready (commit e524248; 7 tests green)",
+    "auth_as_user.py": "ready (commit e524248; 9 tests green)",
+    "msp_target_admin_bootstrap._try_enrol_totp_via_auth_as_user": "ready (commit e524248; 8 tests green)",
+    "msp_target_admin_bootstrap._maybe_attach_admin_role": "ready (commit e524248; 7 tests green)"
+  },
+  "operator_supervision_required": true,
+  "manifest_state_unchanged": true,
+  "stash_record_unchanged": true,
+  "demoview_account_unchanged": true
+}

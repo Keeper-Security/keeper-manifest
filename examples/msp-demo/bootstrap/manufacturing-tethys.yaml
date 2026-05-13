@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Tethys Controls (Manufacturing)
+# Domain: @augenblik.eu
+# Admin email: admin-tethys@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Manufacturing demo — PAM + OT isolation for an industrial controls supplier"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "manufacturing"
+
+target_mc: "Tethys Controls"
+
+admin_bootstraps:
+  - uid_ref: tethys-it-admin
+    email: admin-tethys@augenblik.eu
+    name: "Tethys IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "TethysControls"

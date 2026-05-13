@@ -1,0 +1,36 @@
+# DD Schema Gaps M-1 and M-3 — Closure Evidence — 2026-05-14
+
+## Files created
+
+keeper_manifest/core/schemas/mcp-secrets-binding/mcp-secrets-binding.v1.schema.json
+keeper_manifest/core/schemas/mcp-server-allowlist/mcp-server-allowlist.v1.schema.json
+
+## Schema load test (python3 -c "from keeper_manifest.core.schema import load_schema_for_family ...")
+GAP_M1: schema loaded OK, keys: ['$schema', '$id', 'title', 'description', 'type']
+GAP_M3: schema loaded OK, keys: ['$schema', '$id', 'title', 'description', 'type']
+
+## Validation test with example file
+GAP_M1_CLOSED: mcp-secrets-binding.v1 validates OK from example file (examples/mcp/acme-mcp-secrets.yaml)
+GAP_M3_CLOSED: mcp-server-allowlist.v1 validates OK, family=mcp-server-allowlist.v1
+
+## Schema derivation notes
+
+### M-1 (mcp-secrets-binding.v1)
+Source: keeper_manifest/core/models_mcp.py — McpSecretsBindingManifestV1
+Root required fields: schema (const), name, servers
+McpServerBinding required: name, mcp_server_id
+McpServerCredential required: label, uid_ref
+Enums: McpCredentialSlot (6 values), McpSecretSource (3 values)
+Schema does NOT use additionalProperties: false at root level
+(model_config lacks extra="forbid"; allowed extra at envelope level)
+
+### M-3 (mcp-server-allowlist.v1)
+Source: keeper_manifest/core/models_mcp_allowlist.py — McpAllowlistManifest
+Root required fields: schema (const), name
+McpServerEntry required: uid_ref, name, server_uri, transport
+model_config has extra="forbid" → additionalProperties: false on McpServerEntry
+uid_ref pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$
+transport enum: ["http", "stdio", "sse"]
+risk_level enum: ["low", "medium", "high", "critical"]
+
+## Status: BOTH GAPS CLOSED

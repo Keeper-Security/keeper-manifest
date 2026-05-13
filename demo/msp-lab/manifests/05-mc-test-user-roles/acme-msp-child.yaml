@@ -1,0 +1,32 @@
+# ============================================================
+# MC test-user role attach — Acme MSP Child — 2026-05-14
+# MC:                acme-msp-child
+# mc_enterprise_id:  329109
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 05 (subagent-X-2026-05-14).
+# Composes with 04-mc-test-users/acme-msp-child.yaml. Attaches
+# "Keeper Administrator" to child-admin. child-user receives no
+# role.
+#
+# See acme-corp.yaml for the apply ordering + live-smoke caveats.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329109
+
+nodes:
+  - uid_ref: acme-msp-child-root
+    name: "Acme MSP Child"
+    external: true
+
+roles:
+  - uid_ref: keeper-administrator
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:acme-msp-child-root
+    external: true
+
+users:
+  - uid_ref: child-admin
+    email: acme-child-adm-admin@acme.com
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-administrator

@@ -1,0 +1,152 @@
+ABORT — Craig-review live-apply Phase 2-bis halted at manifest 01 (2026-05-14T22:32Z)
+====================================================================================
+
+Gate that failed: orchestrator stop condition "Any apply exits non-zero"
+                  on .internal/craig-review/manifests/01-bootstrap-craig-admin.yaml.
+
+Decision:         STOP after 00 applied successfully; do NOT proceed to 04/03/02/05/06.
+                  Commit captured evidence and return for orchestrator decision.
+
+----------------------------------------------------------------
+What succeeded this run
+----------------------------------------------------------------
+
+Phase 1 (identity reconciliation) — DONE in prior commit cdfe98f
+  augenblik.eu -> acme-demo.com swap across 7 files; all 8 manifests
+  validate green offline.
+
+Phase 2 KSM-bus auth smoke test — PASS
+  email: msawczyn+msplab@acme-demo.com
+  has_password: True
+  has_totp: True
+
+Phase 2-bis interleaved apply chain — 00 APPLIED, 01 BLOCKED.
+
+  Manifest 00-msp-add-craig-review.yaml:
+    plan summary:      create=1 update=0 delete=0
+    plan guard:        PASS (only craig-review in CREATE; pre-existing
+                       MCs render kind=skip with no --allow-delete)
+    apply exit:        0
+    created MC:        craig-review (mc_enterprise_id=329236)
+    re-plan summary:   create=0 update=1 delete=0
+    re-plan drift:     ACCEPTABLE per refined guard rules. The live MC
+                       came up with STORAGE_1TB plus tenant-injected
+                       addons (enterprise_audit_and_reporting,
+                       enterprise_breach_watch,
+                       keeper_endpoint_privilege_manager) that the
+                       manifest didn't declare. delete=0, scope is
+                       craig-review only. Documented in
+                       idempotence-notes.md.
+
+----------------------------------------------------------------
+What blocked
+----------------------------------------------------------------
+
+  Manifest 01-bootstrap-craig-admin.yaml:
+    plan summary:      create=1 update=0 delete=0
+    plan guard:        PASS (only craig-review-demoview-admin in CREATE)
+    apply exit:        1
+    error class:       keepercommander.error.CommandError
+    error message:    "Failed to auto-create account
+                       \"msawczyn+demoview@acme-demo.com\". Creating
+                       user accounts without email verification is only
+                       permitted on reserved domains. To reserve a
+                       domain please contact Keeper support."
+    error site:        keepercommander/commands/enterprise_create_user.py
+                       :126 inside CreateEnterpriseUserCommand.execute,
+                       reached via apply_msp_target_admin_bootstrap_plan
+                       -> _apply_one_create -> _with_mc_context.
+    doc pointer:       https://docs.keeper.io/enterprise-guide/
+                       user-and-team-provisioning/email-auto-provisioning
+
+  Re-plan after the failed apply still shows
+    create=1 / update=0 / delete=0 for craig-review-demoview-admin,
+  which confirms NO partial admin user was provisioned on the MC. The
+  apply errored BEFORE Commander persisted any user, and rolled back
+  cleanly.
+
+----------------------------------------------------------------
+Root cause analysis
+----------------------------------------------------------------
+
+The `msp-target-admin-bootstrap.v1` schema's `email` field carries this
+descriptor verbatim:
+
+  "Email of the new admin user. Must be inside a reserved domain
+   attached to the target MC (e.g. *@acme.com) — Commander rejects
+   auto-create with 'reserved domain' otherwise."
+
+Phase 1 swapped the new admin's email to
+  msawczyn+demoview@acme-demo.com
+per the orchestrator's identity reconciliation table. That domain
+(`acme-demo.com`) is the OPERATOR's domain — it routes mail for
+`msawczyn+msplab@acme-demo.com`, which authenticated this run via
+the KSM record. But on the freshly-created `craig-review` MC, no
+domain has yet been reserved. `acme-demo.com` is therefore NOT
+auto-create-eligible on `craig-review`.
+
+The pre-existing MCs on the tenant (`acme-corp`, `acme-pam`,
+`acme-policy`, `acme-msp-child`, `acme-agents`) each may have their
+own reserved domain attachments (typically `*@acme-corp.com`,
+`*@acme-pam.com`, etc.); the new MC inherits none.
+
+This is a tenant-side gate, not a manifest gate. The
+msp-target-admin-bootstrap apply path has no declarative way to
+reserve a domain for the MC; that operation requires Keeper support
+(per the doc link Commander returns).
+
+----------------------------------------------------------------
+What the operator must do to lift this gate
+----------------------------------------------------------------
+
+Choose ONE:
+
+(A) Reserve a domain for the `craig-review` MC out-of-band via Keeper
+    support, then re-run 01 unchanged.
+
+(B) Change the new admin's email to use a domain ALREADY reserved on
+    the tenant. Likely candidates (operator to confirm):
+      - msawczyn+demoview@acme-corp.com    (if acme-corp's domain is reserved at the MSP/parent level)
+      - msawczyn+demoview@<reserved-domain-on-craig-review>
+    This is a Phase-1-style edit to 01-bootstrap-craig-admin.yaml
+    (plus the matching vault-record login in 04 and README copy).
+
+(C) Pre-create a domain reservation declaratively if the
+    keeper-enterprise.v1 (or sibling) schema supports it. This run did
+    NOT investigate that path — see operator-followup.md.
+
+Once one of (A)/(B)/(C) clears, re-run from manifest 01 in the
+interleaved chain. The MC at mc_enterprise_id=329236 stays in place
+between runs.
+
+----------------------------------------------------------------
+Posture at abort
+----------------------------------------------------------------
+
+- HEAD before run:  7eb5f03
+- Manifest 00:      applied live; MC craig-review exists at
+                    mc_enterprise_id=329236.
+- Manifest 01-06:   not applied. No admin user, no vault records, no
+                    PAM resources, no KSM app/token, no rotation
+                    policy, no workflow, no AI tokens.
+- Live tenant:      MC `craig-review` is the only new resource.
+                    Pre-existing MCs untouched.
+- KSM auth:         confirmed end-to-end (plan + apply both used
+                    KsmLoginHelper).
+- Stash record:     not created (admin user not provisioned).
+- KSM OTAT:         not created (03 not applied).
+
+----------------------------------------------------------------
+Evidence files this run produced
+----------------------------------------------------------------
+
+evidence/live-plan-00-msp-add-craig-review.json          (refreshed pre-apply)
+evidence/live-apply-00-msp-add-craig-review.txt          (apply transcript, exit 0)
+evidence/live-replan-00-msp-add-craig-review.json        (post-apply idempotence)
+evidence/live-plan-01-bootstrap-craig-admin.json         (pre-apply, create=1)
+evidence/live-apply-01-bootstrap-craig-admin.txt         (apply transcript, exit 1)
+evidence/live-replan-01-bootstrap-craig-admin.json       (post-failure, still create=1)
+evidence/applied-uids.json                               (craig-review MC only)
+evidence/idempotence-notes.md                            (00 storage/addon drift)
+evidence/operator-followup.md                            (updated with this blocker)
+evidence/abort-reason.txt                                (this file)

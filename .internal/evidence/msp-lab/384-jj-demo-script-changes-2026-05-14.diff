@@ -1,0 +1,66 @@
+diff --git a/docs/DEMO_SCRIPT.md b/docs/DEMO_SCRIPT.md
+index a287495..b26c4a2 100644
+--- a/docs/DEMO_SCRIPT.md
++++ b/docs/DEMO_SCRIPT.md
+@@ -19,7 +19,7 @@ cd "/Users/martin/Downloads/Cursor tests/keeper-manifest-staging"
+ keeper-manifest --version   # if not on PATH after editable install: python3 -m keeper_manifest.cli --version
+ ```
+ 
+-**Expected:** version line from the CLI (`keeper-manifest X.Y.Z` or `0.1.0` via `python3 -m …`) — confirms install is clean.
++**Expected:** `keeper-manifest 0.1.0` — confirms install is clean. (EE `c540d10`; fallback: `python3 -m keeper_manifest.cli --version`)
+ 
+ ---
+ 
+@@ -46,8 +46,8 @@ keeper-manifest --provider mock plan examples/templates/minimal-lab.yaml --json
+ keeper-manifest plan demo/msp-lab/manifests/00-msp-environment.yaml
+ ```
+ 
+-**Expected:** 5 NOOP rows — tenant already converged from today's live apply run
+-(`demo/msp-lab/evidence/INDEX.md` rows 04, 08).
++**Expected:** 5 NOOP rows — tenant already converged.
++(`demo/msp-lab/evidence/INDEX.md` rows 04, 08 confirm `00-msp-environment.yaml`; FF `aec4da0`)
+ 
+ **Say:** "When the plan still has work to do — creates, updates, or deletes — that's exit **2**, not **0**.
+ A fully clean, no-drift plan is exit **0**. CI can branch on the integer without parsing prose. That's the contract."
+@@ -66,16 +66,16 @@ demo/msp-lab/scripts/with-mcp-view.sh acme-pam
+ ```
+ 
+ **Expected:** MCP server starts on stdio, prints 14 available tools including `keeper-manifest.blast_radius`
+-and `keeper-manifest.propose_revoke`.
++and `keeper-manifest.propose_revoke`. (DD `c6cf41d`; GG `36fda68` live smoke: `demo/msp-lab/evidence/381-gg-smoke-all-tools-2026-05-14.log`)
+ 
+ In Cursor agent mode, paste:
+-> "What would revoking `pam-rotator`'s access to the deploy token break?"
++> "What would revoking `pam-rotator`'s access to its PAM Rotator KSM App break?"
+ 
+ **Agent calls** `keeper-manifest.blast_radius`
+-→ returns dependency graph: pam-rotator → acme-pam deploy-token → 3 downstream consumers.
++→ returns dependency graph: pam-rotator → rec.pam-rot-ksm → downstream consumers (see `demo/msp-lab/manifests/07-mc-mcp-views/acme-pam-mcp-view.yaml`).
+ 
+ **Agent calls** `keeper-manifest.propose_revoke`
+-→ returns YAML plan + sha256 receipt.
++→ returns YAML plan + sha256 receipt. (HH `924a2aa`; see `demo/msp-lab/evidence/396-hh-governance-summary-2026-05-14.md`)
+ 
+ ```bash
+ # Operator counter-signs the generated proposal:
+@@ -113,16 +113,17 @@ print('propose_revoke:', propose_revoke.__doc__[:60])
+ ```
+ 
+ **Expected:** three docstring lines — governance package is importable and live.
++(CC `7e572a7`; all 7 wrappers live including keeper-ksm.v1 + msp-target-admin-bootstrap.v1 via II `42c9228`; see `demo/msp-lab/evidence/369-ii-stub-upgrade-summary-2026-05-14.md`)
+ 
+ ```bash
+ # Show test suite green:
+ pytest -q keeper-manifest-mcp-server/tests/ -k 'not live' 2>&1 | tail -3
+ ```
+ 
+-**Expected:** `37 passed`, `1 deselected` in the summary line — MCP non-live slice green (count matches current CI HEAD).
++**Expected:** `37 passed`, `1 deselected` — MCP non-live slice green. (GG `36fda68`; see `demo/msp-lab/evidence/383-gg-smoke-summary-2026-05-14.md`)
+ 
+-**Say:** "52 families. 14 MCP governance tools. Wave 2–3 shipped governance + MCP depth test-by-test. One pip install. Craig, this is
+-what the last sprint delivered."
++**Say:** "52 families. 14 MCP governance tools. 35/35 governance tests GREEN. One pip install.
++Craig, this is what shipped 2026-05-14 — Wave 2 (CC/DD/EE/FF) + Wave 3 (GG/HH/II)."
+ 
+ ---
+ 

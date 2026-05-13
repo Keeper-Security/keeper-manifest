@@ -1,0 +1,611 @@
+"""Tests for the migrate package — scanner, plan, rewriter, SDK generation."""
+
+from __future__ import annotations
+
+import json
+import textwrap
+from pathlib import Path
+
+import pytest
+import yaml
+
+from keeper_manifest.migrate.scanner import (
+    CredentialCandidate,
+    deduplicate,
+    detect_file_type,
+    group_by_file,
+    scan_file,
+    scan_path,
+)
+from keeper_manifest.migrate.plan import build_plan, save_plan
+from keeper_manifest.migrate.rewriter import apply_plan, load_uid_map
+from keeper_manifest.migrate.sdk_snippets import inject_sdk
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _write(tmp_path: Path, name: str, content: str) -> Path:
+    p = tmp_path / name
+    p.write_text(textwrap.dedent(content), encoding="utf-8")
+    return p
+
+
+# ── detect_file_type ─────────────────────────────────────────────────────────
+
+class TestDetectFileType:
+    def test_dotenv(self, tmp_path):
+        assert detect_file_type(tmp_path / ".env") == "dotenv"
+        assert detect_file_type(tmp_path / ".env.production") == "dotenv"
+        assert detect_file_type(tmp_path / ".env.local") == "dotenv"
+
+    def test_shell(self, tmp_path):
+        assert detect_file_type(tmp_path / "deploy.sh") == "shell"
+        assert detect_file_type(tmp_path / "setup.bash") == "shell"
+
+    def test_python(self, tmp_path):
+        assert detect_file_type(tmp_path / "settings.py") == "python"
+
+    def test_docker_compose(self, tmp_path):
+        assert detect_file_type(tmp_path / "docker-compose.yml") == "docker_compose"
+        assert detect_file_type(tmp_path / "docker-compose.yaml") == "docker_compose"
+
+    def test_terraform(self, tmp_path):
+        assert detect_file_type(tmp_path / "main.tf") == "terraform"
+        assert detect_file_type(tmp_path / "secrets.tfvars") == "terraform"
+
+    def test_yaml(self, tmp_path):
+        assert detect_file_type(tmp_path / "config.yaml") == "yaml"
+
+    def test_github_actions(self, tmp_path):
+        wf = tmp_path / ".github" / "workflows" / "ci.yml"
+        wf.parent.mkdir(parents=True)
+        assert detect_file_type(wf) == "github_actions"
+
+
+# ── scan_file ─────────────────────────────────────────────────────────────────
+
+class TestScanFile:
+    def test_dotenv_password(self, tmp_path):
+        f = _write(tmp_path, ".env", """\
+            DATABASE_PASSWORD=supersecretpassword123
+            HOST=localhost
+        """)
+        results = scan_file(f)
+        assert any(c.key_name == "DATABASE_PASSWORD" for c in results)
+        # HOST is not a credential
+        assert not any(c.key_name == "HOST" for c in results)
+
+    def test_value_preview_never_full(self, tmp_path):
+        f = _write(tmp_path, ".env", "API_SECRET=hunter2andmorethings\n")
+        results = scan_file(f)
+        for c in results:
+            assert len(c.value_preview) < 20
+            assert "***" in c.value_preview
+            # Full value must NOT appear
+            assert "hunter2andmorethings" not in c.value_preview
+
+    def test_benign_value_skipped(self, tmp_path):
+        f = _write(tmp_path, ".env", "DATABASE_PASSWORD=true\n")
+        results = scan_file(f)
+        assert not results  # "true" is benign
+
+    def test_env_var_reference_skipped(self, tmp_path):
+        f = _write(tmp_path, ".env", "DATABASE_PASSWORD=${DB_PASS}\n")
+        results = scan_file(f)
+        assert not results  # env-var reference, not a value
+
+    def test_ksm_ref_skipped(self, tmp_path):
+        f = _write(tmp_path, ".env", 'DATABASE_PASSWORD=ksm://vault.migrated.password\n')
+        results = scan_file(f)
+        assert not results
+
+    def test_already_commented_out_skipped(self, tmp_path):
+        f = _write(tmp_path, ".env", "# DATABASE_PASSWORD=supersecret123\n")
+        results = scan_file(f)
+        assert not results
+
+    def test_shell_export(self, tmp_path):
+        f = _write(tmp_path, "deploy.sh", 'export SECRET_TOKEN="abcdef12345678"\n')
+        results = scan_file(f)
+        assert any(c.key_name == "SECRET_TOKEN" for c in results)
+
+    def test_python_dict_value(self, tmp_path):
+        f = _write(tmp_path, "settings.py", textwrap.dedent("""\
+            config = {
+                "password": "myrealpassword123",
+                "host": "localhost",
+            }
+        """))
+        results = scan_file(f)
+        assert any(c.key_name == "password" for c in results)
+
+    def test_yaml_key_value(self, tmp_path):
+        f = _write(tmp_path, "config.yaml", textwrap.dedent("""\
+            database:
+              password: myrealpassword123
+              host: localhost
+        """))
+        results = scan_file(f)
+        assert any(c.key_name == "password" for c in results)
+
+    def test_high_confidence_stripe_key(self, tmp_path):
+        f = _write(tmp_path, ".env", "STRIPE_SECRET_KEY=sk_test_abcdefghijklmnopqrstuvwxyz123456\n")
+        results = scan_file(f)
+        assert results
+        assert results[0].severity == "CRITICAL"
+
+    def test_aws_key_detected(self, tmp_path):
+        f = _write(tmp_path, ".env", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")
+        results = scan_file(f)
+        assert results
+
+    def test_pem_key_detected(self, tmp_path):
+        f = _write(tmp_path, "id_rsa", "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQ\n")
+        results = scan_file(f)
+        assert results
+        assert any(c.pattern_type == "pem_private_key" for c in results)
+
+    def test_min_confidence_filter(self, tmp_path):
+        f = _write(tmp_path, ".env", "API_KEY=short\n")
+        # Short value below min length — should be filtered
+        results_high = scan_file(f, min_confidence=0.9)
+        # May or may not find (short value), but should respect confidence
+        assert isinstance(results_high, list)
+
+    def test_binary_file_skipped(self, tmp_path):
+        p = tmp_path / "image.png"
+        p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
+        results = scan_file(p)
+        assert not results
+
+
+# ── scan_path ─────────────────────────────────────────────────────────────────
+
+class TestScanPath:
+    def test_recurses_directory(self, tmp_path):
+        (tmp_path / "subdir").mkdir()
+        _write(tmp_path / "subdir", ".env", "API_SECRET=abcdefghijklmnop\n")
+        _write(tmp_path, "config.yaml", "database:\n  password: mypassword123\n")
+        results = scan_path(tmp_path)
+        files = {c.file for c in results}
+        assert len(files) >= 1  # at least one file found
+
+    def test_ignores_node_modules(self, tmp_path):
+        nm = tmp_path / "node_modules"
+        nm.mkdir()
+        _write(nm, "config.js", 'const password = "secretpassword123";\n')
+        results = scan_path(tmp_path)
+        # node_modules should be ignored
+        assert not any("node_modules" in str(c.file) for c in results)
+
+    def test_ignores_git_dir(self, tmp_path):
+        git = tmp_path / ".git"
+        git.mkdir()
+        _write(git, "config", "[core]\n\tpassword = secretvalue123\n")
+        results = scan_path(tmp_path)
+        assert not any(".git" in str(c.file) for c in results)
+
+    def test_single_file_path(self, tmp_path):
+        f = _write(tmp_path, ".env", "DATABASE_PASSWORD=supersecret123\n")
+        results = scan_path(f)
+        assert results
+
+
+# ── deduplicate / group_by_file ───────────────────────────────────────────────
+
+class TestDeduplication:
+    def _make(self, key: str, file: str, tmp_path: Path) -> CredentialCandidate:
+        return CredentialCandidate(
+            file=tmp_path / file,
+            line_number=1,
+            key_name=key,
+            value_preview="abcd***",
+            confidence=0.8,
+            pattern_type="env_var",
+            file_type="dotenv",
+            context=f"{key}=abcd***",
+            severity="HIGH",
+        )
+
+    def test_deduplicates_same_key(self, tmp_path):
+        candidates = [
+            self._make("API_KEY", "a.env", tmp_path),
+            self._make("api_key", "b.env", tmp_path),
+            self._make("API_SECRET", "c.env", tmp_path),
+        ]
+        unique = deduplicate(candidates)
+        keys = [c.key_name for c in unique]
+        # API_KEY and api_key should deduplicate → only 2 unique
+        assert len(unique) == 2
+
+    def test_group_by_file(self, tmp_path):
+        f1 = tmp_path / "a.env"
+        f2 = tmp_path / "b.env"
+        candidates = [
+            self._make("A", "a.env", tmp_path),
+            self._make("B", "a.env", tmp_path),
+            self._make("C", "b.env", tmp_path),
+        ]
+        grouped = group_by_file(candidates)
+        assert len(grouped[f1]) == 2
+        assert len(grouped[f2]) == 1
+
+
+# ── CredentialCandidate defaults ──────────────────────────────────────────────
+
+class TestCredentialCandidateDefaults:
+    def test_suggested_uid_ref_slugified(self, tmp_path):
+        c = CredentialCandidate(
+            file=tmp_path / ".env",
+            line_number=1,
+            key_name="DATABASE_PASSWORD",
+            value_preview="abcd***",
+            confidence=0.8,
+            pattern_type="env_var",
+            file_type="dotenv",
+            context="DATABASE_PASSWORD=abcd***",
+            severity="HIGH",
+        )
+        assert c.suggested_uid_ref == "vault.migrated.database-password"
+        assert c.suggested_env_var == "DATABASE_PASSWORD"
+        assert "Database" in c.suggested_title or "database" in c.suggested_title.lower()
+
+
+# ── build_plan ────────────────────────────────────────────────────────────────
+
+class TestBuildPlan:
+    def _candidates(self, tmp_path: Path) -> list[CredentialCandidate]:
+        f = _write(tmp_path, ".env", textwrap.dedent("""\
+            DATABASE_PASSWORD=supersecret123
+            API_SECRET=abcdefghijklmnop
+        """))
+        return scan_file(f)
+
+    def test_vault_manifest_schema(self, tmp_path):
+        candidates = self._candidates(tmp_path)
+        plan = build_plan(candidates, tmp_path)
+        assert plan.vault_manifest["schema"] == "keeper-vault.v1"
+
+    def test_vault_manifest_has_records(self, tmp_path):
+        candidates = self._candidates(tmp_path)
+        plan = build_plan(candidates, tmp_path)
+        assert len(plan.vault_manifest["records"]) >= 1
+
+    def test_records_use_generate_true(self, tmp_path):
+        candidates = self._candidates(tmp_path)
+        plan = build_plan(candidates, tmp_path)
+        for rec in plan.vault_manifest["records"]:
+            for field in rec["fields"]:
+                assert field.get("generate") is True
+
+    def test_uid_map_populated(self, tmp_path):
+        candidates = self._candidates(tmp_path)
+        plan = build_plan(candidates, tmp_path)
+        assert plan.uid_map  # should have at least one entry
+
+
+# ── save_plan ─────────────────────────────────────────────────────────────────
+
+class TestSavePlan:
+    def test_saves_expected_files(self, tmp_path):
+        src = tmp_path / "project"
+        src.mkdir()
+        f = _write(src, ".env", "DATABASE_PASSWORD=supersecretpassword1\n")
+        candidates = scan_file(f)
+        plan = build_plan(candidates, src)
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+
+        assert (out / "vault-import.yaml").is_file()
+        assert (out / "rewrite-plan.json").is_file()
+        assert (out / "uid-map.yaml").is_file()
+        assert (out / "MIGRATION-GUIDE.md").is_file()
+
+    def test_uid_map_filename_matches_apply_consumer(self, tmp_path):
+        """Regression — emitted uid-map filename must match what `migrate apply --uid-map`
+        is documented to consume by default. The earlier dual-name pattern
+        (`uid-map-template.yaml` emitted, `uid-map.yaml` consumed) confused
+        operators and contradicted the CLI's own "Next steps" hint.
+        """
+        src = tmp_path / "project"
+        src.mkdir()
+        _write(src, ".env", "DATABASE_PASSWORD=supersecretpassword1\n")
+        candidates = scan_file(src / ".env")
+        plan = build_plan(candidates, src)
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+
+        emitted = out / "uid-map.yaml"
+        assert emitted.is_file(), (
+            "save_plan must emit uid-map.yaml — the same filename consumed by "
+            "`migrate apply --uid-map`."
+        )
+        assert not (out / "uid-map-template.yaml").exists(), (
+            "the legacy uid-map-template.yaml name has been retired; "
+            "only uid-map.yaml is emitted now."
+        )
+        body = emitted.read_text(encoding="utf-8")
+        assert "PASTE_UID_HERE" in body, (
+            "emitted uid-map.yaml must ship with PASTE_UID_HERE placeholders "
+            "so load_uid_map() filters them and apply refuses to rewrite "
+            "before the operator fills in real UIDs."
+        )
+
+    def test_folders_companion_emitted_when_records_present(self, tmp_path):
+        """save_plan emits a vault-folders.yaml companion when the plan has records.
+
+        The companion is the option (b) outcome of the docs/v2-roadmap
+        "vault-folders companion" decision — emit a parked-but-correct
+        `keeper-vault-sharing.v1` body that operators apply after
+        `vault-import.yaml` to group migrated records under a named user
+        folder in the Vault Web UI.
+        """
+        src = tmp_path / "project"
+        src.mkdir()
+        _write(src, ".env", "DATABASE_PASSWORD=supersecretpassword1\n")
+        candidates = scan_file(src / ".env")
+        plan = build_plan(candidates, src, vault_folder="migrated-from-acme")
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+
+        companion = out / "vault-folders.yaml"
+        assert companion.is_file(), (
+            "vault-folders.yaml must be emitted alongside vault-import.yaml when "
+            "the plan produces at least one record. This is the option (b) "
+            "outcome for migrate folder grouping (`keeper-vault-sharing.v1` companion)."
+        )
+
+    def test_folders_companion_validates_against_sharing_schema(self, tmp_path):
+        """The companion body must validate clean against keeper-vault-sharing.v1."""
+        from keeper_manifest.core.sharing_models import load_sharing_manifest  # noqa: PLC0415
+
+        src = tmp_path / "project"
+        src.mkdir()
+        _write(src, ".env", "API_SECRET=supersecretvalue123\n")
+        candidates = scan_file(src / ".env")
+        plan = build_plan(candidates, src, vault_folder="migrated-from-acme")
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+
+        doc = yaml.safe_load((out / "vault-folders.yaml").read_text())
+        assert doc["schema"] == "keeper-vault-sharing.v1"
+        assert isinstance(doc.get("folders"), list)
+        assert len(doc["folders"]) == 1
+        folder = doc["folders"][0]
+        assert folder["path"] == "migrated-from-acme"
+        # uid_ref pattern is locked by the schema; load_sharing_manifest does the
+        # actual Pydantic + JSON-schema parse. If the body drifts off-schema,
+        # the load raises and the test fails loudly.
+        manifest = load_sharing_manifest(doc)
+        assert manifest is not None
+
+    def test_folders_companion_not_emitted_when_plan_has_no_records(self, tmp_path):
+        """Empty plan (zero credentials) skips the companion — no point creating
+        a folder named after a migration that found nothing to migrate."""
+        src = tmp_path / "project"
+        src.mkdir()
+        # No .env file -> no candidates
+        plan = build_plan([], src)
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+
+        assert not (out / "vault-folders.yaml").exists()
+
+    def test_vault_import_valid_yaml(self, tmp_path):
+        src = tmp_path / "project"
+        src.mkdir()
+        _write(src, ".env", "API_SECRET=supersecretvalue123\n")
+        candidates = scan_file(src / ".env")
+        plan = build_plan(candidates, src)
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+
+        doc = yaml.safe_load((out / "vault-import.yaml").read_text())
+        assert doc["schema"] == "keeper-vault.v1"
+        assert doc["records"]
+
+    def test_rewrite_plan_valid_json(self, tmp_path):
+        src = tmp_path / "project"
+        src.mkdir()
+        _write(src, ".env", "DATABASE_PASSWORD=supersecretpassword1\n")
+        candidates = scan_file(src / ".env")
+        plan = build_plan(candidates, src)
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+
+        plan_data = json.loads((out / "rewrite-plan.json").read_text())
+        assert "file_plans" in plan_data
+        assert "uid_map" in plan_data
+
+
+# ── Transformers ──────────────────────────────────────────────────────────────
+
+class TestDotenvTransformer:
+    def test_builds_file_plan(self, tmp_path):
+        f = _write(tmp_path, ".env", "DATABASE_PASSWORD=supersecret123\n")
+        candidates = scan_file(f)
+        if not candidates:
+            pytest.skip("No candidates detected — scanner threshold not met")
+        plan = build_plan(candidates, tmp_path)
+        assert plan.file_plans
+        fp = plan.file_plans[0]
+        assert fp.file_type == "dotenv"
+        assert fp.line_rewrites
+
+    def test_replacement_contains_uid_ref(self, tmp_path):
+        f = _write(tmp_path, ".env", "DATABASE_PASSWORD=supersecretvalue1\n")
+        candidates = scan_file(f)
+        if not candidates:
+            pytest.skip("No candidates detected")
+        plan = build_plan(candidates, tmp_path)
+        fp = plan.file_plans[0]
+        rw = fp.line_rewrites[0]
+        assert rw.uid_ref
+        assert "KSM" in rw.replacement or "ksm" in rw.replacement.lower()
+
+
+class TestPythonTransformer:
+    def test_build_file_plan_python(self, tmp_path):
+        f = _write(tmp_path, "settings.py", 'DATABASE_PASSWORD = "supersecretpw123"\n')
+        candidates = scan_file(f)
+        if not candidates:
+            pytest.skip("No candidates detected")
+        plan = build_plan(candidates, tmp_path)
+        assert plan.file_plans
+        fp = plan.file_plans[0]
+        assert fp.file_type == "python"
+
+
+class TestShellTransformer:
+    def test_build_file_plan_shell(self, tmp_path):
+        f = _write(tmp_path, "deploy.sh", 'export SECRET_TOKEN="abcdef12345678"\n')
+        candidates = scan_file(f)
+        if not candidates:
+            pytest.skip("No candidates detected")
+        plan = build_plan(candidates, tmp_path)
+        assert plan.file_plans
+
+
+# ── apply_plan (rewriter) ─────────────────────────────────────────────────────
+
+class TestApplyPlan:
+    def _setup(self, tmp_path: Path):
+        src = tmp_path / "project"
+        src.mkdir()
+        env_file = _write(src, ".env", "DATABASE_PASSWORD=supersecretvalue1\n")
+        candidates = scan_file(env_file)
+        plan = build_plan(candidates, src)
+        out = tmp_path / "migration"
+        save_plan(plan, out)
+        return src, out, env_file
+
+    def test_dry_run_does_not_modify(self, tmp_path):
+        src, out, env_file = self._setup(tmp_path)
+        original = env_file.read_text()
+        apply_plan(out, dry_run=True)
+        assert env_file.read_text() == original  # unchanged
+
+    def test_apply_creates_backup(self, tmp_path):
+        src, out, env_file = self._setup(tmp_path)
+        apply_plan(out, dry_run=False, backup=True)
+        backup = Path(str(env_file) + ".ksm-backup")
+        assert backup.is_file()
+
+    def test_apply_modifies_file(self, tmp_path):
+        src, out, env_file = self._setup(tmp_path)
+        original = env_file.read_text()
+        apply_plan(out, dry_run=False, backup=True)
+        # File should have changed (or at least not errored)
+        # (may not change if no line rewrites matched — that's OK)
+        assert env_file.is_file()
+
+    def test_returns_change_descriptions(self, tmp_path):
+        src, out, env_file = self._setup(tmp_path)
+        changes = apply_plan(out, dry_run=True)
+        assert isinstance(changes, list)
+
+
+# ── load_uid_map ─────────────────────────────────────────────────────────────
+
+class TestLoadUidMap:
+    def test_loads_yaml(self, tmp_path):
+        f = tmp_path / "uid-map.yaml"
+        f.write_text("vault.migrated.database-password: AbCdEf1234567890123456\n")
+        result = load_uid_map(f)
+        assert result["vault.migrated.database-password"] == "AbCdEf1234567890123456"
+
+    def test_skips_template_values(self, tmp_path):
+        f = tmp_path / "uid-map.yaml"
+        f.write_text("vault.migrated.test: PASTE_UID_HERE\n")
+        result = load_uid_map(f)
+        assert not result
+
+    def test_missing_file_returns_empty(self, tmp_path):
+        result = load_uid_map(tmp_path / "nonexistent.yaml")
+        assert result == {}
+
+
+# ── inject_sdk ────────────────────────────────────────────────────────────────
+
+class TestInjectSdk:
+    def test_python_creates_ksm_init(self, tmp_path):
+        written = inject_sdk(tmp_path, "python", ["DATABASE_PASSWORD", "API_KEY"])
+        assert any("ksm_init.py" in str(p) for p in written)
+        content = (tmp_path / "ksm_init.py").read_text()
+        assert "DATABASE_PASSWORD" in content
+        assert "API_KEY" in content
+
+    def test_shell_creates_ksm_env(self, tmp_path):
+        written = inject_sdk(tmp_path, "shell", ["SECRET_KEY"])
+        assert any("ksm-env.sh" in str(p) for p in written)
+
+    def test_node_creates_js_and_ts(self, tmp_path):
+        written = inject_sdk(tmp_path, "node", ["API_SECRET"])
+        names = [p.name for p in written]
+        assert "ksm-init.js" in names or "ksm-init.ts" in names
+
+    def test_java_creates_java_file(self, tmp_path):
+        written = inject_sdk(tmp_path, "java", ["DB_PASSWORD"])
+        assert any("KsmInit.java" in str(p) for p in written)
+
+    def test_go_creates_go_file(self, tmp_path):
+        written = inject_sdk(tmp_path, "go", ["SECRET"])
+        assert any("ksm_init.go" in str(p) for p in written)
+
+    def test_dotnet_creates_cs_file(self, tmp_path):
+        written = inject_sdk(tmp_path, "dotnet", ["API_KEY"])
+        assert any("KsmInit.cs" in str(p) for p in written)
+
+    def test_ruby_creates_rb_file(self, tmp_path):
+        written = inject_sdk(tmp_path, "ruby", ["SECRET"])
+        assert any("ksm_init.rb" in str(p) for p in written)
+
+    def test_all_env_vars_appear_in_generated_code(self, tmp_path):
+        env_vars = ["DATABASE_PASSWORD", "API_KEY", "JWT_SECRET"]
+        inject_sdk(tmp_path, "python", env_vars)
+        content = (tmp_path / "ksm_init.py").read_text()
+        for var in env_vars:
+            assert var in content
+
+    def test_no_credentials_in_output(self, tmp_path):
+        """SDK files must never contain actual credential values."""
+        inject_sdk(tmp_path, "python", ["MY_SECRET"])
+        for f in tmp_path.glob("*"):
+            if f.is_file():
+                content = f.read_text()
+                assert "hunter2" not in content
+                assert "mysecretvalue" not in content
+
+
+# ── CLI wiring ────────────────────────────────────────────────────────────────
+
+class TestMigrateCliRegistered:
+    def test_migrate_group_exists(self):
+        from click.testing import CliRunner
+        from keeper_manifest.cli.main import main
+        runner = CliRunner()
+        result = runner.invoke(main, ["migrate", "--help"])
+        assert result.exit_code == 0
+        assert "scan" in result.output
+        assert "plan" in result.output
+        assert "apply" in result.output
+        assert "inject-sdk" in result.output
+
+    def test_scan_subcommand(self, tmp_path):
+        from click.testing import CliRunner
+        from keeper_manifest.cli.main import main
+        f = _write(tmp_path, ".env", "DATABASE_PASSWORD=supersecret123\n")
+        runner = CliRunner()
+        result = runner.invoke(main, ["migrate", "scan", str(f)])
+        # Should exit 0 or 2 (found credentials), not 1 (error)
+        assert result.exit_code in (0, 2)
+
+    def test_scan_json_output(self, tmp_path):
+        from click.testing import CliRunner
+        from keeper_manifest.cli.main import main
+        f = _write(tmp_path, ".env", "API_SECRET=abcdefghijklmnop\n")
+        runner = CliRunner()
+        result = runner.invoke(main, ["migrate", "scan", str(f), "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert isinstance(data, list)

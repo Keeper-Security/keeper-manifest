@@ -1,0 +1,30 @@
+# =============================================================
+# msp-target-admin-bootstrap.v1 — per-MC demoview user (acme-healthcare)
+#
+# Creates demoview-healthcare@augenblik.eu directly in the
+# acme-healthcare MC. See acme-fintech/11-demoview-bootstrap.yaml
+# for the strategy rationale.
+#
+# HIPAA-aligned MC has require_2fa enforced — TOTP enrolment via the
+# bootstrap path is critical, not optional. enrol_totp: true makes
+# the seed available either via server-side enrolment (auth-as-user
+# success path) or via the seed-stash fallback (oneTimeCode field
+# in the operator's vault).
+# =============================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Per-MC demoview user — eliminates invite-acceptance dependency"
+  operator: "msawczyn+msplab@acme-demo.com"
+  created_for: "Keeper Manifest Craig review demo 2026-05"
+  ticket: "internal/persona-envs-demoview-2026-05"
+
+target_mc: acme-healthcare
+
+admin_bootstraps:
+  - uid_ref: demoview-healthcare
+    email: demoview-healthcare@augenblik.eu
+    name: "Demo Viewer — Healthcare"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "AcmeHealthcare-DemoView"

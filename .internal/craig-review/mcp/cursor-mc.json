@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "keeper-manifest-craig-review": {
+      "type": "stdio",
+      "command": "keeper-manifest",
+      "args": ["mcp", "serve"],
+      "env": {
+        "KEEPER_CONFIG": "/PATH/TO/.keeper/msplab-msp-admin.json",
+        "KEEPER_MANIFEST_TARGET_MC": "craig-review"
+      }
+    }
+  }
+}

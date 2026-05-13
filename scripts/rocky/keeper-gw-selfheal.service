@@ -1,0 +1,10 @@
+[Unit]
+Description=Keeper Gateway self-heal check
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/keeper-gw-selfheal.sh
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,17 @@
+{
+  "_tool": "dsk.inspect_record",
+  "_args": {"record_uid": "rec.db.prod"},
+  "_invoked_at": "2026-05-14T14:50:40Z",
+  "_invoked_via": "CallMcpTool",
+  "_server": "user-dsk-mcp",
+  "_status": "green",
+  "result": {
+    "uid": "rec.db.prod",
+    "title": "Production Database Login",
+    "kind": "credential",
+    "principals": ["p.alice", "team.ops"],
+    "rotation_settings": {"cadence_days": 30, "method": "mock"},
+    "refusals_active": [],
+    "redacted": true
+  }
+}

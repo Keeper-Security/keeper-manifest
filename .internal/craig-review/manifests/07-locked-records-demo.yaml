@@ -1,0 +1,62 @@
+# =============================================================
+# Locked records demo (Option A: soft lock).
+#
+# Three of the demo vault records are sealed via top-level lock
+# + a per-record override. Try to mutate them via a follow-up edit
+# (see 07b-attempt-delete-locked.yaml); the planner refuses with
+# LockedResourceError before any provider call.
+#
+# Unlock paths (Phase 1):
+#   gitops    — change `lock.mode` to `off` in this YAML and re-apply.
+#               Version-control review IS the protection (per design memo
+#               .internal/proposals/locked-manifests.md).
+#   env_flag  — set KEEPER_MANIFEST_UNLOCK=<this-manifest-path> to
+#               break-glass for the matching path only. Multiple paths
+#               via ':' separation. Per-manifest scope, never global.
+# =============================================================
+schema: keeper-vault.v1
+
+lock:
+  mode: enforce
+  unlock: gitops
+  reason: "Demo: showing manifest-level lock as a default. Override per-record below if needed."
+  sealed_at: "2026-05-15T07:00:00Z"
+
+records:
+  - uid_ref: rec.craig.demo-locked-prod-cred
+    title: "Prod DB credentials (sealed)"
+    type: login
+    fields:
+      - type: login
+        value: ["demo-prod-db"]
+      - type: password
+        value: ["DEMO_ROTATE_ME"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Sealed manifest-level. Edit lock.mode in 07 to mutate."
+    # inherits manifest-level enforce/gitops
+
+  - uid_ref: rec.craig.demo-locked-signing-key
+    title: "Code signing token (CAB-only)"
+    type: login
+    lock:
+      mode: enforce
+      unlock: env_flag
+      reason: "Break-glass via KEEPER_MANIFEST_UNLOCK=<path> only."
+    fields:
+      - type: login
+        value: ["release-signing"]
+      - type: password
+        value: ["DEMO_ROTATE_ME"]
+
+  - uid_ref: rec.craig.demo-unlocked-example
+    title: "Marketing API token (mutable)"
+    type: login
+    lock:
+      mode: "off"
+    fields:
+      - type: login
+        value: ["marketing-api"]
+      - type: password
+        value: ["DEMO_ROTATE_ME"]

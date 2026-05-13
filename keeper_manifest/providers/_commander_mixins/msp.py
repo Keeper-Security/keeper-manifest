@@ -1,0 +1,484 @@
+"""Mixin — msp resource family of CommanderCliProvider.
+
+Private implementation module. Not a public API.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.msp import (
+    _msp_add_command_kwargs,
+    _msp_change_name,
+    _msp_find_target,
+    _msp_guard_update_name_collision,
+    _msp_plan_changes,
+    _msp_target_mc,
+    _msp_update_command_kwargs,
+)
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_keepercommander_version_for_apply,
+)
+from keeper_manifest.providers.commander_cli import (
+    _MSP_APPLY_UNSUPPORTED_REASON,
+    _MSP_CREATE_ONLY_UNSUPPORTED_REASON,
+    _MSP_MANAGED_COMPANY_RESOURCE_TYPES,
+    ConflictError,
+)
+
+if TYPE_CHECKING:
+    pass
+
+LOGGER = logging.getLogger(__name__)
+
+
+class _MspMixin:
+    """Method carrier — msp resource family."""
+
+    if TYPE_CHECKING:
+        # Cross-mixin methods (transport)
+        def _get_keeper_params(self) -> Any: ...
+        def _with_keeper_session_refresh(self, fn: Any, *a: Any, **kw: Any) -> Any: ...
+        # Cross-mixin methods (pam_core)
+        def discover_managed_companies(self, *a: Any, **kw: Any) -> Any: ...
+
+    def _with_mc_context(self, mc: str | int, fn: Callable[[Any], Any]) -> Any:
+        """Run ``fn(mc_params)`` with the Commander session switched to a managed company.
+
+        Wraps ``Commander/keepercommander/commands/msp.py`` switching state:
+
+        1. Verifies no MC switch is already active (Commander rejects nested switches —
+           ``SwitchToMcCommand.execute`` raises ``CommandError`` when
+           ``current_mc_id is not None``).
+        2. Calls ``SwitchToMcCommand().execute(msp_params, mc=str(mc))`` which logs in to
+           the managed company, populates the module globals
+           ``current_mc_id`` / ``mc_params_dict`` / ``msp_params``.
+        3. Looks up the MC-scoped ``KeeperParams`` via
+           ``mc_params_dict[current_mc_id]`` and passes it to ``fn``.
+        4. Restores the MSP session in a ``finally`` clause via
+           ``SwitchToMspCommand().execute(msp_params)``.
+
+        Not thread-safe — Commander's switching globals are module-scoped. The
+        keeper-manifest apply path is serial, so this is fine.
+
+        ``mc`` accepts an MC name (case-insensitive in Commander) or a numeric
+        ``mc_enterprise_id`` (int or numeric string); both are forwarded to
+        ``SwitchToMcCommand`` as ``str``.
+
+        Special-case — the case-insensitive literal ``"msp"`` (after stripping
+        whitespace) is the documented sentinel meaning "the MSP-parent
+        enterprise itself, not any managed company". When ``mc`` matches the
+        sentinel, ``_with_mc_context`` short-circuits: no Commander switch is
+        attempted, ``fn`` receives the cached MSP-parent ``KeeperParams``
+        directly, and no switch-back is needed (Commander would otherwise
+        raise ``Managed Company "msp" not found`` because the parent is not
+        a managed company by definition). This is the only path that lets
+        ``msp-target-admin-bootstrap.v1`` / ``keeper-enterprise.v1`` manifests
+        target ``target_mc: msp`` without bespoke per-call-site sentinel
+        handling sprinkled across every plan/apply mixin.
+        """
+        if isinstance(mc, str) and mc.strip().lower() == "msp":
+            return fn(self._get_keeper_params())
+
+        try:
+            from keepercommander.commands import msp as _msp_mod
+            from keepercommander.commands.msp import (
+                SwitchToMcCommand,
+                SwitchToMspCommand,
+            )
+        except (ImportError, AttributeError) as exc:
+            raise CapabilityError(
+                reason=f"Commander MSP switching commands unavailable: {exc}",
+                next_action=(
+                    "upgrade keepercommander to a version that provides "
+                    "keepercommander.commands.msp.SwitchToMcCommand and "
+                    "SwitchToMspCommand"
+                ),
+            ) from exc
+
+        if getattr(_msp_mod, "current_mc_id", None) is not None:
+            raise CapabilityError(
+                reason=(
+                    f"Commander session is already switched to managed company "
+                    f"current_mc_id={_msp_mod.current_mc_id!r}; nested switch-to-mc "
+                    "is rejected by Commander"
+                ),
+                next_action=(
+                    "exit the active MC context (`switch-to-msp`) before calling "
+                    "_with_mc_context, or refactor the caller to share a single MC scope"
+                ),
+            )
+
+        msp_params = self._get_keeper_params()
+        # ``Commander/keepercommander/commands/msp.py:SwitchToMcCommand.execute``
+        # reads ``params.enterprise['managed_companies']`` directly and crashes
+        # with ``TypeError: 'NoneType' object is not subscriptable`` when the
+        # in-process session has not yet hydrated the enterprise dict (fresh
+        # KsmLoginHelper-backed login hits this on the first MC switch in a
+        # process — apply paths previously worked only because plan-time
+        # ``discover_enterprise`` warmed it up first). Mirror the warmup that
+        # ``discover_managed_companies`` does so the switch is safe whether
+        # ``_with_mc_context`` runs cold (Phase E ``discover_enterprise`` framing
+        # path) or after a prior in-process query (legacy apply path).
+        #
+        # ``hasattr`` gates the warmup to genuine ``KeeperParams`` instances
+        # (or any object exposing an ``enterprise`` attribute slot). Test
+        # fixtures that pass a bare ``object()`` for ``msp_params`` —
+        # together with FakeSwitch implementations that never read
+        # ``params.enterprise`` — are unaffected.
+        if hasattr(msp_params, "enterprise") and msp_params.enterprise is None:
+            try:
+                from keepercommander import api as _api_mc_warmup
+            except ImportError as exc:
+                raise CapabilityError(
+                    reason=f"_with_mc_context requires keepercommander: {exc}",
+                    next_action="pip install 'keepercommander>=18.0.0,<19'",
+                ) from exc
+            _api_mc_warmup.query_enterprise(msp_params)
+        result: Any = None
+        original_exc: Exception | None = None
+        try:
+            SwitchToMcCommand().execute(msp_params, mc=str(mc))
+            active_mc_id = getattr(_msp_mod, "current_mc_id", None)
+            if active_mc_id is None:
+                raise CapabilityError(
+                    reason=(
+                        "Commander SwitchToMcCommand returned without setting current_mc_id; "
+                        f"managed-company {mc!r} did not load"
+                    ),
+                    next_action=(
+                        "verify the managed-company name/id is visible in `msp-info` and "
+                        "the MSP admin has permissions to switch into it"
+                    ),
+                )
+            mc_params_dict = getattr(_msp_mod, "mc_params_dict", None) or {}
+            mc_params = mc_params_dict.get(active_mc_id)
+            if mc_params is None:
+                raise CapabilityError(
+                    reason=(
+                        "Commander mc_params_dict is missing the just-switched managed "
+                        f"company id={active_mc_id!r}; cannot run MC-scoped fn"
+                    ),
+                    next_action=(
+                        "inspect Commander logs for login_and_get_mc_params_login_v3 "
+                        "errors against the target MC"
+                    ),
+                )
+            result = fn(mc_params)
+        except Exception as exc:
+            original_exc = exc
+            raise
+        finally:
+            if getattr(_msp_mod, "current_mc_id", None) is not None:
+                try:
+                    SwitchToMspCommand().execute(msp_params)
+                except Exception as restore_exc:
+                    self._keeper_params = None
+                    if original_exc is not None:
+                        LOGGER.warning(
+                            "MC context restore failed after an earlier exception; "
+                            "invalidated cached Keeper params"
+                        )
+                    else:
+                        raise CapabilityError(
+                            reason=f"MC context restore failed: {restore_exc}",
+                            next_action="Discard this provider instance and re-authenticate",
+                        ) from restore_exc
+        return result
+
+    def apply_msp_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        changes = _msp_plan_changes(plan)
+        if not changes:
+            raise CapabilityError(_MSP_APPLY_UNSUPPORTED_REASON)
+
+        unsupported = [
+            change
+            for change in changes
+            if change.resource_type not in _MSP_MANAGED_COMPANY_RESOURCE_TYPES
+        ]
+        if unsupported:
+            first = unsupported[0]
+            raise CapabilityError(
+                reason=_MSP_CREATE_ONLY_UNSUPPORTED_REASON,
+                uid_ref=first.uid_ref,
+                resource_type=first.resource_type,
+                next_action=(
+                    "apply only managed_company create/update/delete rows with Commander; "
+                    "use mock provider for unsupported MSP family rows"
+                ),
+            )
+
+        _ensure_keepercommander_version_for_apply()
+        outcomes: list[ApplyOutcome] = []
+        for change in changes:
+            name = _msp_change_name(change)
+
+            if change.kind is ChangeKind.CONFLICT:
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or name,
+                        keeper_uid=change.keeper_uid or "",
+                        action="conflict",
+                        details={"reason": change.reason or ""},
+                    )
+                )
+                continue
+
+            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+                details: dict[str, Any] = {"dry_run": dry_run}
+                if change.reason is not None:
+                    details["reason"] = change.reason
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or name,
+                        keeper_uid=change.keeper_uid or "",
+                        action="noop",
+                        details=details,
+                    )
+                )
+                continue
+
+            live_rows = self.discover_managed_companies()
+            existing = _msp_find_target(live_rows, change, name=name)
+
+            if change.kind is ChangeKind.CREATE:
+                duplicate = next(
+                    (
+                        row
+                        for row in live_rows
+                        if str(row.get("name", "")).casefold() == name.casefold()
+                    ),
+                    None,
+                )
+                if duplicate is not None:
+                    raise ConflictError(
+                        reason=f"managed company {name!r} already exists; refusing create",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        live_identifier=str(
+                            duplicate.get("mc_enterprise_id") or duplicate.get("name") or name
+                        ),
+                        next_action="refresh plan from live MSP state or rename the managed company",
+                        context={"live": duplicate},
+                    )
+
+                kwargs = _msp_add_command_kwargs(change)
+                if dry_run:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or name,
+                            keeper_uid="",
+                            action="create",
+                            details={"dry_run": True, "kwargs": kwargs},
+                        )
+                    )
+                    continue
+
+                try:
+                    from keepercommander.commands.msp import (
+                        MSPAddCommand,
+                    )
+                except (ImportError, AttributeError) as exc:
+                    raise CapabilityError(
+                        reason=f"Commander MSPAddCommand is unavailable: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPAddCommand",
+                    ) from exc
+
+                def _run_create() -> Any:
+                    params = self._get_keeper_params()
+                    command = MSPAddCommand()
+                    if not hasattr(command, "execute"):
+                        raise CapabilityError(
+                            reason="Commander MSPAddCommand has no execute(params, **kwargs) API",
+                            uid_ref=change.uid_ref or name,
+                            resource_type=change.resource_type,
+                            next_action=(
+                                "need MSPAddCommand.execute(params, name, plan, seats, "
+                                "file_plan, addon, node)"
+                            ),
+                        )
+                    return command.execute(params, **kwargs)
+
+                try:
+                    mc_id = self._with_keeper_session_refresh(_run_create)
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError(
+                        reason=f"MSP managed-company create failed: {type(exc).__name__}: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            "verify MSP admin permissions, plan/file_plan/addon permits, "
+                            "and root node access"
+                        ),
+                    ) from exc
+
+                if mc_id is None:
+                    raise CapabilityError(
+                        reason="Commander MSPAddCommand returned no managed-company id",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            "inspect Commander warnings for invalid plan/file_plan/addon permits "
+                            "or missing MSP root node"
+                        ),
+                    )
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or name,
+                        keeper_uid=str(mc_id),
+                        action="create",
+                        details={"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
+                    )
+                )
+
+            elif change.kind is ChangeKind.UPDATE:
+                _msp_guard_update_name_collision(
+                    live_rows=live_rows,
+                    change=change,
+                    existing=existing,
+                    name=name,
+                )
+                kwargs = _msp_update_command_kwargs(change, existing)
+                mc_id = _msp_target_mc(change, existing)
+                if dry_run:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or name,
+                            keeper_uid=mc_id,
+                            action="update",
+                            details={"dry_run": True, "kwargs": kwargs},
+                        )
+                    )
+                    continue
+
+                try:
+                    from keepercommander.commands.msp import (
+                        MSPUpdateCommand,
+                    )
+                except (ImportError, AttributeError) as exc:
+                    raise CapabilityError(
+                        reason=f"Commander MSPUpdateCommand is unavailable: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPUpdateCommand",
+                    ) from exc
+
+                def _run_update() -> Any:
+                    params = self._get_keeper_params()
+                    command = MSPUpdateCommand()
+                    if not hasattr(command, "execute"):
+                        raise CapabilityError(
+                            reason="Commander MSPUpdateCommand has no execute(params, **kwargs) API",
+                            uid_ref=change.uid_ref or name,
+                            resource_type=change.resource_type,
+                            next_action=(
+                                "need MSPUpdateCommand.execute(params, mc, name, plan, seats, "
+                                "file_plan, add_addon, remove_addon, node)"
+                            ),
+                        )
+                    return command.execute(params, **kwargs)
+
+                try:
+                    self._with_keeper_session_refresh(_run_update)
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError(
+                        reason=f"MSP managed-company update failed: {type(exc).__name__}: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            "verify MSP admin permissions, target managed-company id/name, "
+                            "and plan/file_plan/addon permits"
+                        ),
+                    ) from exc
+
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or name,
+                        keeper_uid=mc_id,
+                        action="update",
+                        details={"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
+                    )
+                )
+
+            elif change.kind is ChangeKind.DELETE:
+                if getattr(plan, "allow_delete", True) is False:
+                    raise CapabilityError(
+                        reason="MSP managed-company delete requires allow_delete=True",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="rerun plan/apply with --allow-delete before deleting MSP managed companies",
+                    )
+
+                kwargs = {"mc": _msp_target_mc(change, existing), "force": True}
+                mc_id = str(kwargs["mc"])
+                if dry_run:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or name,
+                            keeper_uid=mc_id,
+                            action="delete",
+                            details={"dry_run": True, "kwargs": kwargs},
+                        )
+                    )
+                    continue
+
+                try:
+                    from keepercommander.commands.msp import (
+                        MSPRemoveCommand,
+                    )
+                except (ImportError, AttributeError) as exc:
+                    raise CapabilityError(
+                        reason=f"Commander MSPRemoveCommand is unavailable: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPRemoveCommand",
+                    ) from exc
+
+                def _run_delete() -> Any:
+                    params = self._get_keeper_params()
+                    command = MSPRemoveCommand()
+                    if not hasattr(command, "execute"):
+                        raise CapabilityError(
+                            reason="Commander MSPRemoveCommand has no execute(params, **kwargs) API",
+                            uid_ref=change.uid_ref or name,
+                            resource_type=change.resource_type,
+                            next_action="need MSPRemoveCommand.execute(params, mc, force)",
+                        )
+                    return command.execute(params, **kwargs)
+
+                try:
+                    self._with_keeper_session_refresh(_run_delete)
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError(
+                        reason=f"MSP managed-company delete failed: {type(exc).__name__}: {exc}",
+                        uid_ref=change.uid_ref or name,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            "verify MSP admin permissions and target managed-company id/name "
+                            "before retrying with --allow-delete"
+                        ),
+                    ) from exc
+
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or name,
+                        keeper_uid=mc_id,
+                        action="delete",
+                        details={"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
+                    )
+                )
+        return outcomes

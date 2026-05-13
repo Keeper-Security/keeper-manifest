@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/cmmc-profile/cmmc-profile.v1.schema.json",
+  "title": "cmmc-profile.v1",
+  "description": "CMMC compliance profile \u2014 declare CMMC maturity level controls and evidence collection. Offline validation; Commander apply awaits compliance API GA.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:cmmc-profile.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "cmmc-profile.v1",
+      "description": "Must be 'cmmc-profile.v1'"
+    }
+  }
+}

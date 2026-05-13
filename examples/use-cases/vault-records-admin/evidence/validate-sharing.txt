@@ -1,0 +1,3 @@
+ok: keeper-vault-sharing.v1 (3 uid_refs); online stages skipped.
+
+EXIT=0

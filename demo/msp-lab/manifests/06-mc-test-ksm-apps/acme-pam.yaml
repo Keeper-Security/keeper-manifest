@@ -1,0 +1,35 @@
+# ============================================================
+# MC test-user KSM apps + OTATs — Acme PAM — 2026-05-14
+# MC:                acme-pam
+# mc_enterprise_id:  329110
+# Personas:          pam-operator, pam-rotator
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 06 (re-authored Y₁ gap-A closure 2026-05-14).
+# gap-A CLOSED: target_mc 329110 wires apply to acme-pam MC scope.
+# gap-D (owner_user_uid_ref): CLOSED — Y₃.2.
+#
+# Test-surface intent:
+#   pam-operator-ksm → KSM app for Connection Manager + RBI session brokering.
+#   pam-rotator-ksm  → KSM app for keeper-saas-rotation.v1 rotation drills.
+# ============================================================
+
+schema: keeper-ksm.v1
+target_mc: 329110
+
+apps:
+  - uid_ref: pam-operator-ksm
+    name: "Acme PAM — Operator KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:pam-operator
+  - uid_ref: pam-rotator-ksm
+    name: "Acme PAM — Rotator KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:pam-rotator
+
+tokens:
+  - uid_ref: pam-operator-otat
+    name: "Acme PAM — Operator OTAT"
+    app_uid_ref: keeper-ksm:apps:pam-operator-ksm
+    one_time: true
+  - uid_ref: pam-rotator-otat
+    name: "Acme PAM — Rotator OTAT"
+    app_uid_ref: keeper-ksm:apps:pam-rotator-ksm
+    one_time: true

@@ -1,0 +1,119 @@
+# =============================================================
+# keeper-vault.v1 — five demo records mirroring the original 04-*.yaml set,
+# but authored AS demoview into demoview's personal vault directly.
+#
+# Why these duplicate the originals
+# -------------------------------------------------------------
+# The originals (rec.craig.demo-readme, demo-bastion-creds, demo-mysql-creds,
+# demo-rotation-target, demo-app01-creds — all in folder
+# pil8SYlU73pdHBFl9EqXww in the MSP admin's vault) stay in place as historical
+# evidence of the operator-driven bootstrap chain. They remain shared with
+# demoview via 08-demoview-sharing.yaml (when that manifest applies).
+#
+# These duplicates land DIRECTLY in demoview's vault on apply (no sharing
+# chain needed) because the apply session IS demoview. This proves the
+# "demoview owns → demoview sees" path end-to-end.
+#
+# Apply path
+# -------------------------------------------------------------
+# Validate offline:
+#
+#     keeper-manifest validate \
+#       .internal/craig-review/manifests/09c-demoview-vault-records.yaml
+#
+# Live apply (demoview session):
+#
+#     KEEPER_MANIFEST_LOGIN_HELPER=$PWD/.internal/craig-review/scripts/demoview_login_helper.py \
+#     keeper-manifest --provider commander apply \
+#       .internal/craig-review/manifests/09c-demoview-vault-records.yaml \
+#       --auto-approve
+# =============================================================
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.craig.demoview-orientation
+    type: login
+    title: "Read this first — Demoview-owned demo records"
+    notes: "Orientation note authored as demoview@augenblik.eu. Mirrors rec.craig.demo-readme but lives in demoview's vault directly."
+    fields:
+      - type: login
+        value: ["demoview@augenblik.eu"]
+      - type: password
+        generate: true
+      - type: url
+        value: ["https://github.com/Keeper-Security/keeper-manifest"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            Welcome to the Keeper Manifest Craig Review demo MC.
+            Explore RBI sessions (MSP vs MC Web UI), CLI validate/plan/apply,
+            and MCP integrations documented under .internal/craig-review/README.md.
+
+            These five records were authored AS demoview (you) — they are in
+            your personal vault directly, not shared from the operator's vault.
+
+  - uid_ref: rec.craig.demoview-bastion-login
+    type: login
+    title: "Demoview Bastion Login"
+    fields:
+      - type: login
+        value: ["keeper-demoview"]
+      - type: password
+        generate: true
+      - type: host
+        value:
+          - hostName: "127.0.0.1"
+            port: "22"
+      - type: multiline
+        label: Notes
+        value:
+          - "Mirrors pamuser.craig.demoview-bastion-admin on res.craig.demoview-bastion in 09b-*.yaml."
+
+  # MySQL login uses 'login' record type rather than 'databaseCredentials' so we
+  # can carry the connection URL + free-form notes alongside the credential
+  # (the L2 'databaseCredentials' field set is restricted to host/login/password/text only).
+  - uid_ref: rec.craig.demoview-mysql-login
+    type: login
+    title: "Demoview MySQL Login"
+    fields:
+      - type: login
+        value: ["pam_mysql_demoview"]
+      - type: password
+        generate: true
+      - type: url
+        value: ["mysql://10.121.0.20:3306/demo"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Mirrors the operator-vault rec.craig.demo-mysql-creds; authored under demoview's vault."
+
+  - uid_ref: rec.craig.demoview-rotation-target
+    type: login
+    title: "Demoview Rotation Target"
+    fields:
+      - type: login
+        value: ["demoview-rotation-svc"]
+      - type: password
+        generate: true
+      - type: multiline
+        label: Notes
+        value:
+          - "Attached to a future rotation-policy.v1 schedule for demo purposes (offline scaffold)."
+
+  - uid_ref: rec.craig.demoview-app01-ssh
+    type: login
+    title: "Demoview App01 SSH"
+    fields:
+      - type: login
+        value: ["ubuntu"]
+      - type: password
+        generate: true
+      - type: host
+        value:
+          - hostName: "10.121.0.12"
+            port: "22"
+      - type: multiline
+        label: Notes
+        value:
+          - "Mirrors rec.craig.demo-app01-creds; authored under demoview's vault for the demoview-owned environment."

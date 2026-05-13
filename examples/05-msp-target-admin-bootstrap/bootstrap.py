@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Illustrative MSP target-admin bootstrap example.
+
+This is example code, not production Keeper Manifest runtime surface. For production, build
+on this pattern, or use a future `keeper_tenant_migrate.helpers.provision_target_admin(...)`
+helper if it is published upstream.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from keepercommander import api
+from keepercommander.commands.enterprise import EnterpriseRoleCommand
+from keepercommander.commands.enterprise_create_user import CreateEnterpriseUserCommand
+from keepercommander.config_storage.loader import load_config_properties
+from keepercommander.error import CommandError
+from keepercommander.params import KeeperParams
+
+
+def _bind_capture_device(msp_params: Any) -> dict[str, str]:
+    config = getattr(msp_params, "config", {}) or {}
+    device_token = (
+        getattr(msp_params, "device_token", None) or config.get("device_token") or ""
+    ).strip()
+    private_key = (
+        getattr(msp_params, "device_private_key", None) or config.get("private_key") or ""
+    ).strip()
+    if not device_token:
+        raise RuntimeError("empty device_token: log in with an approved MSP Commander device first")
+    if not private_key:
+        raise RuntimeError(
+            "missing private_key: MSP Commander config must include the device private key"
+        )
+    return {"device_token": device_token, "private_key": private_key}
+
+
+def _promote_to_admin(msp_params: Any, new_email: str, target_node_id: str) -> None:
+    role_id = _find_admin_role_id(msp_params)
+    cmd = EnterpriseRoleCommand()
+    cmd.execute(msp_params, role=[str(role_id)], add_user=[new_email], force=True)
+    api.query_enterprise(msp_params, force=True)
+    cmd.execute(
+        msp_params, role=[str(role_id)], add_admin=[str(target_node_id)], cascade="on", force=True
+    )
+    api.query_enterprise(msp_params, force=True)
+
+
+def _subprocess_smoke_login(out_config_path: Path) -> None:
+    cmd = [
+        sys.executable,
+        "-m",
+        "keepercommander",
+        "--config",
+        str(out_config_path),
+        "--batch-mode",
+        "whoami",
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+    output = result.stdout + result.stderr
+    if "Device Approval Required" in output:
+        raise RuntimeError("subprocess smoke login hit Device Approval Required")
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"subprocess smoke login failed with exit {result.returncode}: {_tail(output)}"
+        )
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Example MSP target-admin bootstrap")
+    add = parser.add_argument
+    add("--msp-config", required=True, type=Path, help="MSP admin Commander config JSON")
+    add("--target-mc-uid", required=True, help="Managed Company enterprise id or exact name")
+    add("--new-email", required=True, help="Reserved-domain email for the new admin")
+    add("--out-config", required=True, type=Path, help="Target-admin Commander config to create")
+    return parser.parse_args()
+
+
+def _load_session(config_path: Path) -> Any:
+    config = json.loads(config_path.expanduser().read_text(encoding="utf-8"))
+    params = KeeperParams(
+        config_filename=str(config_path.expanduser()), config=config, server=config.get("server")
+    )
+    load_config_properties(params)
+    api.login(params)
+    api.sync_down(params)
+    api.query_enterprise(params, force=True)
+    return params
+
+
+def _resolve_target_mc(msp_params: Any, target: str) -> tuple[int, str]:
+    for mc in (getattr(msp_params, "enterprise", {}) or {}).get("managed_companies", []):
+        mc_id = mc.get("mc_enterprise_id")
+        mc_name = mc.get("mc_enterprise_name")
+        if str(mc_id) == str(target) or mc_name == target:
+            node_id = mc.get("msp_node_id")
+            if node_id is None:
+                raise RuntimeError(f"target MC {target!r} has no msp_node_id")
+            return int(mc_id), str(node_id)
+    raise RuntimeError(f"target MC {target!r} not found in MSP enterprise data")
+
+
+def _find_admin_role_id(params: Any) -> int:
+    candidates = {"keeper administrator", "administrator", "admin"}
+    for role in (getattr(params, "enterprise", {}) or {}).get("roles", []):
+        name = ((role.get("data") or {}).get("displayname") or "").strip().lower()
+        if name in candidates:
+            return int(role["role_id"])
+    raise RuntimeError(
+        "no administrator role found; production helper must select the tenant-specific admin role"
+    )
+
+
+def _target_root_node_id(params: Any) -> str:
+    roots = [
+        n
+        for n in (getattr(params, "enterprise", {}) or {}).get("nodes", [])
+        if "parent_id" not in n
+    ]
+    if len(roots) != 1:
+        raise RuntimeError(f"expected exactly one target-MC root node, found {len(roots)}")
+    return str(roots[0]["node_id"])
+
+
+def _create_user_and_password(mc_params: Any, email: str) -> tuple[str, str]:
+    try:
+        record_uid = CreateEnterpriseUserCommand().execute(mc_params, email=email, name=email)
+    except CommandError as exc:
+        if "reserved domain" in str(exc).lower():
+            raise RuntimeError(
+                "missing reserved domain: Commander rejected auto-create for this email domain"
+            ) from exc
+        raise
+    if not record_uid:
+        raise RuntimeError(
+            "CreateEnterpriseUserCommand did not return a stashed credential record UID"
+        )
+    api.sync_down(mc_params)
+    password = _record_field(mc_params, str(record_uid), "password")
+    if not password:
+        raise RuntimeError(f"stashed credential record {record_uid} has no password field")
+    return str(record_uid), password
+
+
+def _record_field(params: Any, record_uid: str, field_type: str) -> str | None:
+    record = (getattr(params, "record_cache", {}) or {}).get(record_uid) or {}
+    data = json.loads(record.get("data_unencrypted", "{}"))
+    for section in ("fields", "custom"):
+        for field in data.get(section, []) or []:
+            if field.get("type") == field_type and field.get("value"):
+                return str(field["value"][0])
+    return None
+
+
+def _write_target_config(path: Path, payload: dict[str, str], sidecar: dict[str, str]) -> None:
+    target = path.expanduser()
+    sidecar_path = target.with_suffix(target.suffix + ".bootstrap.json")
+    if target.exists():
+        raise RuntimeError(f"refusing to overwrite existing config: {target}")
+    if sidecar_path.exists():
+        raise RuntimeError(f"refusing to overwrite existing sidecar: {sidecar_path}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _write_json_exclusive(target, payload)
+    _write_json_exclusive(sidecar_path, sidecar)
+
+
+def _write_json_exclusive(path: Path, payload: dict[str, str]) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, sort_keys=True)
+        handle.write("\n")
+    os.chmod(path, 0o600)
+
+
+def _tail(text: str, limit: int = 800) -> str:
+    return text[-limit:].replace("\n", "\\n")
+
+
+def main() -> int:
+    args = _parse_args()
+    try:
+        if "@" not in args.new_email or not args.new_email.rsplit("@", 1)[1]:
+            raise RuntimeError("missing reserved domain: --new-email must include an email domain")
+        msp_params = _load_session(args.msp_config)
+        bound_device = _bind_capture_device(msp_params)
+        mc_id, msp_node_id = _resolve_target_mc(msp_params, args.target_mc_uid)
+        mc_params = api.login_and_get_mc_params_login_v3(msp_params, mc_id)
+        mc_params.device_token = bound_device["device_token"]
+        mc_params.device_private_key = bound_device["private_key"]
+        mc_params.config["device_token"] = bound_device["device_token"]
+        mc_params.config["private_key"] = bound_device["private_key"]
+        record_uid, password = _create_user_and_password(mc_params, args.new_email)
+        _promote_to_admin(mc_params, args.new_email, _target_root_node_id(mc_params))
+        payload = {
+            "user": args.new_email,
+            "password": password,
+            "server": getattr(msp_params, "server", "") or "keepersecurity.com",
+            "device_token": bound_device["device_token"],
+            "private_key": bound_device["private_key"],
+        }
+        sidecar = {
+            "created_by": "keeper-manifest example 05 target-admin bootstrap",
+            "target_mc_uid": str(mc_id),
+            "target_msp_node_id": str(msp_node_id),
+            "credential_record_uid": record_uid,
+        }
+        _write_target_config(args.out_config, payload, sidecar)
+        _subprocess_smoke_login(args.out_config.expanduser())
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(f"created target-admin Commander config: {args.out_config.expanduser()}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

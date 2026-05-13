@@ -1,0 +1,34 @@
+# ============================================================
+# MSP Lab Demo — MC admin invite manifest (per-MC)
+# MC:                acme-msp-child
+# mc_enterprise_id:  329109
+# Plan / seats:      business / 5
+# ------------------------------------------------------------
+# Purpose: invite ONE admin user into the acme-msp-child MC tenant so the operator
+# can run the nested-MSP scenario (this MC itself receives an msp-environment.v1
+# manifest in a follow-up apply) as MC-level admin.
+#
+# Apply path (Phase D, gated):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply demo/msp-lab/manifests/01-mc-admin-users/acme-msp-child.yaml --json
+#
+# Provider behaviour (verified by Phase C2/C3 patches):
+#   - target_mc=329109 → provider switches into acme-msp-child scope, sends
+#     invite, switches back to MSP.
+#
+# Invite-routing convention: acme-<mc-slug>-admin@acme.com
+#
+# Phase D-post pointer: role attach lives in
+#   demo/msp-lab/manifests/02-mc-admin-roles/acme-msp-child.yaml (TBA), gated on
+#   invite acceptance.
+#
+# Node placement: node_uid_ref omitted → defaults to MC root node.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329109
+
+users:
+  - uid_ref: acme-msp-child-admin
+    email: acme-msp-child-admin@acme.com
+    name: Acme MSP Child Admin

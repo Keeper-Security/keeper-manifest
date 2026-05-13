@@ -1,0 +1,218 @@
+⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...            {
+  "manifest_name": "04-keeper-vault-and-records",
+  "summary": {
+    "create": 5,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "rec.craig.demo-readme",
+    "rec.craig.demo-bastion-creds",
+    "rec.craig.demo-mysql-creds",
+    "rec.craig.demo-rotation-target",
+    "rec.craig.demo-app01-creds"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "rec.craig.demo-readme",
+      "resource_type": "login",
+      "title": "Read this first \u2014 Keeper Manifest demo",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "rec.craig.demo-readme",
+        "type": "login",
+        "title": "Read this first \u2014 Keeper Manifest demo",
+        "notes": "Orientation record for Craig Review MC. Links public docs + internal demo package paths.",
+        "fields": [
+          {
+            "type": "login",
+            "value": [
+              "demoview@augenblik.eu"
+            ]
+          },
+          {
+            "type": "password",
+            "value": [
+              "***redacted***"
+            ]
+          },
+          {
+            "type": "url",
+            "value": [
+              "https://github.com/Keeper-Security/keeper-manifest"
+            ]
+          },
+          {
+            "type": "multiline",
+            "label": "Notes",
+            "value": [
+              "Welcome to the Keeper Manifest Craig Review demo MC.\nExplore RBI sessions (MSP vs MC Web UI), CLI validate/plan/apply,\nand MCP integrations documented under .internal/craig-review/README.md.\n"
+            ]
+          }
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "rec.craig.demo-bastion-creds",
+      "resource_type": "login",
+      "title": "Craig demo \u2014 Linux bastion (SSH)",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "rec.craig.demo-bastion-creds",
+        "type": "login",
+        "title": "Craig demo \u2014 Linux bastion (SSH)",
+        "fields": [
+          {
+            "type": "login",
+            "value": [
+              "root"
+            ]
+          },
+          {
+            "type": "password",
+            "value": [
+              "***redacted***"
+            ]
+          },
+          {
+            "type": "host",
+            "value": [
+              {
+                "hostName": "10.120.0.11",
+                "port": "22"
+              }
+            ]
+          },
+          {
+            "type": "multiline",
+            "label": "Notes",
+            "value": [
+              "Mirrors pamUser pamuser.craig.bastion-root on res.craig.demo-bastion."
+            ]
+          }
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "rec.craig.demo-mysql-creds",
+      "resource_type": "login",
+      "title": "Craig demo \u2014 MySQL administrative login",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "rec.craig.demo-mysql-creds",
+        "type": "login",
+        "title": "Craig demo \u2014 MySQL administrative login",
+        "fields": [
+          {
+            "type": "login",
+            "value": [
+              "pam_mysql"
+            ]
+          },
+          {
+            "type": "password",
+            "value": [
+              "***redacted***"
+            ]
+          },
+          {
+            "type": "url",
+            "value": [
+              "mysql://10.120.0.20:3306/demo"
+            ]
+          },
+          {
+            "type": "multiline",
+            "label": "Notes",
+            "value": [
+              "Mirrors pamUser pamuser.craig.mysql-admin on res.craig.demo-mysql."
+            ]
+          }
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "rec.craig.demo-rotation-target",
+      "resource_type": "login",
+      "title": "Craig demo \u2014 rotation policy target",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "rec.craig.demo-rotation-target",
+        "type": "login",
+        "title": "Craig demo \u2014 rotation policy target",
+        "fields": [
+          {
+            "type": "login",
+            "value": [
+              "demo-rotation-svc"
+            ]
+          },
+          {
+            "type": "password",
+            "value": [
+              "***redacted***"
+            ]
+          },
+          {
+            "type": "multiline",
+            "label": "Notes",
+            "value": [
+              "Attached to rotation-policy.v1 schedule for demo purposes (offline scaffold)."
+            ]
+          }
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "rec.craig.demo-app01-creds",
+      "resource_type": "login",
+      "title": "Craig demo \u2014 Linux app01 (SSH)",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "rec.craig.demo-app01-creds",
+        "type": "login",
+        "title": "Craig demo \u2014 Linux app01 (SSH)",
+        "fields": [
+          {
+            "type": "login",
+            "value": [
+              "ubuntu"
+            ]
+          },
+          {
+            "type": "password",
+            "value": [
+              "***redacted***"
+            ]
+          },
+          {
+            "type": "host",
+            "value": [
+              {
+                "hostName": "10.120.0.12",
+                "port": "22"
+              }
+            ]
+          }
+        ]
+      },
+      "reason": null
+    }
+  ]
+}

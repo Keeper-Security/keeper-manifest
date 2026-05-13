@@ -1,0 +1,12 @@
+{
+  "step": "auth-as-user",
+  "captured_at": "2026-05-15T09:13:53Z",
+  "mc_name": "craig-review",
+  "user_email": "demoview@augenblik.eu",
+  "record_uid": "bKJ3p5UdopFeVT7w54qaVw",
+  "otp_source": "stash-record-password-field",
+  "outcome": "capability_error",
+  "error_reason": "target user demoview@augenblik.eu not found in mc_params.enterprise['users'] \u2014 refusing to dispatch device-approval blindly",
+  "error_next_action": "verify the user exists in the MC by running `enterprise-user --info demoview@augenblik.eu`; if the user was just created, ensure the caller ran `api.query_enterprise` so the new user is visible in this session's view",
+  "error_type": "CapabilityError"
+}

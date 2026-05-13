@@ -1,0 +1,158 @@
+# =============================================================================
+# FINTECH PAM PACK  —  Meridian Trust · Apex Payments · Cornerstone CU
+# =============================================================================
+# BUG-22 ROOT CAUSE: Commander's `pam project extend` validates admin
+#   credentials at resource-creation time. Any resource with nested pamUser
+#   records triggers this check — even without explicit rotation_settings —
+#   because Commander assumes rotation intent when PAM users are present.
+#   Since admin credentials (pamUser type) cannot be created before the
+#   resources they belong to (circular dependency within a single extend call),
+#   nested pamUser records are intentionally omitted here.
+#
+#   POST-APPLY STEPS (Commander CLI — see BUGS-AND-IMPROVEMENTS.md BUG-22):
+#   1. Create pamUser records and place them in acme-fintech-pam - Users folder
+#   2. pam rotation edit -rs <resource_uid> --admin-user <admin_uid>
+#   3. pam rotation edit -u <user_uid> --rotation on --cron "0 2 * * 0"
+# =============================================================================
+
+schema: pam-environment.v1
+version: "1"
+name: acme-demo-fintech-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.fintech.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: false
+
+# Reference the shared PAM configuration created via Commander CLI (BUG-13 workaround).
+# mode: reference_existing registers the uid_ref without trying to create or modify
+# the PAM config — it simply anchors cfg.fintech.core so resources below can
+# use pam_configuration_uid_ref: cfg.fintech.core.
+pam_configurations:
+  - uid_ref: cfg.fintech.core
+    mode: reference_existing
+    title: "AcmeFinTech — Core PAM Configuration"
+    # Real UID in msawczyn+lab@acme-demo.com — verified via pam config list 2026-05-15
+    keeper_uid: OGZpVcmakGCsLboato9etA
+
+resources:
+
+  # ── Meridian Trust Partners ─────────────────────────────────────────────────
+
+  - uid_ref: res.meridian.bastion
+    type: pamMachine
+    title: "bastion-01 · Meridian Trust"
+    pam_configuration_uid_ref: cfg.fintech.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+
+  - uid_ref: res.meridian.advisory-portal
+    type: pamRemoteBrowser
+    title: "advisory-portal (RBI) · Meridian Trust"
+    pam_configuration_uid_ref: cfg.fintech.core
+    shared_folder: resources
+    url: "http://rbi-target-portal:8081/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.meridian.portal-admin
+        autofill_targets: "input[name='username']"
+
+  # ── Apex Payment Solutions ────────────────────────────────────────────────────
+
+  - uid_ref: res.apex.db-transactions
+    type: pamDatabase
+    title: "db-transactions-01 · Apex Payments (MySQL)"
+    pam_configuration_uid_ref: cfg.fintech.core
+    shared_folder: resources
+    host: dsk-demo-f2-mysql-01
+    port: "3306"
+    database_type: mysql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+
+  - uid_ref: res.apex.payment-portal
+    type: pamRemoteBrowser
+    title: "payment-portal (RBI) · Apex Payments"
+    pam_configuration_uid_ref: cfg.fintech.core
+    shared_folder: resources
+    url: "http://rbi-target-portal:8081/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.apex.portal-admin
+        autofill_targets: "input[name='username']"
+
+  # ── Cornerstone Credit Union ──────────────────────────────────────────────────
+
+  - uid_ref: res.cornerstone.db-core-banking
+    type: pamDatabase
+    title: "db-core-banking-01 · Cornerstone CU (PostgreSQL)"
+    pam_configuration_uid_ref: cfg.fintech.core
+    shared_folder: resources
+    host: dsk-demo-f2-pg-01
+    port: "5432"
+    database_type: postgresql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: postgresql
+        port: "5432"
+
+  - uid_ref: res.cornerstone.teller-jump
+    type: pamMachine
+    title: "teller-jump-01 · Cornerstone CU"
+    pam_configuration_uid_ref: cfg.fintech.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+
+# Portal autofill login credentials — top level, type: login
+users:
+  - uid_ref: pamuser.meridian.portal-admin
+    type: login
+    title: "portal-admin · Meridian Trust advisory portal"
+    login: "portal-admin@meridian-trust.keeper-demo.com"
+    generate: true
+
+  - uid_ref: pamuser.apex.portal-admin
+    type: login
+    title: "portal-admin · Apex Payments portal"
+    login: "portal-admin@apex-pay.keeper-demo.com"
+    generate: true

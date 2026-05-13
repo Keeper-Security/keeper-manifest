@@ -1,0 +1,167 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keeper-manifest"
+version = "0.1.0"
+description = "Keeper Manifest — declarative SDK + CLI for Keeper Security tenants. validate → plan → apply over PAM, vault, MSP, KSM, AI tokens, and compliance manifests."
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Keeper Security Engineering" }]
+maintainers = [{ name = "Keeper Security Engineering" }]
+keywords = [
+    "keeper",
+    "vault",
+    "pam",
+    "ksm",
+    "enterprise",
+    "declarative",
+    "iac",
+    "agents",
+    "llm",
+    "terraform-like",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+]
+dependencies = [
+    "click>=8.1",
+    "cryptography>=42,<49",
+    "pydantic>=2.0",
+    "networkx>=3.0",
+    "pyyaml>=6.0",
+    "rich>=13.0",
+    "jsonschema>=4.21",
+    "keepercommander>=18.0,<19",
+    "protobuf>=4.25,<7",
+    "pyotp",
+]
+
+[project.urls]
+Homepage = "https://github.com/Keeper-Security/keeper-manifest"
+Repository = "https://github.com/Keeper-Security/keeper-manifest"
+Documentation = "https://github.com/Keeper-Security/keeper-manifest#readme"
+Issues = "https://github.com/Keeper-Security/keeper-manifest/issues"
+Changelog = "https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov",
+    "mypy",
+    "ruff==0.15.10",
+    "bandit>=1.9",
+    "build",
+    "twine",
+    "types-PyYAML",
+    "types-jsonschema",
+    "hypothesis",
+    "pytest-benchmark",
+    "mutmut",
+    "deptry",
+    "mkdocs",
+    "mkdocs-material",
+    "cyclonedx-bom",
+]
+ksm = [
+    "keeper-secrets-manager-core>=17.2.0,<18",
+]
+hcl = ["python-hcl2>=4.0.0"]
+spiffe = [
+    "PyJWT>=2.8,<3",
+    "requests>=2.31,<3",
+]
+slack = [
+    "requests>=2.31,<3",
+]
+langchain = [
+    "langchain>=0.3,<2",
+]
+service = [
+    "cryptography>=42,<49",
+]
+integrations = []
+mcp = [
+    "mcp[cli]>=1.0.0",
+    "keeper-manifest-mcp-server @ file:./keeper-manifest-mcp-server",
+]
+full = ["keeper-manifest[integrations,hcl,spiffe,slack,langchain,ksm,mcp]"]
+
+[project.scripts]
+keeper-manifest = "keeper_manifest.cli:main"
+
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["keeper_manifest*"]
+exclude = ["tests*"]
+
+
+[tool.setuptools.package-data]
+"keeper_manifest" = ["py.typed"]
+"keeper_manifest.core.schemas" = ["*.json", "**/*.json"]
+
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+strict_equality = true
+# yaml stubs live in types-PyYAML (dev dep); silence on systems where
+# someone runs mypy without installing the dev extra.
+[[tool.mypy.overrides]]
+module = ["yaml", "yaml.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "T201"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["T201"]
+".internal/tests-hygiene/**/*.py" = ["T201"]
+"examples/**/*.py" = ["T201"]
+"scripts/**/*.py" = ["T201"]
+
+[tool.bandit]
+exclude_dirs = ["tests", "build", "site", "htmlcov"]
+tests = ["B105", "B106", "B107"]
+
+[tool.isort]
+profile = "black"
+
+[tool.pytest.ini_options]
+testpaths = ["tests", ".internal/tests-hygiene"]
+markers = [
+    "integration: cross-component integration tests; live tests live under tests/live",
+    "benchmark: pytest-benchmark performance baselines",
+    "property: Hypothesis property tests for parser/model surfaces",
+    "slow: perf / long tests",
+]
+filterwarnings = []
+
+[tool.coverage.run]
+omit = [
+    "keeper_manifest/secrets/bus.py",
+    "keeper_manifest/cli/_live/runbook.py",
+    "keeper_manifest/cli/__main__.py",
+]

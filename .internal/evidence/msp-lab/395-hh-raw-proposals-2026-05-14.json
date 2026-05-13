@@ -1,0 +1,65 @@
+=== propose_rotation ===
+{
+  "plan": {
+    "record_uid": "rec.pam-op-ksm",
+    "action": "rotate",
+    "reason": "HH live smoke",
+    "blast_radius_summary": {
+      "downstream_count": 0,
+      "principal_count": 0,
+      "edge_count": 0
+    }
+  },
+  "receipt": {
+    "sha256": "f26df78e5e398727e3fda3f9fa7a870af2a4e236b5f4274f55bcb26160487c17",
+    "timestamp_utc": "2026-05-14T16:11:51Z",
+    "tool": "propose_rotation",
+    "inputs": {
+      "record_uid": "rec.pam-op-ksm",
+      "reason": "HH live smoke"
+    },
+    "signed_by_server": false,
+    "applied": false
+  },
+  "applied": false
+}
+=== propose_revoke ===
+{
+  "plan": {
+    "principal_uid": "p.pam-operator",
+    "action": "revoke",
+    "reason": "HH live smoke"
+  },
+  "receipt": {
+    "sha256": "0af8e940d2bfaf6b7ec41de1140a5eea23eb299ecf7be4327ff1a1161bf57e68",
+    "timestamp_utc": "2026-05-14T16:11:51Z",
+    "tool": "propose_revoke",
+    "inputs": {
+      "principal_uid": "p.pam-operator",
+      "reason": "HH live smoke"
+    },
+    "signed_by_server": false,
+    "applied": false
+  },
+  "applied": false
+}
+=== propose_offboard ===
+{
+  "plan": {
+    "principal_uid": "p.pam-operator",
+    "action": "offboard",
+    "revoke_grants": [],
+    "disable_principal": true
+  },
+  "receipt": {
+    "sha256": "9ede75df49779e6a3f2ffdeb413d68384ae9b5d5ca8ac486cdbaf3693f14b2c7",
+    "timestamp_utc": "2026-05-14T16:11:51Z",
+    "tool": "propose_offboard",
+    "inputs": {
+      "principal_uid": "p.pam-operator"
+    },
+    "signed_by_server": false,
+    "applied": false
+  },
+  "applied": false
+}

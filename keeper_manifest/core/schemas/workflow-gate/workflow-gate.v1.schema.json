@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/workflow-gate.v1.schema.json",
+  "title": "workflow-gate.v1",
+  "description": "Keeper-native PAM approval workflow chains (Commander 17.2.14+). Distinct from ITSM/Slack external ticket gates.",
+  "x-keeper-live-proof": {
+    "status": "preview-gated",
+    "evidence": "Commander 17.2.14 pam workflow config_commands",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Schema wired; plan unblocked 2026-05-16; apply dispatches to WorkflowCreateCommand; not yet live-proven end-to-end."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"type": "string", "const": "workflow-gate.v1"},
+    "name": {"type": "string", "minLength": 1},
+    "version": {"type": "string", "default": "1"},
+    "manager": {"type": "string"},
+    "workflows": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/workflow_gate"}
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "workflow_approver": {
+      "type": "object",
+      "required": ["email"],
+      "additionalProperties": true,
+      "properties": {
+        "email": {"type": "string", "minLength": 1},
+        "notify": {"type": "string", "enum": ["email", "push", "both"]},
+        "fallback_email": {"type": "string"}
+      }
+    },
+    "workflow_step": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "name": {"type": "string"},
+        "step_type": {"type": "string"},
+        "approval_type": {"type": "string", "enum": ["any_approver", "all_approvers", "majority", "auto"]},
+        "timeout_minutes": {"type": "integer"},
+        "auto_deny_on_timeout": {"type": "boolean"},
+        "approvers": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {"type": "string"},
+              {"$ref": "#/$defs/workflow_approver"}
+            ]
+          }
+        }
+      }
+    },
+    "workflow_trigger": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "pam_config_uid_ref": {"type": "string"},
+        "record_uid_ref": {"type": "string"},
+        "resource_uid_ref": {"type": "string"},
+        "require_justification": {"type": "boolean"},
+        "max_session_minutes": {"type": "integer"}
+      }
+    },
+    "workflow_gate": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "uid_ref": {"$ref": "#/$defs/uid_ref"},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "trigger": {"$ref": "#/$defs/workflow_trigger"},
+        "record_uid_ref": {"type": "string"},
+        "steps": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/workflow_step"}
+        },
+        "approvers": {"type": "array", "items": {"type": "string"}},
+        "approvals_needed": {"type": "integer"},
+        "audit_log": {"type": "boolean"},
+        "notify_requester": {"type": "boolean"},
+        "require_reason": {"type": "boolean"}
+      }
+    }
+  }
+}

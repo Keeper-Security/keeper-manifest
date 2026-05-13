@@ -1,0 +1,5 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+Successfully authenticated with Master Password
+conflict: upstream-gap: pamRemoteBrowser 'res.craig.webui-mc' declares unsupported RBI field(s): pam_settings.options.text_session_recording; not implemented until `pam rbi` writer/readback proof is complete
+conflict: upstream-gap: pamRemoteBrowser 'res.craig.webui-msp' declares unsupported RBI field(s): pam_settings.options.text_session_recording; not implemented until `pam rbi` writer/readback proof is complete
+2 conflict(s) must be resolved first.

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "keeper-manifest-msp": {
+      "command": "keeper-manifest",
+      "args": ["mcp", "serve"],
+      "env": {
+        "KEEPER_CONFIG": "/PATH/TO/.keeper/msplab-msp-admin.json"
+      }
+    }
+  }
+}

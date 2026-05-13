@@ -1,0 +1,48 @@
+{
+  "manifest_name": "acme-agents",
+  "summary": {
+    "create": 0,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 2
+  },
+  "order": [
+    "acme-agents-root",
+    "keeper-administrator"
+  ],
+  "changes": [
+    {
+      "kind": "noop",
+      "uid_ref": "acme-agents-root",
+      "resource_type": "enterprise_node",
+      "title": "Acme Agents",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "acme-agents-root",
+        "name": "Acme Agents"
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    },
+    {
+      "kind": "noop",
+      "uid_ref": "keeper-administrator",
+      "resource_type": "enterprise_role",
+      "title": "Keeper Administrator",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "keeper-administrator",
+        "name": "Keeper Administrator",
+        "node_uid_ref": "keeper-enterprise:nodes:acme-agents-root",
+        "user_uid_refs": [],
+        "team_uid_refs": [],
+        "managed_node_uid_refs": [],
+        "privileges": [],
+        "enforcements": {}
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    }
+  ]
+}

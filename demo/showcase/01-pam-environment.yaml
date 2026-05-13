@@ -1,0 +1,150 @@
+# ============================================================
+# Demo MC 1 — PAM Environment
+# Tenant: admin@acme.com
+# Shows: gateway ref, 3 resource types, rotation, RBI, JIT
+# Apply: keeper-manifest --provider commander apply 01-pam-environment.yaml
+# ============================================================
+schema: pam-environment.v1
+version: "1"
+name: keeper-demo-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.demo.pam-users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.demo.pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  # Reference the existing lab gateway (enrolled separately via Keeper Admin Console)
+  - uid_ref: gw.demo.lab
+    name: "Demo Lab PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.demo.local
+    environment: local
+    title: "Demo — Local Network PAM"
+    gateway_uid_ref: gw.demo.lab
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "on"
+      graphical_session_recording: "on"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: demo-lab-net
+    network_cidr: 10.100.0.0/24
+
+# ── Shared user consumed by autofill (RBI) ────────────────
+# generate: true → provider creates a cryptographically secure password at
+# apply time. The value is written directly into the Keeper record and never
+# touches the manifest YAML or git history.
+users:
+  - uid_ref: pamuser.demo.rbi-admin
+    type: login
+    title: "Demo RBI Admin Portal Login"
+    login: admin@keeper-demo.local
+    generate: true
+
+resources:
+  # ── Linux SSH machine ──────────────────────────────────
+  - uid_ref: res.demo.linux-bastion
+    type: pamMachine
+    title: "demo-linux-bastion-01"
+    pam_configuration_uid_ref: cfg.demo.local
+    shared_folder: resources
+    host: 10.100.0.10
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        rotation: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.demo.linux-root
+    users:
+      - uid_ref: pamuser.demo.linux-root
+        type: pamUser
+        title: "demo-linux-root"
+        login: root
+        # password omitted — rotation_settings are declared, so the rotation
+        # engine sets the live credential on first scheduled run.
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 3 * * 0"
+          password_complexity: "32,5,5,5,5"
+
+  # ── PostgreSQL database ─────────────────────────────────
+  - uid_ref: res.demo.pg-app
+    type: pamDatabase
+    title: "demo-pg-app-db"
+    pam_configuration_uid_ref: cfg.demo.local
+    shared_folder: resources
+    database_type: postgresql
+    database_id: demo-app-db
+    host: 10.100.0.20
+    port: "5432"
+    use_ssl: false
+    pam_settings:
+      options:
+        connections: "on"
+        rotation: "on"
+        tunneling: "on"
+      connection:
+        protocol: postgresql
+        port: "5432"
+        default_database: appdb
+        administrative_credentials_uid_ref: pamuser.demo.pg-admin
+    users:
+      - uid_ref: pamuser.demo.pg-admin
+        type: pamUser
+        title: "demo-pg-admin"
+        login: pam_admin
+        # password omitted — rotation sets it on first run.
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 4 * * 0"
+          password_complexity: "32,5,5,5,5"
+
+  # ── Remote Browser Isolation (RBI) ─────────────────────
+  - uid_ref: res.demo.rbi-admin-console
+    type: pamRemoteBrowser
+    title: "Demo — Keeper Admin Console (RBI)"
+    url: "https://keepersecurity.com/console/"
+    pam_configuration_uid_ref: cfg.demo.local
+    shared_folder: resources
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+        graphical_session_recording: "on"
+        text_session_recording: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.demo.rbi-admin
+        autofill_targets: "input[type='email']\ninput[type='password']"
+        allow_url_manipulation: false
+        allowed_url_patterns: "*.keepersecurity.com"
+        allowed_resource_url_patterns: "*.keepersecurity.com"

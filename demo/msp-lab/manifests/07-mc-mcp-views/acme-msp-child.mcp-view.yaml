@@ -1,0 +1,62 @@
+# MCP server view manifest for acme-msp-child MC
+# Used with: KEEPER_MANIFEST_MCP_MANIFEST=<this file> keeper-manifest mcp serve
+# or:        ./demo/msp-lab/scripts/with-mcp-view.sh acme-msp-child
+#
+# MC:                acme-msp-child
+# mc_enterprise_id:  329109
+# Personas:          child-admin, child-user (X tier-04 dogfood matrix)
+# Authored:          DD dispatch, 2026-05-14
+#
+# Read-only view manifest — no credentials or secrets here.
+# Closes AA gap M-7 (per-MC MCP view manifest).
+# Note: acme-msp-child is the "MSP-of-MSP" nested MC used for
+#       nested-MSP keeper-enterprise.v1 demo angle.
+
+mc_slug: acme-msp-child
+mc_id: "329109"
+
+principals:
+  - uid_ref: "p.child-admin"
+    name: "MSP Child Admin"
+    type: enterprise_user
+    email: "acme-child-adm-admin@acme.com"
+    intended_external_role: "Keeper Administrator"
+
+  - uid_ref: "p.child-user"
+    name: "MSP Child User"
+    type: enterprise_user
+    email: "acme-child-end-admin@acme.com"
+
+records:
+  - uid_ref: "rec.child-admin-ksm"
+    title: "Child Admin KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 90
+
+  - uid_ref: "rec.child-user-ksm"
+    title: "Child User KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 90
+
+  - uid_ref: "rec.nested-msp-env"
+    title: "Nested MSP Environment"
+    type: msp_environment
+    families:
+      - msp-environment.v1
+
+grants:
+  - principal_uid_ref: "p.child-admin"
+    record_uid_ref: "rec.child-admin-ksm"
+    role: owner
+
+  - principal_uid_ref: "p.child-admin"
+    record_uid_ref: "rec.nested-msp-env"
+    role: owner
+
+  - principal_uid_ref: "p.child-user"
+    record_uid_ref: "rec.child-user-ksm"
+    role: owner
+
+refusals: []

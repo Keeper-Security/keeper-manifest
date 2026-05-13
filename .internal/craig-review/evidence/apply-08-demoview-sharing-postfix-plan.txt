@@ -1,0 +1,21 @@
+                           Plan: 08-demoview-sharing                            
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ sharing_share… │ sf.craig.dem… │ /Craig         │ -          │      │
+│        │                │               │ Review/Demo    │            │      │
+│        │                │               │ View           │            │      │
+│ create │ sharing_recor… │ share.demovi… │ keeper-vault:… │ -          │      │
+│ create │ sharing_recor… │ share.demovi… │ keeper-vault:… │ -          │      │
+│ create │ sharing_recor… │ share.demovi… │ keeper-vault:… │ -          │      │
+│ create │ sharing_recor… │ share.demovi… │ keeper-vault:… │ -          │      │
+│ create │ sharing_recor… │ share.demovi… │ keeper-vault:… │ -          │      │
+│ create │ sharing_share… │ sf.craig.dem… │ keeper-vault-… │ -          │      │
+│ create │ sharing_share… │ sf.craig.dem… │ keeper-vault-… │ -          │      │
+│ create │ sharing_share… │ sf.craig.dem… │ keeper-vault-… │ -          │      │
+│ create │ sharing_share… │ sf.craig.dem… │ keeper-vault-… │ -          │      │
+│ create │ sharing_share… │ sf.craig.dem… │ keeper-vault-… │ -          │      │
+│ create │ sharing_share… │ sf.craig.dem… │ keeper-vault-… │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++12 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+

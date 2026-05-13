@@ -1,0 +1,204 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, cov-7.1.0, asyncio-1.3.0, hypothesis-6.152.4, anyio-4.13.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 27 items
+
+tests/test_governance_facade_per_family.py::test_vault_governance_propose_rotation_returns_proposal PASSED [  3%]
+tests/test_governance_facade_per_family.py::test_vault_governance_no_apply_method PASSED [  7%]
+tests/test_governance_facade_per_family.py::test_vault_governance_propose_rotation_returns_dict_or_proposal PASSED [ 11%]
+tests/test_governance_facade_per_family.py::test_enterprise_governance_mixin_importable PASSED [ 14%]
+tests/test_governance_facade_per_family.py::test_enterprise_governance_has_offboard PASSED [ 18%]
+tests/test_governance_facade_per_family.py::test_enterprise_governance_no_apply PASSED [ 22%]
+tests/test_governance_facade_per_family.py::test_msp_governance_mixin_importable PASSED [ 25%]
+tests/test_governance_facade_per_family.py::test_msp_governance_has_propose_methods PASSED [ 29%]
+tests/test_governance_facade_per_family.py::test_msp_governance_no_apply PASSED [ 33%]
+tests/test_governance_facade_per_family.py::test_pam_extended_governance_mixin_importable PASSED [ 37%]
+tests/test_governance_facade_per_family.py::test_pam_extended_governance_has_propose_rotation PASSED [ 40%]
+tests/test_governance_facade_per_family.py::test_pam_extended_governance_no_apply PASSED [ 44%]
+tests/test_governance_facade_per_family.py::test_rotation_policy_governance_mixin_importable PASSED [ 48%]
+tests/test_governance_facade_per_family.py::test_rotation_policy_governance_has_propose_rotation PASSED [ 51%]
+tests/test_governance_facade_per_family.py::test_rotation_policy_governance_no_apply PASSED [ 55%]
+tests/test_governance_facade_per_family.py::test_keeper_ksm_governance_importable PASSED [ 59%]
+tests/test_governance_facade_per_family.py::test_keeper_ksm_governance_has_propose_methods PASSED [ 62%]
+tests/test_governance_facade_per_family.py::test_keeper_ksm_governance_no_apply PASSED [ 66%]
+tests/test_governance_facade_per_family.py::test_keeper_ksm_propose_rotation_returns_proposal FAILED [ 70%]
+tests/test_governance_facade_per_family.py::test_keeper_ksm_propose_revoke_returns_proposal FAILED [ 74%]
+tests/test_governance_facade_per_family.py::test_keeper_ksm_propose_offboard_returns_proposal FAILED [ 77%]
+tests/test_governance_facade_per_family.py::test_bootstrap_governance_importable PASSED [ 81%]
+tests/test_governance_facade_per_family.py::test_bootstrap_governance_has_propose_methods FAILED [ 85%]
+tests/test_governance_facade_per_family.py::test_bootstrap_governance_no_apply PASSED [ 88%]
+tests/test_governance_facade_per_family.py::test_bootstrap_propose_rotation_returns_proposal FAILED [ 92%]
+tests/test_governance_facade_per_family.py::test_bootstrap_propose_revoke_returns_proposal FAILED [ 96%]
+tests/test_governance_facade_per_family.py::test_bootstrap_propose_offboard_returns_proposal FAILED [100%]
+
+=================================== FAILURES ===================================
+______________ test_keeper_ksm_propose_rotation_returns_proposal _______________
+
+    def test_keeper_ksm_propose_rotation_returns_proposal():
+        """propose_rotation must return a dict with applied=False (not raise NotImplementedError)."""
+        from keeper_manifest.providers._commander_mixins.keeper_ksm_governance import (
+            KeeperKsmGovernanceMixin,
+        )
+        mixin = KeeperKsmGovernanceMixin()
+>       result = mixin.propose_rotation("rec.ksm-app", manifest_data={})
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_governance_facade_per_family.py:179: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <keeper_manifest.providers._commander_mixins.keeper_ksm_governance.KeeperKsmGovernanceMixin object at 0x10ba64980>
+args = ('rec.ksm-app',), kwargs = {'manifest_data': {}}
+
+    def propose_rotation(self, *args: object, **kwargs: object) -> None:
+        """Rotation proposal stub — pending Sibling-D Y1."""
+>       raise NotImplementedError(
+            "keeper-ksm.v1 governance wrappers pending Sibling-D Y1 schema landing. "
+            "Check docs/co-orchestrator-status.md SIBLING-D."
+        )
+E       NotImplementedError: keeper-ksm.v1 governance wrappers pending Sibling-D Y1 schema landing. Check docs/co-orchestrator-status.md SIBLING-D.
+
+keeper_manifest/providers/_commander_mixins/keeper_ksm_governance.py:23: NotImplementedError
+_______________ test_keeper_ksm_propose_revoke_returns_proposal ________________
+
+    def test_keeper_ksm_propose_revoke_returns_proposal():
+        """propose_revoke must return a dict with applied=False."""
+        from keeper_manifest.providers._commander_mixins.keeper_ksm_governance import (
+            KeeperKsmGovernanceMixin,
+        )
+        mixin = KeeperKsmGovernanceMixin()
+>       result = mixin.propose_revoke("p.ksm-principal", manifest_data={})
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_governance_facade_per_family.py:190: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <keeper_manifest.providers._commander_mixins.keeper_ksm_governance.KeeperKsmGovernanceMixin object at 0x10badc910>
+args = ('p.ksm-principal',), kwargs = {'manifest_data': {}}
+
+    def propose_revoke(self, *args: object, **kwargs: object) -> None:
+        """Revoke proposal stub — pending Sibling-D Y1."""
+>       raise NotImplementedError(
+            "keeper-ksm.v1 governance wrappers pending Sibling-D Y1 schema landing. "
+            "Check docs/co-orchestrator-status.md SIBLING-D."
+        )
+E       NotImplementedError: keeper-ksm.v1 governance wrappers pending Sibling-D Y1 schema landing. Check docs/co-orchestrator-status.md SIBLING-D.
+
+keeper_manifest/providers/_commander_mixins/keeper_ksm_governance.py:30: NotImplementedError
+______________ test_keeper_ksm_propose_offboard_returns_proposal _______________
+
+    def test_keeper_ksm_propose_offboard_returns_proposal():
+        """propose_offboard must return a dict with applied=False."""
+        from keeper_manifest.providers._commander_mixins.keeper_ksm_governance import (
+            KeeperKsmGovernanceMixin,
+        )
+        mixin = KeeperKsmGovernanceMixin()
+>       result = mixin.propose_offboard("p.ksm-principal", manifest_data={})
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_governance_facade_per_family.py:201: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <keeper_manifest.providers._commander_mixins.keeper_ksm_governance.KeeperKsmGovernanceMixin object at 0x10badc050>
+args = ('p.ksm-principal',), kwargs = {'manifest_data': {}}
+
+    def propose_offboard(self, *args: object, **kwargs: object) -> None:
+        """Offboard proposal stub — pending Sibling-D Y1."""
+>       raise NotImplementedError(
+            "keeper-ksm.v1 governance wrappers pending Sibling-D Y1 schema landing. "
+            "Check docs/co-orchestrator-status.md SIBLING-D."
+        )
+E       NotImplementedError: keeper-ksm.v1 governance wrappers pending Sibling-D Y1 schema landing. Check docs/co-orchestrator-status.md SIBLING-D.
+
+keeper_manifest/providers/_commander_mixins/keeper_ksm_governance.py:37: NotImplementedError
+________________ test_bootstrap_governance_has_propose_methods _________________
+
+    def test_bootstrap_governance_has_propose_methods():
+        from keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap_governance import (
+            MspTargetAdminBootstrapGovernanceMixin,
+        )
+        assert hasattr(MspTargetAdminBootstrapGovernanceMixin, "propose_rotation")
+>       assert hasattr(MspTargetAdminBootstrapGovernanceMixin, "propose_revoke")
+E       AssertionError: assert False
+E        +  where False = hasattr(<class 'keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap_governance.MspTargetAdminBootstrapGovernanceMixin'>, 'propose_revoke')
+
+tests/test_governance_facade_per_family.py:220: AssertionError
+_______________ test_bootstrap_propose_rotation_returns_proposal _______________
+
+    def test_bootstrap_propose_rotation_returns_proposal():
+        """propose_rotation must return a dict with applied=False (not raise NotImplementedError)."""
+        from keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap_governance import (
+            MspTargetAdminBootstrapGovernanceMixin,
+        )
+        mixin = MspTargetAdminBootstrapGovernanceMixin()
+>       result = mixin.propose_rotation("rec.bootstrap-record", manifest_data={})
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_governance_facade_per_family.py:239: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap_governance.MspTargetAdminBootstrapGovernanceMixin object at 0x10ba64c20>
+args = ('rec.bootstrap-record',), kwargs = {'manifest_data': {}}
+
+    def propose_rotation(self, *args: object, **kwargs: object) -> None:
+        """Rotation proposal stub — pending Sibling-D Y2."""
+>       raise NotImplementedError(
+            "msp-target-admin-bootstrap.v1 governance wrappers pending Sibling-D Y2 "
+            "schema landing. Check docs/co-orchestrator-status.md SIBLING-D."
+        )
+E       NotImplementedError: msp-target-admin-bootstrap.v1 governance wrappers pending Sibling-D Y2 schema landing. Check docs/co-orchestrator-status.md SIBLING-D.
+
+keeper_manifest/providers/_commander_mixins/msp_target_admin_bootstrap_governance.py:24: NotImplementedError
+________________ test_bootstrap_propose_revoke_returns_proposal ________________
+
+    def test_bootstrap_propose_revoke_returns_proposal():
+        """propose_revoke must return a dict with applied=False."""
+        from keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap_governance import (
+            MspTargetAdminBootstrapGovernanceMixin,
+        )
+        mixin = MspTargetAdminBootstrapGovernanceMixin()
+>       result = mixin.propose_revoke("p.bootstrap-principal", manifest_data={})
+                 ^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'MspTargetAdminBootstrapGovernanceMixin' object has no attribute 'propose_revoke'
+
+tests/test_governance_facade_per_family.py:250: AttributeError
+_______________ test_bootstrap_propose_offboard_returns_proposal _______________
+
+    def test_bootstrap_propose_offboard_returns_proposal():
+        """propose_offboard must return a dict with applied=False."""
+        from keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap_governance import (
+            MspTargetAdminBootstrapGovernanceMixin,
+        )
+        mixin = MspTargetAdminBootstrapGovernanceMixin()
+>       result = mixin.propose_offboard("p.bootstrap-principal", manifest_data={})
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_governance_facade_per_family.py:261: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap_governance.MspTargetAdminBootstrapGovernanceMixin object at 0x10badcb90>
+args = ('p.bootstrap-principal',), kwargs = {'manifest_data': {}}
+
+    def propose_offboard(self, *args: object, **kwargs: object) -> None:
+        """Offboard proposal stub — pending Sibling-D Y2."""
+>       raise NotImplementedError(
+            "msp-target-admin-bootstrap.v1 governance wrappers pending Sibling-D Y2 "
+            "schema landing. Check docs/co-orchestrator-status.md SIBLING-D."
+        )
+E       NotImplementedError: msp-target-admin-bootstrap.v1 governance wrappers pending Sibling-D Y2 schema landing. Check docs/co-orchestrator-status.md SIBLING-D.
+
+keeper_manifest/providers/_commander_mixins/msp_target_admin_bootstrap_governance.py:31: NotImplementedError
+=========================== short test summary info ============================
+FAILED tests/test_governance_facade_per_family.py::test_keeper_ksm_propose_rotation_returns_proposal
+FAILED tests/test_governance_facade_per_family.py::test_keeper_ksm_propose_revoke_returns_proposal
+FAILED tests/test_governance_facade_per_family.py::test_keeper_ksm_propose_offboard_returns_proposal
+FAILED tests/test_governance_facade_per_family.py::test_bootstrap_governance_has_propose_methods
+FAILED tests/test_governance_facade_per_family.py::test_bootstrap_propose_rotation_returns_proposal
+FAILED tests/test_governance_facade_per_family.py::test_bootstrap_propose_revoke_returns_proposal
+FAILED tests/test_governance_facade_per_family.py::test_bootstrap_propose_offboard_returns_proposal
+========================= 7 failed, 20 passed in 0.44s =========================

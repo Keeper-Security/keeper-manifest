@@ -1,0 +1,24 @@
+# Example: keeper-integrations-identity.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperIntegrationsIdentity metadata.name: acme-idp
+schema: keeper-integrations-identity.v1
+
+domains:
+  - name: acme.example.com
+    verified: true
+    primary: true
+
+scim:
+  - name: Okta workforce
+    uid_ref: id.scim.okta-workforce
+    provider: okta
+    sync_groups: true
+    base_url: https://acme.okta.com/scim/v2
+    token_uid_ref: keeper-vault:records:rec.okta-scim-token
+
+sso_providers:
+  - name: Acme SSO
+    uid_ref: id.sso.primary
+    type: saml
+    entity_id: https://sso.acme.example.com/saml/metadata
+    metadata_url: https://sso.acme.example.com/metadata.xml
+    default_role_uid_ref: keeper-enterprise:roles:ent.role.standard-user

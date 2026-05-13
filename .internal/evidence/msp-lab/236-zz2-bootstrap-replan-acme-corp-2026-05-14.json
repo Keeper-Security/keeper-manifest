@@ -1,0 +1,39 @@
+⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...            {
+  "manifest_name": "msp-target-admin-bootstrap.v1",
+  "summary": {
+    "create": 0,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 1
+  },
+  "order": [
+    "acme-corp-labadmin"
+  ],
+  "changes": [
+    {
+      "kind": "noop",
+      "uid_ref": "acme-corp-labadmin",
+      "resource_type": "msp_target_admin_bootstrap",
+      "title": "msawczyn+acme-corp-labadmin@augenblik.eu",
+      "keeper_uid": "1413508096851975",
+      "before": {
+        "email": "msawczyn+acme-corp-labadmin@augenblik.eu",
+        "status": "active",
+        "keeper_uid": "1413508096851975"
+      },
+      "after": {
+        "uid_ref": "acme-corp-labadmin",
+        "email": "msawczyn+acme-corp-labadmin@augenblik.eu",
+        "name": "Acme Corp Lab Admin",
+        "node": null,
+        "folder": null,
+        "verbose": false,
+        "admin": true,
+        "keeper_uid": null,
+        "stashed_record_uid": null
+      },
+      "reason": "email match: live tenant already has user 'msawczyn+acme-corp-labadmin@augenblik.eu' (keeper_uid='1413508096851975'); bootstrap is a no-op"
+    }
+  ]
+}

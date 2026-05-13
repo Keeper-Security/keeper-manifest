@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Prism Marketplace (Retail)
+# Domain: @augenblik.eu
+# Admin email: admin-prism@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Retail demo — PAM + KSM for a multi-vendor marketplace platform"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "retail"
+
+target_mc: "Prism Marketplace"
+
+admin_bootstraps:
+  - uid_ref: prism-it-admin
+    email: admin-prism@augenblik.eu
+    name: "Prism IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "PrismMarketplace"

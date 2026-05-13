@@ -1,0 +1,80 @@
+# Craig Demo — Keeper Manifest
+
+You are inside the Craig Demo Terminal. This file lives at `~/keeper-manifest-demo/README.md`.
+
+## What's here
+
+`/home/keeper-demo/keeper-manifest-demo/`:
+
+- `README.md` — this file.
+- `use-cases/` — curated example manifests you can edit safely.
+- `use-cases-overview.md` — copy of `docs/use-cases/README.md` from the repo.
+
+The full repo (read-only for you) is at `/opt/keeper-manifest/`.
+
+## Five-minute walkthrough
+
+Run each block, read the output, then move to the next.
+
+### 1 — Capability tour
+
+```bash
+tour
+```
+
+Shows what `keeper-manifest` does at a glance. The full tour lives at `/opt/keeper-manifest/docs/capabilities/TOUR.md`.
+
+### 2 — List families
+
+```bash
+families
+```
+
+Expect 51 lines. Each line is a YAML manifest schema this build supports — `keeper-vault.v1`, `pam-environment.v1`, `keeper-manifest-spec.v1`, etc.
+
+### 3 — Apply against a sample manifest
+
+```bash
+apply-demo
+```
+
+This runs a `plan` (JSON output, every change explained) followed by an `apply --dry-run`. Nothing is mutated server-side; the demo gets you to a place where you can read and reason about the manifest's deltas.
+
+To run a real apply against your sandbox folder:
+
+```bash
+keeper-manifest apply ~/keeper-manifest-demo/use-cases/sample-vault.yaml \
+  --provider commander
+```
+
+(Drop `--dry-run` only when you're confident in the diff.)
+
+### 4 — Lock guard — negative demo
+
+```bash
+lock-demo
+```
+
+This walks through the lock-guard feature offline. The first run validates a sealed manifest. The second run tries to delete a sealed record from a `--state-from` snapshot — the planner refuses BEFORE any provider call and exits with code 5 (`EXIT_CAPABILITY`). No live state is touched.
+
+### 5 — MCP info (advanced)
+
+```bash
+mcp-demo
+```
+
+Points at `docs/start/MODES.md` for setting up an MCP server locally on Cursor or Claude Desktop. The MCP path is read-only (proposes manifests; never applies). The Rocky terminal path you're in right now is the main flow — MCP is the advanced lane.
+
+## What about the lab tenant?
+
+This demo runs through the same Keeper Cloud `msplab` tenant as your Vault session. The Rocky host shares CPU with the Keeper PAM gateway daemon, so heavy workloads can compete — please don't run multiple concurrent demo sessions or kick off lab-cleanup destructive applies during a Craig demo.
+
+## What's recorded
+
+Every keystroke + command output in this terminal is captured by Keeper's text session recording (configured in `manifests/02-pam-environment.yaml` → `res.craig.demo-runner.pam_settings.options.text_session_recording: on`). Graphical recording is OFF — text-only sessions.
+
+## Next steps
+
+- Read `use-cases-overview.md` for the full set of customer scenarios.
+- Edit `use-cases/sample-vault.yaml` (add a record, change a title) and re-run `apply-demo`. The diff will reflect your edit.
+- When you're done, just `exit` the SSH session — Keeper closes the tunnel and seals the recording.

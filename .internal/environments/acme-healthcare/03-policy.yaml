@@ -1,0 +1,39 @@
+# =============================================================
+# keeper-policy.v1 — acme-healthcare policy enforcement
+#
+# Status: PARTIAL Commander support — password_policies and
+# sharing_policies apply via enterprise role enforcements.
+# Audit-policy rows are upstream-gap (Commander 18.0.0 gap).
+#
+# HIPAA-aligned posture:
+#   - 14-character minimum password (HIPAA §164.308(a)(5))
+#   - Digits + uppercase + lowercase + special required
+#   - Sharing restricted to internal only
+#   - Two-factor required for all roles
+#
+# Roles reference: HC Compliance Officer, HC Clinical Staff
+# (declared in 02-enterprise-setup.yaml)
+# =============================================================
+schema: keeper-policy.v1
+name: acme-healthcare-hipaa-policy
+
+password_policies:
+  - uid_ref: policy.hc.password.compliance-officer
+    name: "HC Compliance Officer — HIPAA Password Policy"
+    description: "HIPAA §164.308(a)(5) aligned: 14-char minimum, complexity required."
+    role_uid_ref: HC Compliance Officer
+    min_length: 14
+    min_digits: 1
+    min_uppercase: 1
+    min_lowercase: 1
+    min_special: 1
+
+  - uid_ref: policy.hc.password.clinical-staff
+    name: "HC Clinical Staff — HIPAA Password Policy"
+    description: "HIPAA §164.308(a)(5) aligned: 14-char minimum, complexity required."
+    role_uid_ref: HC Clinical Staff
+    min_length: 14
+    min_digits: 1
+    min_uppercase: 1
+    min_lowercase: 1
+    min_special: 1

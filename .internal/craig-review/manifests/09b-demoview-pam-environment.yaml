@@ -1,0 +1,111 @@
+# =============================================================
+# pam-environment.v1 — demoview-owned PAM gateway + bastion target.
+#
+# Authored as `demoview@augenblik.eu` (Keeper Administrator of MC craig-review).
+# Apply session is demoview's; the gateway, resource, and pamUser rows land
+# in demoview's vault directly — no cross-enterprise sharing chain needed.
+#
+# Distinct from `02-pam-environment.yaml` (operator-authored, MSP admin owns):
+#   - Gateway uid/title differs (`gw.craig.demoview-runner`, "Demoview-owned
+#     Gateway") so both can coexist in MC craig-review.
+#   - Resource targets `127.0.0.1:22` on the gateway host (loopback, same
+#     pattern as `res.craig.demo-runner` in 02-*.yaml).
+#   - Linked to the demoview-gateway-ksm KSM app (09a-*.yaml) for cloud
+#     registration — operator manually wires the gateway → KSM-app binding
+#     post-apply if the schema's `ksm_application_name` field doesn't auto-link
+#     for new gateways (this is the FIRST live test of that field on a
+#     demoview-authored gateway).
+#
+# Apply path
+# -------------------------------------------------------------
+# Validate offline:
+#
+#     keeper-manifest validate \
+#       .internal/craig-review/manifests/09b-demoview-pam-environment.yaml
+#
+# Live apply (demoview session):
+#
+#     KEEPER_MANIFEST_LOGIN_HELPER=$PWD/.internal/craig-review/scripts/demoview_login_helper.py \
+#     keeper-manifest --provider commander apply \
+#       .internal/craig-review/manifests/09b-demoview-pam-environment.yaml \
+#       --auto-approve
+# =============================================================
+schema: pam-environment.v1
+version: "1"
+name: craig-review-demoview-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.craig.demoview-pam-users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.craig.demoview-pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.craig.demoview-runner
+    name: "Demoview-owned Gateway"
+    mode: create
+    ksm_application_name: "demoview-gateway-ksm"
+
+pam_configurations:
+  - uid_ref: cfg.craig.demoview
+    environment: local
+    title: "Demoview-owned Core PAM Configuration"
+    gateway_uid_ref: gw.craig.demoview-runner
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "off"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: craig-review-demoview-net
+    network_cidr: 10.121.0.0/24
+
+resources:
+  # Loopback bastion on the gateway host — same pattern as res.craig.demo-runner
+  # in 02-*.yaml. SSH targets the gateway box itself via 127.0.0.1.
+  - uid_ref: res.craig.demoview-bastion
+    type: pamMachine
+    title: "Demoview Bastion (loopback to gateway host)"
+    pam_configuration_uid_ref: cfg.craig.demoview
+    shared_folder: resources
+    host: 127.0.0.1
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "off"
+        rotation: "off"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.craig.demoview-bastion-admin
+    users:
+      # NOTE: legacy `pam-environment.v1.schema.json` (top-level path) does not
+      # yet recognize `generate: true` on pamUser — only the newer schema
+      # under pam-environment/ does. We use a placeholder password (mirrors
+      # the existing 02-*.yaml pattern). The gateway-deploy script
+      # (scripts/rocky/deploy-demoview-gateway.sh) replaces this value with a
+      # rotated credential post-apply OR rotation_settings handle it on
+      # first run if added. Demoview can also right-click → Rotate from the
+      # Web Vault once the gateway is live.
+      - uid_ref: pamuser.craig.demoview-bastion-admin
+        type: pamUser
+        title: "demoview-bastion-admin"
+        login: keeper-demoview
+        password: "REPLACE_ME_ON_GATEWAY_DEPLOY"

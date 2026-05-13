@@ -1,0 +1,11 @@
+schema: keeper-pam-extended.v1
+resources:
+  - name: db-admin-rotation
+    gateway_ref: gw.edge
+    rotation_policy:
+      type: on-demand
+    jit_policy:
+      enabled: false
+    tags:
+      env: test
+      owner: platform

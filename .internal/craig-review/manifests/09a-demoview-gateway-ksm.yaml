@@ -1,0 +1,67 @@
+# =============================================================
+# keeper-ksm.v1 — KSM application for the NEW demoview-owned gateway.
+#
+# Authored as `demoview@augenblik.eu` (Keeper Administrator of MC craig-review).
+# Apply session is demoview's, so `target_mc:` is intentionally omitted —
+# the apply lands in demoview's enterprise (= MC craig-review) directly.
+#
+# Distinct from:
+#   - The existing PRODUCTION gateway's KSM app (operator-managed, in the
+#     MSP admin's vault under qFbtZ-WAjulpoDxhvEcmlw or wherever it ships).
+#   - `craig-demo-runner-ksm` referenced by ROCKY-GATEWAY-EXTENSION.md (that
+#     overlay was never installed on Rocky per A.3 baseline 2026-05-15).
+#
+# Container/systemd target on Rocky: `keeper-gateway-demoview` (NEW unit;
+# does not collide with the existing `ec2-user-keeper-gateway-1` container).
+#
+# Apply path
+# -------------------------------------------------------------
+# Validate offline:
+#
+#     keeper-manifest validate \
+#       .internal/craig-review/manifests/09a-demoview-gateway-ksm.yaml
+#
+# Live apply (demoview session):
+#
+#     KEEPER_MANIFEST_LOGIN_HELPER=$PWD/.internal/craig-review/scripts/demoview_login_helper.py \
+#     keeper-manifest --provider commander apply \
+#       .internal/craig-review/manifests/09a-demoview-gateway-ksm.yaml \
+#       --auto-approve
+#
+# Apply emits a one-time access token (OTAT) — capture from transcript and
+# stage onto Rocky as the gateway daemon's bootstrap credential. Do NOT
+# commit the OTAT or any minted client config to git.
+# =============================================================
+schema: keeper-ksm.v1
+
+metadata:
+  description: "KSM application backing the demoview-owned PAM gateway. Authored as demoview@augenblik.eu — Keeper Administrator of MC craig-review."
+  authored_by: "demoview@augenblik.eu"
+  ticket: "internal/craig-review-2026-05"
+  created_at: "2026-05-15"
+
+apps:
+  - uid_ref: ksm.craig.demoview-gateway
+    name: "demoview-gateway-ksm"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+# One-time access token used to bootstrap the new gateway daemon on Rocky.
+# Expiry kept short (24h) — operator rotates after first-use.
+tokens:
+  - uid_ref: tok.craig.demoview-gateway-bootstrap
+    name: "demoview-gateway-bootstrap-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.craig.demoview-gateway
+    one_time: true
+    expiry: "24h"
+
+# Persistent client device for the gateway daemon. The minted KSM config JSON
+# from this client is what the daemon's systemd unit references at runtime.
+clients:
+  - uid_ref: dev.craig.demoview-gateway-rocky
+    app_uid_ref: keeper-ksm:apps:ksm.craig.demoview-gateway
+    name: "demoview-gateway-rocky-daemon"
+    count: 1
+    first_access_expires_in_min: 1440  # 24h to redeem; after that the OTAT is dead
+    unlock_ip: false  # bind to first-access IP (the Rocky box) for hardening

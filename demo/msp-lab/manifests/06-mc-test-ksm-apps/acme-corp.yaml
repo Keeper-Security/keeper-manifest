@@ -1,0 +1,49 @@
+# ============================================================
+# MC test-user KSM apps + OTATs — Acme Corp — 2026-05-14
+# MC:                acme-corp
+# mc_enterprise_id:  329108
+# Personas:          corp-power-user, corp-end-user
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 06 (re-authored Y₁ gap-A closure 2026-05-14).
+#
+# gap-A CLOSED (Y₁.1+Y₁.2+Y₁.3): target_mc envelope now supported by
+#   keeper-ksm.v1 schema, model, and provider. Apps will land inside
+#   the acme-corp MC scope (329108) via _with_mc_context.
+#
+# gap-B status: OTAT live apply wired (_apply_ksm_token_add). MC-scoped
+#   token create requires in-process Commander path (Y₁.4 follow-up).
+#   For the demo, OTAT creation is expected to succeed post-Y₁.4.
+#
+# gap-D (owner_user_uid_ref): CLOSED — Y₃.2. owner_user_uid_ref now
+#   expressed on each app row; provider wire follows when Commander
+#   exposes an owner parameter for KSMCommand.add_new_v5_app.
+#
+# Persona → app/OTAT pairing:
+#   corp-power-user → app `corp-power-ksm`, OTAT `corp-power-otat`
+#   corp-end-user   → app `corp-end-ksm`,   OTAT `corp-end-otat`
+# ============================================================
+
+schema: keeper-ksm.v1
+target_mc: 329108
+
+# Per-persona KSM applications. Two apps land per MC; both get a
+# corresponding OTAT below for first-use device pairing.
+apps:
+  - uid_ref: corp-power-ksm
+    name: "Acme Corp — Power User KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:corp-power-user
+  - uid_ref: corp-end-ksm
+    name: "Acme Corp — End User KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:corp-end-user
+
+# OTATs (one-time access tokens) for each app. `one_time: true` is the
+# default; spelled out here for matrix clarity.
+tokens:
+  - uid_ref: corp-power-otat
+    name: "Acme Corp — Power User OTAT"
+    app_uid_ref: keeper-ksm:apps:corp-power-ksm
+    one_time: true
+  - uid_ref: corp-end-otat
+    name: "Acme Corp — End User OTAT"
+    app_uid_ref: keeper-ksm:apps:corp-end-ksm
+    one_time: true

@@ -1,0 +1,85 @@
+# =============================================================================
+# GATEWAY INFRASTRUCTURE  —  4 PAM gateways on Rocky EC2 host (10.16.9.34)
+# =============================================================================
+# gw.msp.core         reference_existing  — AcmeFinTech PAM Gateway (already in
+#                     msawczyn+lab@acme-demo.com, UID 8xfR4aBzQDKR1aFYuAux9A).
+#                     This is the original demo gateway.
+#
+# gw.healthcare-01    mode: create        — new KSM app + gateway in enterprise.
+# gw.saas-01          mode: create        — new KSM app + gateway in enterprise.
+# gw.ot-01            mode: create        — new KSM app + gateway in enterprise.
+#
+# After applying, the 3 new gateways need to be re-registered on Rocky:
+#   1. Get OTT from vault record created by this apply
+#   2. On Rocky: docker stop gw-<name> && \
+#                GATEWAY_CONFIG=<new-ott> docker compose -f /opt/dsk-demo/compose/gw-<name>.yml up -d
+#
+# PAM configurations (all reference_existing against real UIDs in enterprise):
+#   cfg.fintech.core    → AcmeFinTech — Core PAM Configuration (OGZpVcmakGCsLboato9etA)
+#   cfg.healthcare.core → created after Healthcare gateway comes online
+#   cfg.saas.core       → created after SaaS gateway comes online
+#   cfg.ot.core         → created after OT gateway comes online
+#   cfg.legal.core      → created after Healthcare gateway comes online (shared)
+#
+# Usage:
+#   keeper-manifest validate --provider commander examples/msp-demo/02-gateway-infrastructure.yaml
+#   keeper-manifest plan     --provider commander examples/msp-demo/02-gateway-infrastructure.yaml
+#   keeper-manifest apply    --provider commander examples/msp-demo/02-gateway-infrastructure.yaml
+# =============================================================================
+
+schema: pam-environment.v1
+version: "1"
+name: acme-demo-gateway-infrastructure
+
+shared_folders:
+  resources:
+    uid_ref: sf.msp.gw-infrastructure
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+
+  - uid_ref: gw.msp.core
+    name: "AcmeFinTech — PAM Gateway"
+    mode: reference_existing
+    # UID: 8xfR4aBzQDKR1aFYuAux9A — in msawczyn+lab@acme-demo.com
+    # KSM app: acme-fintech-pam-gateway (aYcWjlRX_yGhCLJfA3c9Wg)
+
+  - uid_ref: gw.healthcare-01
+    name: "GW-HEALTHCARE-01"
+    mode: create
+    ksm_application_name: keeper-manifest-gw-healthcare-01
+    # After apply: get OTT from vault and re-register the Rocky container.
+    # Rocky: docker stop gw-healthcare-01 && docker compose -f /opt/dsk-demo/compose/gw-healthcare.yml up -d
+
+  - uid_ref: gw.saas-01
+    name: "GW-SAAS-01"
+    mode: create
+    ksm_application_name: keeper-manifest-gw-saas-01
+    # Rocky: docker stop gw-saas-01 && docker compose -f /opt/dsk-demo/compose/gw-saas.yml up -d
+
+  - uid_ref: gw.ot-01
+    name: "GW-OT-01"
+    mode: create
+    ksm_application_name: keeper-manifest-gw-ot-01
+    # Rocky: docker stop gw-ot-01 && docker compose -f /opt/dsk-demo/compose/gw-ot.yml up -d
+
+
+# NOTE: PAM configurations CANNOT be created in the same manifest as new gateways
+# (they require the gateway to already exist in Keeper before import).
+# After the gateways come online, create their PAM configs via:
+#   keeper pam config new --gateway GW-HEALTHCARE-01 --name "Healthcare — Core PAM Configuration"
+#   (etc.)
+# Then update the industry PAM manifests with the real config UIDs.
+#
+# FinTech already has a PAM config (OGZpVcmakGCsLboato9etA) so it is referenced
+# directly in fintech-pam.yaml as mode: reference_existing.
+#
+# Created PAM configs (post-gateway-apply, 2026-05-15):
+# | cfg.fintech.core    | AcmeFinTech — Core PAM Configuration   | OGZpVcmakGCsLboato9etA | gateway: Gq_ZMMNjQ-ulWhh-YhXdcA |
+# | cfg.healthcare.core | Healthcare — Core PAM Configuration     | TBD (create after GW comes online) |
+# | cfg.saas.core       | SaaS & Retail — Core PAM Configuration  | TBD |
+# | cfg.ot.core         | OT/Manufacturing — Core PAM Config      | TBD |
+# | cfg.legal.core      | Legal & Professional — PAM Config       | TBD |

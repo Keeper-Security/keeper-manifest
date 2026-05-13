@@ -1,0 +1,341 @@
+{
+  "manifest_name": "msp-add-craig-review",
+  "summary": {
+    "create": 0,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 1
+  },
+  "order": [
+    "craig-review"
+  ],
+  "changes": [
+    {
+      "kind": "noop",
+      "uid_ref": "craig-review",
+      "resource_type": "managed_company",
+      "title": "craig-review",
+      "keeper_uid": "329236",
+      "before": {
+        "name": "craig-review",
+        "plan": "businessPlus",
+        "seats": 25,
+        "file_plan": "STORAGE_1TB",
+        "addons": [
+          {
+            "name": "connection_manager",
+            "seats": 25
+          },
+          {
+            "name": "enterprise_audit_and_reporting",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_breach_watch",
+            "seats": 0
+          },
+          {
+            "name": "keeper_endpoint_privilege_manager",
+            "seats": 50
+          },
+          {
+            "name": "password_rotation",
+            "seats": 0
+          },
+          {
+            "name": "privileged_access_manager",
+            "seats": 25
+          },
+          {
+            "name": "remote_browser_isolation",
+            "seats": 25
+          },
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ],
+        "mc_enterprise_id": 329236
+      },
+      "after": {
+        "name": "craig-review",
+        "plan": "businessPlus",
+        "seats": 25,
+        "file_plan": "STORAGE_1TB",
+        "addons": [
+          {
+            "name": "connection_manager",
+            "seats": 25
+          },
+          {
+            "name": "enterprise_audit_and_reporting",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_breach_watch",
+            "seats": 0
+          },
+          {
+            "name": "keeper_endpoint_privilege_manager",
+            "seats": 50
+          },
+          {
+            "name": "password_rotation",
+            "seats": 0
+          },
+          {
+            "name": "privileged_access_manager",
+            "seats": 25
+          },
+          {
+            "name": "remote_browser_isolation",
+            "seats": 25
+          },
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ]
+      },
+      "reason": "no drift"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "acme-agents",
+      "resource_type": "managed_company",
+      "title": "acme-agents",
+      "keeper_uid": "329107",
+      "before": {
+        "name": "acme-agents",
+        "plan": "enterprisePlus",
+        "seats": 5,
+        "file_plan": "STORAGE_1TB",
+        "addons": [
+          {
+            "name": "connection_manager",
+            "seats": 5
+          },
+          {
+            "name": "enterprise_audit_and_reporting",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_breach_watch",
+            "seats": 0
+          },
+          {
+            "name": "keeper_endpoint_privilege_manager",
+            "seats": 10
+          },
+          {
+            "name": "privileged_access_manager",
+            "seats": 5
+          },
+          {
+            "name": "remote_browser_isolation",
+            "seats": 5
+          },
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ],
+        "mc_enterprise_id": 329107
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "acme-corp",
+      "resource_type": "managed_company",
+      "title": "acme-corp",
+      "keeper_uid": "329108",
+      "before": {
+        "name": "acme-corp",
+        "plan": "enterprisePlus",
+        "seats": 25,
+        "file_plan": "STORAGE_1TB",
+        "addons": [
+          {
+            "name": "compliance_report",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_audit_and_reporting",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_breach_watch",
+            "seats": 0
+          },
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ],
+        "mc_enterprise_id": 329108
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "acme-msp-child",
+      "resource_type": "managed_company",
+      "title": "acme-msp-child",
+      "keeper_uid": "329109",
+      "before": {
+        "name": "acme-msp-child",
+        "plan": "business",
+        "seats": 5,
+        "file_plan": "STORAGE_100GB",
+        "addons": [
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ],
+        "mc_enterprise_id": 329109
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "acme-pam",
+      "resource_type": "managed_company",
+      "title": "acme-pam",
+      "keeper_uid": "329110",
+      "before": {
+        "name": "acme-pam",
+        "plan": "businessPlus",
+        "seats": 10,
+        "file_plan": "STORAGE_1TB",
+        "addons": [
+          {
+            "name": "connection_manager",
+            "seats": 10
+          },
+          {
+            "name": "enterprise_audit_and_reporting",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_breach_watch",
+            "seats": 0
+          },
+          {
+            "name": "keeper_endpoint_privilege_manager",
+            "seats": 20
+          },
+          {
+            "name": "password_rotation",
+            "seats": 0
+          },
+          {
+            "name": "privileged_access_manager",
+            "seats": 10
+          },
+          {
+            "name": "remote_browser_isolation",
+            "seats": 10
+          },
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ],
+        "mc_enterprise_id": 329110
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "acme-policy",
+      "resource_type": "managed_company",
+      "title": "acme-policy",
+      "keeper_uid": "329111",
+      "before": {
+        "name": "acme-policy",
+        "plan": "enterprisePlus",
+        "seats": 10,
+        "file_plan": "STORAGE_1TB",
+        "addons": [
+          {
+            "name": "compliance_report",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_audit_and_reporting",
+            "seats": 0
+          },
+          {
+            "name": "enterprise_breach_watch",
+            "seats": 0
+          },
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ],
+        "mc_enterprise_id": 329111
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "agent-collab-test-source-persistent",
+      "resource_type": "managed_company",
+      "title": "agent-collab-test-source-persistent",
+      "keeper_uid": "328526",
+      "before": {
+        "name": "agent-collab-test-source-persistent",
+        "plan": "business",
+        "seats": 10,
+        "file_plan": "STORAGE_100GB",
+        "addons": [],
+        "mc_enterprise_id": 328526
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "agent-collab-test-target-persistent",
+      "resource_type": "managed_company",
+      "title": "agent-collab-test-target-persistent",
+      "keeper_uid": "328527",
+      "before": {
+        "name": "agent-collab-test-target-persistent",
+        "plan": "business",
+        "seats": 10,
+        "file_plan": "STORAGE_100GB",
+        "addons": [],
+        "mc_enterprise_id": 328527
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "SDK-Test-MC",
+      "resource_type": "managed_company",
+      "title": "SDK-Test-MC",
+      "keeper_uid": "327071",
+      "before": {
+        "name": "SDK-Test-MC",
+        "plan": "business",
+        "seats": 5,
+        "file_plan": "STORAGE_100GB",
+        "addons": [],
+        "mc_enterprise_id": 327071
+      },
+      "after": {},
+      "reason": "unmanaged managed_company; pass allow_delete=True to remove"
+    }
+  ]
+}

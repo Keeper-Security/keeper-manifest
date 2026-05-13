@@ -1,0 +1,91 @@
+{
+  "manifest_name": "06-ai-token-broker",
+  "summary": {
+    "create": 3,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "06-ai-token-broker.0",
+      "resource_type": "ai_capability_token",
+      "title": "craig-review-ssh-bastion",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "name": "craig-review-ssh-bastion",
+        "description": "Short-lived read scope for bastion vault mirror record",
+        "agent_uid_ref": "nhi.craig-review-ssh-broker",
+        "resources": [
+          {
+            "uid_ref": "rec.craig.demo-bastion-creds",
+            "scope": "read",
+            "allow_secret_fetch": "***redacted***",
+            "allow_connection": false
+          }
+        ],
+        "ttl_seconds": 300,
+        "revocation": "any",
+        "audit_log": true,
+        "max_issuances_per_hour": 60
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "06-ai-token-broker.1",
+      "resource_type": "ai_capability_token",
+      "title": "craig-review-ssh-mysql",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "name": "craig-review-ssh-mysql",
+        "description": "Short-lived read scope for MySQL admin vault mirror record",
+        "agent_uid_ref": "nhi.craig-review-mysql-broker",
+        "resources": [
+          {
+            "uid_ref": "rec.craig.demo-mysql-creds",
+            "scope": "read",
+            "allow_secret_fetch": "***redacted***",
+            "allow_connection": false
+          }
+        ],
+        "ttl_seconds": 300,
+        "revocation": "any",
+        "audit_log": true,
+        "max_issuances_per_hour": 60
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "06-ai-token-broker.2",
+      "resource_type": "ai_capability_token",
+      "title": "craig-review-ssh-app01",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "name": "craig-review-ssh-app01",
+        "description": "Short-lived read scope for app01 vault mirror record (SSH wrapper)",
+        "agent_uid_ref": "nhi.craig-review-app01-broker",
+        "resources": [
+          {
+            "uid_ref": "rec.craig.demo-app01-creds",
+            "scope": "read",
+            "allow_secret_fetch": "***redacted***",
+            "allow_connection": false
+          }
+        ],
+        "ttl_seconds": 300,
+        "revocation": "any",
+        "audit_log": true,
+        "max_issuances_per_hour": 60
+      },
+      "reason": null
+    }
+  ]
+}

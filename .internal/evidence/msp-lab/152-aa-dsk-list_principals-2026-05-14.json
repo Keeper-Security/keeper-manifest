@@ -1,0 +1,17 @@
+{
+  "_tool": "dsk.list_principals",
+  "_args": {},
+  "_invoked_at": "2026-05-14T14:50:40Z",
+  "_invoked_via": "CallMcpTool",
+  "_server": "user-dsk-mcp",
+  "_manifest_source": "default sample.yaml",
+  "_status": "green",
+  "result": {
+    "principals": [
+      {"uid": "p.alice", "name": "Alice Demo", "kind": "user", "grants_count": 1},
+      {"uid": "p.bob", "name": "Bob Demo", "kind": "user", "grants_count": 1},
+      {"uid": "team.ops", "name": "Operations", "kind": "team", "grants_count": 2}
+    ],
+    "redacted": true
+  }
+}

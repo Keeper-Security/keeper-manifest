@@ -1,0 +1,213 @@
+{
+  "manifest_name": "02-msp-dogfood-nodes",
+  "summary": {
+    "create": 3,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 1
+  },
+  "order": [
+    "msp-root",
+    "dogfood-engineering",
+    "dogfood-engineering-platform",
+    "dogfood-engineering-security"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "dogfood-engineering",
+      "resource_type": "enterprise_node",
+      "title": "dogfood-engineering",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "dogfood-engineering",
+        "name": "dogfood-engineering",
+        "parent_uid_ref": "keeper-enterprise:nodes:msp-root"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "dogfood-engineering-platform",
+      "resource_type": "enterprise_node",
+      "title": "platform",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "dogfood-engineering-platform",
+        "name": "platform",
+        "parent_uid_ref": "keeper-enterprise:nodes:dogfood-engineering"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "dogfood-engineering-security",
+      "resource_type": "enterprise_node",
+      "title": "security",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "dogfood-engineering-security",
+        "name": "security",
+        "parent_uid_ref": "keeper-enterprise:nodes:dogfood-engineering"
+      },
+      "reason": null
+    },
+    {
+      "kind": "noop",
+      "uid_ref": "msp-root",
+      "resource_type": "enterprise_node",
+      "title": "Acme Demo Martin MSPlab",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "msp-root",
+        "name": "Acme Demo Martin MSPlab"
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "node.1403011196780546",
+      "resource_type": "enterprise_node",
+      "title": "Acme Demo Martin MSPlab",
+      "keeper_uid": "1403011196780546",
+      "before": {
+        "uid_ref": "node.1403011196780546",
+        "name": "Acme Demo Martin MSPlab"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "node.1403011196780550",
+      "resource_type": "enterprise_node",
+      "title": "DEmo1",
+      "keeper_uid": "1403011196780550",
+      "before": {
+        "uid_ref": "node.1403011196780550",
+        "name": "DEmo1",
+        "parent_uid_ref": "keeper-enterprise:nodes:node.1403011196780546"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "user.1403011196780547",
+      "resource_type": "enterprise_user",
+      "title": "msawczyn+msplab@acme-demo.com",
+      "keeper_uid": "1403011196780547",
+      "before": {
+        "uid_ref": "user.1403011196780547",
+        "email": "msawczyn+msplab@acme-demo.com",
+        "name": "Acme MSP Lab",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1403011196780546",
+        "status": "active"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "role.1403011196780548",
+      "resource_type": "enterprise_role",
+      "title": "Keeper Administrator",
+      "keeper_uid": "1403011196780548",
+      "before": {
+        "uid_ref": "role.1403011196780548",
+        "name": "Keeper Administrator",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1403011196780546",
+        "user_uid_refs": [
+          "keeper-enterprise:users:user.1403011196780547"
+        ],
+        "visible_below": false,
+        "new_user_inherit": false,
+        "manage_nodes": true
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "role.1403011196780549",
+      "resource_type": "enterprise_role",
+      "title": "All Users",
+      "keeper_uid": "1403011196780549",
+      "before": {
+        "uid_ref": "role.1403011196780549",
+        "name": "All Users",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1403011196780546",
+        "user_uid_refs": [
+          "keeper-enterprise:users:user.1403011196780547"
+        ],
+        "visible_below": true,
+        "new_user_inherit": true,
+        "manage_nodes": false
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "role.1403011196780551",
+      "resource_type": "enterprise_role",
+      "title": "Demo1 admin",
+      "keeper_uid": "1403011196780551",
+      "before": {
+        "uid_ref": "role.1403011196780551",
+        "name": "Demo1 admin",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1403011196780546",
+        "visible_below": false,
+        "new_user_inherit": false,
+        "manage_nodes": true
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "role.1403011198877696",
+      "resource_type": "enterprise_role",
+      "title": "MSP Subscription Manager",
+      "keeper_uid": "1403011198877696",
+      "before": {
+        "uid_ref": "role.1403011198877696",
+        "name": "MSP Subscription Manager",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1403011196780546",
+        "user_uid_refs": [
+          "keeper-enterprise:users:user.1403011196780547"
+        ],
+        "visible_below": false,
+        "new_user_inherit": false,
+        "manage_nodes": true
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "team.aeQRRN9RtlUigeUTkOdMOQ",
+      "resource_type": "enterprise_team",
+      "title": "it",
+      "keeper_uid": "aeQRRN9RtlUigeUTkOdMOQ",
+      "before": {
+        "uid_ref": "team.aeQRRN9RtlUigeUTkOdMOQ",
+        "name": "it",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1403011196780546",
+        "user_uid_refs": [
+          "keeper-enterprise:users:user.1403011196780547"
+        ],
+        "restrict_view": false,
+        "restrict_edit": false,
+        "restrict_share": false
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    }
+  ]
+}

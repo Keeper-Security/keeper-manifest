@@ -1,0 +1,30 @@
+{
+  "_tool": "dsk.list_records",
+  "_args": {},
+  "_invoked_at": "2026-05-14T14:50:40Z",
+  "_invoked_via": "CallMcpTool",
+  "_server": "user-dsk-mcp",
+  "_manifest_source": "default (keeper-manifest-mcp-server/keeper_manifest_mcp_server/sample.yaml)",
+  "_status": "green",
+  "result": {
+    "records": [
+      {
+        "uid": "rec.db.prod",
+        "title": "Production Database Login",
+        "kind": "credential",
+        "principals_count": 2,
+        "last_rotated": "2026-04-30",
+        "redacted": true
+      },
+      {
+        "uid": "rec.api.deploy",
+        "title": "Deployment API Token",
+        "kind": "credential",
+        "principals_count": 2,
+        "last_rotated": "2026-04-20",
+        "redacted": true
+      }
+    ],
+    "redacted": true
+  }
+}

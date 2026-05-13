@@ -1,0 +1,122 @@
+{
+  "manifest_name": "02-craig-dogfood-nodes",
+  "summary": {
+    "create": 3,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 1
+  },
+  "order": [
+    "craig-root",
+    "dogfood-engineering",
+    "dogfood-engineering-platform",
+    "dogfood-engineering-security"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "dogfood-engineering",
+      "resource_type": "enterprise_node",
+      "title": "dogfood-engineering",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "dogfood-engineering",
+        "name": "dogfood-engineering",
+        "parent_uid_ref": "keeper-enterprise:nodes:craig-root"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "dogfood-engineering-platform",
+      "resource_type": "enterprise_node",
+      "title": "platform",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "dogfood-engineering-platform",
+        "name": "platform",
+        "parent_uid_ref": "keeper-enterprise:nodes:dogfood-engineering"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "dogfood-engineering-security",
+      "resource_type": "enterprise_node",
+      "title": "security",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "dogfood-engineering-security",
+        "name": "security",
+        "parent_uid_ref": "keeper-enterprise:nodes:dogfood-engineering"
+      },
+      "reason": null
+    },
+    {
+      "kind": "noop",
+      "uid_ref": "craig-root",
+      "resource_type": "enterprise_node",
+      "title": "root",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "craig-root",
+        "name": "root"
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "node.1414057852665858",
+      "resource_type": "enterprise_node",
+      "title": "craig-review",
+      "keeper_uid": "1414057852665858",
+      "before": {
+        "uid_ref": "node.1414057852665858",
+        "name": "craig-review"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "user.1414057852665863",
+      "resource_type": "enterprise_user",
+      "title": "demoview@augenblik.eu",
+      "keeper_uid": "1414057852665863",
+      "before": {
+        "uid_ref": "user.1414057852665863",
+        "email": "demoview@augenblik.eu",
+        "name": "Craig Review Demo Admin",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1414057852665858",
+        "status": "active"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "role.1414057852665860",
+      "resource_type": "enterprise_role",
+      "title": "Keeper Administrator",
+      "keeper_uid": "1414057852665860",
+      "before": {
+        "uid_ref": "role.1414057852665860",
+        "name": "Keeper Administrator",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1414057852665858",
+        "user_uid_refs": [
+          "keeper-enterprise:users:user.1414057852665863"
+        ],
+        "visible_below": false,
+        "new_user_inherit": false,
+        "manage_nodes": true
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    }
+  ]
+}

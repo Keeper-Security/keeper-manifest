@@ -1,0 +1,32 @@
+parallel-mc-apply.sh START 2026-05-14T14:38:52Z — verb=plan jobs=5 slugs=5
+parallel-mc-apply.sh manifest-dir=demo/msp-lab/manifests/01-mc-admin-bootstraps evidence-dir=demo/msp-lab/evidence evidence-prefix=105 tag=w-pilot
+
+  -> launching [105] slug=acme-corp
+  -> launching [106] slug=acme-pam
+  -> launching [107] slug=acme-policy
+  -> launching [108] slug=acme-msp-child
+  -> launching [109] slug=acme-agents
+
+parallel-mc-apply.sh END   2026-05-14T14:39:47Z  elapsed_s=55
+
+  NN   slug                exit   duration   evidence (json)
+  ---  ------------------  -----  ---------  -----------------------
+  105  acme-corp           0      27s        demo/msp-lab/evidence/105-w-pilot-acme-corp-plan-2026-05-14.json
+  106  acme-pam            5      42s        demo/msp-lab/evidence/106-w-pilot-acme-pam-plan-2026-05-14.json
+  107  acme-policy         5      42s        demo/msp-lab/evidence/107-w-pilot-acme-policy-plan-2026-05-14.json
+  108  acme-msp-child      5      42s        demo/msp-lab/evidence/108-w-pilot-acme-msp-child-plan-2026-05-14.json
+  109  acme-agents         0      55s        demo/msp-lab/evidence/109-w-pilot-acme-agents-plan-2026-05-14.json
+
+  SUMMARY
+    total_elapsed_s        : 55
+    sum_per_proc_s         : 208  (serial-equivalent estimate)
+    max_per_proc_s         : 55  (slowest single MC)
+    avg_per_proc_s         : 41
+    parallel_speedup_ratio : 3.78x
+    L063_totp_retry_count  : 0   (across all .err files)
+    failures               : 3 / 5
+
+  FAILED slugs (exit ∉ {0,2} for plan / ∉ {0} for apply):
+    - acme-pam (exit=5, err=demo/msp-lab/evidence/106-w-pilot-acme-pam-plan-2026-05-14.err)
+    - acme-policy (exit=5, err=demo/msp-lab/evidence/107-w-pilot-acme-policy-plan-2026-05-14.err)
+    - acme-msp-child (exit=5, err=demo/msp-lab/evidence/108-w-pilot-acme-msp-child-plan-2026-05-14.err)

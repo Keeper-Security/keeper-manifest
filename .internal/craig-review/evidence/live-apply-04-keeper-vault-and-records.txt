@@ -1,0 +1,31 @@
+⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...                                   Plan: 04-keeper-vault-and-records                        
+┏━━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type  ┃ uid_ref            ┃ Title              ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ login │ rec.craig.demo-re… │ Read this first —  │ -          │      │
+│        │       │                    │ Keeper Manifest    │            │      │
+│        │       │                    │ demo               │            │      │
+│ create │ login │ rec.craig.demo-ba… │ Craig demo — Linux │ -          │      │
+│        │       │                    │ bastion (SSH)      │            │      │
+│ create │ login │ rec.craig.demo-my… │ Craig demo — MySQL │ -          │      │
+│        │       │                    │ administrative     │            │      │
+│        │       │                    │ login              │            │      │
+│ create │ login │ rec.craig.demo-ro… │ Craig demo —       │ -          │      │
+│        │       │                    │ rotation policy    │            │      │
+│        │       │                    │ target             │            │      │
+│ create │ login │ rec.craig.demo-ap… │ Craig demo — Linux │ -          │      │
+│        │       │                    │ app01 (SSH)        │            │      │
+└────────┴───────┴────────────────────┴────────────────────┴────────────┴──────┘
++5 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+                                 Apply results                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref               ┃ Keeper UID            ┃ Details             ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━┩
+│ create │ rec.craig.demo-readme │ C3Cw7SLY0gPqN26Oy033… │ marker_written=True │
+│ create │ rec.craig.demo-basti… │ 8gkVx98F3pfU8m6peurG… │ marker_written=True │
+│ create │ rec.craig.demo-mysql… │ cNWp98-gJ8VmrrrrUgIb… │ marker_written=True │
+│ create │ rec.craig.demo-rotat… │ MabY21ywFDdF17ttdwdl… │ marker_written=True │
+│ create │ rec.craig.demo-app01… │ LCwVejyVuLauuDN79a0t… │ marker_written=True │
+└────────┴───────────────────────┴───────────────────────┴─────────────────────┘
+

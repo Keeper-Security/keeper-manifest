@@ -1,0 +1,49 @@
+# MCP server view manifest for acme-corp MC
+# Used with: KEEPER_MANIFEST_MCP_MANIFEST=<this file> keeper-manifest mcp serve
+# or:        ./demo/msp-lab/scripts/with-mcp-view.sh acme-corp
+#
+# MC:                acme-corp
+# mc_enterprise_id:  329108
+# Personas:          corp-power-user, corp-end-user (X tier-04 dogfood matrix)
+# Authored:          DD dispatch, 2026-05-14
+#
+# Read-only view manifest — no credentials or secrets here.
+# Closes AA gap M-7 (per-MC MCP view manifest).
+
+mc_slug: acme-corp
+mc_id: "329108"
+
+principals:
+  - uid_ref: "p.corp-power-user"
+    name: "Corp Power User"
+    type: enterprise_user
+    email: "acme-corp-power-admin@acme.com"
+
+  - uid_ref: "p.corp-end-user"
+    name: "Corp End User"
+    type: enterprise_user
+    email: "acme-corp-end-admin@acme.com"
+
+records:
+  - uid_ref: "rec.corp-ksm-power"
+    title: "Corp Power KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 90
+
+  - uid_ref: "rec.corp-ksm-end"
+    title: "Corp End KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 90
+
+grants:
+  - principal_uid_ref: "p.corp-power-user"
+    record_uid_ref: "rec.corp-ksm-power"
+    role: owner
+
+  - principal_uid_ref: "p.corp-end-user"
+    record_uid_ref: "rec.corp-ksm-end"
+    role: owner
+
+refusals: []

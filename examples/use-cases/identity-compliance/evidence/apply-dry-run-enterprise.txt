@@ -1,0 +1,15 @@
+                             Plan: acme-enterprise                              
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ enterprise_no… │ node.acme.ro… │ ACME Root      │ -          │      │
+│ create │ enterprise_us… │ user.acme.pa… │ admin@acme.com │ -          │      │
+│ create │ enterprise_ro… │ role.acme.pa… │ ACME PAM       │ -          │      │
+│        │                │               │ Operator       │            │      │
+│ create │ enterprise_te… │ team.acme.pl… │ Platform       │ -          │      │
+│        │                │               │ Engineering    │            │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++4 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+
+EXIT=2

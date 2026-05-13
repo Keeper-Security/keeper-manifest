@@ -1,0 +1,373 @@
+Obtaining file:///Users/martin/Downloads/Cursor%20tests/keeper-manifest-staging
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Checking if build backend supports build_editable: started
+  Checking if build backend supports build_editable: finished with status 'done'
+  Getting requirements to build editable: started
+  Getting requirements to build editable: finished with status 'done'
+  Preparing editable metadata (pyproject.toml): started
+  Preparing editable metadata (pyproject.toml): finished with status 'done'
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting click>=8.1 (from keeper-manifest==0.1.0)
+  Using cached click-8.3.3-py3-none-any.whl.metadata (2.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting cryptography<49,>=42 (from keeper-manifest==0.1.0)
+  Using cached cryptography-48.0.0-cp311-abi3-macosx_10_9_universal2.whl.metadata (4.3 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pydantic>=2.0 (from keeper-manifest==0.1.0)
+  Using cached pydantic-2.13.4-py3-none-any.whl.metadata (109 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting networkx>=3.0 (from keeper-manifest==0.1.0)
+  Using cached networkx-3.6.1-py3-none-any.whl.metadata (6.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyyaml>=6.0 (from keeper-manifest==0.1.0)
+  Using cached pyyaml-6.0.3-cp314-cp314-macosx_11_0_arm64.whl.metadata (2.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting rich>=13.0 (from keeper-manifest==0.1.0)
+  Using cached rich-15.0.0-py3-none-any.whl.metadata (18 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting jsonschema>=4.21 (from keeper-manifest==0.1.0)
+  Using cached jsonschema-4.26.0-py3-none-any.whl.metadata (7.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting keepercommander<19,>=18.0 (from keeper-manifest==0.1.0)
+  Using cached keepercommander-18.0.0-py3-none-any.whl.metadata (6.1 kB)
+Collecting protobuf<7,>=4.25 (from keeper-manifest==0.1.0)
+  Using cached protobuf-6.33.6-cp39-abi3-macosx_10_9_universal2.whl.metadata (593 bytes)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyotp (from keeper-manifest==0.1.0)
+  Using cached pyotp-2.9.0-py3-none-any.whl.metadata (9.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting mcp>=1.0.0 (from mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached mcp-1.27.1-py3-none-any.whl.metadata (8.2 kB)
+Processing ./keeper-manifest-mcp-server (from keeper-manifest==0.1.0)
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Getting requirements to build wheel: started
+  Getting requirements to build wheel: finished with status 'done'
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting cffi>=2.0.0 (from cryptography<49,>=42->keeper-manifest==0.1.0)
+  Using cached cffi-2.0.0-cp314-cp314-macosx_11_0_arm64.whl.metadata (2.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting asciitree (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached asciitree-0.3.3-py3-none-any.whl
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting bcrypt (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached bcrypt-5.0.0-cp39-abi3-macosx_10_12_universal2.whl.metadata (10 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting colorama (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached colorama-0.4.6-py2.py3-none-any.whl.metadata (17 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting fido2>=2.0.0 (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached fido2-2.2.0-py3-none-any.whl.metadata (7.1 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting flask (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached flask-3.1.3-py3-none-any.whl.metadata (3.2 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting flask-limiter (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached flask_limiter-4.1.1-py3-none-any.whl.metadata (6.3 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting keeper-secrets-manager-core>=16.6.0 (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached keeper_secrets_manager_core-17.2.1-py3-none-any.whl.metadata (1.9 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting prompt_toolkit (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached prompt_toolkit-3.0.52-py3-none-any.whl.metadata (6.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting googleapis-common-protos (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached googleapis_common_protos-1.75.0-py3-none-any.whl.metadata (8.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting psutil (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached psutil-7.2.2-cp36-abi3-macosx_11_0_arm64.whl.metadata (22 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pycryptodomex>=3.20.0 (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pycryptodomex-3.23.0-cp37-abi3-macosx_10_9_universal2.whl.metadata (3.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyngrok (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pyngrok-8.1.2-py3-none-any.whl.metadata (8.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyperclip (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pyperclip-1.11.0-py3-none-any.whl.metadata (2.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting python-dotenv (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached python_dotenv-1.2.2-py3-none-any.whl.metadata (27 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting requests>=2.31.0 (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Downloading requests-2.34.1-py3-none-any.whl.metadata (4.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting tabulate (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached tabulate-0.10.0-py3-none-any.whl.metadata (40 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting websockets (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached websockets-16.0-cp314-cp314-macosx_11_0_arm64.whl.metadata (6.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting keeper_pam_webrtc_rs>=2.1.6 (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached keeper_pam_webrtc_rs-2.1.17-cp37-abi3-macosx_11_0_arm64.whl.metadata (1.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting fpdf2>=2.8.3 (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached fpdf2-2.8.7-py3-none-any.whl.metadata (81 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting cbor2 (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Downloading cbor2-6.1.1-cp314-cp314-macosx_11_0_arm64.whl.metadata (5.5 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyobjc-framework-LocalAuthentication (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pyobjc_framework_localauthentication-12.1-cp314-cp314-macosx_10_15_universal2.whl.metadata (2.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting keeper-mlkem (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached keeper_mlkem-1.0.2-cp314-cp314-macosx_10_15_universal2.whl
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting textual (from keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Downloading textual-8.2.6-py3-none-any.whl.metadata (9.1 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pycparser (from cffi>=2.0.0->cryptography<49,>=42->keeper-manifest==0.1.0)
+  Using cached pycparser-3.0-py3-none-any.whl.metadata (8.2 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting defusedxml (from fpdf2>=2.8.3->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached defusedxml-0.7.1-py2.py3-none-any.whl.metadata (32 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting Pillow!=9.2.*,>=8.3.2 (from fpdf2>=2.8.3->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pillow-12.2.0-cp314-cp314-macosx_11_0_arm64.whl.metadata (8.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting fonttools>=4.34.0 (from fpdf2>=2.8.3->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Downloading fonttools-4.63.0-cp314-cp314-macosx_10_15_universal2.whl.metadata (118 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting attrs>=22.2.0 (from jsonschema>=4.21->keeper-manifest==0.1.0)
+  Using cached attrs-26.1.0-py3-none-any.whl.metadata (8.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting jsonschema-specifications>=2023.03.6 (from jsonschema>=4.21->keeper-manifest==0.1.0)
+  Using cached jsonschema_specifications-2025.9.1-py3-none-any.whl.metadata (2.9 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting referencing>=0.28.4 (from jsonschema>=4.21->keeper-manifest==0.1.0)
+  Using cached referencing-0.37.0-py3-none-any.whl.metadata (2.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting rpds-py>=0.25.0 (from jsonschema>=4.21->keeper-manifest==0.1.0)
+  Using cached rpds_py-0.30.0-cp314-cp314-macosx_11_0_arm64.whl.metadata (4.1 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting urllib3>=2.6.3 (from keeper-secrets-manager-core>=16.6.0->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached urllib3-2.7.0-py3-none-any.whl.metadata (6.9 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting anyio>=4.5 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached anyio-4.13.0-py3-none-any.whl.metadata (4.5 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting httpx-sse>=0.4 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached httpx_sse-0.4.3-py3-none-any.whl.metadata (9.7 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting httpx<1.0.0,>=0.27.1 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached httpx-0.28.1-py3-none-any.whl.metadata (7.1 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pydantic-settings>=2.5.2 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached pydantic_settings-2.14.1-py3-none-any.whl.metadata (3.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyjwt>=2.10.1 (from pyjwt[crypto]>=2.10.1->mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached pyjwt-2.12.1-py3-none-any.whl.metadata (4.1 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting python-multipart>=0.0.9 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Downloading python_multipart-0.0.28-py3-none-any.whl.metadata (2.1 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting sse-starlette>=1.6.1 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Downloading sse_starlette-3.4.4-py3-none-any.whl.metadata (15 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting starlette>=0.27 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached starlette-1.0.0-py3-none-any.whl.metadata (6.3 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting typing-extensions>=4.9.0 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached typing_extensions-4.15.0-py3-none-any.whl.metadata (3.3 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting typing-inspection>=0.4.1 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached typing_inspection-0.4.2-py3-none-any.whl.metadata (2.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting uvicorn>=0.31.1 (from mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached uvicorn-0.46.0-py3-none-any.whl.metadata (6.7 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting certifi (from httpx<1.0.0,>=0.27.1->mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached certifi-2026.4.22-py3-none-any.whl.metadata (2.5 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting httpcore==1.* (from httpx<1.0.0,>=0.27.1->mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached httpcore-1.0.9-py3-none-any.whl.metadata (21 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting idna (from httpx<1.0.0,>=0.27.1->mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Downloading idna-3.15-py3-none-any.whl.metadata (7.7 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting h11>=0.16 (from httpcore==1.*->httpx<1.0.0,>=0.27.1->mcp>=1.0.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached h11-0.16.0-py3-none-any.whl.metadata (8.3 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting annotated-types>=0.6.0 (from pydantic>=2.0->keeper-manifest==0.1.0)
+  Using cached annotated_types-0.7.0-py3-none-any.whl.metadata (15 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pydantic-core==2.46.4 (from pydantic>=2.0->keeper-manifest==0.1.0)
+  Using cached pydantic_core-2.46.4-cp314-cp314-macosx_11_0_arm64.whl.metadata (6.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting typer>=0.16.0 (from mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Downloading typer-0.25.1-py3-none-any.whl.metadata (15 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting charset_normalizer<4,>=2 (from requests>=2.31.0->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached charset_normalizer-3.4.7-cp314-cp314-macosx_10_15_universal2.whl.metadata (40 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting markdown-it-py>=2.2.0 (from rich>=13.0->keeper-manifest==0.1.0)
+  Using cached markdown_it_py-4.2.0-py3-none-any.whl.metadata (7.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pygments<3.0.0,>=2.13.0 (from rich>=13.0->keeper-manifest==0.1.0)
+  Using cached pygments-2.20.0-py3-none-any.whl.metadata (2.5 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting mdurl~=0.1 (from markdown-it-py>=2.2.0->rich>=13.0->keeper-manifest==0.1.0)
+  Using cached mdurl-0.1.2-py3-none-any.whl.metadata (1.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting shellingham>=1.3.0 (from typer>=0.16.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached shellingham-1.5.4-py2.py3-none-any.whl.metadata (3.5 kB)
+Collecting annotated-doc>=0.0.2 (from typer>=0.16.0->mcp[cli]>=1.0.0; extra == "mcp"->keeper-manifest==0.1.0)
+  Using cached annotated_doc-0.0.4-py3-none-any.whl.metadata (6.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting blinker>=1.9.0 (from flask->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached blinker-1.9.0-py3-none-any.whl.metadata (1.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting itsdangerous>=2.2.0 (from flask->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached itsdangerous-2.2.0-py3-none-any.whl.metadata (1.9 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting jinja2>=3.1.2 (from flask->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached jinja2-3.1.6-py3-none-any.whl.metadata (2.9 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting markupsafe>=2.1.1 (from flask->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached markupsafe-3.0.3-cp314-cp314-macosx_11_0_arm64.whl.metadata (2.7 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting werkzeug>=3.1.0 (from flask->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached werkzeug-3.1.8-py3-none-any.whl.metadata (4.0 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting limits>=3.13 (from flask-limiter->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached limits-5.8.0-py3-none-any.whl.metadata (10 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting ordered-set<5,>4 (from flask-limiter->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached ordered_set-4.1.0-py3-none-any.whl.metadata (5.3 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting deprecated>=1.2 (from limits>=3.13->flask-limiter->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached deprecated-1.3.1-py2.py3-none-any.whl.metadata (5.9 kB)
+Collecting packaging>=21 (from limits>=3.13->flask-limiter->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached packaging-26.2-py3-none-any.whl.metadata (3.5 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting wrapt<3,>=1.10 (from deprecated>=1.2->limits>=3.13->flask-limiter->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached wrapt-2.1.2-cp314-cp314-macosx_11_0_arm64.whl.metadata (7.4 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting wcwidth (from prompt_toolkit->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached wcwidth-0.7.0-py3-none-any.whl.metadata (36 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyobjc-core>=12.1 (from pyobjc-framework-LocalAuthentication->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pyobjc_core-12.1-cp314-cp314-macosx_10_15_universal2.whl.metadata (2.8 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyobjc-framework-Cocoa>=12.1 (from pyobjc-framework-LocalAuthentication->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pyobjc_framework_cocoa-12.1-cp314-cp314-macosx_10_15_universal2.whl.metadata (2.6 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting pyobjc-framework-Security>=12.1 (from pyobjc-framework-LocalAuthentication->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached pyobjc_framework_security-12.1-cp314-cp314-macosx_10_15_universal2.whl.metadata (2.5 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting mdit-py-plugins (from textual->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Downloading mdit_py_plugins-0.6.1-py3-none-any.whl.metadata (2.9 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting platformdirs<5,>=3.6.0 (from textual->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached platformdirs-4.9.6-py3-none-any.whl.metadata (4.7 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting linkify-it-py<3,>=1 (from markdown-it-py[linkify]>=2.1.0->textual->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached linkify_it_py-2.1.0-py3-none-any.whl.metadata (8.5 kB)
+WARNING: Cache entry deserialization failed, entry ignored
+Collecting uc-micro-py (from linkify-it-py<3,>=1->markdown-it-py[linkify]>=2.1.0->textual->keepercommander<19,>=18.0->keeper-manifest==0.1.0)
+  Using cached uc_micro_py-2.0.0-py3-none-any.whl.metadata (2.2 kB)
+Using cached cryptography-48.0.0-cp311-abi3-macosx_10_9_universal2.whl (8.0 MB)
+Using cached keepercommander-18.0.0-py3-none-any.whl (2.6 MB)
+Using cached protobuf-6.33.6-cp39-abi3-macosx_10_9_universal2.whl (427 kB)
+Using cached cffi-2.0.0-cp314-cp314-macosx_11_0_arm64.whl (181 kB)
+Using cached click-8.3.3-py3-none-any.whl (110 kB)
+Using cached fido2-2.2.0-py3-none-any.whl (234 kB)
+Using cached fpdf2-2.8.7-py3-none-any.whl (327 kB)
+Downloading fonttools-4.63.0-cp314-cp314-macosx_10_15_universal2.whl (2.9 MB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 2.9/2.9 MB 7.8 MB/s  0:00:00
+
+Using cached jsonschema-4.26.0-py3-none-any.whl (90 kB)
+Using cached attrs-26.1.0-py3-none-any.whl (67 kB)
+Using cached jsonschema_specifications-2025.9.1-py3-none-any.whl (18 kB)
+Using cached keeper_pam_webrtc_rs-2.1.17-cp37-abi3-macosx_11_0_arm64.whl (6.9 MB)
+Using cached keeper_secrets_manager_core-17.2.1-py3-none-any.whl (48 kB)
+Using cached mcp-1.27.1-py3-none-any.whl (216 kB)
+Using cached httpx-0.28.1-py3-none-any.whl (73 kB)
+Using cached httpcore-1.0.9-py3-none-any.whl (78 kB)
+Using cached pydantic-2.13.4-py3-none-any.whl (472 kB)
+Using cached pydantic_core-2.46.4-cp314-cp314-macosx_11_0_arm64.whl (2.0 MB)
+Using cached annotated_types-0.7.0-py3-none-any.whl (13 kB)
+Using cached anyio-4.13.0-py3-none-any.whl (114 kB)
+Using cached h11-0.16.0-py3-none-any.whl (37 kB)
+Using cached httpx_sse-0.4.3-py3-none-any.whl (9.0 kB)
+Downloading idna-3.15-py3-none-any.whl (72 kB)
+Using cached networkx-3.6.1-py3-none-any.whl (2.1 MB)
+Using cached pillow-12.2.0-cp314-cp314-macosx_11_0_arm64.whl (4.7 MB)
+Using cached pycryptodomex-3.23.0-cp37-abi3-macosx_10_9_universal2.whl (2.5 MB)
+Using cached pydantic_settings-2.14.1-py3-none-any.whl (60 kB)
+Using cached pyjwt-2.12.1-py3-none-any.whl (29 kB)
+Using cached python_dotenv-1.2.2-py3-none-any.whl (22 kB)
+Downloading python_multipart-0.0.28-py3-none-any.whl (29 kB)
+Using cached pyyaml-6.0.3-cp314-cp314-macosx_11_0_arm64.whl (173 kB)
+Using cached referencing-0.37.0-py3-none-any.whl (26 kB)
+Downloading requests-2.34.1-py3-none-any.whl (73 kB)
+Using cached charset_normalizer-3.4.7-cp314-cp314-macosx_10_15_universal2.whl (309 kB)
+Using cached urllib3-2.7.0-py3-none-any.whl (131 kB)
+Using cached certifi-2026.4.22-py3-none-any.whl (135 kB)
+Using cached rich-15.0.0-py3-none-any.whl (310 kB)
+Using cached pygments-2.20.0-py3-none-any.whl (1.2 MB)
+Using cached markdown_it_py-4.2.0-py3-none-any.whl (91 kB)
+Using cached mdurl-0.1.2-py3-none-any.whl (10.0 kB)
+Using cached rpds_py-0.30.0-cp314-cp314-macosx_11_0_arm64.whl (353 kB)
+Downloading sse_starlette-3.4.4-py3-none-any.whl (16 kB)
+Using cached starlette-1.0.0-py3-none-any.whl (72 kB)
+Downloading typer-0.25.1-py3-none-any.whl (58 kB)
+Using cached annotated_doc-0.0.4-py3-none-any.whl (5.3 kB)
+Using cached shellingham-1.5.4-py2.py3-none-any.whl (9.8 kB)
+Using cached typing_extensions-4.15.0-py3-none-any.whl (44 kB)
+Using cached typing_inspection-0.4.2-py3-none-any.whl (14 kB)
+Using cached uvicorn-0.46.0-py3-none-any.whl (70 kB)
+Using cached bcrypt-5.0.0-cp39-abi3-macosx_10_12_universal2.whl (495 kB)
+Downloading cbor2-6.1.1-cp314-cp314-macosx_11_0_arm64.whl (407 kB)
+Using cached colorama-0.4.6-py2.py3-none-any.whl (25 kB)
+Using cached defusedxml-0.7.1-py2.py3-none-any.whl (25 kB)
+Using cached flask-3.1.3-py3-none-any.whl (103 kB)
+Using cached blinker-1.9.0-py3-none-any.whl (8.5 kB)
+Using cached itsdangerous-2.2.0-py3-none-any.whl (16 kB)
+Using cached jinja2-3.1.6-py3-none-any.whl (134 kB)
+Using cached markupsafe-3.0.3-cp314-cp314-macosx_11_0_arm64.whl (12 kB)
+Using cached werkzeug-3.1.8-py3-none-any.whl (226 kB)
+Using cached flask_limiter-4.1.1-py3-none-any.whl (30 kB)
+Using cached ordered_set-4.1.0-py3-none-any.whl (7.6 kB)
+Using cached limits-5.8.0-py3-none-any.whl (60 kB)
+Using cached deprecated-1.3.1-py2.py3-none-any.whl (11 kB)
+Using cached wrapt-2.1.2-cp314-cp314-macosx_11_0_arm64.whl (61 kB)
+Using cached packaging-26.2-py3-none-any.whl (100 kB)
+Using cached googleapis_common_protos-1.75.0-py3-none-any.whl (300 kB)
+Using cached prompt_toolkit-3.0.52-py3-none-any.whl (391 kB)
+Using cached psutil-7.2.2-cp36-abi3-macosx_11_0_arm64.whl (129 kB)
+Using cached pycparser-3.0-py3-none-any.whl (48 kB)
+Using cached pyngrok-8.1.2-py3-none-any.whl (25 kB)
+Using cached pyobjc_framework_localauthentication-12.1-cp314-cp314-macosx_10_15_universal2.whl (10 kB)
+Using cached pyobjc_core-12.1-cp314-cp314-macosx_10_15_universal2.whl (670 kB)
+Using cached pyobjc_framework_cocoa-12.1-cp314-cp314-macosx_10_15_universal2.whl (384 kB)
+Using cached pyobjc_framework_security-12.1-cp314-cp314-macosx_10_15_universal2.whl (41 kB)
+Using cached pyotp-2.9.0-py3-none-any.whl (13 kB)
+Using cached pyperclip-1.11.0-py3-none-any.whl (11 kB)
+Using cached tabulate-0.10.0-py3-none-any.whl (39 kB)
+Downloading textual-8.2.6-py3-none-any.whl (729 kB)
+   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 729.9/729.9 kB 4.2 MB/s  0:00:00
+
+Using cached platformdirs-4.9.6-py3-none-any.whl (21 kB)
+Using cached linkify_it_py-2.1.0-py3-none-any.whl (19 kB)
+Downloading mdit_py_plugins-0.6.1-py3-none-any.whl (66 kB)
+Using cached uc_micro_py-2.0.0-py3-none-any.whl (6.4 kB)
+Using cached wcwidth-0.7.0-py3-none-any.whl (110 kB)
+Using cached websockets-16.0-cp314-cp314-macosx_11_0_arm64.whl (175 kB)
+Building wheels for collected packages: keeper-manifest, keeper-manifest-mcp-server
+  Building editable for keeper-manifest (pyproject.toml): started
+  Building editable for keeper-manifest (pyproject.toml): finished with status 'done'
+  Created wheel for keeper-manifest: filename=keeper_manifest-0.1.0-0.editable-py3-none-any.whl size=10656 sha256=01eaecd337dec53afa1980644d63bc59c99203df7798561fce94d31663362c47
+  Stored in directory: /private/var/folders/y0/n_qg2_ks2xbfjpk645lyzf7h0000gn/T/pip-ephem-wheel-cache-xrr4ni6p/wheels/30/c8/f0/1d6b52adce560ab50fbcfbc56b1e9fc4e86a7f211c98825a5c
+  Building wheel for keeper-manifest-mcp-server (pyproject.toml): started
+  Building wheel for keeper-manifest-mcp-server (pyproject.toml): finished with status 'done'
+  Created wheel for keeper-manifest-mcp-server: filename=keeper_manifest_mcp_server-0.1.0-py3-none-any.whl size=16582 sha256=f27ae4a83f4f6fc30b2ee6f80dbd52820acc3fefc175266d0d03831b12f19817
+  Stored in directory: /Users/martin/Library/Caches/pip/wheels/a1/68/d4/85574a4b8237786ca29296c9252f966068faff567bb0a19ea7
+Successfully built keeper-manifest keeper-manifest-mcp-server
+Installing collected packages: pyperclip, asciitree, wrapt, websockets, wcwidth, urllib3, uc-micro-py, typing-extensions, tabulate, shellingham, rpds-py, pyyaml, python-multipart, python-dotenv, pyotp, pyobjc-core, pyjwt, pygments, pycryptodomex, pycparser, psutil, protobuf, platformdirs, Pillow, packaging, ordered-set, networkx, mdurl, markupsafe, keeper_pam_webrtc_rs, keeper-mlkem, itsdangerous, idna, httpx-sse, h11, fonttools, defusedxml, colorama, click, charset_normalizer, certifi, cbor2, blinker, bcrypt, attrs, annotated-types, annotated-doc, werkzeug, uvicorn, typing-inspection, requests, referencing, pyobjc-framework-Cocoa, pyngrok, pydantic-core, prompt_toolkit, markdown-it-py, linkify-it-py, jinja2, httpcore, googleapis-common-protos, fpdf2, deprecated, cffi, anyio, starlette, rich, pyobjc-framework-Security, pydantic, mdit-py-plugins, limits, jsonschema-specifications, httpx, flask, cryptography, typer, textual, sse-starlette, pyobjc-framework-LocalAuthentication, pydantic-settings, keeper-secrets-manager-core, jsonschema, flask-limiter, fido2, mcp, keepercommander, keeper-manifest-mcp-server, keeper-manifest
+
+
+Successfully installed Pillow-12.2.0 annotated-doc-0.0.4 annotated-types-0.7.0 anyio-4.13.0 asciitree-0.3.3 attrs-26.1.0 bcrypt-5.0.0 blinker-1.9.0 cbor2-6.1.1 certifi-2026.4.22 cffi-2.0.0 charset_normalizer-3.4.7 click-8.3.3 colorama-0.4.6 cryptography-48.0.0 defusedxml-0.7.1 deprecated-1.3.1 fido2-2.2.0 flask-3.1.3 flask-limiter-4.1.1 fonttools-4.63.0 fpdf2-2.8.7 googleapis-common-protos-1.75.0 h11-0.16.0 httpcore-1.0.9 httpx-0.28.1 httpx-sse-0.4.3 idna-3.15 itsdangerous-2.2.0 jinja2-3.1.6 jsonschema-4.26.0 jsonschema-specifications-2025.9.1 keeper-manifest-0.1.0 keeper-manifest-mcp-server-0.1.0 keeper-mlkem-1.0.2 keeper-secrets-manager-core-17.2.1 keeper_pam_webrtc_rs-2.1.17 keepercommander-18.0.0 limits-5.8.0 linkify-it-py-2.1.0 markdown-it-py-4.2.0 markupsafe-3.0.3 mcp-1.27.1 mdit-py-plugins-0.6.1 mdurl-0.1.2 networkx-3.6.1 ordered-set-4.1.0 packaging-26.2 platformdirs-4.9.6 prompt_toolkit-3.0.52 protobuf-6.33.6 psutil-7.2.2 pycparser-3.0 pycryptodomex-3.23.0 pydantic-2.13.4 pydantic-core-2.46.4 pydantic-settings-2.14.1 pygments-2.20.0 pyjwt-2.12.1 pyngrok-8.1.2 pyobjc-core-12.1 pyobjc-framework-Cocoa-12.1 pyobjc-framework-LocalAuthentication-12.1 pyobjc-framework-Security-12.1 pyotp-2.9.0 pyperclip-1.11.0 python-dotenv-1.2.2 python-multipart-0.0.28 pyyaml-6.0.3 referencing-0.37.0 requests-2.34.1 rich-15.0.0 rpds-py-0.30.0 shellingham-1.5.4 sse-starlette-3.4.4 starlette-1.0.0 tabulate-0.10.0 textual-8.2.6 typer-0.25.1 typing-extensions-4.15.0 typing-inspection-0.4.2 uc-micro-py-2.0.0 urllib3-2.7.0 uvicorn-0.46.0 wcwidth-0.7.0 websockets-16.0 werkzeug-3.1.8 wrapt-2.1.2

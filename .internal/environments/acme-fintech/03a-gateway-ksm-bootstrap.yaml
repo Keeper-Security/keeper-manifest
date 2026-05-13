@@ -1,0 +1,29 @@
+# =============================================================
+# keeper-ksm.v1 — acme-fintech PAM gateway KSM application bootstrap
+#
+# The PAM gateway (03-pam-environment.yaml gw.fintech-prod) requires
+# a KSM application named "acme-fintech-pam-gateway" to exist in the
+# MC before Commander's PAMCreateGatewayCommand can bind to it.
+#
+# Apply this BEFORE 03-pam-environment.yaml.
+# =============================================================
+schema: keeper-ksm.v1
+
+target_mc: acme-fintech
+
+metadata:
+  description: "PAM gateway KSM application for acme-fintech MC — applied before PAM environment"
+
+apps:
+  - uid_ref: ksm.fintech.pam-gateway
+    name: "acme-fintech-pam-gateway"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+tokens:
+  - uid_ref: tok.fintech.pam-gateway-bootstrap
+    name: "acme-fintech-pam-gateway-bootstrap-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.fintech.pam-gateway
+    one_time: true
+    expiry: "24h"

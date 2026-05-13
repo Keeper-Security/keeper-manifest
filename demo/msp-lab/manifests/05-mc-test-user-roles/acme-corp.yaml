@@ -1,0 +1,51 @@
+# ============================================================
+# MC test-user role attach — Acme Corp — 2026-05-14
+# MC:                acme-corp
+# mc_enterprise_id:  329108
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 05 (subagent-X-2026-05-14).
+# Composes with 04-mc-test-users/acme-corp.yaml: assigns the
+# "Keeper Administrator" role to the corp-power-user persona via
+# Phase F email-as-secondary-key match. corp-end-user is NOT
+# referenced here — by absence, it remains a non-admin enterprise
+# user (the matrix's intended end-user persona).
+#
+# This file shape is identical to 02-mc-admin-roles/acme-corp.yaml:
+# `external: true` adoption markers on role + node, role attach via
+# user.role_uid_refs[]. The Option-3 plumbing landed 2026-05-14
+# (commit e13f8b5) and is the same path dogfooded by tier 02.
+#
+# Apply ordering (deferred to follow-up dispatch):
+#   1. 04-mc-test-users/acme-corp.yaml   → corp-power-user provisioned
+#   2. 05-mc-test-user-roles/acme-corp.yaml → role attach (this file)
+#
+# Live plan-only smoke (read-only): EXPECTED to surface a CONFLICT or
+# false-CREATE on the user row UNTIL tier 04 has applied (because
+# the user does not yet exist in tenant). Held for follow-up dispatch
+# alongside the apply-path execution.
+#
+# Conceptual roles for other personas (deferred to gap-F resolution):
+#   - corp-end-user       → no role (already correct)
+#   - pam-operator        → "Privileged Manager" (deferred)
+#   - policy-enforcer     → "Compliance Officer" (deferred)
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329108
+
+nodes:
+  - uid_ref: acme-corp-root
+    name: "Acme Corp"
+    external: true
+
+roles:
+  - uid_ref: keeper-administrator
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:acme-corp-root
+    external: true
+
+users:
+  - uid_ref: corp-power-user
+    email: acme-corp-power-admin@acme.com
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-administrator

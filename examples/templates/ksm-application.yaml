@@ -1,0 +1,44 @@
+# =============================================================================
+# Keeper Manifest Template: KSM application + record shares
+# Use case: Mint a least-privilege Secrets Manager app and bind existing vault records into its ACL.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: keeper-ksm.v1 apply is preview-gated — validate/plan offline today; see docs/CAPABILITY_STATUS.md
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# Cross-manifest references use keeper-ksm / keeper-vault URIs so graph tools can link this file
+# with examples/templates/vault-records-basic.yaml without duplicating secret material.
+
+schema: keeper-ksm.v1
+
+apps:
+  # Name appears in the KSM console — keep it tied to a workload class, not an individual.
+  - uid_ref: ksm.app.platform-automation
+    name: "Corporate Platform — Automation KSM App"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+    allowed_ips:
+      - 203.0.113.10/32
+      - 198.51.100.0/24
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.vault.ci.deploy-key
+    app_uid_ref: keeper-ksm:apps:ksm.app.platform-automation
+    editable: false
+
+  - record_uid_ref: keeper-vault:records:rec.vault.svc.terraform
+    app_uid_ref: keeper-ksm:apps:ksm.app.platform-automation
+    editable: true
+
+tokens:
+  # One-time bootstrap token — rotate/revoke after workloads ingest KSM_CONFIG.
+  - uid_ref: ksm.token.platform-bootstrap
+    name: "corp-platform-bootstrap-2026Q2"
+    app_uid_ref: keeper-ksm:apps:ksm.app.platform-automation
+    one_time: true
+    expiry: "2026-08-01"
+
+config_outputs:
+  - app_uid_ref: keeper-ksm:apps:ksm.app.platform-automation
+    format: json
+    output_path: artifacts/ksm/PLATFORM_AUTOMATION_CONFIG.json

@@ -1,0 +1,60 @@
+# MCP server view manifest for acme-policy MC
+# Used with: KEEPER_MANIFEST_MCP_MANIFEST=<this file> keeper-manifest mcp serve
+# or:        ./demo/msp-lab/scripts/with-mcp-view.sh acme-policy
+#
+# MC:                acme-policy
+# mc_enterprise_id:  329111
+# Personas:          policy-enforcer, policy-end-user (X tier-04 dogfood matrix)
+# Authored:          DD dispatch, 2026-05-14
+#
+# Read-only view manifest — no credentials or secrets here.
+# Closes AA gap M-7 (per-MC MCP view manifest).
+
+mc_slug: acme-policy
+mc_id: "329111"
+
+principals:
+  - uid_ref: "p.policy-enforcer"
+    name: "Policy Enforcer"
+    type: enterprise_user
+    email: "acme-policy-enf-admin@acme.com"
+    intended_external_role: "Compliance Officer (deferred — gap-F)"
+
+  - uid_ref: "p.policy-end-user"
+    name: "Policy End User"
+    type: enterprise_user
+    email: "acme-policy-end-admin@acme.com"
+
+records:
+  - uid_ref: "rec.policy-enforcer-ksm"
+    title: "Policy Enforcer KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 60
+
+  - uid_ref: "rec.policy-end-ksm"
+    title: "Policy End-User KSM App"
+    type: ksm_app
+    rotation_settings:
+      cadence_days: 90
+
+  - uid_ref: "rec.compliance-bundle"
+    title: "Compliance Evidence Bundle"
+    type: compliance_bundle
+    families:
+      - compliance-bundle.v1
+
+grants:
+  - principal_uid_ref: "p.policy-enforcer"
+    record_uid_ref: "rec.policy-enforcer-ksm"
+    role: owner
+
+  - principal_uid_ref: "p.policy-enforcer"
+    record_uid_ref: "rec.compliance-bundle"
+    role: owner
+
+  - principal_uid_ref: "p.policy-end-user"
+    record_uid_ref: "rec.policy-end-ksm"
+    role: owner
+
+refusals: []

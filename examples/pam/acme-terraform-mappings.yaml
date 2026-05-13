@@ -1,0 +1,11 @@
+# Example: keeper-terraform.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperTerraform metadata.name: acme-keeper-manifest-tf-ownership
+schema: keeper-terraform.v1
+
+resource_mappings:
+  - keeper_manifest_family: pam-environment.v1
+    tf_resource_type: keeper_pam_environment
+    direction: keeper_manifest_source
+  - keeper_manifest_family: keeper-vault.v1
+    tf_resource_type: keeper_record
+    direction: bidirectional

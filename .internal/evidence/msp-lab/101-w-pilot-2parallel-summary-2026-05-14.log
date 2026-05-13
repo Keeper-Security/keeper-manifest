@@ -1,0 +1,21 @@
+parallel-mc-apply.sh START 2026-05-14T14:37:34Z — verb=plan jobs=2 slugs=2
+parallel-mc-apply.sh manifest-dir=demo/msp-lab/manifests/01-mc-admin-bootstraps evidence-dir=demo/msp-lab/evidence evidence-prefix=102 tag=w-pilot
+
+  -> launching [102] slug=acme-corp
+  -> launching [103] slug=acme-pam
+
+parallel-mc-apply.sh END   2026-05-14T14:38:17Z  elapsed_s=43
+
+  NN   slug                exit   duration   evidence (json)
+  ---  ------------------  -----  ---------  -----------------------
+  102  acme-corp           0      43s        demo/msp-lab/evidence/102-w-pilot-acme-corp-plan-2026-05-14.json
+  103  acme-pam            0      17s        demo/msp-lab/evidence/103-w-pilot-acme-pam-plan-2026-05-14.json
+
+  SUMMARY
+    total_elapsed_s        : 43
+    sum_per_proc_s         : 60  (serial-equivalent estimate)
+    max_per_proc_s         : 43  (slowest single MC)
+    avg_per_proc_s         : 30
+    parallel_speedup_ratio : 1.39x
+    L063_totp_retry_count  : 0   (across all .err files)
+    failures               : 0 / 2

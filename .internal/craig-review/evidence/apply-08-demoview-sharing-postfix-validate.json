@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "family": "keeper-vault-sharing.v1",
+  "mode": "sharing_offline",
+  "manifest_path": "/Users/martin/Downloads/Cursor tests/keeper-manifest-staging/.internal/craig-review/manifests/08-demoview-sharing.yaml",
+  "stages_completed": [
+    "json_schema",
+    "semantic_rules",
+    "typed_model",
+    "uid_ref_graph"
+  ],
+  "uid_ref_count": 12,
+  "online": false
+}

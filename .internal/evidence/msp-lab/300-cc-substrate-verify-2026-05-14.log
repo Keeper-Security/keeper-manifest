@@ -1,0 +1,6 @@
+SUBSTRATE_OK: all engine modules import cleanly (with actual symbol names)
+  refusal: RefusalViolation, RefusalRunner, DEFAULT_PREDICATES
+  diff: Change, ChangeKind, compute_diff
+  personal_shared_analyzer: analyze
+  agent_broker: run_agent_identity
+  policy.engine: validate_policy

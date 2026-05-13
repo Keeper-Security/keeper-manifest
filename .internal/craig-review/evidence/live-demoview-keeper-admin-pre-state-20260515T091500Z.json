@@ -1,0 +1,27 @@
+{
+  "step": "pre-state",
+  "captured_at": "2026-05-15T09:17:29Z",
+  "tenant": "msplab",
+  "mc_name": "craig-review",
+  "user_email": "demoview@augenblik.eu",
+  "record_uid": "bKJ3p5UdopFeVT7w54qaVw",
+  "stash_record_present": true,
+  "stash_record_has_password": true,
+  "stash_record_has_oneTimeCode": true,
+  "user_in_mc": true,
+  "user_keeper_uid": 1414057852665863,
+  "user_tfa_enabled": false,
+  "user_status": "active",
+  "user_role_attachments": [
+    {
+      "role_id": 1414057852665860
+    }
+  ],
+  "available_roles_in_mc": [
+    {
+      "role_id": 1414057852665860,
+      "displayname": "Keeper Administrator"
+    }
+  ],
+  "pending_devices_count": 0
+}

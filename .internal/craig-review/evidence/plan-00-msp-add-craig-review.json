@@ -1,0 +1,52 @@
+{
+  "manifest_name": "msp-add-craig-review",
+  "summary": {
+    "create": 1,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "craig-review"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "craig-review",
+      "resource_type": "managed_company",
+      "title": "craig-review",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "name": "craig-review",
+        "plan": "businessPlus",
+        "seats": 25,
+        "file_plan": "STORAGE_100GB",
+        "addons": [
+          {
+            "name": "connection_manager",
+            "seats": 25
+          },
+          {
+            "name": "password_rotation",
+            "seats": 0
+          },
+          {
+            "name": "privileged_access_manager",
+            "seats": 25
+          },
+          {
+            "name": "remote_browser_isolation",
+            "seats": 25
+          },
+          {
+            "name": "secrets_manager",
+            "seats": 0
+          }
+        ]
+      },
+      "reason": null
+    }
+  ]
+}

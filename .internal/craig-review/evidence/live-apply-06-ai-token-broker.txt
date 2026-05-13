@@ -1,0 +1,10 @@
+                            Plan: 06-ai-token-broker                            
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ ai_capability… │ 06-ai-token-… │ craig-review-… │ -          │      │
+│ create │ ai_capability… │ 06-ai-token-… │ craig-review-… │ -          │      │
+│ create │ ai_capability… │ 06-ai-token-… │ craig-review-… │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++3 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+

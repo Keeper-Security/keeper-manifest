@@ -1,0 +1,55 @@
+# =============================================================
+# ai-token.v1 — scoped identities for `keeper-manifest run` dogfood
+#
+# resources[].uid_ref points at keeper-vault record uid_refs declared in
+# 04-keeper-vault-and-records.yaml (broker forwards scope UIDs to acquisition).
+#
+# Smoke the broker without executing the wrapped command:
+#   python3 -m keeper_manifest.cli run --identity craig-review-ssh-bastion \
+#     --manifest .internal/craig-review/manifests/06-ai-token-broker.yaml \
+#     --dry-run -- true
+# =============================================================
+schema: ai-token.v1
+name: craig-review-ai-token-broker
+version: "1"
+manager: keeper-manifest
+
+tokens:
+  - name: craig-review-ssh-bastion
+    description: "Short-lived read scope for bastion vault mirror record"
+    agent_uid_ref: nhi.craig-review-ssh-broker
+    ttl_seconds: 300
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 60
+    resources:
+      - uid_ref: rec.craig.demo-bastion-creds
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false
+
+  - name: craig-review-ssh-mysql
+    description: "Short-lived read scope for MySQL admin vault mirror record"
+    agent_uid_ref: nhi.craig-review-mysql-broker
+    ttl_seconds: 300
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 60
+    resources:
+      - uid_ref: rec.craig.demo-mysql-creds
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false
+
+  - name: craig-review-ssh-app01
+    description: "Short-lived read scope for app01 vault mirror record (SSH wrapper)"
+    agent_uid_ref: nhi.craig-review-app01-broker
+    ttl_seconds: 300
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 60
+    resources:
+      - uid_ref: rec.craig.demo-app01-creds
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false

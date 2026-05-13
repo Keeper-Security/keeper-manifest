@@ -1,0 +1,46 @@
+# =============================================================
+# rotation-policy.v1 + keeper-workflow.v1 — acme-fintech
+#
+# Weekly rotation for MySQL admin user (prod-db).
+# Companion workflow gates prod-DB access via approval — declared
+# as forward-looking design even though keeper-workflow.v1 apply is
+# offline-scaffold only at this time (upstream Commander gap for
+# workflow creation; plan shows NOOP, apply is gated).
+# =============================================================
+schema: rotation-policy.v1
+name: acme-fintech-rotation-policy
+version: "1"
+manager: keeper-manifest-acme-fintech
+
+policies:
+  - name: fintech-mysql-admin-rotation
+    description: "Weekly rotation for fintech prod-MySQL admin credentials (compliance: PCI-DSS aligned)"
+    applies_to:
+      - pam-environment:resources:pamuser.fintech.mysql-admin
+    schedule:
+      type: cron
+      cron: "0 4 * * 1"
+      window_start: "03:00"
+      window_end: "05:00"
+    notification:
+      mode: email
+      target: "fintech-it-admin@augenblik.eu"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true
+
+  - name: fintech-bastion-root-rotation
+    description: "Weekly rotation for fintech bastion root credentials"
+    applies_to:
+      - pam-environment:resources:pamuser.fintech.bastion-root
+    schedule:
+      type: cron
+      cron: "0 3 * * 0"
+      window_start: "02:00"
+      window_end: "04:00"
+    notification:
+      mode: email
+      target: "fintech-it-admin@augenblik.eu"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true

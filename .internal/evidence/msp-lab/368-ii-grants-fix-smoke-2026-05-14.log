@@ -1,0 +1,12 @@
+=== Manifest top-level grants ===
+[{'principal_uid_ref': 'p.pam-operator', 'record_uid_ref': 'rec.pam-op-ksm', 'role': 'owner'}, {'principal_uid_ref': 'p.pam-operator', 'record_uid_ref': 'rec.pam-connection', 'role': 'owner'}, {'principal_uid_ref': 'p.pam-rotator', 'record_uid_ref': 'rec.pam-rot-ksm', 'role': 'owner'}]
+
+blast_radius('rec.pam-op-ksm') affected_principals: ['p.pam-operator']
+blast_radius('rec.pam-op-ksm') principals (full dicts): ['p.pam-operator']
+blast_radius('rec.pam-op-ksm') edge count: 1
+
+propose_offboard('p.pam-operator') affected_records: ['rec.pam-op-ksm', 'rec.pam-connection']
+propose_offboard('p.pam-operator') revoke_grants count: 2
+propose_offboard applied: False
+
+blast_radius('rec.pam-rot-ksm') affected_principals: ['p.pam-rotator']

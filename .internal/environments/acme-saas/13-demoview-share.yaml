@@ -1,0 +1,32 @@
+# =============================================================
+# keeper-vault-sharing.v1 — shared folder + demoview grantee
+# (acme-saas MC)
+#
+# See acme-fintech/13-demoview-share.yaml for the rationale and the
+# scaffold-only-status caveat. The folder will host the saas
+# orientation + non-locked records once V9b record-share lifecycle
+# lands; lock.mode: warn records (api-key-prod, api-key-staging,
+# api-key-stripe) remain in scope (warn does not gate share),
+# enabling the demoview to see them once lifecycle is live.
+# =============================================================
+schema: keeper-vault-sharing.v1
+
+shared_folders:
+  - uid_ref: sf.acmesaas.demoview
+    path: /AcmeSaaS/Demo View
+    defaults:
+      manage_users: false
+      manage_records: false
+      can_edit: false
+      can_share: false
+
+share_folders:
+  - kind: grantee
+    uid_ref: sf.demoview.saas.grantee
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.acmesaas.demoview
+    grantee:
+      kind: user
+      user_email: demoview-saas@augenblik.eu
+    permissions:
+      manage_records: false
+      manage_users: false

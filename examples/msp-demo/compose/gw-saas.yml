@@ -1,0 +1,26 @@
+version: "3.8"
+name: gw-saas
+
+# GW-SAAS-01 — Keeper PAM Gateway for SaaS & Retail MCs
+# Token: supplied via GATEWAY_CONFIG env from vault KSM app keeper-manifest-gw-saas-01
+# Start: docker compose -f /opt/dsk-demo/compose/gw-saas.yml up -d
+
+services:
+  gateway-saas:
+    image: keeper/keeper-gateway:latest
+    container_name: gw-saas-01
+    environment:
+      - GATEWAY_CONFIG=${GW_SAAS_TOKEN:?token-required}
+    networks:
+      - gateway-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/gateway.pid && kill -0 $(cat /tmp/gateway.pid) 2>/dev/null || curl -sf http://127.0.0.1:8180/health 2>/dev/null"]
+      interval: 30s
+      retries: 3
+      start_period: 60s
+
+networks:
+  gateway-net:
+    name: ${GATEWAY_NETWORK_NAME:-ec2-user_gateway-net}
+    external: true

@@ -1,0 +1,25 @@
+# =============================================================
+# keeper-enterprise.v1 — explicit Keeper Administrator role attach
+# for demoview-saas (idempotent / belt-and-braces)
+#
+# See acme-fintech/12-demoview-role-attach.yaml for rationale.
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-saas
+
+nodes:
+  - uid_ref: saas-root
+    name: "acme-saas"
+    external: true
+
+roles:
+  - uid_ref: keeper-admin-role-saas
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:saas-root
+    external: true
+
+users:
+  - uid_ref: demoview-saas-user
+    email: demoview-saas@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-admin-role-saas

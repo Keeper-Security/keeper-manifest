@@ -1,0 +1,1 @@
+discovery failed: keeper secrets-manager app list --format json failed (rc=1). Next: inspect the Commander output above and retry

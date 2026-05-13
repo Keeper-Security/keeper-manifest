@@ -1,0 +1,93 @@
+Note: L083 code/tests/evidence paths landed in the same commit as keeper-ksm Y3.1.
+Canonical SHA: cfc31b878b427ff182488d60d5917e3efd785260
+
+commit cfc31b878b427ff182488d60d5917e3efd785260
+Author:     Martin Sawczyn <msawczyn@keepersecurity.com>
+AuthorDate: Thu May 14 17:03:47 2026 +0100
+Commit:     Martin Sawczyn <msawczyn@keepersecurity.com>
+CommitDate: Thu May 14 17:03:47 2026 +0100
+
+    keeper-ksm: Y3.1 — report external-roles CLI verb + cli alias
+    
+    Closes gap-F. Implements `keeper-manifest report external-roles --target-mc <id>`.
+    
+    Changes in keeper_manifest/cli/main.py:
+    - Add _make_provider_from_ctx(ctx): thin factory that creates
+      CommanderCliProvider / CommanderServiceProvider / MockProvider from
+      ctx.obj["provider"] without requiring a manifest file. Required by
+      the external-roles command and testable via mock patching.
+    - Add @report_cli.command("external-roles"): calls
+      discover_enterprise_for_target_mc(target_mc, dry_run=dry_run),
+      filters to roles block, emits JSON. Exits EXIT_CAPABILITY if provider
+      lacks the discovery method.
+    - Add cli = main alias at module end (Click group alias for test
+      CliRunner compatibility: `from keeper_manifest.cli.main import cli`).
+    
+    Changes in tests/test_report_external_roles.py:
+    - Remove 3 @pytest.mark.skip decorators; CLI integration tests are now
+      GREEN (8/8 total: 5 unit + 3 CLI integration).
+    
+    Co-authored-by: Cursor <cursoragent@cursor.com>
+
+commit cfc31b878b427ff182488d60d5917e3efd785260
+Author: Martin Sawczyn <msawczyn@keepersecurity.com>
+Date:   Thu May 14 17:03:47 2026 +0100
+
+    keeper-ksm: Y3.1 — report external-roles CLI verb + cli alias
+    
+    Closes gap-F. Implements `keeper-manifest report external-roles --target-mc <id>`.
+    
+    Changes in keeper_manifest/cli/main.py:
+    - Add _make_provider_from_ctx(ctx): thin factory that creates
+      CommanderCliProvider / CommanderServiceProvider / MockProvider from
+      ctx.obj["provider"] without requiring a manifest file. Required by
+      the external-roles command and testable via mock patching.
+    - Add @report_cli.command("external-roles"): calls
+      discover_enterprise_for_target_mc(target_mc, dry_run=dry_run),
+      filters to roles block, emits JSON. Exits EXIT_CAPABILITY if provider
+      lacks the discovery method.
+    - Add cli = main alias at module end (Click group alias for test
+      CliRunner compatibility: `from keeper_manifest.cli.main import cli`).
+    
+    Changes in tests/test_report_external_roles.py:
+    - Remove 3 @pytest.mark.skip decorators; CLI integration tests are now
+      GREEN (8/8 total: 5 unit + 3 CLI integration).
+    
+    Co-authored-by: Cursor <cursoragent@cursor.com>
+
+ demo/msp-lab/evidence/L083-green-2026-05-14.log    |  83 ++++++
+ demo/msp-lab/evidence/L083-red-2026-05-14.log      |  93 ++++++
+ .../evidence/L083-sibling-audit-2026-05-14.md      |  43 +++
+ .../providers/_commander_mixins/enterprise.py      |   4 +-
+ ...st_keeper_enterprise_apply_target_mc_framing.py | 317 +++++++++++++++++++++
+ 5 files changed, 538 insertions(+), 2 deletions(-)
+
+L083-related diffstat from main.py in cfc31b8 (manifest= keyword + Y3.1 report-roles):
+commit cfc31b878b427ff182488d60d5917e3efd785260
+Author: Martin Sawczyn <msawczyn@keepersecurity.com>
+Date:   Thu May 14 17:03:47 2026 +0100
+
+    keeper-ksm: Y3.1 — report external-roles CLI verb + cli alias
+    
+    Closes gap-F. Implements `keeper-manifest report external-roles --target-mc <id>`.
+    
+    Changes in keeper_manifest/cli/main.py:
+    - Add _make_provider_from_ctx(ctx): thin factory that creates
+      CommanderCliProvider / CommanderServiceProvider / MockProvider from
+      ctx.obj["provider"] without requiring a manifest file. Required by
+      the external-roles command and testable via mock patching.
+    - Add @report_cli.command("external-roles"): calls
+      discover_enterprise_for_target_mc(target_mc, dry_run=dry_run),
+      filters to roles block, emits JSON. Exits EXIT_CAPABILITY if provider
+      lacks the discovery method.
+    - Add cli = main alias at module end (Click group alias for test
+      CliRunner compatibility: `from keeper_manifest.cli.main import cli`).
+    
+    Changes in tests/test_report_external_roles.py:
+    - Remove 3 @pytest.mark.skip decorators; CLI integration tests are now
+      GREEN (8/8 total: 5 unit + 3 CLI integration).
+    
+    Co-authored-by: Cursor <cursoragent@cursor.com>
+
+ keeper_manifest/cli/main.py | 91 ++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 89 insertions(+), 2 deletions(-)

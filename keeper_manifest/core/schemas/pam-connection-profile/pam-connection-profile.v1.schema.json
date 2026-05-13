@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/pam-connection-profile.v1.schema.json",
+  "title": "pam-connection-profile.v1",
+  "description": "Reusable PAM connection profiles (protocol, port, proxy, recording quality) referenced by pam-environment.v1 resources. Commander 17.2.11+.",
+  "x-keeper-live-proof": {
+    "status": "preview-gated",
+    "evidence": "Commander 17.2.11 PAMConnectionEditCommand",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Schema wired; plan unblocked 2026-05-16; apply dispatches to PAMConnectionEditCommand; not yet live-proven end-to-end."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"type": "string", "const": "pam-connection-profile.v1"},
+    "name": {"type": "string", "minLength": 1},
+    "version": {"type": "string", "default": "1"},
+    "manager": {"type": "string"},
+    "profiles": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/pam_connection_profile"}
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "pam_connection_profile": {
+      "type": "object",
+      "required": ["protocol"],
+      "additionalProperties": true,
+      "properties": {
+        "uid_ref": {"$ref": "#/$defs/uid_ref"},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "protocol": {"type": "string", "enum": ["ssh", "rdp", "vnc", "http", "https", "mysql", "postgres", "mssql", "oracle"]},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "recording": {"type": "boolean"},
+        "recording_quality": {"type": "string", "enum": ["off", "low", "medium", "high"]},
+        "typescript_recording": {"type": "boolean"},
+        "connections_enabled": {"type": "boolean"},
+        "session_timeout_minutes": {"type": "integer"},
+        "idle_timeout_minutes": {"type": "integer"},
+        "max_concurrent_sessions": {"type": "integer"},
+        "pam_config_uid_ref": {"type": "string"},
+        "record_uid_ref": {"type": "string"},
+        "admin_user_uid_ref": {"type": "string"},
+        "launch_user_uid_ref": {"type": "string"},
+        "launch_credentials": {"type": "string"},
+        "key_events": {"type": "boolean"},
+        "ssh": {"type": "object", "additionalProperties": true},
+        "rdp": {"type": "object", "additionalProperties": true},
+        "database": {"type": "object", "additionalProperties": true},
+        "proxy": {"type": "object", "additionalProperties": true}
+      }
+    }
+  }
+}

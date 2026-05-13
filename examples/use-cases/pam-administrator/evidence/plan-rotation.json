@@ -1,0 +1,34 @@
+{
+  "manifest_name": "acme-bastion-rotation",
+  "summary": {
+    "create": 0,
+    "update": 1,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "res.acme.bastion"
+  ],
+  "changes": [
+    {
+      "kind": "update",
+      "uid_ref": "res.acme.bastion",
+      "resource_type": "rotation_policy",
+      "title": "acme-linux-bastion-rotation",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "policy_name": "acme-linux-bastion-rotation",
+        "record_uid_ref": "res.acme.bastion",
+        "enabled": true,
+        "schedule_type": "CRON",
+        "schedule_cron": "0 4 * * *",
+        "password_policy": "***redacted***"
+      },
+      "reason": null
+    }
+  ]
+}
+
+EXIT_JSON_COMBINED=2

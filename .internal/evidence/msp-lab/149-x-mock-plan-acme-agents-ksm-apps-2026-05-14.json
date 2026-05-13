@@ -1,0 +1,78 @@
+{
+  "manifest_name": "acme-agents",
+  "summary": {
+    "create": 4,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "agent-bot-ksm",
+    "agent-rotator-ksm",
+    "agent-bot-otat",
+    "agent-rotator-otat"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "agent-bot-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme Agents \u2014 Bot KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "agent-bot-ksm",
+        "name": "Acme Agents \u2014 Bot KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "agent-rotator-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme Agents \u2014 Rotator KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "agent-rotator-ksm",
+        "name": "Acme Agents \u2014 Rotator KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "agent-bot-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme Agents \u2014 Bot OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "agent-bot-otat",
+        "name": "Acme Agents \u2014 Bot OTAT",
+        "app_uid_ref": "keeper-ksm:apps:agent-bot-ksm",
+        "one_time": true
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "agent-rotator-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme Agents \u2014 Rotator OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "agent-rotator-otat",
+        "name": "Acme Agents \u2014 Rotator OTAT",
+        "app_uid_ref": "keeper-ksm:apps:agent-rotator-ksm",
+        "one_time": true
+      },
+      "reason": null
+    }
+  ]
+}

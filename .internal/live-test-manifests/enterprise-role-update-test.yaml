@@ -1,0 +1,41 @@
+# =============================================================
+# LIVE UPDATE TEST — keeper-enterprise.v1 role enforcement delta
+#
+# This manifest intentionally touches role enforcements to drive
+# an enterprise_role UPDATE in the live acme-healthcare MC.
+#
+# Removes "allow_view_rbi_recordings" from HC Compliance Officer
+# and adds "allow_view_recordings: true" to HC Clinical Staff to
+# prove role enforcement UPDATE flows through Commander correctly.
+#
+# After success: restore from 02-enterprise-setup.yaml
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-healthcare
+
+nodes:
+  - uid_ref: hc-root
+    name: "acme-healthcare"
+    external: true
+
+roles:
+  - uid_ref: role-hc-compliance-officer
+    name: "HC Compliance Officer"
+    node_uid_ref: keeper-enterprise:nodes:hc-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_view_kcm_recordings: true
+      # intentionally omit allow_view_rbi_recordings to drive an UPDATE
+      restrict_export: true
+      restrict_import: true
+
+  - uid_ref: role-hc-clinical-staff
+    name: "HC Clinical Staff"
+    node_uid_ref: keeper-enterprise:nodes:hc-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      restrict_export: true
+      restrict_import: true
+      allow_rotate_credentials: false

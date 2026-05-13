@@ -1,0 +1,43 @@
+# ============================================================
+# Demo — Vault sharing graph
+# Shows: keeper-vault-sharing.v1 (shared folders + user grants)
+# ============================================================
+schema: keeper-vault-sharing.v1
+
+shared_folders:
+  - uid_ref: sf.demo.eng-secrets
+    path: /Keeper Manifest Demo/Engineering Secrets
+    defaults:
+      manage_users: false
+      manage_records: true
+      can_edit: true
+      can_share: false
+
+  - uid_ref: sf.demo.ops-secrets
+    path: /Keeper Manifest Demo/Ops Secrets
+    defaults:
+      manage_users: false
+      manage_records: true
+      can_edit: true
+      can_share: false
+
+share_folders:
+  - kind: grantee
+    uid_ref: grant.demo.eng-lead
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.demo.eng-secrets
+    grantee:
+      kind: user
+      user_email: admin@acme.com
+    permissions:
+      manage_records: true
+      manage_users: true
+
+  - kind: grantee
+    uid_ref: grant.demo.ops-lead
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.demo.ops-secrets
+    grantee:
+      kind: user
+      user_email: admin@acme.com
+    permissions:
+      manage_records: true
+      manage_users: true

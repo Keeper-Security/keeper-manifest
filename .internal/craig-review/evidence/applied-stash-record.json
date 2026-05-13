@@ -1,0 +1,11 @@
+{
+  "user": "demoview@augenblik.eu",
+  "stash_record_uid": "bKJ3p5UdopFeVT7w54qaVw",
+  "vault_path": "<operator's personal vault root>/Keeper Account: demoview@augenblik.eu",
+  "vault_title": "Keeper Account: demoview@augenblik.eu",
+  "totp_enrolled": false,
+  "totp_enrolment_note": "msp-target-admin-bootstrap.v1 schema has no declarative TOTP field (additionalProperties=false). Craig must enrol TOTP manually at first login through the Web Vault UI. See evidence/operator-followup.md section 1.",
+  "captured_at": "2026-05-14T23:08Z",
+  "captured_via": "Commander sync_down against msawczyn+msplab@acme-demo.com vault (KSM-bus authenticated session)",
+  "one_time_share_note": "Operator triggers Keeper One-Time Share from this record (UID bKJ3p5UdopFeVT7w54qaVw) to Craig out-of-band. Do NOT email the raw master password."
+}

@@ -1,0 +1,32 @@
+Subagent: EE
+Date: 2026-05-14
+Command: keeper-manifest --version && keeper-manifest mcp serve --help
+Venv: /tmp/km-ee-venv (fresh, python 3.x)
+Install: pip install -e ".[mcp]" from repo root
+
+=== keeper-manifest --version ===
+
+keeper-manifest, version 0.1.0
+
+EXIT: 0
+
+=== keeper-manifest mcp serve --help ===
+
+Usage: keeper-manifest mcp serve [OPTIONS]
+
+  Start the Keeper Manifest MCP stdio server (JSON-RPC).
+
+  The MCP server ships in the sibling ``keeper-manifest-mcp-server``
+  distribution. This command auto-detects that package and dispatches to its
+  entry point. If the package is not installed, you'll see a clear install
+  hint.
+
+Options:
+  -h, --help  Show this message and exit.
+
+EXIT: 0
+
+=== RESULT ===
+
+PASS — both commands returned exit 0.
+keeper-manifest-mcp-server 0.1.0 installed alongside mcp 1.27.1.

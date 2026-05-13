@@ -1,0 +1,22 @@
+diff --git a/README.md b/README.md
+index f69feb4..95a3570 100644
+--- a/README.md
++++ b/README.md
+@@ -113,7 +113,7 @@ keeper-manifest apply    acme-rotation.yaml
+ ```bash
+ # Start MCP server scoped to the acme-pam managed company:
+ demo/msp-lab/scripts/with-mcp-view.sh acme-pam
+-# Cursor agent: "What would revoking pam-rotator's access to the deploy token break?"
++# Cursor agent: "What would revoking pam-rotator's access to its PAM Rotator KSM App break?"
+ # → keeper-manifest.blast_radius → dependency graph returned
+ # → keeper-manifest.propose_revoke → YAML plan + sha256 receipt
+ keeper-manifest apply <plan-file> --auto-approve           # operator counter-signs
+@@ -121,7 +121,7 @@ keeper-manifest apply <plan-file> --auto-approve           # operator counter-si
+ 
+ ## What shipped 2026-05-14
+ 
+-- DSK (prototype) absorbed: source migration ~95% complete pre-Wave 2; Wave 2 closes the gap.
++- DSK (prototype) absorbed: source migration complete (Wave 2 + Wave 3; all gaps closed).
+ - `keeper_manifest/governance/` engine façade: `blast_radius`, `policy_check`, `propose_rotation`, `propose_revoke`, `propose_offboard`, `evaluate_refusal_pack`, `build_audit_entry`.
+ - Seven families with live governance wrappers: keeper-vault.v1, keeper-enterprise.v1, msp-environment.v1, keeper-pam-extended.v1, rotation-policy.v1, keeper-ksm.v1, msp-target-admin-bootstrap.v1 (stub → live closed in Wave 3 / II per `docs/co-orchestrator-status.md`).
+ - MCP server: 9 → 14 tools (five native `km_*` tools: validate, plan, apply-dry, list-families, describe-family).

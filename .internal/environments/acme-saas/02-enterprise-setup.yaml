@@ -1,0 +1,65 @@
+# =============================================================
+# keeper-enterprise.v1 — acme-saas node hierarchy + custom roles
+#
+# Three DevOps-aligned nodes:
+#   Engineering  — developers, CI/CD pipelines
+#   Platform     — infra, cloud, KSM consumers
+#   Operations   — SRE, monitoring, deployment
+#
+# Two custom roles:
+#   SaaS DevOps       — KSM secrets access, PAM tunneling for DB
+#   SaaS NHI Operator — service account / NHI identity management
+#
+# Apply: target_mc routes into acme-saas MC.
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-saas
+
+nodes:
+  - uid_ref: saas-root
+    name: "acme-saas"
+    external: true
+
+  - uid_ref: saas-engineering
+    name: "Engineering"
+    parent_uid_ref: keeper-enterprise:nodes:saas-root
+
+  - uid_ref: saas-platform
+    name: "Platform"
+    parent_uid_ref: keeper-enterprise:nodes:saas-root
+
+  - uid_ref: saas-operations
+    name: "Operations"
+    parent_uid_ref: keeper-enterprise:nodes:saas-root
+
+roles:
+  - uid_ref: role-saas-devops
+    name: "SaaS DevOps"
+    node_uid_ref: keeper-enterprise:nodes:saas-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_secrets_manager: true
+      allow_rotate_credentials: true
+      allow_launch_pam_tunnels: true
+      allow_configure_pam_tunneling_settings: true
+
+  - uid_ref: role-saas-nhi-operator
+    name: "SaaS NHI Operator"
+    node_uid_ref: keeper-enterprise:nodes:saas-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_secrets_manager: true
+      allow_rotate_credentials: true
+
+users:
+  - uid_ref: saas-platform-eng-user
+    email: saas-platform-eng@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:role-saas-devops
+
+  - uid_ref: saas-svc-account-user
+    email: saas-svc-account@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:role-saas-nhi-operator

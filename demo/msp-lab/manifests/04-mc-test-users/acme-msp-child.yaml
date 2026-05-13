@@ -1,0 +1,45 @@
+# ============================================================
+# MC test-user bootstraps — Acme MSP Child — 2026-05-14
+# MC:                acme-msp-child
+# mc_enterprise_id:  329109
+# Personas:          child-admin (will receive admin role) +
+#                    child-user  (no admin role)
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 04 (subagent-X-2026-05-14).
+# See acme-corp.yaml for the family-repurpose rationale.
+#
+# Test-surface intent:
+#   - child-admin — exercises nested-MSP keeper-enterprise ops + a
+#     potential nested msp-environment.v1 apply lane against this
+#     MC (the "MSP-of-MSP" demo angle).
+#   - child-user — exercises basic user-level vault ops within the
+#     nested MC scope.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329109
+
+metadata:
+  authored_by: subagent-x-2026-05-14
+  authored_at: "2026-05-14"
+  description: |
+    Dogfooding test matrix tier 04 — Acme MSP Child test users.
+    Provisions child-admin and child-user personas to exercise
+    nested-MSP keeper-enterprise.v1 ops + nested vault scenarios.
+  personas:
+    - child-admin
+    - child-user
+  intended_external_roles:
+    child-admin: "Keeper Administrator"
+    child-user: "(no admin role)"
+  follow_up_dispatch: G4-retry-then-test-matrix-apply
+
+admin_bootstraps:
+  - uid_ref: child-admin
+    email: acme-child-adm-admin@acme.com
+    name: Acme MSP Child Admin
+    admin: true
+  - uid_ref: child-user
+    email: acme-child-end-admin@acme.com
+    name: Acme MSP Child User
+    admin: false

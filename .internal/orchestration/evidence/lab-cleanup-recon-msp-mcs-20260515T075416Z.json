@@ -1,0 +1,208 @@
+[
+  {
+    "name": "acme-agents",
+    "plan": "enterprisePlus",
+    "seats": 5,
+    "file_plan": "STORAGE_1TB",
+    "addons": [
+      {
+        "name": "connection_manager",
+        "seats": 5
+      },
+      {
+        "name": "enterprise_audit_and_reporting",
+        "seats": 0
+      },
+      {
+        "name": "enterprise_breach_watch",
+        "seats": 0
+      },
+      {
+        "name": "keeper_endpoint_privilege_manager",
+        "seats": 10
+      },
+      {
+        "name": "privileged_access_manager",
+        "seats": 5
+      },
+      {
+        "name": "remote_browser_isolation",
+        "seats": 5
+      },
+      {
+        "name": "secrets_manager",
+        "seats": 0
+      }
+    ],
+    "mc_enterprise_id": 329107
+  },
+  {
+    "name": "acme-corp",
+    "plan": "enterprisePlus",
+    "seats": 25,
+    "file_plan": "STORAGE_1TB",
+    "addons": [
+      {
+        "name": "compliance_report",
+        "seats": 0
+      },
+      {
+        "name": "enterprise_audit_and_reporting",
+        "seats": 0
+      },
+      {
+        "name": "enterprise_breach_watch",
+        "seats": 0
+      },
+      {
+        "name": "secrets_manager",
+        "seats": 0
+      }
+    ],
+    "mc_enterprise_id": 329108
+  },
+  {
+    "name": "acme-msp-child",
+    "plan": "business",
+    "seats": 5,
+    "file_plan": "STORAGE_100GB",
+    "addons": [
+      {
+        "name": "secrets_manager",
+        "seats": 0
+      }
+    ],
+    "mc_enterprise_id": 329109
+  },
+  {
+    "name": "acme-pam",
+    "plan": "businessPlus",
+    "seats": 10,
+    "file_plan": "STORAGE_1TB",
+    "addons": [
+      {
+        "name": "connection_manager",
+        "seats": 10
+      },
+      {
+        "name": "enterprise_audit_and_reporting",
+        "seats": 0
+      },
+      {
+        "name": "enterprise_breach_watch",
+        "seats": 0
+      },
+      {
+        "name": "keeper_endpoint_privilege_manager",
+        "seats": 20
+      },
+      {
+        "name": "password_rotation",
+        "seats": 0
+      },
+      {
+        "name": "privileged_access_manager",
+        "seats": 10
+      },
+      {
+        "name": "remote_browser_isolation",
+        "seats": 10
+      },
+      {
+        "name": "secrets_manager",
+        "seats": 0
+      }
+    ],
+    "mc_enterprise_id": 329110
+  },
+  {
+    "name": "acme-policy",
+    "plan": "enterprisePlus",
+    "seats": 10,
+    "file_plan": "STORAGE_1TB",
+    "addons": [
+      {
+        "name": "compliance_report",
+        "seats": 0
+      },
+      {
+        "name": "enterprise_audit_and_reporting",
+        "seats": 0
+      },
+      {
+        "name": "enterprise_breach_watch",
+        "seats": 0
+      },
+      {
+        "name": "secrets_manager",
+        "seats": 0
+      }
+    ],
+    "mc_enterprise_id": 329111
+  },
+  {
+    "name": "agent-collab-test-source-persistent",
+    "plan": "business",
+    "seats": 10,
+    "file_plan": "STORAGE_100GB",
+    "addons": [],
+    "mc_enterprise_id": 328526
+  },
+  {
+    "name": "agent-collab-test-target-persistent",
+    "plan": "business",
+    "seats": 10,
+    "file_plan": "STORAGE_100GB",
+    "addons": [],
+    "mc_enterprise_id": 328527
+  },
+  {
+    "name": "craig-review",
+    "plan": "businessPlus",
+    "seats": 25,
+    "file_plan": "STORAGE_1TB",
+    "addons": [
+      {
+        "name": "connection_manager",
+        "seats": 25
+      },
+      {
+        "name": "enterprise_audit_and_reporting",
+        "seats": 0
+      },
+      {
+        "name": "enterprise_breach_watch",
+        "seats": 0
+      },
+      {
+        "name": "keeper_endpoint_privilege_manager",
+        "seats": 50
+      },
+      {
+        "name": "password_rotation",
+        "seats": 0
+      },
+      {
+        "name": "privileged_access_manager",
+        "seats": 25
+      },
+      {
+        "name": "remote_browser_isolation",
+        "seats": 25
+      },
+      {
+        "name": "secrets_manager",
+        "seats": 0
+      }
+    ],
+    "mc_enterprise_id": 329236
+  },
+  {
+    "name": "SDK-Test-MC",
+    "plan": "business",
+    "seats": 5,
+    "file_plan": "STORAGE_100GB",
+    "addons": [],
+    "mc_enterprise_id": 327071
+  }
+]

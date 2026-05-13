@@ -1,0 +1,246 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.0.3, pluggy-1.6.0 -- /usr/local/bin/python3
+cachedir: .pytest_cache
+benchmark: 5.2.3 (defaults: timer=time.perf_counter disable_gc=False min_rounds=5 min_time=0.000005 max_time=1.0 calibration_precision=10 warmup=False warmup_iterations=100000)
+hypothesis profile 'default'
+rootdir: /Users/martin/Downloads/Cursor tests/keeper-manifest-staging/keeper-manifest-mcp-server
+configfile: pyproject.toml
+plugins: benchmark-5.2.3, cov-7.1.0, asyncio-1.3.0, hypothesis-6.152.4, anyio-4.13.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 25 items
+
+tests/test_km_apply_dry.py::test_km_apply_dry_importable FAILED          [  4%]
+tests/test_km_apply_dry.py::test_km_apply_dry_returns_dict FAILED        [  8%]
+tests/test_km_apply_dry.py::test_km_apply_dry_never_mutates FAILED       [ 12%]
+tests/test_km_apply_dry.py::test_km_apply_dry_result_has_applied_false FAILED [ 16%]
+tests/test_km_apply_dry.py::test_km_apply_dry_no_live_calls_by_default FAILED [ 20%]
+tests/test_km_describe_family.py::test_km_describe_family_importable FAILED [ 24%]
+tests/test_km_describe_family.py::test_km_describe_family_known_family FAILED [ 28%]
+tests/test_km_describe_family.py::test_km_describe_family_unknown_family FAILED [ 32%]
+tests/test_km_describe_family.py::test_km_describe_family_returns_dict FAILED [ 36%]
+tests/test_km_describe_family.py::test_km_describe_family_includes_family_id FAILED [ 40%]
+tests/test_km_list_families.py::test_km_list_families_importable FAILED  [ 44%]
+tests/test_km_list_families.py::test_km_list_families_returns_list FAILED [ 48%]
+tests/test_km_list_families.py::test_km_list_families_has_known_families FAILED [ 52%]
+tests/test_km_list_families.py::test_km_list_families_nonempty FAILED    [ 56%]
+tests/test_km_list_families.py::test_km_list_families_returns_strings FAILED [ 60%]
+tests/test_km_plan.py::test_km_plan_importable FAILED                    [ 64%]
+tests/test_km_plan.py::test_km_plan_returns_dict FAILED                  [ 68%]
+tests/test_km_plan.py::test_km_plan_provider_defaults_to_mock FAILED     [ 72%]
+tests/test_km_plan.py::test_km_plan_nonexistent_path_returns_error FAILED [ 76%]
+tests/test_km_plan.py::test_km_plan_no_apply_side_effect FAILED          [ 80%]
+tests/test_km_validate.py::test_km_validate_importable FAILED            [ 84%]
+tests/test_km_validate.py::test_km_validate_rejects_nonexistent_path FAILED [ 88%]
+tests/test_km_validate.py::test_km_validate_valid_manifest FAILED        [ 92%]
+tests/test_km_validate.py::test_km_validate_returns_dict FAILED          [ 96%]
+tests/test_km_validate.py::test_km_validate_no_mutation FAILED           [100%]
+
+=================================== FAILURES ===================================
+_________________________ test_km_apply_dry_importable _________________________
+
+    def test_km_apply_dry_importable():
+>       from keeper_manifest_mcp_server.tools.km_apply_dry import km_apply_dry
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_apply_dry'
+
+tests/test_km_apply_dry.py:6: ModuleNotFoundError
+________________________ test_km_apply_dry_returns_dict ________________________
+
+    def test_km_apply_dry_returns_dict():
+>       from keeper_manifest_mcp_server.tools.km_apply_dry import km_apply_dry
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_apply_dry'
+
+tests/test_km_apply_dry.py:11: ModuleNotFoundError
+_______________________ test_km_apply_dry_never_mutates ________________________
+
+    def test_km_apply_dry_never_mutates():
+        """km_apply_dry must always have dry_run=True hardcoded."""
+        import inspect
+>       from keeper_manifest_mcp_server.tools.km_apply_dry import km_apply_dry
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_apply_dry'
+
+tests/test_km_apply_dry.py:19: ModuleNotFoundError
+__________________ test_km_apply_dry_result_has_applied_false __________________
+
+    def test_km_apply_dry_result_has_applied_false():
+>       from keeper_manifest_mcp_server.tools.km_apply_dry import km_apply_dry
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_apply_dry'
+
+tests/test_km_apply_dry.py:26: ModuleNotFoundError
+__________________ test_km_apply_dry_no_live_calls_by_default __________________
+
+    def test_km_apply_dry_no_live_calls_by_default():
+>       from keeper_manifest_mcp_server.tools.km_apply_dry import km_apply_dry
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_apply_dry'
+
+tests/test_km_apply_dry.py:33: ModuleNotFoundError
+______________________ test_km_describe_family_importable ______________________
+
+    def test_km_describe_family_importable():
+>       from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_describe_family'
+
+tests/test_km_describe_family.py:6: ModuleNotFoundError
+_____________________ test_km_describe_family_known_family _____________________
+
+    def test_km_describe_family_known_family():
+>       from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_describe_family'
+
+tests/test_km_describe_family.py:11: ModuleNotFoundError
+____________________ test_km_describe_family_unknown_family ____________________
+
+    def test_km_describe_family_unknown_family():
+>       from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_describe_family'
+
+tests/test_km_describe_family.py:18: ModuleNotFoundError
+_____________________ test_km_describe_family_returns_dict _____________________
+
+    def test_km_describe_family_returns_dict():
+>       from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_describe_family'
+
+tests/test_km_describe_family.py:25: ModuleNotFoundError
+__________________ test_km_describe_family_includes_family_id __________________
+
+    def test_km_describe_family_includes_family_id():
+>       from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_describe_family'
+
+tests/test_km_describe_family.py:31: ModuleNotFoundError
+_______________________ test_km_list_families_importable _______________________
+
+    def test_km_list_families_importable():
+>       from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_list_families'
+
+tests/test_km_list_families.py:6: ModuleNotFoundError
+______________________ test_km_list_families_returns_list ______________________
+
+    def test_km_list_families_returns_list():
+>       from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_list_families'
+
+tests/test_km_list_families.py:11: ModuleNotFoundError
+___________________ test_km_list_families_has_known_families ___________________
+
+    def test_km_list_families_has_known_families():
+>       from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_list_families'
+
+tests/test_km_list_families.py:17: ModuleNotFoundError
+________________________ test_km_list_families_nonempty ________________________
+
+    def test_km_list_families_nonempty():
+>       from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_list_families'
+
+tests/test_km_list_families.py:25: ModuleNotFoundError
+____________________ test_km_list_families_returns_strings _____________________
+
+    def test_km_list_families_returns_strings():
+>       from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_list_families'
+
+tests/test_km_list_families.py:31: ModuleNotFoundError
+___________________________ test_km_plan_importable ____________________________
+
+    def test_km_plan_importable():
+>       from keeper_manifest_mcp_server.tools.km_plan import km_plan
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_plan'
+
+tests/test_km_plan.py:6: ModuleNotFoundError
+__________________________ test_km_plan_returns_dict ___________________________
+
+    def test_km_plan_returns_dict():
+>       from keeper_manifest_mcp_server.tools.km_plan import km_plan
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_plan'
+
+tests/test_km_plan.py:11: ModuleNotFoundError
+____________________ test_km_plan_provider_defaults_to_mock ____________________
+
+    def test_km_plan_provider_defaults_to_mock():
+        import inspect
+>       from keeper_manifest_mcp_server.tools.km_plan import km_plan
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_plan'
+
+tests/test_km_plan.py:18: ModuleNotFoundError
+_________________ test_km_plan_nonexistent_path_returns_error __________________
+
+    def test_km_plan_nonexistent_path_returns_error():
+>       from keeper_manifest_mcp_server.tools.km_plan import km_plan
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_plan'
+
+tests/test_km_plan.py:25: ModuleNotFoundError
+______________________ test_km_plan_no_apply_side_effect _______________________
+
+    def test_km_plan_no_apply_side_effect():
+>       from keeper_manifest_mcp_server.tools import km_plan as m
+E       ImportError: cannot import name 'km_plan' from 'keeper_manifest_mcp_server.tools' (/Users/martin/Downloads/Cursor tests/keeper-manifest-staging/keeper-manifest-mcp-server/keeper_manifest_mcp_server/tools/__init__.py)
+
+tests/test_km_plan.py:31: ImportError
+_________________________ test_km_validate_importable __________________________
+
+    def test_km_validate_importable():
+>       from keeper_manifest_mcp_server.tools.km_validate import km_validate
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_validate'
+
+tests/test_km_validate.py:6: ModuleNotFoundError
+__________________ test_km_validate_rejects_nonexistent_path ___________________
+
+    def test_km_validate_rejects_nonexistent_path():
+>       from keeper_manifest_mcp_server.tools.km_validate import km_validate
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_validate'
+
+tests/test_km_validate.py:11: ModuleNotFoundError
+_______________________ test_km_validate_valid_manifest ________________________
+
+tmp_path = PosixPath('/private/var/folders/y0/n_qg2_ks2xbfjpk645lyzf7h0000gn/T/pytest-of-martin/pytest-2116/test_km_validate_valid_manifes0')
+
+    def test_km_validate_valid_manifest(tmp_path):
+>       from keeper_manifest_mcp_server.tools.km_validate import km_validate
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_validate'
+
+tests/test_km_validate.py:17: ModuleNotFoundError
+________________________ test_km_validate_returns_dict _________________________
+
+    def test_km_validate_returns_dict():
+>       from keeper_manifest_mcp_server.tools.km_validate import km_validate
+E       ModuleNotFoundError: No module named 'keeper_manifest_mcp_server.tools.km_validate'
+
+tests/test_km_validate.py:32: ModuleNotFoundError
+_________________________ test_km_validate_no_mutation _________________________
+
+    def test_km_validate_no_mutation():
+        """km_validate must not expose any mutation side-effect."""
+>       from keeper_manifest_mcp_server.tools import km_validate as km_validate_module
+E       ImportError: cannot import name 'km_validate' from 'keeper_manifest_mcp_server.tools' (/Users/martin/Downloads/Cursor tests/keeper-manifest-staging/keeper-manifest-mcp-server/keeper_manifest_mcp_server/tools/__init__.py)
+
+tests/test_km_validate.py:39: ImportError
+=========================== short test summary info ============================
+FAILED tests/test_km_apply_dry.py::test_km_apply_dry_importable - ModuleNotFo...
+FAILED tests/test_km_apply_dry.py::test_km_apply_dry_returns_dict - ModuleNot...
+FAILED tests/test_km_apply_dry.py::test_km_apply_dry_never_mutates - ModuleNo...
+FAILED tests/test_km_apply_dry.py::test_km_apply_dry_result_has_applied_false
+FAILED tests/test_km_apply_dry.py::test_km_apply_dry_no_live_calls_by_default
+FAILED tests/test_km_describe_family.py::test_km_describe_family_importable
+FAILED tests/test_km_describe_family.py::test_km_describe_family_known_family
+FAILED tests/test_km_describe_family.py::test_km_describe_family_unknown_family
+FAILED tests/test_km_describe_family.py::test_km_describe_family_returns_dict
+FAILED tests/test_km_describe_family.py::test_km_describe_family_includes_family_id
+FAILED tests/test_km_list_families.py::test_km_list_families_importable - Mod...
+FAILED tests/test_km_list_families.py::test_km_list_families_returns_list - M...
+FAILED tests/test_km_list_families.py::test_km_list_families_has_known_families
+FAILED tests/test_km_list_families.py::test_km_list_families_nonempty - Modul...
+FAILED tests/test_km_list_families.py::test_km_list_families_returns_strings
+FAILED tests/test_km_plan.py::test_km_plan_importable - ModuleNotFoundError: ...
+FAILED tests/test_km_plan.py::test_km_plan_returns_dict - ModuleNotFoundError...
+FAILED tests/test_km_plan.py::test_km_plan_provider_defaults_to_mock - Module...
+FAILED tests/test_km_plan.py::test_km_plan_nonexistent_path_returns_error - M...
+FAILED tests/test_km_plan.py::test_km_plan_no_apply_side_effect - ImportError...
+FAILED tests/test_km_validate.py::test_km_validate_importable - ModuleNotFoun...
+FAILED tests/test_km_validate.py::test_km_validate_rejects_nonexistent_path
+FAILED tests/test_km_validate.py::test_km_validate_valid_manifest - ModuleNot...
+FAILED tests/test_km_validate.py::test_km_validate_returns_dict - ModuleNotFo...
+FAILED tests/test_km_validate.py::test_km_validate_no_mutation - ImportError:...
+============================== 25 failed in 0.09s ==============================

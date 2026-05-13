@@ -1,0 +1,73 @@
+# ============================================================
+# Tier A — MSP-parent user cohort for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Four dogfood personas, provisioned via msp-target-admin-bootstrap.v1
+# with target_mc: msp (parent enterprise). Domain `augenblik.eu` is the
+# reserved domain for ALL users on this MSP tenant — required for the
+# no-invite bootstrap flow (CreateEnterpriseUserCommand skips email
+# verification only for reserved-domain addresses).
+#
+# Persona matrix:
+#
+#   uid_ref                       role tier      admin?  enrol_totp
+#   dogfood-platform-admin        Keeper Admin   true    true
+#   dogfood-platform-engineer     Platform Eng   false   true
+#   dogfood-security-auditor      Auditor        false   true
+#   dogfood-end-user              (none)         false   true
+#
+# `admin: true` → bootstrap provider chains Keeper Administrator role
+#                 attach inline (Y₂.2 wire).
+# `admin: false` → defers role attach to 04-msp-dogfood-role-assignments.yaml,
+#                  which targets the custom "Platform Engineer" / "Auditor"
+#                  roles authored in 01-msp-dogfood-roles.yaml.
+#
+# `enrol_totp: true` (default) triggers the Phase A.3 server-side TOTP
+# enrol wire (now with the MC-scope device-approval fix from this dispatch).
+# When server-side enrol succeeds, the bootstrapped user is 2FA-on at
+# apply return; otherwise the stash record carries the seed for first-login
+# enrolment.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: msp
+
+metadata:
+  authored_by: dogfood-e2e-subagent
+  authored_at: "2026-05-15"
+  description: |
+    Tier A dogfood — four personas with varied role posture. Pairs with
+    04-msp-dogfood-role-assignments.yaml for the non-admin role attaches.
+  personas:
+    - dogfood-platform-admin
+    - dogfood-platform-engineer
+    - dogfood-security-auditor
+    - dogfood-end-user
+
+admin_bootstraps:
+  - uid_ref: dogfood-platform-admin
+    email: dogfood-platform-admin@augenblik.eu
+    name: "Dogfood Platform Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "Acme Demo Martin MSPlab"
+
+  - uid_ref: dogfood-platform-engineer
+    email: dogfood-platform-engineer@augenblik.eu
+    name: "Dogfood Platform Engineer"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "Acme Demo Martin MSPlab"
+
+  - uid_ref: dogfood-security-auditor
+    email: dogfood-security-auditor@augenblik.eu
+    name: "Dogfood Security Auditor"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "Acme Demo Martin MSPlab"
+
+  - uid_ref: dogfood-end-user
+    email: dogfood-end-user@augenblik.eu
+    name: "Dogfood End User"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "Acme Demo Martin MSPlab"

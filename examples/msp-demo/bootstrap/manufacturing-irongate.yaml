@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Irongate Fabrication (Manufacturing)
+# Domain: @augenblik.eu
+# Admin email: admin-irongate@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Manufacturing demo — PAM + OT/SCADA access for a metal fabrication plant"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "manufacturing"
+
+target_mc: "Irongate Fabrication"
+
+admin_bootstraps:
+  - uid_ref: irongate-it-admin
+    email: admin-irongate@augenblik.eu
+    name: "Irongate IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "IrongateFab"

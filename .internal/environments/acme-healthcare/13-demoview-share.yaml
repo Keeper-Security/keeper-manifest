@@ -1,0 +1,33 @@
+# =============================================================
+# keeper-vault-sharing.v1 — shared folder + demoview grantee
+# (acme-healthcare MC)
+#
+# See acme-fintech/13-demoview-share.yaml for rationale and
+# scaffold-only-status caveat. The hc-phi-credential record (lock.mode
+# enforce + unlock workflow_approval) is intentionally OUT of scope —
+# even read-only sharing of a PHI-adjacent credential triggers HIPAA
+# §164.308(a)(3) workflow gates the schema does not yet enforce. The
+# folder will hold the orientation + hipaa-policy-doc records once
+# V9b record-share lifecycle lands.
+# =============================================================
+schema: keeper-vault-sharing.v1
+
+shared_folders:
+  - uid_ref: sf.acmehealthcare.demoview
+    path: /AcmeHealthcare/Demo View
+    defaults:
+      manage_users: false
+      manage_records: false
+      can_edit: false
+      can_share: false
+
+share_folders:
+  - kind: grantee
+    uid_ref: sf.demoview.healthcare.grantee
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.acmehealthcare.demoview
+    grantee:
+      kind: user
+      user_email: demoview-healthcare@augenblik.eu
+    permissions:
+      manage_records: false
+      manage_users: false

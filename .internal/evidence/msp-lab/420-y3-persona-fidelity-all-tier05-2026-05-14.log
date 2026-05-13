@@ -1,0 +1,25 @@
+=== acme-corp.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: keeper-enterprise.v1 (3 uid_refs)
+exit_code: 0
+
+=== acme-msp-child.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: keeper-enterprise.v1 (3 uid_refs)
+exit_code: 0
+
+=== acme-agents.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: keeper-enterprise.v1 (2 uid_refs)
+exit_code: 0
+
+=== acme-pam.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: keeper-enterprise.v1 (3 uid_refs)
+exit_code: 0
+
+=== acme-policy.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: keeper-enterprise.v1 (3 uid_refs)
+exit_code: 0
+

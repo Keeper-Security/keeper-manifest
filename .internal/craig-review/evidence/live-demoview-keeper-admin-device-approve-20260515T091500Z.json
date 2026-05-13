@@ -1,0 +1,9 @@
+{
+  "step": "device-approve",
+  "captured_at": "2026-05-15T09:17:31Z",
+  "mc_name": "craig-review",
+  "user_email": "demoview@augenblik.eu",
+  "outcome": "ok",
+  "result_type": "ApproveUserDevicesResponse",
+  "devices_attempted": null
+}

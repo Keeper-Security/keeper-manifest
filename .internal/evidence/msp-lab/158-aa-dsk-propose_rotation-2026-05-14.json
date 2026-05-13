@@ -1,0 +1,35 @@
+{
+  "_tool": "dsk.propose_rotation",
+  "_args": {
+    "record_uid": "rec.api.deploy",
+    "reason": "AA demo climax exercise - 14-day cadence elapsed (last_rotated 2026-04-20)"
+  },
+  "_invoked_at": "2026-05-14T14:50:40Z",
+  "_invoked_via": "CallMcpTool",
+  "_server": "user-dsk-mcp",
+  "_status": "green",
+  "result": {
+    "plan": "kind: dsk.rotation-plan.v1\nprovider: MockProvider\napplied: false\nreason: AA demo climax exercise - 14-day cadence elapsed (last_rotated 2026-04-20)\nchanges:\n- op: rotate\n  record_uid: rec.api.deploy\n  title: Deployment API Token\nnext_action: Review and counter-sign receipt before any separate dsk apply command.\n",
+    "plan_object": {
+      "kind": "dsk.rotation-plan.v1",
+      "provider": "MockProvider",
+      "applied": false,
+      "reason": "AA demo climax exercise - 14-day cadence elapsed (last_rotated 2026-04-20)",
+      "changes": [{"op": "rotate", "record_uid": "rec.api.deploy", "title": "Deployment API Token"}],
+      "next_action": "Review and counter-sign receipt before any separate dsk apply command."
+    },
+    "receipt": {
+      "sha256": "8cee296db4dfb5b7965b4703155cd93c7764faa8431d9215a907e60873fbccba",
+      "timestamp": "2026-05-14T14:50:40Z",
+      "tool": "dsk.propose_rotation",
+      "inputs": {
+        "record_uid": "rec.api.deploy",
+        "reason": "AA demo climax exercise - 14-day cadence elapsed (last_rotated 2026-04-20)"
+      },
+      "signed_by_server": false
+    },
+    "mock_provider_only": true,
+    "applied": false,
+    "redacted": true
+  }
+}

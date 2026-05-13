@@ -1,0 +1,1 @@
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).

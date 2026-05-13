@@ -1,0 +1,89 @@
+# =============================================================
+# keeper-enterprise.v1 — acme-fintech node hierarchy + custom roles
+#
+# Three compliance-aligned nodes:
+#   IT Infrastructure   — systems, endpoints, PAM resources
+#   Security Operations — threat detection, SOC tooling
+#   Compliance          — GRC, audit, policy
+#
+# Three custom roles:
+#   FinTech Security Ops  — PAM + session-recording access for SOC
+#   FinTech PAM Operator  — full PAM ops (rotation, tunneling, connections)
+#   FinTech Auditor       — read-only: recordings, reports, no vault edit
+#
+# Enforcements applied globally: require_2fa, password complexity,
+# session recording on for PAM roles.
+#
+# Apply: target_mc routes into acme-fintech MC.
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-fintech
+
+nodes:
+  - uid_ref: fintech-root
+    name: "acme-fintech"
+    external: true
+
+  - uid_ref: fintech-it-infra
+    name: "IT Infrastructure"
+    parent_uid_ref: keeper-enterprise:nodes:fintech-root
+
+  - uid_ref: fintech-security-ops
+    name: "Security Operations"
+    parent_uid_ref: keeper-enterprise:nodes:fintech-root
+
+  - uid_ref: fintech-compliance
+    name: "Compliance"
+    parent_uid_ref: keeper-enterprise:nodes:fintech-root
+
+roles:
+  - uid_ref: role-fintech-security-ops
+    name: "FinTech Security Ops"
+    node_uid_ref: keeper-enterprise:nodes:fintech-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_rotate_credentials: true
+      allow_configure_pam_tunneling_settings: true
+      allow_launch_pam_tunnels: true
+      allow_view_kcm_recordings: true
+      allow_view_rbi_recordings: true
+      allow_secrets_manager: false
+
+  - uid_ref: role-fintech-pam-operator
+    name: "FinTech PAM Operator"
+    node_uid_ref: keeper-enterprise:nodes:fintech-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_rotate_credentials: true
+      allow_configure_pam_tunneling_settings: true
+      allow_launch_pam_tunnels: true
+      allow_view_kcm_recordings: true
+      allow_secrets_manager: true
+
+  - uid_ref: role-fintech-auditor
+    name: "FinTech Auditor"
+    node_uid_ref: keeper-enterprise:nodes:fintech-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_view_kcm_recordings: true
+      allow_view_rbi_recordings: true
+      allow_rotate_credentials: false
+
+users:
+  - uid_ref: fintech-security-ops-user
+    email: fintech-security-ops@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:role-fintech-security-ops
+
+  - uid_ref: fintech-sysadmin-user
+    email: fintech-sysadmin@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:role-fintech-pam-operator
+
+  - uid_ref: fintech-auditor-user
+    email: fintech-auditor@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:role-fintech-auditor

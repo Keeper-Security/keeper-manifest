@@ -1,0 +1,120 @@
+# =============================================================
+# keeper-vault.v1 — acme-saas demo vault records
+#
+# Five records demonstrating SaaS secrets governance:
+#   1. saas-orientation    — type: login, no lock (readable)
+#   2. saas-api-key-prod   — type: login, lock.mode: warn (governance without hard block)
+#   3. saas-api-key-staging— type: login, lock.mode: warn (governed but pipeline-mutable)
+#   4. saas-api-key-stripe — type: login, lock.mode: warn (payment gateway — warn mode)
+#   5. saas-db-url         — type: login, no lock (fetched by KSM runtime app)
+#   6. saas-svc-account-cred — type: login, no lock (rotated by rotation-policy)
+#
+# lock.mode: warn — plan shows WARN, apply proceeds with audit log entry.
+# This demonstrates governance-without-hard-block for DevOps workflows.
+#
+# Apply: MC scope for acme-saas.
+# =============================================================
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.saas.orientation
+    type: login
+    title: "Read this first — AcmeSaaS Keeper Manifest Demo"
+    notes: "Orientation record for acme-saas MC. Shows KSM, NHI, secrets governance."
+    fields:
+      - type: login
+        value: ["saas-devops-lead@augenblik.eu"]
+      - type: password
+        value: ["SEE_BOOTSTRAP_STASHED_RECORD_IN_MSP_ADMIN_VAULT"]
+      - type: url
+        value: ["https://github.com/Keeper-Security/keeper-manifest"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            Welcome to the AcmeSaaS Keeper Manifest demo environment.
+
+            This environment demonstrates:
+            - KSM: saas-ci-cd-secrets (CI pipeline) + saas-runtime-secrets (deployed services)
+            - NHI: saas-ci-pipeline (GitHub Actions) + saas-runtime-agent (deployed service)
+            - AI broker: short-lived read tokens for AI workloads
+            - Secrets governance: lock.mode: warn on API keys (audit without hard block)
+            - Rotation: daily CI/CD service account credential rotation
+
+  - uid_ref: rec.saas.api-key-prod
+    type: login
+    title: "AcmeSaaS — Production API Key (WARN lock)"
+    lock:
+      mode: warn
+      reason: "Production API key — changes flagged for audit review. Pipeline can proceed with operator acknowledgement."
+    fields:
+      - type: login
+        value: ["saas-prod-api"]
+      - type: password
+        value: ["REPLACE_WITH_REAL_API_KEY"]
+      - type: url
+        value: ["https://api.acme-saas.internal/v1"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Consumed by saas-runtime-secrets KSM app. Rotated on platform upgrades."
+
+  - uid_ref: rec.saas.api-key-staging
+    type: login
+    title: "AcmeSaaS — Staging API Key (WARN lock)"
+    lock:
+      mode: warn
+      reason: "Staging API key — CI pipeline reads via KSM saas-ci-cd-secrets. Lock mode warn allows pipeline mutation with audit trail."
+    fields:
+      - type: login
+        value: ["saas-staging-api"]
+      - type: password
+        value: ["REPLACE_WITH_STAGING_KEY"]
+      - type: url
+        value: ["https://api-staging.acme-saas.internal/v1"]
+
+  - uid_ref: rec.saas.api-key-stripe
+    type: login
+    title: "AcmeSaaS — Stripe Payment Gateway Key (WARN lock)"
+    lock:
+      mode: warn
+      reason: "Payment gateway credential. Warn mode flags changes for PCI-DSS audit log. Hard block not used to avoid pipeline breakage."
+    fields:
+      - type: login
+        value: ["stripe-restricted"]
+      - type: password
+        value: ["REPLACE_WITH_STRIPE_RK_KEY"]
+      - type: url
+        value: ["https://api.stripe.com/v1"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Restricted API key. Read-only scope. Rotated quarterly."
+
+  - uid_ref: rec.saas.db-url
+    type: login
+    title: "AcmeSaaS — Database Connection URL"
+    fields:
+      - type: login
+        value: ["saas_app"]
+      - type: password
+        value: ["REPLACE_WITH_DB_PASSWORD"]
+      - type: url
+        value: ["postgres://db.acme-saas.internal:5432/saas_prod"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Shared via saas-runtime-secrets KSM app. Read by deployed services via KSM SDK."
+
+  - uid_ref: rec.saas.svc-account-cred
+    type: login
+    title: "AcmeSaaS — CI Service Account (daily rotation target)"
+    fields:
+      - type: login
+        value: ["saas-ci-svc"]
+      - type: password
+        value: ["ROTATION_DEMO_PLACEHOLDER"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Attached to acme-saas-rotation-policy (daily 02:00 UTC). Rotated by Keeper PAM."

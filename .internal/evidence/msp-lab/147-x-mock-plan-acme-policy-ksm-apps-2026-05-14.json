@@ -1,0 +1,78 @@
+{
+  "manifest_name": "acme-policy",
+  "summary": {
+    "create": 4,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "policy-enforcer-ksm",
+    "policy-end-user-ksm",
+    "policy-enforcer-otat",
+    "policy-end-user-otat"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "policy-end-user-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme Policy \u2014 End User KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "policy-end-user-ksm",
+        "name": "Acme Policy \u2014 End User KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "policy-enforcer-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme Policy \u2014 Enforcer KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "policy-enforcer-ksm",
+        "name": "Acme Policy \u2014 Enforcer KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "policy-end-user-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme Policy \u2014 End User OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "policy-end-user-otat",
+        "name": "Acme Policy \u2014 End User OTAT",
+        "app_uid_ref": "keeper-ksm:apps:policy-end-user-ksm",
+        "one_time": true
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "policy-enforcer-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme Policy \u2014 Enforcer OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "policy-enforcer-otat",
+        "name": "Acme Policy \u2014 Enforcer OTAT",
+        "app_uid_ref": "keeper-ksm:apps:policy-enforcer-ksm",
+        "one_time": true
+      },
+      "reason": null
+    }
+  ]
+}

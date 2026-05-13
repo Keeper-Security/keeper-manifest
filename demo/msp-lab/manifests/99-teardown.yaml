@@ -1,0 +1,55 @@
+# ============================================================
+# MSP-lab teardown — DESTRUCTIVE.
+# Removes the 5 demo MCs (and transitively any users / data inside).
+# Apply ONLY when the demo is concluded and the operator explicitly confirms.
+# Generated 2026-05-14 alongside Phase E wrap.
+#
+# IMPORTANT — `allow_delete` is NOT a manifest-level field on
+# msp-environment.v1 (schema additionalProperties:false; verified against
+# `keeper_manifest/core/schemas/msp-environment/msp-environment.v1.schema.json`).
+# Destructive intent is expressed via the empty `managed_companies: []`
+# block (which makes the diff engine compute 5 DELETEs against tenant
+# state) plus the `--allow-delete` CLI flag at apply time. Without the
+# flag, MSPRemoveCommand is gated and apply will refuse to remove MCs
+# (verified at `keeper_manifest/providers/_commander_mixins/msp.py`).
+#
+# APPLY COMMAND (operator-gated, single canonical form):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply demo/msp-lab/manifests/99-teardown.yaml \
+#       --allow-delete --json \
+#       > demo/msp-lab/evidence/99-commander-apply-teardown-<UTC>.stdout \
+#       2> demo/msp-lab/evidence/99-commander-apply-teardown-<UTC>.err
+#
+# PRE-APPLY (mandatory): run plan first to print the 5-row delete table
+# and require an explicit human review before authorising:
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander plan demo/msp-lab/manifests/99-teardown.yaml \
+#       --json
+#
+# POST-APPLY (sanity): re-plan; expect summary
+#   {"create":0,"update":0,"delete":0,"conflict":0,"noop":0}
+# (the 3 pre-existing MCs in tenant — SDK-Test-MC, agent-collab-test-source-
+# persistent, agent-collab-test-target-persistent — remain unmanaged-skip
+# because they are not enumerated in this manifest and `allow_delete` only
+# acts on rows the diff engine produces from this manifest's own intent).
+#
+# WHAT THIS DOES NOT DO:
+#   - Does NOT touch the 5 MC admin invites/users (those live inside the
+#     MCs being deleted and are removed transitively).
+#   - Does NOT touch the MSP-parent enterprise (msplab-admin@acme.com)
+#     or its KSM record `gu9SvWBHRlPsmRhtjvRX9A`.
+#   - Does NOT touch the 3 pre-existing tenant MCs (see above).
+#   - Does NOT clean up KSM-side records that may have been bound to MC
+#     admins as a Phase D-post follow-up (none exist as of 2026-05-14;
+#     planned for post-acceptance).
+# ============================================================
+
+schema: msp-environment.v1
+name: keeper-manifest-demo-msp-lab
+manager: "Keeper Manifest Demo MSP Lab"
+
+# Empty list expresses "this manifest declares ZERO managed companies under
+# this MSP". The diff engine compares against the live tenant inventory and
+# computes one DELETE per declared-but-now-absent MC. The 5 demo MCs are
+# expected to all surface as DELETE rows when planned post-Phase D.
+managed_companies: []

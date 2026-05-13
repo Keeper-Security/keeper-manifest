@@ -1,0 +1,9 @@
+00-msp-add-craig-review.yaml plan_exit=2
+01-bootstrap-craig-admin.yaml plan_exit=2
+02-pam-environment.yaml plan_exit=2
+03-keeper-ksm.yaml plan_exit=2
+04-keeper-vault-and-records.yaml plan_exit=2
+05-rotation-and-workflow.yaml plan_exit=2
+06-ai-token-broker.yaml plan_exit=2
+
+# Note: plan for 06-ai-token-broker.yaml fails validation before planner runs; plan-06-ai-token-broker.json is intentionally empty (0 bytes).

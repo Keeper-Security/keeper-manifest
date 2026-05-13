@@ -1,0 +1,6 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+Successfully authenticated with Master Password
+WARNING:root:Unrecognized environment type "" must be one of ('local', 'aws', 'azure', 'domain', 'gcp', 'oci') - switching to "local" 
+WARNING:root:Start data processing 
+provider error: rotation apply failed after resource writes: cannot apply resources[].users[].rotation_settings: manifest data is required to build pam rotation edit argv. Next: confirm pam project import/extend created the nested pamUser, parent resource, admin user, and PAM configuration; then rerun plan/apply
+  partial_outcomes: [ApplyOutcome(uid_ref='06-ai-token-broker.2', keeper_uid='', action='create', details={'dry_run': False, 'marker_written': False, 'reason': 'record not found after apply'}), ApplyOutcome(uid_ref='06-ai-token-broker.0', keeper_uid='', action='create', details={'dry_run': False, 'marker_written': False, 'reason': 'record not found after apply'}), ApplyOutcome(uid_ref='06-ai-token-broker.1', keeper_uid='', action='create', details={'dry_run': False, 'marker_written': False, 'reason': 'record not found after apply'})]

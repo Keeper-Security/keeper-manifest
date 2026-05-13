@@ -1,0 +1,434 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-policy.v1.schema.json",
+  "title": "Keeper Enterprise Policy Manifest",
+  "description": "Role-enforcement-backed policy scaffold for password, sharing, 2FA, IP allowlist, session timeout, and audit policy rows.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "keeper-policy.v1"
+    },
+    "name": {
+      "$ref": "#/$defs/nonEmptyString"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "password_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/passwordPolicy"
+      },
+      "default": []
+    },
+    "sharing_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sharingPolicy"
+      },
+      "default": []
+    },
+    "two_fa_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/twoFactorPolicy"
+      },
+      "default": []
+    },
+    "two_factor_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/twoFactorPolicy"
+      },
+      "default": []
+    },
+    "ip_allowlist_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ipAllowlistPolicy"
+      },
+      "default": []
+    },
+    "session_timeout_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sessionTimeoutPolicy"
+      },
+      "default": []
+    },
+    "audit_policies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/auditPolicy"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "uidRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "roleRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "duration": {
+      "type": "string",
+      "enum": [
+        "login",
+        "12_hours",
+        "24_hours",
+        "30_days",
+        "forever"
+      ]
+    },
+    "ipRangeList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "emailList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 3
+      }
+    },
+    "policyBase": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "role_uid_ref"
+      ],
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uidRef"
+        },
+        "name": {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        "description": {
+          "type": "string"
+        },
+        "role_uid_ref": {
+          "$ref": "#/$defs/roleRef"
+        },
+        "role_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role_name": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "passwordPolicy": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/policyBase"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uid_ref": true,
+            "name": true,
+            "description": true,
+            "role_uid_ref": true,
+            "role_id": true,
+            "role_name": true,
+            "min_length": {
+              "type": "integer",
+              "minimum": 8
+            },
+            "min_digits": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "min_uppercase": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "min_lowercase": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "min_special": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_age_days": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "reuse_restrict_days": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "expired_as_of_epoch_ms": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "allow_alternate_passwords": {
+              "type": "boolean"
+            },
+            "mask_passwords_while_editing": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "sharingPolicy": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/policyBase"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uid_ref": true,
+            "name": true,
+            "description": true,
+            "role_uid_ref": true,
+            "role_id": true,
+            "role_name": true,
+            "restrict_all": {
+              "type": "boolean"
+            },
+            "restrict_incoming": {
+              "type": "boolean"
+            },
+            "restrict_outgoing": {
+              "type": "boolean"
+            },
+            "restrict_enterprise": {
+              "type": "boolean"
+            },
+            "restrict_enterprise_incoming": {
+              "type": "boolean"
+            },
+            "restrict_enterprise_outgoing": {
+              "type": "boolean"
+            },
+            "restrict_file_upload": {
+              "type": "boolean"
+            },
+            "restrict_export": {
+              "type": "boolean"
+            },
+            "restrict_create_shared_folder": {
+              "type": "boolean"
+            },
+            "restrict_link_sharing": {
+              "type": "boolean"
+            },
+            "restrict_record_share_attachments": {
+              "type": "boolean"
+            },
+            "restrict_record_to_shared_folders": {
+              "type": "boolean"
+            },
+            "restrict_shared_folder_record_removal": {
+              "type": "boolean"
+            },
+            "restrict_shared_folder_folder_deletion": {
+              "type": "boolean"
+            },
+            "restrict_can_edit_external_shares": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "twoFactorPolicy": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/policyBase"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uid_ref": true,
+            "name": true,
+            "description": true,
+            "role_uid_ref": true,
+            "role_id": true,
+            "role_name": true,
+            "require_two_factor": {
+              "type": "boolean"
+            },
+            "duration_web": {
+              "$ref": "#/$defs/duration"
+            },
+            "duration_mobile": {
+              "$ref": "#/$defs/duration"
+            },
+            "duration_desktop": {
+              "$ref": "#/$defs/duration"
+            },
+            "restrict_text": {
+              "type": "boolean"
+            },
+            "restrict_google": {
+              "type": "boolean"
+            },
+            "restrict_duo": {
+              "type": "boolean"
+            },
+            "restrict_rsa": {
+              "type": "boolean"
+            },
+            "restrict_dna": {
+              "type": "boolean"
+            },
+            "restrict_security_keys": {
+              "type": "boolean"
+            },
+            "require_security_key_pin": {
+              "type": "boolean"
+            },
+            "restrict_totp_field": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "ipAllowlistPolicy": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/policyBase"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uid_ref": true,
+            "name": true,
+            "description": true,
+            "role_uid_ref": true,
+            "role_id": true,
+            "role_name": true,
+            "login_ip_ranges": {
+              "$ref": "#/$defs/ipRangeList"
+            },
+            "vault_ip_ranges": {
+              "$ref": "#/$defs/ipRangeList"
+            },
+            "tip_zone_ip_ranges": {
+              "$ref": "#/$defs/ipRangeList"
+            },
+            "restrict_ip_autoapproval": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "sessionTimeoutPolicy": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/policyBase"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uid_ref": true,
+            "name": true,
+            "description": true,
+            "role_uid_ref": true,
+            "role_id": true,
+            "role_name": true,
+            "max_session_login_minutes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "logout_timer_web_minutes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "logout_timer_mobile_minutes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "logout_timer_desktop_minutes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "restrict_persistent_login": {
+              "type": "boolean"
+            },
+            "stay_logged_in_default": {
+              "type": "boolean"
+            },
+            "restrict_offline_access": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "auditPolicy": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/policyBase"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "uid_ref": true,
+            "name": true,
+            "description": true,
+            "role_uid_ref": true,
+            "role_id": true,
+            "role_name": true,
+            "send_breach_watch_events": {
+              "type": "boolean"
+            },
+            "restrict_breach_watch": {
+              "type": "boolean"
+            },
+            "retention_days": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "export_events": {
+              "type": "boolean"
+            },
+            "report_recipients": {
+              "$ref": "#/$defs/emailList"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "x-keeper-live-proof": {
+    "status": "preview-gated",
+    "commander": "18.0.0 enterprise-role --enforcement for password, sharing, 2FA, IP allowlist, and session-timeout policies; audit-policy is upstream-gap."
+  }
+}

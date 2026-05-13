@@ -1,0 +1,47 @@
+# ============================================================
+# MSP target admin bootstrap — Acme Agents — 2026-05-14
+# MC:                acme-agents
+# mc_enterprise_id:  329107
+# Plan / seats:      enterprisePlus / 5
+# ------------------------------------------------------------
+# Purpose: provision ONE admin user inside the acme-agents MC via
+# CreateEnterpriseUserCommand (G1+G2). Replaces the rejected email-invite
+# flow at 01-mc-admin-users/acme-agents.yaml. This admin will own the
+# agentic / NHI baseline (keeper-ksm.v1, spiffe-binding.v1, keeper-vault.v1,
+# plus the roadmap-stub families ai-agent.v1 / nhi-agent.v1 / etc.) inside
+# this MC.
+#
+# Apply path (G4, gated):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply \
+#       demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-agents.yaml --json
+#
+# Provider behaviour: identical to acme-corp; target_mc=329107 routes the
+# CreateEnterpriseUserCommand through SwitchToMcCommand("329107") scope.
+#
+# Composition with 02-mc-admin-roles/acme-agents.yaml: same uid_ref +
+# email pair; Phase F email-match resolves user identity for role attach.
+#
+# Pre-teardown plan shape (G3 evidence 45-* or renumbered): 1 NOOP because
+# the invited orphan (keeper_uid=1413503801884678) currently occupies this
+# email. Run the teardown helper (G4) to convert the NOOP into a CREATE.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329107
+
+metadata:
+  authored_by: subagent-g3-2026-05-14
+  authored_at: 2026-05-14
+  description: |
+    MSP target admin bootstrap for the "Acme Agents" Managed Company.
+    Provisions an admin user via CreateEnterpriseUserCommand (bound to the
+    MSP admin's device token); credentials land in the MSP admin vault as a
+    stashed login record. Composes with 02-mc-admin-roles/acme-agents.yaml
+    for "Keeper Administrator" role attachment via Phase F email-match.
+    Re-emailed 2026-05-14 to bypass invited-orphan limbo from earlier email-invite path (see evidence 70 RCA + ZZ dispatch).
+
+admin_bootstraps:
+  - uid_ref: acme-agents-labadmin
+    email: acme-agents-admin@acme.com
+    name: Acme Agents Lab Admin

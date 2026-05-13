@@ -1,0 +1,3 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+Successfully authenticated with Master Password
+WARNING:keeper_manifest.providers.commander_cli:keeper-manifest provider auto-created operator project folder 'keeper-manifest' uid=pil8SYlU73pdHBFl9EqXww (export KEEPER_DECLARATIVE_FOLDER=pil8SYlU73pdHBFl9EqXww to pin)

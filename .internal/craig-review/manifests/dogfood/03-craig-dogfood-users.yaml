@@ -1,0 +1,49 @@
+# ============================================================
+# Tier B — craig-review user cohort for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Four personas, scoped to the craig-review MC. Domain is `augenblik.eu`
+# which is the reserved domain across the entire msplab MSP tenant
+# (confirmed by operator: reserved-domain exemption applies at both
+# MSP-parent and all child MCs). Sub-address prefix `craig-` keeps
+# these accounts distinct from the Tier A MSP-parent cohort.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: craig-review
+
+metadata:
+  authored_by: dogfood-e2e-subagent
+  authored_at: "2026-05-15"
+  description: |
+    Tier B dogfood — four personas inside craig-review MC. Mirrors the
+    Tier A persona matrix. Uses augenblik.eu (the MSP tenant's reserved
+    domain) with craig- prefix to avoid email collisions with Tier A.
+
+admin_bootstraps:
+  - uid_ref: craig-dogfood-platform-admin
+    email: craig-dogfood-platform-admin@augenblik.eu
+    name: "Craig Dogfood Platform Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "Acme Craig Review"
+
+  - uid_ref: craig-dogfood-platform-engineer
+    email: craig-dogfood-platform-engineer@augenblik.eu
+    name: "Craig Dogfood Platform Engineer"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "Acme Craig Review"
+
+  - uid_ref: craig-dogfood-security-auditor
+    email: craig-dogfood-security-auditor@augenblik.eu
+    name: "Craig Dogfood Security Auditor"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "Acme Craig Review"
+
+  - uid_ref: craig-dogfood-end-user
+    email: craig-dogfood-end-user@augenblik.eu
+    name: "Craig Dogfood End User"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "Acme Craig Review"

@@ -1,0 +1,123 @@
+# =============================================================
+# keeper-vault.v1 — demo access bookmarks for msawczyn+lab@acme-demo.com
+#
+# No PAM required. These records land in the +lab personal vault on apply and
+# serve as quick-launch bookmarks for:
+#   A — DSK WebUI (dsk webui, running in Docker on Rocky, port 8765 loopback)
+#   B — Rocky CLI terminal access info (ec2-user, dsk CLI pre-installed)
+#
+# Reality check (2026-05-15 tunnel inspection):
+#   • The WebUI is at http://127.0.0.1:8765/ on Rocky (loopback-only).
+#   • Access from outside requires either:
+#       1. PAM RBI session (res.lab.webui-msp in manifest 02) — browser via gateway
+#       2. SSH port-forward: ssh -L 8765:127.0.0.1:8765 ec2-user@<rocky>
+#   • There is only ONE WebUI instance on Rocky (MSP scope, msplab config).
+#     No separate MC-scope instance exists; the MSP WebUI handles all scopes.
+#   • The dsk CLI (v2.5.0) is at /home/ec2-user/.local/bin/dsk for ec2-user.
+#   • keeper-demo user does NOT exist; the admin user is ec2-user.
+#   • Port 8080 = keeper-webhook (PAM RBI grants page, not the WebUI).
+#   • Port 8081 = rbi-target-portal Docker container (Acme Internal Portal demo).
+#   • PAM access to Rocky uses the "Do not touch" gateway (UID 4Gkl3M9nSU-gR5N7sSg9TQ).
+#
+# Apply as +lab user:
+#
+#   keeper-manifest validate \
+#     .internal/craig-review/lab-access/manifests/01-lab-vault-records.yaml
+#
+#   keeper-manifest --provider commander apply \
+#     .internal/craig-review/lab-access/manifests/01-lab-vault-records.yaml \
+#     --auto-approve
+#
+# No target_mc: these go into the +lab personal vault directly.
+# =============================================================
+schema: keeper-vault.v1
+
+records:
+
+  # ------------------------------------------------------------------
+  # A — DSK WebUI bookmark
+  # The WebUI runs as a Docker container on Rocky at 127.0.0.1:8765.
+  # Access via PAM RBI (manifest 02, res.lab.webui-msp) or SSH tunnel.
+  #
+  # Authentication: bearer token from DSK_WEBUI_TOKEN in Rocky's
+  # /opt/dsk-demo/.env.local. Enter it in input#bearerTokenDrawer.
+  # ------------------------------------------------------------------
+  - uid_ref: rec.lab.webui-msp-link
+    type: login
+    title: "DSK WebUI — MSP scope (Rocky :8765)"
+    fields:
+      - type: login
+        value: ["msawczyn+msplab@acme-demo.com"]
+      - type: url
+        value: ["http://127.0.0.1:8765/"]
+      - type: password
+        label: WebUI Bearer Token
+        value: ["REPLACE_WITH_DSK_WEBUI_TOKEN_FROM_ROCKY_OPT_DSK_DEMO_ENV_LOCAL"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            DSK WebUI (dsk webui) running in Docker on Rocky (10.16.9.34).
+            Container: dsk-demo-20260507-webui (python:3.11 + SDK from /opt/dsk-demo/sdk-src)
+            Commander profile: msawczyn+msplab@acme-demo.com (MSP tenant)
+
+            ACCESS OPTIONS:
+            1. PAM RBI session → open res.lab.webui-msp in Keeper vault
+               (requires manifest 02 applied; opens via Do-not-touch gateway)
+            2. SSH port-forward → ssh -L 8765:127.0.0.1:8765 ec2-user@10.16.9.34
+               then browse to http://localhost:8765/ locally
+
+            AUTHENTICATION:
+            Enter the bearer token (DSK_WEBUI_TOKEN) in the drawer on the
+            right side of the WebUI (input#bearerTokenDrawer).
+            Token: cat /opt/dsk-demo/.env.local | grep DSK_WEBUI_TOKEN
+
+            NOTE: Port 8080 is the PAM RBI grant webhook status page (not WebUI).
+            NOTE: Port 8081 is the Acme Internal Portal RBI demo target (not WebUI).
+
+  # ------------------------------------------------------------------
+  # B — Rocky CLI terminal access info
+  # ec2-user is the admin user; dsk CLI v2.5.0 is pre-installed.
+  # The keeper-demo user does not exist on Rocky.
+  # Connect via PAM tunnel (res.lab.rocky-cli in manifest 02) or
+  # directly via SSH using the Lab Rocky SSH key from KSM.
+  # ------------------------------------------------------------------
+  - uid_ref: rec.lab.rocky-cli-note
+    type: login
+    title: "Rocky CLI Terminal — ec2-user SSH (10.16.9.34)"
+    fields:
+      - type: login
+        value: ["ec2-user"]
+      - type: url
+        value: ["ssh://10.16.9.34:22"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            Rocky Linux 8.10 (ip-10-16-9-34.ec2.internal)
+            Admin user: ec2-user (SSH key from KSM "Lab Rocky — SSH Key")
+            PAM tunnel record: CzYUVX3cW3YOkEu2Jt4bQA (Lab Rocky — Terraform Training (SSH))
+            Gateway: "Do not touch" (UID 4Gkl3M9nSU-gR5N7sSg9TQ)
+
+            DSK CLI:
+              /home/ec2-user/.local/bin/dsk   (version 2.5.0)
+              Also available in PATH as: dsk
+
+            Key paths on Rocky:
+              /opt/dsk-demo/              — DSK demo project root
+              /opt/dsk-demo/sdk-src/      — SDK source (bind-mounted into WebUI container)
+              /opt/dsk-demo/manifests/    — Demo manifests (01-pam, 02-vault, 03-msp …)
+              /opt/dsk-demo/.env.local    — DSK_WEBUI_TOKEN + Rocky deploy config
+              /home/ec2-user/.keeper/     — Commander configs (msp-commander-config.json)
+
+            Running services (ports):
+              8765  dsk webui (Docker, loopback-only — use RBI or SSH tunnel)
+              8780  Keeper Portal (Terraform + Commander UI)
+              8890  Use-Case Manager web UI
+              8080  PAM RBI webhook/grants page
+              8081  Acme Internal Portal (RBI demo target, Docker)
+              23100/23101  Commander service mode (REST API)
+
+            GitHub Actions runners:
+              actions-runner-dsk               — DSK CI runner
+              actions-runner-dsk-keepercmd-demo — Commander demo runner

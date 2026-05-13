@@ -1,0 +1,10 @@
+# Minimal keeper-enterprise.v1 for offline smoke (validate + mock plan).
+schema: keeper-enterprise.v1
+nodes:
+  - uid_ref: n-root
+    name: Root
+
+teams:
+  - uid_ref: t1
+    name: Alpha
+    node_uid_ref: keeper-enterprise:nodes:n-root

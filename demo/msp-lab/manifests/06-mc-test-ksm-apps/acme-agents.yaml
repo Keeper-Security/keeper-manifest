@@ -1,0 +1,36 @@
+# ============================================================
+# MC test-user KSM apps + OTATs — Acme Agents — 2026-05-14
+# MC:                acme-agents
+# mc_enterprise_id:  329107
+# Personas:          agent-bot, agent-rotator
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 06 (re-authored Y₁ gap-A closure 2026-05-14).
+# gap-A CLOSED: target_mc 329107 wires apply to acme-agents MC scope.
+# gap-D (owner_user_uid_ref): CLOSED — Y₃.2.
+#
+# Test-surface intent:
+#   agent-bot-ksm     → primary NHI-style KSM app driving Keeper
+#                       Secrets Manager SDK from a non-admin identity.
+#   agent-rotator-ksm → KSM app for rotation SDK + automation flows.
+# ============================================================
+
+schema: keeper-ksm.v1
+target_mc: 329107
+
+apps:
+  - uid_ref: agent-bot-ksm
+    name: "Acme Agents — Bot KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:agent-bot
+  - uid_ref: agent-rotator-ksm
+    name: "Acme Agents — Rotator KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:agent-rotator
+
+tokens:
+  - uid_ref: agent-bot-otat
+    name: "Acme Agents — Bot OTAT"
+    app_uid_ref: keeper-ksm:apps:agent-bot-ksm
+    one_time: true
+  - uid_ref: agent-rotator-otat
+    name: "Acme Agents — Rotator OTAT"
+    app_uid_ref: keeper-ksm:apps:agent-rotator-ksm
+    one_time: true

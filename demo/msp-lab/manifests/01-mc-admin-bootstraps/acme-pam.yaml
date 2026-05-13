@@ -1,0 +1,46 @@
+# ============================================================
+# MSP target admin bootstrap — Acme PAM — 2026-05-14
+# MC:                acme-pam
+# mc_enterprise_id:  329110
+# Plan / seats:      businessPlus / 10
+# ------------------------------------------------------------
+# Purpose: provision ONE admin user inside the acme-pam MC via
+# CreateEnterpriseUserCommand (G1+G2). Replaces the rejected
+# email-invite flow at 01-mc-admin-users/acme-pam.yaml. This admin will
+# later own the PAM gateway record + Rocky F2 PAM target rotation policies
+# inside this MC.
+#
+# Apply path (G4, gated):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply \
+#       demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-pam.yaml --json
+#
+# Provider behaviour: identical to acme-corp; target_mc=329110 routes the
+# CreateEnterpriseUserCommand through SwitchToMcCommand("329110") scope.
+#
+# Composition with 02-mc-admin-roles/acme-pam.yaml: same uid_ref + email
+# pair; Phase F email-match resolves user identity for role attach.
+#
+# Pre-teardown plan shape (G3 evidence 42-*): 1 NOOP because the invited
+# orphan (keeper_uid=1413516686786566) currently occupies this email. Run
+# the teardown helper (G4) to convert the NOOP into a CREATE.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329110
+
+metadata:
+  authored_by: subagent-g3-2026-05-14
+  authored_at: 2026-05-14
+  description: |
+    MSP target admin bootstrap for the "Acme PAM" Managed Company.
+    Provisions an admin user via CreateEnterpriseUserCommand (bound to the
+    MSP admin's device token); credentials land in the MSP admin vault as a
+    stashed login record. Composes with 02-mc-admin-roles/acme-pam.yaml
+    for "Keeper Administrator" role attachment via Phase F email-match.
+    Re-emailed 2026-05-14 to bypass invited-orphan limbo from earlier email-invite path (see evidence 70 RCA + ZZ dispatch).
+
+admin_bootstraps:
+  - uid_ref: acme-pam-labadmin
+    email: acme-pam-admin@acme.com
+    name: Acme PAM Lab Admin

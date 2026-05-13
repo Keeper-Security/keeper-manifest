@@ -1,0 +1,49 @@
+# =============================================================
+# nhi-agent.v1 — acme-saas NHI agent identities
+#
+# Status: UPSTREAM-GAP — nhi-agent.v1 validates + plans (mock provider)
+# but Commander apply is not yet implemented (awaits Keeper NHI PAM
+# identity API GA). This manifest is design intent + schema validation.
+#
+# Two NHI agent identities:
+#   saas-ci-pipeline    — GitHub Actions OIDC automation principal
+#   saas-runtime-agent  — Deployed service NHI identity (bound to KSM)
+#
+# KSM bindings reference apps from 03-ksm-apps.yaml.
+#
+# Apply gate: KEEPER_MANIFEST_PREVIEW=nhi required; even then,
+# Commander apply returns CapabilityError (upstream gap).
+# =============================================================
+schema: nhi-agent.v1
+
+resources:
+  - uid_ref: nhi.saas.ci-pipeline
+    name: "SaaS CI Pipeline — GitHub Actions Identity"
+    type: automation
+    purpose: "GitHub Actions OIDC-mapped principal. Fetches CI/CD secrets from KSM saas-ci-cd-secrets app. No direct PAM access."
+    scope:
+      - keeper-ksm:apps:ksm.saas.ci-cd-secrets
+      - keeper-vault:records:rec.saas.api-key-staging
+    allowed_tools:
+      - github_actions
+      - ksm_sdk
+    credential_ref: "keeper-ksm:apps:ksm.saas.ci-cd-secrets"
+    tags:
+      owner_team: platform
+      environment: ci
+      cost_center: "ENG-001"
+
+  - uid_ref: nhi.saas.runtime-agent
+    name: "SaaS Runtime Agent — Deployed Service Identity"
+    type: service_account
+    purpose: "Runtime service identity for the deployed SaaS platform. Reads runtime secrets from KSM saas-runtime-secrets. Bound to deployment lifecycle."
+    scope:
+      - keeper-ksm:apps:ksm.saas.runtime-secrets
+      - keeper-vault:records:rec.saas.db-url
+    allowed_tools:
+      - ksm_sdk
+    credential_ref: "keeper-ksm:apps:ksm.saas.runtime-secrets"
+    tags:
+      owner_team: platform
+      environment: production
+      cost_center: "ENG-002"

@@ -1,0 +1,70 @@
+{
+  "enterprise_name": "craig-review",
+  "nodes": [
+    {
+      "node_id": 1414057852665858,
+      "name": "root",
+      "parent_id": null,
+      "encrypted_data": "<redacted>",
+      "raw_keys": [
+        "data",
+        "encrypted_data",
+        "license_id",
+        "node_id"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "enterprise_user_id": 1414057852665863,
+      "username": "demoview@augenblik.eu",
+      "node_id": 1414057852665858,
+      "status": "active",
+      "lock": 0,
+      "tfa_enabled": false,
+      "displayname": "Craig Review Demo Admin",
+      "account_share_expiration": null
+    }
+  ],
+  "roles": [
+    {
+      "role_id": 1414057852665860,
+      "displayname": "Keeper Administrator",
+      "node_id": 1414057852665858,
+      "visible_below": false,
+      "new_user_inherit": false
+    }
+  ],
+  "role_users": [],
+  "role_enforcements": [
+    {
+      "role_id": 1414057852665860,
+      "enforcements_keys": [
+        "allow_configure_pam_cloud_connection_settings",
+        "allow_configure_pam_tunneling_settings",
+        "allow_configure_rbi",
+        "allow_configure_rotation_settings",
+        "allow_configure_workflow_settings",
+        "allow_launch_pam_on_cloud_connection",
+        "allow_launch_pam_tunnels",
+        "allow_launch_rbi",
+        "allow_pam_discovery",
+        "allow_pam_gateway",
+        "allow_rotate_credentials",
+        "allow_secrets_manager",
+        "allow_view_kcm_recordings",
+        "allow_view_rbi_recordings"
+      ]
+    }
+  ],
+  "managed_companies": [],
+  "teams": [],
+  "counts": {
+    "nodes": 1,
+    "users": 1,
+    "roles": 1,
+    "role_users": 0,
+    "managed_companies": 0,
+    "teams": 0
+  }
+}

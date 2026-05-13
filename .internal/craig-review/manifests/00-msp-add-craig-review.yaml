@@ -1,0 +1,36 @@
+# =============================================================
+# Additive MSP manifest — provisions MC "craig-review" under the MSP lab parent.
+#
+# Semantics: desired managed_companies[] is diffed against live MSP inventory.
+# Companies present live but omitted here become SKIP (not DELETE) unless
+# --allow-delete. Existing lab MCs (acme-corp, acme-pam, …) are untouched.
+#
+# manager MUST match demo/msp-lab/manifests/00-msp-environment.yaml so the
+# provider does not classify live rows as manager conflicts.
+# =============================================================
+schema: msp-environment.v1
+name: msp-add-craig-review
+manager: "Keeper Manifest Demo MSP Lab"
+
+managed_companies:
+  - name: craig-review
+    plan: businessPlus
+    seats: 25
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 25
+      - name: connection_manager
+        seats: 25
+      - name: secrets_manager
+        seats: 0
+      - name: password_rotation
+        seats: 0
+      - name: remote_browser_isolation
+        seats: 25
+      - name: enterprise_audit_and_reporting
+        seats: 0
+      - name: enterprise_breach_watch
+        seats: 0
+      - name: keeper_endpoint_privilege_manager
+        seats: 50

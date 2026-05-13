@@ -1,0 +1,68 @@
+{
+  "phase": "1 — demoview Keeper Admin remediation",
+  "captured_at": "2026-05-15T09:17:34Z",
+  "dispatch": "dogfood-e2e",
+  "outcome": "partial_success",
+
+  "what_succeeded": {
+    "device_approval_helper_now_mc_scoped": {
+      "description": "auth_as_user.authenticate_as_bootstrapped_user now accepts target_mc_params and routes the pre-approval call to MC-scoped Commander params. The previous wire passed msp_params, which left every live invocation surfacing 'target user not found in mc_params.enterprise[\"users\"]' since the bootstrapped user lives inside the MC.",
+      "gap_fix_commit": "(in this dispatch)",
+      "regression_tests": [
+        "tests/test_auth_as_user.py::test_target_mc_params_routes_device_approval_to_mc_scope",
+        "tests/test_auth_as_user.py::test_no_target_mc_params_preserves_msp_params_as_pre_approve_target"
+      ],
+      "provider_call_site_updated": "msp_target_admin_bootstrap._try_enrol_totp_via_auth_as_user now passes target_mc_params=mc_params"
+    },
+    "role_attach_landed_live": {
+      "description": "demoview@augenblik.eu now carries the Keeper Administrator role in the craig-review MC. Verified via post-state inventory (role_id=1414057852665860 attached).",
+      "screenshot_remediation": "the 'Roles 0' state from the operator's original screenshot is now resolved live."
+    }
+  },
+
+  "what_did_not_succeed": {
+    "server_side_totp_enrolment_via_auth_as_user": {
+      "step": "auth-as-user",
+      "outcome": "capability_error",
+      "classification": "device_not_approved",
+      "device_attempts": 2,
+      "exhausted_retry_budget": true,
+
+      "root_cause_hypothesis": "auth_as_user._create_user_keeper_params reuses the MSP admin's device_token + device_private_key for the bootstrapped user's KeeperParams. Commander's server-side validates device_token against the TARGET USER's own device-approval state, not the MSP admin's. demoview has zero approved devices of her own (she has never interactively logged in), so the login bounces with device_not_approved. Pre-approval inside the MC found zero pending devices because LoginV3Flow never reached the point of submitting a device-add request to the queue.",
+
+      "evidence_of_root_cause": "second pre-approval after the first device-not-approved failure also reported zero pending devices — Commander did not produce a new pending device-add request between the two login attempts.",
+
+      "deeper_gap_for_followup_dispatch": "_create_user_keeper_params should NOT carry the MSP admin's device_token. LoginV3Flow needs to register a fresh device for the bootstrapped user (RegisterDeviceRequest), the MSP admin then approves THAT device via the standard device-approval queue, then LoginV3Flow retries. Phase A.3 tests stubbed _create_user_keeper_params and _run_login_flow so this device-bind constraint was latent. A real fix needs a device-add subroutine inside auth_as_user (LoginV3Flow exposes the device-add step via login_steps.DeviceApprovalStep — we'd need to drive that step explicitly).",
+
+      "workaround_in_place": "the stash record bKJ3p5UdopFeVT7w54qaVw carries the legacy-generated oneTimeCode URI from commit `8d2a0f1`'s remediation. The operator delivers the URI to demoview via Keeper One-Time Share; she enrols the seed in her authenticator app at first interactive login. Once she completes that, tfa_enabled flips true server-side. This is the documented operator step in CAPSTONE.md."
+    }
+  },
+
+  "live_state_after_phase_1": {
+    "demoview_keeper_admin_role_attached": true,
+    "demoview_tfa_enabled": false,
+    "stash_record_has_password": true,
+    "stash_record_has_one_time_code": true,
+    "operator_next_step": "send Keeper One-Time Share from stash record bKJ3p5UdopFeVT7w54qaVw to demoview — record carries master password + oneTimeCode URI; she enrols the seed and TFA flips on at first login."
+  },
+
+  "evidence_files_this_run": [
+    "live-demoview-keeper-admin-pre-state-20260515T091500Z.json",
+    "live-demoview-keeper-admin-device-approve-20260515T091500Z.json",
+    "live-demoview-keeper-admin-auth-as-user-20260515T091500Z.json (capability_error)",
+    "live-demoview-keeper-admin-role-attach-20260515T091500Z.json (skipped_already_attached — first run landed it)",
+    "live-demoview-keeper-admin-post-state-20260515T091500Z.json"
+  ],
+
+  "evidence_files_first_run_role_attach": [
+    "live-demoview-keeper-admin-pre-state-20260515T091200Z.json (showed role_users=[] before attach)",
+    "live-demoview-keeper-admin-role-attach-20260515T091200Z.json (outcome=ok, role_attached=['Keeper Administrator'])",
+    "live-demoview-keeper-admin-post-state-20260515T091200Z.json (role_attached=true; tfa_enabled=false)"
+  ],
+
+  "next_dispatch_acceptance_criteria_for_full_phase_1_closure": [
+    "Pin auth_as_user._create_user_keeper_params NOT to reuse MSP device_token (TDD test).",
+    "Wire device-add ceremony into _run_login_flow: drive DeviceApprovalStep explicitly when LoginV3Flow surfaces it; capture the new device_token; defer to the existing pre-approval retry loop.",
+    "Verify against a fresh bootstrap user end-to-end (the cleanest target: dogfood-2026-05-15's Tier B users from Phase 4 if they land cleanly)."
+  ]
+}

@@ -1,0 +1,20 @@
+2026-05-14 15:16:32,192 INFO KSM creds loaded for msawczyn+msplab@acme-demo.com
+2026-05-14 15:16:32,195 INFO Logging in to Keeper as msawczyn+msplab@acme-demo.com
+Successfully authenticated with Master Password
+2026-05-14 15:16:41,466 INFO MSP login OK; starting orphan deletions
+2026-05-14 15:16:41,466 INFO [1/5] SwitchToMc(329108) for msawczyn+acme-corp-admin@augenblik.eu
+2026-05-14 15:16:41,466 ERROR [1/5] delete FAILED for msawczyn+acme-corp-admin@augenblik.eu (mc=329108): 'NoneType' object is not subscriptable
+2026-05-14 15:16:47,469 INFO [2/5] SwitchToMc(329110) for msawczyn+acme-pam-admin@augenblik.eu
+2026-05-14 15:16:47,469 ERROR [2/5] delete FAILED for msawczyn+acme-pam-admin@augenblik.eu (mc=329110): 'NoneType' object is not subscriptable
+2026-05-14 15:16:53,474 INFO [3/5] SwitchToMc(329111) for msawczyn+acme-policy-admin@augenblik.eu
+2026-05-14 15:16:53,474 ERROR [3/5] delete FAILED for msawczyn+acme-policy-admin@augenblik.eu (mc=329111): 'NoneType' object is not subscriptable
+2026-05-14 15:16:59,479 INFO [4/5] SwitchToMc(329109) for msawczyn+acme-msp-child-admin@augenblik.eu
+2026-05-14 15:16:59,480 ERROR [4/5] delete FAILED for msawczyn+acme-msp-child-admin@augenblik.eu (mc=329109): 'NoneType' object is not subscriptable
+2026-05-14 15:17:05,482 INFO [5/5] SwitchToMc(329107) for msawczyn+acme-agents-admin@augenblik.eu
+2026-05-14 15:17:05,482 ERROR [5/5] delete FAILED for msawczyn+acme-agents-admin@augenblik.eu (mc=329107): 'NoneType' object is not subscriptable
+2026-05-14 15:17:05,483 ERROR teardown completed with 5 failure(s):
+2026-05-14 15:17:05,483 ERROR   mc=329108 email=msawczyn+acme-corp-admin@augenblik.eu reason='NoneType' object is not subscriptable
+2026-05-14 15:17:05,483 ERROR   mc=329110 email=msawczyn+acme-pam-admin@augenblik.eu reason='NoneType' object is not subscriptable
+2026-05-14 15:17:05,483 ERROR   mc=329111 email=msawczyn+acme-policy-admin@augenblik.eu reason='NoneType' object is not subscriptable
+2026-05-14 15:17:05,483 ERROR   mc=329109 email=msawczyn+acme-msp-child-admin@augenblik.eu reason='NoneType' object is not subscriptable
+2026-05-14 15:17:05,483 ERROR   mc=329107 email=msawczyn+acme-agents-admin@augenblik.eu reason='NoneType' object is not subscriptable

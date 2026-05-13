@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Cornerstone Credit Union (FinTech)
+# Domain: @augenblik.eu
+# Admin email: admin-cornerstone@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "FinTech demo — PAM + compliance for a credit union (NCUA regulated)"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "fintech"
+
+target_mc: "Cornerstone Credit Union"
+
+admin_bootstraps:
+  - uid_ref: cornerstone-it-admin
+    email: admin-cornerstone@augenblik.eu
+    name: "Cornerstone IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "CornerstoneCU"

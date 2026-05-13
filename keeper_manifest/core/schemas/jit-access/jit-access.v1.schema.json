@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/jit-access/v1.json",
+  "title": "jit-access.v1",
+  "description": "JIT / ephemeral access policy manifests \u2014 preview-gated private family. Offline validation and typed models; Commander apply awaits JIT API surface.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:jit-access-v1-scaffold",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Scaffold schema for declarative JIT policies. Keeper v17.2.15+ JIT primitives; Keeper Manifest manifest validates offline; pam jit request/approve/revoke wiring pending platform hook."
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "jit-access.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "manager": {
+      "type": "string"
+    },
+    "policies": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "rotation_on_release": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Trigger a rotation-policy.v1 rotation when JIT access is released. Preview-gated: runtime Commander hook awaiting confirmation.",
+            "properties": {
+              "policy_ref": {
+                "type": "string",
+                "pattern": "^rotation-policy\\.v1/.+",
+                "description": "Reference to a rotation-policy.v1 manifest in the same plan."
+              },
+              "deferred_seconds": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0,
+                "description": "Delay in seconds between JIT release and rotation trigger (0 = immediate)."
+              }
+            },
+            "required": [
+              "policy_ref"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

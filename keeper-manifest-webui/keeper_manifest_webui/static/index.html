@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Keeper Manifest · declarative IaC for Keeper Vault</title>
+<meta name="description" content="Browser front-end for Keeper Manifest — validate, plan, diff, and apply manifests with the same exit-code contract as the CLI." />
+<link rel="icon" type="image/svg+xml" href="/static/img/logo.svg" />
+<link rel="preconnect" href="https://rsms.me/" />
+<link rel="stylesheet" href="https://rsms.me/inter/inter.css" />
+<link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+
+<a class="skip-link" href="#main">Skip to content</a>
+
+<aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+  <div class="sidebar__brand">
+    <a href="#dashboard" class="sidebar__brand-link" aria-label="Keeper Manifest home">
+      <img src="/static/img/logo.svg" alt="" class="sidebar__logo" />
+      <div class="sidebar__brand-text">
+        <div class="sidebar__brand-name">Keeper Manifest</div>
+        <div class="sidebar__brand-sub">Declarative IaC</div>
+      </div>
+    </a>
+  </div>
+
+  <nav class="sidebar__nav">
+    <a class="nav-item is-active" href="#dashboard" data-view="dashboard">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v6H3V3zm8 0h6v6h-6V3zm0 8h6v6h-6v-6zm-8 0h6v6H3v-6z" fill="currentColor"/></svg>
+      <span>Dashboard</span>
+    </a>
+    <a class="nav-item" href="#manifests" data-view="manifests">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h12v2H4V3zm0 4h12v2H4V7zm0 4h8v2H4v-2zm0 4h12v2H4v-2z" fill="currentColor"/></svg>
+      <span>Manifests</span>
+    </a>
+    <a class="nav-item" href="#validate" data-view="validate">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.7 5.3l-8.4 8.4-4-4 1.4-1.4 2.6 2.6 7-7z" fill="currentColor"/></svg>
+      <span>Validate</span>
+    </a>
+    <a class="nav-item" href="#plan" data-view="plan">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2l8 5v6l-8 5-8-5V7l8-5zm0 2.3L4.6 7.5 10 10.7l5.4-3.2L10 4.3z" fill="currentColor"/></svg>
+      <span>Plan</span>
+    </a>
+    <a class="nav-item" href="#diff" data-view="diff">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4l-4 4 4 4V9h8v6h-2v-3l-4 4 4 4v-3h6V7H6V4z" fill="currentColor"/></svg>
+      <span>Diff</span>
+    </a>
+    <a class="nav-item" href="#apply" data-view="apply">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a7 7 0 016.9 5.6l1.7-1V12h-4.6l1.6-1A5 5 0 105 12H3a7 7 0 017-9z" fill="currentColor"/></svg>
+      <span>Apply</span>
+    </a>
+    <a class="nav-item" href="#import" data-view="import">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v9.6l3.3-3.3 1.4 1.4-5.7 5.7-5.7-5.7 1.4-1.4L8 11.6V2h2zM3 18h14v-2H3v2z" fill="currentColor"/></svg>
+      <span>Import</span>
+    </a>
+    <a class="nav-item" href="#reports" data-view="reports">
+      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v8H3V3zm8 0h6v5h-6V3zm0 7h6v7h-6v-7zM3 13h6v4H3v-4z" fill="currentColor"/></svg>
+      <span>Reports</span>
+    </a>
+  </nav>
+
+  <div class="sidebar__footer">
+    <div class="provider-pill" id="providerPill" title="Active provider">
+      <span class="provider-pill__dot"></span>
+      <span class="provider-pill__label">mock</span>
+    </div>
+  </div>
+</aside>
+
+<main id="main" class="main">
+  <header class="topbar">
+    <div class="topbar__left">
+      <button class="icon-btn topbar__menu" type="button" id="menuToggle" aria-label="Toggle menu" title="Settings">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h14v2H3v-2z" fill="currentColor"/></svg>
+      </button>
+      <div class="topbar__title-block">
+        <h1 class="topbar__title" id="topbarTitle">Dashboard</h1>
+        <span class="topbar__subtitle" id="topbarSubtitle">Health, environment, and quick actions</span>
+      </div>
+      <div class="active-manifest" id="activeManifestChip" hidden>
+        <span class="active-manifest__label">Active manifest</span>
+        <code class="active-manifest__path" id="activeManifestPath"></code>
+        <button class="active-manifest__clear" id="activeManifestClear" aria-label="Clear active manifest" title="Clear">×</button>
+      </div>
+    </div>
+    <div class="topbar__right">
+      <div class="settings-inline" id="settingsInline">
+        <label class="field">
+          <span class="field__label">Provider</span>
+          <select id="providerSelect" class="select">
+            <option value="mock">mock</option>
+            <option value="commander">commander</option>
+            <option value="service">service</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="field__label">Folder UID</span>
+          <input id="folderUid" class="input" placeholder="optional" />
+        </label>
+      </div>
+      <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">
+        <svg class="icon-btn__sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" fill="currentColor" />
+          <g stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="12" y1="2" x2="12" y2="5"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+            <line x1="2" y1="12" x2="5" y2="12"/>
+            <line x1="19" y1="12" x2="22" y2="12"/>
+            <line x1="4.2" y1="4.2" x2="6.3" y2="6.3"/>
+            <line x1="17.7" y1="17.7" x2="19.8" y2="19.8"/>
+            <line x1="4.2" y1="19.8" x2="6.3" y2="17.7"/>
+            <line x1="17.7" y1="6.3" x2="19.8" y2="4.2"/>
+          </g>
+        </svg>
+        <svg class="icon-btn__moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="currentColor"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Mobile/auth settings drawer (always reachable, regardless of breakpoint) -->
+  <dialog id="settingsDrawer" class="drawer" aria-label="Settings">
+    <form method="dialog" class="drawer__form">
+      <h2 class="drawer__title">Settings</h2>
+      <label class="field">
+        <span class="field__label">Provider</span>
+        <select id="providerSelectDrawer" class="select">
+          <option value="mock">mock</option>
+          <option value="commander">commander</option>
+          <option value="service">service</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="field__label">Folder UID</span>
+        <input id="folderUidDrawer" class="input" placeholder="optional" />
+      </label>
+      <label class="field">
+        <span class="field__label">Bearer token (if backend requires)</span>
+        <input id="bearerTokenDrawer" class="input" type="password" placeholder="KEEPER_MANIFEST_WEBUI_TOKEN" />
+      </label>
+      <div class="drawer__actions">
+        <button class="btn btn--ghost" value="cancel">Cancel</button>
+        <button class="btn btn--primary" id="settingsSave" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <section id="view-dashboard" class="view is-active" aria-labelledby="topbarTitle">
+    <div class="grid grid--two">
+      <div class="card">
+        <div class="card__header">
+          <h2>Doctor</h2>
+          <button class="btn btn--ghost" id="btnDoctor">Run</button>
+        </div>
+        <div class="card__body" id="doctorBody">
+          <p class="muted">Run <code>keeper-manifest doctor</code> to verify Python, keepercommander, and key environment variables.</p>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card__header">
+          <h2>Workspace</h2>
+          <button class="btn btn--ghost" id="btnRefreshHealth">Refresh</button>
+        </div>
+        <div class="card__body" id="healthBody">
+          <p class="muted">Workspace health appears here. Use Refresh to check the active backend.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card__header">
+        <h2>Quick actions</h2>
+      </div>
+      <div class="card__body">
+        <div class="quick-actions">
+          <a class="quick-action" href="#manifests">
+            <span class="quick-action__title">Browse manifests</span>
+            <span class="quick-action__sub">Pick a manifest to operate on</span>
+          </a>
+          <a class="quick-action" href="#validate">
+            <span class="quick-action__title">Validate</span>
+            <span class="quick-action__sub">Schema, references, optional online</span>
+          </a>
+          <a class="quick-action" href="#plan">
+            <span class="quick-action__title">Plan</span>
+            <span class="quick-action__sub">Delta vs configured provider</span>
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <details class="card card--collapsible" id="exitCodesCard">
+      <summary class="card__header">
+        <h2>Exit-code contract</h2>
+        <span class="muted">Same as the CLI · click to expand</span>
+      </summary>
+      <div class="card__body">
+        <table class="data-table">
+          <thead><tr><th>Code</th><th>Meaning</th><th>Action</th></tr></thead>
+          <tbody>
+            <tr><td><span class="code-pill code-pill--ok">0</span></td><td>success / clean plan</td><td>continue</td></tr>
+            <tr><td><span class="code-pill code-pill--warn">1</span></td><td>unexpected error</td><td>inspect stderr; retry once</td></tr>
+            <tr><td><span class="code-pill code-pill--warn">2</span></td><td>schema invalid OR changes present</td><td>disambiguate by subcommand</td></tr>
+            <tr><td><span class="code-pill code-pill--err">3</span></td><td>unresolved uid_ref / cycle</td><td>fix manifest links</td></tr>
+            <tr><td><span class="code-pill code-pill--err">4</span></td><td>plan has conflicts</td><td>read changes[*].reason</td></tr>
+            <tr><td><span class="code-pill code-pill--err">5</span></td><td>provider / capability error</td><td>follow stderr next_action</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
+  </section>
+
+  <section id="view-manifests" class="view" aria-labelledby="topbarTitle">
+    <div class="card">
+      <div class="card__header">
+        <h2>Manifests</h2>
+        <div class="card__header-actions">
+          <label class="field field--compact">
+            <span class="field__label">Subtree</span>
+            <input id="manifestRoot" class="input" value="examples" placeholder="examples" />
+          </label>
+          <button class="btn btn--primary" id="btnListManifests">Scan</button>
+        </div>
+      </div>
+      <div class="card__body">
+        <div class="manifests-toolbar">
+          <label class="field field--grow">
+            <span class="field__label">Filter</span>
+            <input class="input" id="manifestFilter" placeholder="Name or family" />
+          </label>
+          <span class="muted" id="manifestCount"></span>
+        </div>
+        <div id="manifestsList" class="manifests-list" role="listbox" aria-label="Manifests">
+          <p class="muted">Click <strong>Scan</strong> to list YAML or JSON manifests under the chosen subtree.</p>
+        </div>
+      </div>
+    </div>
+    <div class="card" id="manifestPreviewCard" hidden>
+      <div class="card__header">
+        <h2 id="manifestPreviewTitle">Preview</h2>
+        <div class="card__header-actions">
+          <button class="btn btn--ghost" id="btnSendToValidate">Validate</button>
+          <button class="btn btn--ghost" id="btnSendToPlan">Plan</button>
+          <button class="btn btn--ghost" id="btnSendToDiff">Diff</button>
+        </div>
+      </div>
+      <div class="card__body">
+        <pre class="codeblock" id="manifestPreview" tabindex="0"></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-validate" class="view" aria-labelledby="topbarTitle">
+    <div class="card">
+      <div class="card__header"><h2>Validate manifest</h2></div>
+      <div class="card__body">
+        <div class="form-row">
+          <label class="field check"><input type="checkbox" id="validateOnline" /><span>--online</span></label>
+          <label class="field check"><input type="checkbox" id="validateCanonical" /><span>--emit-canonical</span></label>
+          <label class="field check"><input type="checkbox" id="validateStream" /><span>stream output</span></label>
+          <button class="btn btn--primary" id="btnValidate">Validate</button>
+          <button class="btn" id="btnValidateCancel" hidden>Cancel</button>
+        </div>
+        <div class="empty-cta" id="validateEmptyCta" hidden>
+          No manifest selected. <a href="#manifests">Pick one →</a>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card__header"><h2>Result</h2></div>
+      <div class="card__body" id="validateResult">
+        <p class="muted">No validation yet. <a href="#manifests">Pick a manifest</a>, then run Validate.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-plan" class="view" aria-labelledby="topbarTitle">
+    <div class="card">
+      <div class="card__header"><h2>Plan</h2></div>
+      <div class="card__body">
+        <div class="form-row">
+          <label class="field check"><input type="checkbox" id="planAllowDelete" /><span>--allow-delete</span></label>
+          <label class="field check"><input type="checkbox" id="planStream" /><span>stream output</span></label>
+          <button class="btn btn--primary" id="btnPlan">Plan</button>
+          <button class="btn" id="btnPlanCancel" hidden>Cancel</button>
+        </div>
+        <div class="empty-cta" id="planEmptyCta" hidden>
+          No manifest selected. <a href="#manifests">Pick one →</a>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card__header"><h2>Summary</h2></div>
+      <div class="card__body" id="planResult">
+        <p class="muted">No plan yet. <a href="#manifests">Pick a manifest</a>, then run Plan.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-diff" class="view" aria-labelledby="topbarTitle">
+    <div class="card">
+      <div class="card__header"><h2>Field-level diff</h2></div>
+      <div class="card__body">
+        <div class="form-row">
+          <label class="field check"><input type="checkbox" id="diffAllowDelete" /><span>--allow-delete</span></label>
+          <label class="field check"><input type="checkbox" id="diffStream" /><span>stream output</span></label>
+          <button class="btn btn--primary" id="btnDiff">Diff</button>
+          <button class="btn" id="btnDiffCancel" hidden>Cancel</button>
+        </div>
+        <div class="empty-cta" id="diffEmptyCta" hidden>
+          No manifest selected. <a href="#manifests">Pick one →</a>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card__header"><h2>Output</h2></div>
+      <div class="card__body" id="diffResult">
+        <p class="muted">No diff yet. <a href="#manifests">Pick a manifest</a>, then run Diff.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-apply" class="view" aria-labelledby="topbarTitle">
+    <div class="card">
+      <div class="card__header">
+        <h2>Apply</h2>
+        <span class="pill pill--warn" title="Apply mutates the configured provider">live mutation</span>
+      </div>
+      <div class="card__body">
+        <div class="form-row">
+          <label class="field check"><input type="checkbox" id="applyAllowDelete" /><span>--allow-delete</span></label>
+          <label class="field check"><input type="checkbox" id="applyDryRun" checked /><span>--dry-run</span></label>
+          <label class="field check"><input type="checkbox" id="applyStream" /><span>stream output</span></label>
+          <button class="btn btn--primary" id="btnApply">Run</button>
+          <button class="btn" id="btnApplyCancel" hidden>Cancel</button>
+        </div>
+        <div class="empty-cta" id="applyEmptyCta" hidden>
+          No manifest selected. <a href="#manifests">Pick one →</a>
+        </div>
+        <div id="applyAck" class="ack-banner" hidden>
+          <strong>Live apply</strong> writes ownership markers and mutates the provider. Type
+          <code>I understand</code> to confirm:
+          <label class="field ack-banner__field">
+            <span class="field__label">Confirmation</span>
+            <input class="input ack-banner__input" id="applyAckInput" placeholder="I understand" />
+          </label>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card__header"><h2>Output</h2></div>
+      <div class="card__body" id="applyResult">
+        <p class="muted">No apply run yet. <a href="#manifests">Pick a manifest</a>, then run a dry-run first.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-import" class="view" aria-labelledby="topbarTitle">
+    <div class="card">
+      <div class="card__header"><h2>Import (adopt unmanaged)</h2></div>
+      <div class="card__body">
+        <div class="form-row">
+          <label class="field check"><input type="checkbox" id="importDryRun" checked /><span>--dry-run</span></label>
+          <label class="field check"><input type="checkbox" id="importStream" /><span>stream output</span></label>
+          <button class="btn btn--primary" id="btnImport">Run</button>
+          <button class="btn" id="btnImportCancel" hidden>Cancel</button>
+        </div>
+        <div class="empty-cta" id="importEmptyCta" hidden>
+          No manifest selected. <a href="#manifests">Pick one →</a>
+        </div>
+        <div id="importAck" class="ack-banner" hidden>
+          <strong>Adoption writes ownership markers.</strong> Type
+          <code>I understand</code> to confirm:
+          <label class="field ack-banner__field">
+            <span class="field__label">Confirmation</span>
+            <input class="input ack-banner__input" id="importAckInput" placeholder="I understand" />
+          </label>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card__header"><h2>Output</h2></div>
+      <div class="card__body" id="importResult">
+        <p class="muted">No run yet.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-reports" class="view" aria-labelledby="topbarTitle">
+    <div class="card">
+      <div class="card__header"><h2>Reports</h2></div>
+      <div class="card__body">
+        <p class="muted">Reports require <strong>provider = commander</strong> and a logged-in tenant. They emit redacted JSON envelopes.</p>
+        <div id="reportsPrecondition" class="ack-banner" hidden>
+          <strong>Precondition unmet.</strong>
+          <span id="reportsPreconditionDetail"></span>
+        </div>
+        <div class="form-row">
+          <label class="field field--grow">
+            <span class="field__label">Report kind</span>
+            <select id="reportKind" class="select">
+              <option value="password-report">password-report</option>
+              <option value="compliance-report">compliance-report</option>
+              <option value="security-audit-report">security-audit-report</option>
+              <option value="vault-health">vault-health</option>
+              <option value="team-report">team-report</option>
+              <option value="team-roles">team-roles</option>
+              <option value="ksm-usage">ksm-usage</option>
+              <option value="role-report">role-report</option>
+            </select>
+          </label>
+          <label class="field check"><input type="checkbox" id="reportSanitize" checked /><span>--sanitize-uids</span></label>
+          <label class="field check"><input type="checkbox" id="reportQuiet" /><span>--quiet</span></label>
+          <label class="field">
+            <span class="field__label">Node</span>
+            <input class="input" id="reportNode" placeholder="optional" />
+          </label>
+          <button class="btn btn--primary" id="btnReport">Run</button>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card__header"><h2>Output</h2></div>
+      <div class="card__body" id="reportsResult">
+        <p class="muted">No report yet. Switch to provider=commander, then run a redacted report.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>Keeper Manifest web UI · v0.2.0 · Keeper-inspired styling</span>
+    <span>Same exit-code contract as the CLI · <a href="https://github.com/Keeper-Security/keeper-manifest" target="_blank" rel="noopener">GitHub</a></span>
+  </footer>
+</main>
+
+<div id="toastHost" class="toast-host" aria-live="polite"></div>
+
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

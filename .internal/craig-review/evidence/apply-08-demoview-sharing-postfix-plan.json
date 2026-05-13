@@ -1,0 +1,422 @@
+{
+  "manifest_name": "08-demoview-sharing",
+  "summary": {
+    "create": 12,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "sf.craig.demoview-vault",
+    "share.demoview.demo-readme",
+    "share.demoview.demo-bastion",
+    "share.demoview.demo-mysql",
+    "share.demoview.demo-rotation-target",
+    "share.demoview.demo-app01",
+    "sf.craig.demoview-vault.grantee",
+    "sf.craig.demoview-vault.demo-readme",
+    "sf.craig.demoview-vault.demo-bastion",
+    "sf.craig.demoview-vault.demo-mysql",
+    "sf.craig.demoview-vault.demo-rotation-target",
+    "sf.craig.demoview-vault.demo-app01"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "sf.craig.demoview-vault",
+      "resource_type": "sharing_shared_folder",
+      "title": "/Craig Review/Demo View",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "sf.craig.demoview-vault",
+        "path": "/Craig Review/Demo View",
+        "defaults": {
+          "manage_users": false,
+          "manage_records": false,
+          "can_edit": false,
+          "can_share": false
+        },
+        "name": "/Craig Review/Demo View",
+        "default_manage_records": false,
+        "default_manage_users": false,
+        "default_can_edit": false,
+        "default_can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "sf.craig.demoview-vault",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_shared_folder",
+          "parent_uid_ref": null,
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share.demoview.demo-readme",
+      "resource_type": "sharing_record_share",
+      "title": "keeper-vault:records:rec.craig.demo-readme:demoview@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "share.demoview.demo-readme",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-readme",
+        "user_email": "demoview@augenblik.eu",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "contacts_only": false,
+        "recursive": false,
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "share.demoview.demo-readme",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_record_share",
+          "parent_uid_ref": "keeper-vault:records:rec.craig.demo-readme",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share.demoview.demo-bastion",
+      "resource_type": "sharing_record_share",
+      "title": "keeper-vault:records:rec.craig.demo-bastion-creds:demoview@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "share.demoview.demo-bastion",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-bastion-creds",
+        "user_email": "demoview@augenblik.eu",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "contacts_only": false,
+        "recursive": false,
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "share.demoview.demo-bastion",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_record_share",
+          "parent_uid_ref": "keeper-vault:records:rec.craig.demo-bastion-creds",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share.demoview.demo-mysql",
+      "resource_type": "sharing_record_share",
+      "title": "keeper-vault:records:rec.craig.demo-mysql-creds:demoview@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "share.demoview.demo-mysql",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-mysql-creds",
+        "user_email": "demoview@augenblik.eu",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "contacts_only": false,
+        "recursive": false,
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "share.demoview.demo-mysql",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_record_share",
+          "parent_uid_ref": "keeper-vault:records:rec.craig.demo-mysql-creds",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share.demoview.demo-rotation-target",
+      "resource_type": "sharing_record_share",
+      "title": "keeper-vault:records:rec.craig.demo-rotation-target:demoview@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "share.demoview.demo-rotation-target",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-rotation-target",
+        "user_email": "demoview@augenblik.eu",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "contacts_only": false,
+        "recursive": false,
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "share.demoview.demo-rotation-target",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_record_share",
+          "parent_uid_ref": "keeper-vault:records:rec.craig.demo-rotation-target",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share.demoview.demo-app01",
+      "resource_type": "sharing_record_share",
+      "title": "keeper-vault:records:rec.craig.demo-app01-creds:demoview@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "share.demoview.demo-app01",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-app01-creds",
+        "user_email": "demoview@augenblik.eu",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "contacts_only": false,
+        "recursive": false,
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "share.demoview.demo-app01",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_record_share",
+          "parent_uid_ref": "keeper-vault:records:rec.craig.demo-app01-creds",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "sf.craig.demoview-vault.grantee",
+      "resource_type": "sharing_share_folder",
+      "title": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault:grantee:demoview@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "kind": "grantee",
+        "uid_ref": "sf.craig.demoview-vault.grantee",
+        "shared_folder_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+        "grantee": {
+          "kind": "user",
+          "user_email": "demoview@augenblik.eu"
+        },
+        "permissions": {
+          "manage_records": false,
+          "manage_users": false
+        },
+        "manage_records": false,
+        "manage_users": false,
+        "user_email": "demoview@augenblik.eu",
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "sf.craig.demoview-vault.grantee",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_share_folder",
+          "parent_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "sf.craig.demoview-vault.demo-readme",
+      "resource_type": "sharing_share_folder",
+      "title": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault:record:keeper-vault:records:rec.craig.demo-readme",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "kind": "record",
+        "uid_ref": "sf.craig.demoview-vault.demo-readme",
+        "shared_folder_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-readme",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "sf.craig.demoview-vault.demo-readme",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_share_folder",
+          "parent_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "sf.craig.demoview-vault.demo-bastion",
+      "resource_type": "sharing_share_folder",
+      "title": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault:record:keeper-vault:records:rec.craig.demo-bastion-creds",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "kind": "record",
+        "uid_ref": "sf.craig.demoview-vault.demo-bastion",
+        "shared_folder_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-bastion-creds",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "sf.craig.demoview-vault.demo-bastion",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_share_folder",
+          "parent_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "sf.craig.demoview-vault.demo-mysql",
+      "resource_type": "sharing_share_folder",
+      "title": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault:record:keeper-vault:records:rec.craig.demo-mysql-creds",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "kind": "record",
+        "uid_ref": "sf.craig.demoview-vault.demo-mysql",
+        "shared_folder_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-mysql-creds",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "sf.craig.demoview-vault.demo-mysql",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_share_folder",
+          "parent_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "sf.craig.demoview-vault.demo-rotation-target",
+      "resource_type": "sharing_share_folder",
+      "title": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault:record:keeper-vault:records:rec.craig.demo-rotation-target",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "kind": "record",
+        "uid_ref": "sf.craig.demoview-vault.demo-rotation-target",
+        "shared_folder_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-rotation-target",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "sf.craig.demoview-vault.demo-rotation-target",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_share_folder",
+          "parent_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "sf.craig.demoview-vault.demo-app01",
+      "resource_type": "sharing_share_folder",
+      "title": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault:record:keeper-vault:records:rec.craig.demo-app01-creds",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "kind": "record",
+        "uid_ref": "sf.craig.demoview-vault.demo-app01",
+        "shared_folder_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+        "record_uid_ref": "keeper-vault:records:rec.craig.demo-app01-creds",
+        "permissions": {
+          "can_edit": false,
+          "can_share": false
+        },
+        "can_edit": false,
+        "can_share": false,
+        "marker": {
+          "manager": "keeper-pam-declarative",
+          "version": "1",
+          "uid_ref": "sf.craig.demoview-vault.demo-app01",
+          "manifest": "08-demoview-sharing",
+          "resource_type": "sharing_share_folder",
+          "parent_uid_ref": "keeper-vault-sharing:shared_folders:sf.craig.demoview-vault",
+          "first_applied_at": "2026-05-15T13:01:31Z",
+          "last_applied_at": "2026-05-15T13:01:31Z",
+          "applied_by": "commander/unknown"
+        }
+      },
+      "reason": null
+    }
+  ]
+}

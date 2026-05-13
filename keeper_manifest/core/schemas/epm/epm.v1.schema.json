@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/epm/epm.v1.schema.json",
+  "title": "keeper-epm.v1",
+  "description": "Keeper EPM (Endpoint Privilege Management) top-level manifest \u2014 bundles EPM policy and device configuration. See epm-policy.v1 for individual policy entries.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:keeper-epm.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-epm.v1",
+      "description": "Must be 'keeper-epm.v1'"
+    }
+  }
+}

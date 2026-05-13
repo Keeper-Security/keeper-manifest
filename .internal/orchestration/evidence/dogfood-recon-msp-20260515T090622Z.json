@@ -1,0 +1,250 @@
+{
+  "enterprise_name": "Acme Demo Martin MSPlab",
+  "nodes": [
+    {
+      "node_id": 1403011196780546,
+      "name": "Acme Demo Martin MSPlab",
+      "parent_id": null,
+      "encrypted_data": "<redacted>",
+      "raw_keys": [
+        "data",
+        "encrypted_data",
+        "license_id",
+        "node_id"
+      ]
+    },
+    {
+      "node_id": 1403011196780550,
+      "name": "DEmo1",
+      "parent_id": 1403011196780546,
+      "encrypted_data": "<redacted>",
+      "raw_keys": [
+        "data",
+        "encrypted_data",
+        "license_id",
+        "node_id",
+        "parent_id"
+      ]
+    }
+  ],
+  "users": [
+    {
+      "enterprise_user_id": 1403011196780547,
+      "username": "msawczyn+msplab@acme-demo.com",
+      "node_id": 1403011196780546,
+      "status": "active",
+      "lock": 0,
+      "tfa_enabled": true,
+      "displayname": "Acme MSP Lab",
+      "account_share_expiration": null
+    }
+  ],
+  "roles": [
+    {
+      "role_id": 1403011196780548,
+      "displayname": "Keeper Administrator",
+      "node_id": 1403011196780546,
+      "visible_below": false,
+      "new_user_inherit": false
+    },
+    {
+      "role_id": 1403011196780549,
+      "displayname": "All Users",
+      "node_id": 1403011196780546,
+      "visible_below": true,
+      "new_user_inherit": true
+    },
+    {
+      "role_id": 1403011196780551,
+      "displayname": "Demo1 admin",
+      "node_id": 1403011196780546,
+      "visible_below": false,
+      "new_user_inherit": false
+    },
+    {
+      "role_id": 1403011198877696,
+      "displayname": "MSP Subscription Manager",
+      "node_id": 1403011196780546,
+      "visible_below": false,
+      "new_user_inherit": false
+    }
+  ],
+  "role_users": [
+    {
+      "role_id": 1403011196780548,
+      "enterprise_user_id": 1403011196780547
+    },
+    {
+      "role_id": 1403011196780549,
+      "enterprise_user_id": 1403011196780547
+    },
+    {
+      "role_id": 1403011198877696,
+      "enterprise_user_id": 1403011196780547
+    }
+  ],
+  "role_enforcements": [
+    {
+      "role_id": 1403011196780548,
+      "enforcements_keys": [
+        "allow_configure_pam_cloud_connection_settings",
+        "allow_configure_pam_tunneling_settings",
+        "allow_configure_rbi",
+        "allow_configure_rotation_settings",
+        "allow_configure_workflow_settings",
+        "allow_launch_pam_on_cloud_connection",
+        "allow_launch_pam_tunnels",
+        "allow_launch_rbi",
+        "allow_pam_discovery",
+        "allow_pam_gateway",
+        "allow_rotate_credentials",
+        "allow_secrets_manager",
+        "allow_view_kcm_recordings",
+        "allow_view_rbi_recordings",
+        "require_account_share"
+      ]
+    },
+    {
+      "role_id": 1403011196780549,
+      "enforcements_keys": [
+        "require_account_share"
+      ]
+    },
+    {
+      "role_id": 1403011196780551,
+      "enforcements_keys": [
+        "generated_password_complexity",
+        "resend_enterprise_invite_in_x_days",
+        "send_breach_watch_events"
+      ]
+    }
+  ],
+  "managed_companies": [
+    {
+      "mc_enterprise_id": 329109,
+      "mc_enterprise_name": "acme-msp-child",
+      "product_id": "business",
+      "number_of_seats": 5,
+      "number_of_users": 1,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_100GB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 329108,
+      "mc_enterprise_name": "acme-corp",
+      "product_id": "enterprisePlus",
+      "number_of_seats": 25,
+      "number_of_users": 2,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_1TB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 329236,
+      "mc_enterprise_name": "craig-review",
+      "product_id": "businessPlus",
+      "number_of_seats": 25,
+      "number_of_users": 1,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_1TB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 329111,
+      "mc_enterprise_name": "acme-policy",
+      "product_id": "enterprisePlus",
+      "number_of_seats": 10,
+      "number_of_users": 1,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_1TB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 329110,
+      "mc_enterprise_name": "acme-pam",
+      "product_id": "businessPlus",
+      "number_of_seats": 10,
+      "number_of_users": 2,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_1TB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 329107,
+      "mc_enterprise_name": "acme-agents",
+      "product_id": "enterprisePlus",
+      "number_of_seats": 5,
+      "number_of_users": 1,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_1TB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 328527,
+      "mc_enterprise_name": "agent-collab-test-target-persistent",
+      "product_id": "business",
+      "number_of_seats": 10,
+      "number_of_users": 10,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_100GB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 327071,
+      "mc_enterprise_name": "SDK-Test-MC",
+      "product_id": "business",
+      "number_of_seats": 5,
+      "number_of_users": 1,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_100GB",
+      "addons": null,
+      "tree_key_role": 0
+    },
+    {
+      "mc_enterprise_id": 328526,
+      "mc_enterprise_name": "agent-collab-test-source-persistent",
+      "product_id": "business",
+      "number_of_seats": 10,
+      "number_of_users": 0,
+      "paid": null,
+      "expiration_date": null,
+      "file_plan_type": "STORAGE_100GB",
+      "addons": null,
+      "tree_key_role": 0
+    }
+  ],
+  "teams": [
+    {
+      "team_uid": "aeQRRN9RtlUigeUTkOdMOQ",
+      "name": "it",
+      "node_id": 1403011196780546,
+      "restrict_edit": false,
+      "restrict_share": null,
+      "restrict_view": false
+    }
+  ],
+  "counts": {
+    "nodes": 2,
+    "users": 1,
+    "roles": 4,
+    "role_users": 3,
+    "managed_companies": 9,
+    "teams": 1
+  }
+}

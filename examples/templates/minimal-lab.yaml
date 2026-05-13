@@ -1,0 +1,65 @@
+# =============================================================================
+# Keeper Manifest Template: Minimal lab (hello world)
+# Use case: Fastest path from zero → first `keeper-manifest validate` / `keeper-manifest plan` on PAM.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: none (no gateway.mode:create, no top-level projects[], no pam_config default_rotation_schedule)
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# Start here when onboarding a new admin: proves gateway + PAM configuration
+# wiring and one Linux SSH target before you add databases, AD, or vault rows.
+
+schema: pam-environment.v1
+version: "1"
+name: corp-lab-minimal
+
+shared_folders:
+  # Separate vault ACL planes — operators land PAM machine metadata under resources.
+  resources:
+    uid_ref: sf.corp-lab.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  # Reference an already-enrolled gateway; `create` is preview-gated and often blocked upstream.
+  - uid_ref: gw.corp-lab.edge
+    name: "Corporate Lab PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.corp-lab.local
+    environment: local
+    title: "Corporate Lab — Local Network PAM Configuration"
+    gateway_uid_ref: gw.corp-lab.edge
+    options:
+      connections: "on"
+      rotation: "off"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "off"
+      text_session_recording: "off"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: corp-lab-net
+    network_cidr: 10.20.30.0/28
+
+resources:
+  - uid_ref: res.corp-lab.bastion
+    type: pamMachine
+    title: "corp-lab-bastion-01"
+    pam_configuration_uid_ref: cfg.corp-lab.local
+    shared_folder: resources
+    host: 10.20.30.10
+    port: "22"
+    ssl_verification: true
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true

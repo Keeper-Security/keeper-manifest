@@ -1,0 +1,29 @@
+# =============================================================
+# rotation-policy.v1 — scheduled rotation intent (offline scaffold)
+#
+# Human-in-loop: declarative approval gate for the same vault record lives in
+# 05-keeper-workflow.yaml (apply in the same phase / MC scope).
+#
+# applies_to uses keeper-vault record logical refs for narrative linkage.
+# =============================================================
+schema: rotation-policy.v1
+name: craig-review-rotation-demo
+version: "1"
+manager: keeper-manifest-craig-review
+
+policies:
+  - name: craig-demo-login-rotation
+    description: "Weekly demo rotation window on the standalone vault rotation-target record"
+    applies_to:
+      - keeper-vault:records:rec.craig.demo-rotation-target
+    schedule:
+      type: cron
+      cron: "0 5 * * 1"
+      window_start: "04:00"
+      window_end: "06:00"
+    notification:
+      mode: email
+      target: "msawczyn+msplab@acme-demo.com"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true

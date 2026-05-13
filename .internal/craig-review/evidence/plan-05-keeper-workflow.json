@@ -1,0 +1,48 @@
+{
+  "manifest_name": "keeper-workflow",
+  "summary": {
+    "create": 2,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "wf.craig.rotation-target-approval",
+    "approver.craig.msp-operator"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "approver.craig.msp-operator",
+      "resource_type": "workflow_approver",
+      "title": "MSP lab operator",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "approver.craig.msp-operator",
+        "name": "MSP lab operator",
+        "email": "msawczyn+msplab@augenblik.eu"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "wf.craig.rotation-target-approval",
+      "resource_type": "workflow_config",
+      "title": "Craig demo \u2014 approve before rotation-target changes",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "wf.craig.rotation-target-approval",
+        "name": "Craig demo \u2014 approve before rotation-target changes",
+        "resource_uid_ref": "keeper-vault:records:rec.craig.demo-rotation-target",
+        "approver_uid_refs": [
+          "keeper-workflow:approvers:approver.craig.msp-operator"
+        ],
+        "enabled": true
+      },
+      "reason": null
+    }
+  ]
+}

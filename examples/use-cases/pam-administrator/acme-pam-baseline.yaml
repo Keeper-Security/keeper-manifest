@@ -1,0 +1,57 @@
+
+# ACME PAM baseline for persona dogfood: gateway + config + Linux SSH machine.
+# Copy into your repo and align hosts with prod. Pairs with acme-jit-access +
+# acme-rotation-policy for JIT + rotation families (separate schema files).
+schema: pam-environment.v1
+version: "1"
+name: acme-pam-baseline
+
+shared_folders:
+  resources:
+    uid_ref: sf.acme.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.acme-prod
+    name: "ACME Production PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.acme-prod
+    environment: local
+    title: "ACME Production — Core PAM Configuration"
+    gateway_uid_ref: gw.acme-prod
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "off"
+      text_session_recording: "off"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: acme-prod-net
+    network_cidr: 10.50.0.0/22
+
+resources:
+  - uid_ref: res.acme.bastion
+    type: pamMachine
+    title: "acme-bastion-01"
+    pam_configuration_uid_ref: cfg.acme-prod
+    shared_folder: resources
+    host: 10.50.10.10
+    port: "22"
+    ssl_verification: true
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true

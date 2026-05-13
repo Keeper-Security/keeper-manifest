@@ -1,0 +1,26 @@
+# ============================================================
+# Demo — Enterprise policy enforcement
+# Shows: keeper-policy.v1 (password rules + session timeout)
+# role_uid_ref binds to an existing enterprise role by name
+# ============================================================
+schema: keeper-policy.v1
+name: demo-baseline-policy
+manager: keeper-manifest-demo
+
+password_policies:
+  - uid_ref: pol.demo.password-baseline
+    name: "Demo Baseline Password Policy"
+    role_uid_ref: "Everyone"
+    min_length: 16
+    min_digits: 2
+    min_uppercase: 2
+    min_special: 2
+    reuse_restrict_days: 90
+
+session_timeout_policies:
+  - uid_ref: pol.demo.session-timeout
+    name: "Demo Session Timeout"
+    role_uid_ref: "Everyone"
+    logout_timer_web_minutes: 30
+    logout_timer_mobile_minutes: 60
+    restrict_persistent_login: false

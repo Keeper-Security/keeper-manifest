@@ -1,0 +1,41 @@
+# =============================================================
+# msp-target-admin-bootstrap.v1 — per-MC demoview user (acme-fintech)
+#
+# Strategy: create demoview-fintech@augenblik.eu DIRECTLY in the
+# acme-fintech MC via Commander's CreateEnterpriseUserCommand.
+# This BYPASSES the cross-MC enterprise-invite path entirely:
+#
+#   - Reserved-domain `augenblik.eu` allows server-side provisioning
+#     without email-verification round-trip.
+#   - admin: true triggers the inline Keeper Administrator role attach
+#     (see msp_target_admin_bootstrap.py:_maybe_attach_admin_role).
+#   - enrol_totp: true generates a fresh TOTP seed AND attempts
+#     server-side enrolment via auth-as-user. On enrolment failure,
+#     the seed lands in the stash record's oneTimeCode field as a
+#     legacy seed-stash fallback (operator hands the QR to the user).
+#   - Bootstrap device approval is performed automatically against
+#     the MSP admin's approved device identity (no operator action).
+#
+# Why a per-MC unique email (not shared `demoview@augenblik.eu`):
+# Keeper enforces email uniqueness across enterprise users, so the
+# shared address fails when the same user is bootstrapped into more
+# than one MC. The reserved augenblik.eu domain accepts the
+# `demoview-<archetype>@augenblik.eu` shape without verification.
+# =============================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Per-MC demoview user — eliminates invite-acceptance dependency"
+  operator: "msawczyn+msplab@acme-demo.com"
+  created_for: "Keeper Manifest Craig review demo 2026-05"
+  ticket: "internal/persona-envs-demoview-2026-05"
+
+target_mc: acme-fintech
+
+admin_bootstraps:
+  - uid_ref: demoview-fintech
+    email: demoview-fintech@augenblik.eu
+    name: "Demo Viewer — FinTech"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "AcmeFinTech-DemoView"

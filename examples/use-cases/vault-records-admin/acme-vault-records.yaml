@@ -1,0 +1,43 @@
+
+# Login records bound to acme-vault-sharing.yaml folder uid_ref.
+#
+# Security: credential values are intentionally empty. Two patterns:
+#   1. Post-apply: set real values via Vault Web UI or Commander
+#   2. Bulk seed:  create a companion acme-vault-records-seed.yaml with
+#                  sealed: true, add the real values, then:
+#                    keeper-manifest apply --ack-sealed acme-vault-records-seed.yaml
+#                  and delete the seed file immediately after.
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.acme.svc.terraform
+    type: login
+    title: "ACME — Terraform automation user"
+    folder_ref: keeper-vault-sharing:folders:acme.sf.devops
+    notes: "Owned by platform — set password post-apply or via sealed seed manifest."
+    fields:
+      - type: login
+        label: Login
+        value: ["svc-terraform@acme.com"]
+      - type: password
+        label: Password
+        value: []
+        # Empty — set post-apply. For bulk import use a sealed seed manifest.
+      - type: url
+        label: URL
+        value: ["https://git.acme.com"]
+
+  - uid_ref: rec.acme.ci.deploy-key
+    type: login
+    title: "ACME CI — deploy key material"
+    folder_ref: keeper-vault-sharing:folders:acme.sf.devops
+    fields:
+      - type: login
+        label: Username
+        value: ["git-deploy-prod"]
+      - type: keyPair
+        label: SSH Key
+        value: []
+        # SSH key pair — set post-apply via Vault Web UI (Upload key pair),
+        # or include in a sealed seed manifest for unattended import.
+        # NEVER put private key material in a committed manifest file.

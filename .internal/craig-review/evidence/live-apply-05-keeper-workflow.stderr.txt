@@ -1,0 +1,4 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+Successfully authenticated with Master Password
+provider error: [workflow_config uid_ref=wf.craig.rotation-target-approval] keeper-workflow.v1 create failed: CommandError: Record "rec.craig.demo-rotation-target" not found. Next: verify the PAM record UID, approver emails, workflow settings, and Commander session permissions
+  kwargs: {'record': 'rec.craig.demo-rotation-target', 'approvals_needed': 1, 'approver': ['keeper-workflow:approvers:approver.craig.msp-operator'], 'duration': '1d'}

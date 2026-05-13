@@ -1,0 +1,37 @@
+# =============================================================
+# keeper-ksm.v1 — Craig Review MC
+#
+# Apply with MC scope:
+#   KEEPER_MANIFEST_TARGET_MC=craig-review keeper-manifest apply ...
+# =============================================================
+schema: keeper-ksm.v1
+
+target_mc: craig-review
+
+metadata:
+  description: "Demo KSM application + client + one-time access token + readme share"
+
+apps:
+  - uid_ref: ksm.craig.demo
+    name: "craig-review-demo-app"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+clients:
+  - uid_ref: dev.craig.demo-ci
+    app_uid_ref: keeper-ksm:apps:ksm.craig.demo
+    name: "craig-review-ci-runner"
+    count: 1
+
+tokens:
+  - uid_ref: tok.craig.demo-bootstrap
+    name: "craig-review-bootstrap-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.craig.demo
+    one_time: true
+    expiry: "24h"
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.craig.demo-readme
+    app_uid_ref: keeper-ksm:apps:ksm.craig.demo
+    editable: false

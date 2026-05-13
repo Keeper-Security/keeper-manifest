@@ -1,0 +1,49 @@
+# =============================================================
+# ai-token.v1 — acme-saas AI broker identity
+#
+# Status: UPSTREAM-GAP — ai-token.v1 validates (mock plan supported)
+# but has no Commander apply path. AiTokenProvider uses REST API
+# endpoints that are not yet exposed via Commander (upstream gap,
+# classified 2026-05-14). This manifest is design intent + schema proof.
+#
+# Scoped to saas-devops-lead's vault — the AI workload broker
+# provides short-lived read tokens to the deployed AI services.
+#
+# Apply gate: No Commander path. Use REST API when available.
+# =============================================================
+schema: ai-token.v1
+name: acme-saas-ai-token-broker
+version: "1"
+manager: keeper-manifest
+
+tokens:
+  - name: saas-ai-secrets-reader
+    description: "Short-lived read scope for SaaS AI workload — API keys + DB URL"
+    agent_uid_ref: nhi.saas.runtime-agent
+    ttl_seconds: 300
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 120
+    resources:
+      - uid_ref: rec.saas.api-key-prod
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false
+
+      - uid_ref: rec.saas.db-url
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false
+
+  - name: saas-ci-secrets-reader
+    description: "Short-lived read scope for CI pipeline secrets"
+    agent_uid_ref: nhi.saas.ci-pipeline
+    ttl_seconds: 600
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 60
+    resources:
+      - uid_ref: rec.saas.api-key-staging
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false

@@ -1,0 +1,19 @@
+                           Plan: 02-msp-dogfood-nodes                           
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ enterprise_no… │ dogfood-engi… │ dogfood-engin… │ -          │      │
+│ create │ enterprise_no… │ dogfood-engi… │ platform       │ -          │      │
+│ create │ enterprise_no… │ dogfood-engi… │ security       │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++3 create, ~0 update, -0 delete, !0 conflict, ·1 noop
+
+                                 Apply results                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref                    ┃ Keeper UID ┃ Details                   ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ create │ dogfood-engineering        │ -          │ node_name=dogfood-engine… │
+│ create │ dogfood-engineering-platf… │ -          │ node_name=platform        │
+│ create │ dogfood-engineering-secur… │ -          │ node_name=security        │
+└────────┴────────────────────────────┴────────────┴───────────────────────────┘
+

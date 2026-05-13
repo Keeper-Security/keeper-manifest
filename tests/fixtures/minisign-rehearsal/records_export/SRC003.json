@@ -1,0 +1,15 @@
+{
+  "uid": "SRC003",
+  "record_uid": "TGT003",
+  "title": "Synthetic SSH Key",
+  "$type": "sshKeys",
+  "fields": [
+    {
+      "type": "login",
+      "value": [
+        "deploy"
+      ]
+    }
+  ],
+  "custom": []
+}

@@ -1,0 +1,37 @@
+# =============================================================
+# keeper-enterprise.v1 — explicit Keeper Administrator role
+# attach for demoview-fintech (idempotent / belt-and-braces)
+#
+# msp-target-admin-bootstrap.v1 with admin: true already runs the
+# inline role-attach wire (commit e524248). This manifest exists for
+# two reasons:
+#   1. Re-apply safety — if the bootstrap apply hits the auth-as-user
+#      sync_down race (token freshness) and surfaces role_attach_failed,
+#      this manifest closes the gap on the next apply pass.
+#   2. Declarative truth — the role-membership intent lives in version
+#      control under the per-MC environments tree, not only in the
+#      bootstrap mixin's apply-time side effects.
+#
+# Note: nodes + role rows are external: true (just refs into existing
+# state). Only the user row drives a write, and only when the role
+# isn't already attached (live diff produces NOOP otherwise).
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-fintech
+
+nodes:
+  - uid_ref: fintech-root
+    name: "acme-fintech"
+    external: true
+
+roles:
+  - uid_ref: keeper-admin-role-fintech
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:fintech-root
+    external: true
+
+users:
+  - uid_ref: demoview-fintech-user
+    email: demoview-fintech@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:keeper-admin-role-fintech

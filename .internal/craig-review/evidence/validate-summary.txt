@@ -1,0 +1,24 @@
+=== .internal/craig-review/manifests/00-msp-add-craig-review.yaml ===
+ok: msp-environment.v1 (1 managed_companies)
+EXIT=0
+=== .internal/craig-review/manifests/01-bootstrap-craig-admin.yaml ===
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+EXIT=0
+=== .internal/craig-review/manifests/02-pam-environment.yaml ===
+ok: craig-review-pam (15 uid_refs)
+EXIT=0
+=== .internal/craig-review/manifests/03-keeper-ksm.yaml ===
+ok: schema-valid (keeper-ksm.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+EXIT=0
+=== .internal/craig-review/manifests/04-keeper-vault-and-records.yaml ===
+ok: vault (5 uid_refs)
+EXIT=0
+=== .internal/craig-review/manifests/05-keeper-workflow.yaml ===
+ok: schema-valid (keeper-workflow.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+EXIT=0
+=== .internal/craig-review/manifests/05-rotation-and-workflow.yaml ===
+ok: rotation-policy.v1 (1 targets)
+EXIT=0
+=== .internal/craig-review/manifests/06-ai-token-broker.yaml ===
+ok: schema-valid (ai-token.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+EXIT=0

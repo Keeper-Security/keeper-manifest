@@ -1,0 +1,3 @@
+ok: rotation-policy.v1 (1 targets)
+
+EXIT=0

@@ -1,0 +1,69 @@
+# =============================================================
+# keeper-enterprise.v1 — acme-healthcare node hierarchy + custom roles
+#
+# Three HIPAA-aligned nodes:
+#   Clinical   — patient-facing staff, EHR access
+#   Compliance — GRC, HIPAA audit, policy enforcement
+#   IT         — infrastructure, systems, access management
+#
+# Two custom roles with strict enforcements:
+#   HC Compliance Officer — audit access, policy read, no export
+#   HC Clinical Staff     — minimal access, strict import/export controls
+#
+# Enforcements: require_2fa, restrict_import, restrict_export,
+# master_password_min_length: 14 (HIPAA alignment).
+#
+# Apply: target_mc routes into acme-healthcare MC.
+# =============================================================
+schema: keeper-enterprise.v1
+target_mc: acme-healthcare
+
+nodes:
+  - uid_ref: hc-root
+    name: "acme-healthcare"
+    external: true
+
+  - uid_ref: hc-clinical
+    name: "Clinical"
+    parent_uid_ref: keeper-enterprise:nodes:hc-root
+
+  - uid_ref: hc-compliance
+    name: "Compliance"
+    parent_uid_ref: keeper-enterprise:nodes:hc-root
+
+  - uid_ref: hc-it
+    name: "IT"
+    parent_uid_ref: keeper-enterprise:nodes:hc-root
+
+roles:
+  - uid_ref: role-hc-compliance-officer
+    name: "HC Compliance Officer"
+    node_uid_ref: keeper-enterprise:nodes:hc-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_view_kcm_recordings: true
+      allow_view_rbi_recordings: true
+      restrict_export: true
+      restrict_import: true
+
+  - uid_ref: role-hc-clinical-staff
+    name: "HC Clinical Staff"
+    node_uid_ref: keeper-enterprise:nodes:hc-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      restrict_export: true
+      restrict_import: true
+      allow_rotate_credentials: false
+
+users:
+  - uid_ref: hc-compliance-officer-user
+    email: hc-compliance-officer@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:role-hc-compliance-officer
+
+  - uid_ref: hc-end-user-user
+    email: hc-end-user@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:role-hc-clinical-staff

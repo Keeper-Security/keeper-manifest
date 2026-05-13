@@ -1,0 +1,62 @@
+# Subagent II — Orientation Evidence (2026-05-14)
+# Task 1: Read stub files and reference wrappers
+
+=== keeper_ksm_governance.py (STUB) ===
+- Class: KeeperKsmGovernanceMixin
+- All three methods (propose_rotation, propose_revoke, propose_offboard) raise:
+  NotImplementedError("keeper-ksm.v1 governance wrappers pending Sibling-D Y1 schema landing.")
+- Signature: *args, **kwargs (no typed params)
+
+=== msp_target_admin_bootstrap_governance.py (STUB) ===
+- Class: MspTargetAdminBootstrapGovernanceMixin
+- Has: propose_rotation, propose_offboard (MISSING propose_revoke!)
+- Both raise: NotImplementedError("msp-target-admin-bootstrap.v1 governance wrappers pending Sibling-D Y2")
+- Signature: *args, **kwargs (no typed params)
+
+=== keeper_vault_governance.py (LIVE REFERENCE) ===
+- Class: KeeperVaultGovernanceMixin
+- Pattern: thin delegation to keeper_manifest.governance.proposals.*
+- Signature: (self, record_uid: str, manifest_data: dict[str, Any], reason: str = "")
+- Returns proposal dict from proposals module directly
+
+=== blast_radius.py (BUG IDENTIFIED) ===
+- Lines 58-72: looks for grants inside each principal dict (p.get("grants", []))
+  → WRONG: manifest stores grants at top-level "grants:" array
+  → Each top-level grant has: principal_uid_ref, record_uid_ref, role
+  → Current code always gets empty list, affected_principals always []
+
+=== proposals.py — propose_offboard (BUG IDENTIFIED) ===
+- Lines 110-112: principal = find by uid; then grants = principal.get("grants", [])
+  → WRONG: same issue — grants not stored inside principal dict
+  → plan["revoke_grants"] always [], plan["affected_records"] missing entirely
+
+=== Sibling-D Y1 (KsmManifestV1) ===
+- keeper_manifest/core/models_ksm.py line 127: target_mc: str | int | None = None
+- This is the Sibling-D Y1 substrate that unlocks keeper_ksm_governance live impl
+
+=== Sibling-D Y2 (MspTargetAdminBootstrapManifestV1) ===
+- models_msp_target_admin_bootstrap.py has MspTargetAdminBootstrapRow
+- The apply wire in msp_target_admin_bootstrap.py references row.admin at line 312-313
+  (Y2 gap-C comment) — admin flag is recognized in apply, role-attach deferred
+- admin field is on the row model (admin_bootstraps[] entries)
+
+=== test_governance_facade_per_family.py ===
+- 15 tests, all module-level pytest functions (no class-based setUp)
+- Tests for: keeper_vault, keeper_enterprise, msp_environment, keeper_pam_extended, rotation_policy
+- NO tests exist yet for keeper_ksm or msp_target_admin_bootstrap governance
+- Existing tests check: importable, has_propose_methods, no_apply, signature
+
+=== Baseline test run ===
+- 23 tests total (15 per-family + 8 facade) — ALL PASSING
+- No tests for the two stub wrappers yet
+
+=== Fix plan ===
+1. blast_radius.py: rewrite principal-grants loop to read manifest_data.get("grants", [])
+   and match by record_uid_ref, adding affected_principals uid_ref list to return
+2. proposals.py propose_offboard: read top-level grants filtered by principal_uid_ref
+   add affected_records key with record_uid_refs to plan and top-level dict
+3. keeper_ksm_governance.py: implement live delegation pattern (like vault_governance)
+   + optional manifest_data (None → self._manifest_data → {}), + target_mc surfacing
+4. msp_target_admin_bootstrap_governance.py: implement live delegation
+   + add missing propose_revoke, + admin flag surfacing in propose_rotation
+5. Add >=4 new tests per wrapper to test_governance_facade_per_family.py

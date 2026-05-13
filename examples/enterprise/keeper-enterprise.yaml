@@ -1,0 +1,29 @@
+# Example: keeper-enterprise.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperEnterprise metadata.name: acme-platform-teams
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: ent.node.root
+    name: Platform Root
+
+users:
+  - uid_ref: ent.user.pam-admin
+    email: pam-admin@acme.com
+    name: "PAM Admin"
+    node_uid_ref: keeper-enterprise:nodes:ent.node.root
+
+roles:
+  - uid_ref: ent.role.pam-operator
+    name: PAM Operator
+    node_uid_ref: keeper-enterprise:nodes:ent.node.root
+    user_uid_refs:
+      - keeper-enterprise:users:ent.user.pam-admin
+
+teams:
+  - uid_ref: ent.team.infra
+    name: Infrastructure
+    node_uid_ref: keeper-enterprise:nodes:ent.node.root
+    user_uid_refs:
+      - keeper-enterprise:users:ent.user.pam-admin
+    role_uid_refs:
+      - keeper-enterprise:roles:ent.role.pam-operator

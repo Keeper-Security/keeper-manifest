@@ -1,0 +1,78 @@
+{
+  "manifest_name": "acme-msp-child",
+  "summary": {
+    "create": 4,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "child-admin-ksm",
+    "child-user-ksm",
+    "child-admin-otat",
+    "child-user-otat"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "child-admin-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme MSP Child \u2014 Admin KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "child-admin-ksm",
+        "name": "Acme MSP Child \u2014 Admin KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "child-user-ksm",
+      "resource_type": "ksm_app",
+      "title": "Acme MSP Child \u2014 User KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "child-user-ksm",
+        "name": "Acme MSP Child \u2014 User KSM App",
+        "scopes": [],
+        "allowed_ips": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "child-admin-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme MSP Child \u2014 Admin OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "child-admin-otat",
+        "name": "Acme MSP Child \u2014 Admin OTAT",
+        "app_uid_ref": "keeper-ksm:apps:child-admin-ksm",
+        "one_time": true
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "child-user-otat",
+      "resource_type": "ksm_token",
+      "title": "Acme MSP Child \u2014 User OTAT",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "child-user-otat",
+        "name": "Acme MSP Child \u2014 User OTAT",
+        "app_uid_ref": "keeper-ksm:apps:child-user-ksm",
+        "one_time": true
+      },
+      "reason": null
+    }
+  ]
+}

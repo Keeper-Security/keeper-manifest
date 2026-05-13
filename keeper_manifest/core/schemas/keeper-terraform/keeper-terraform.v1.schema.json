@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-terraform/keeper-terraform.v1.schema.json",
+  "title": "keeper-terraform.v1",
+  "description": "Integration manifest that declares the mapping between Keeper Manifest families and Terraform resource types. The provider renders keeper_pam_generated.tf in the target Terraform workspace and delegates apply to the Terraform CLI.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "docs/integrations/TERRAFORM.md",
+    "notes": "Plan/apply delivered via TerraformProvider (terraform CLI), not keepercommander. Classified as upstream-gap for Commander live-proof pinning."
+  },
+  "type": "object",
+  "required": ["schema", "resource_mappings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-terraform.v1"
+    },
+    "resource_mappings": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/definitions/resource_mapping"
+      }
+    }
+  },
+  "definitions": {
+    "resource_mapping": {
+      "type": "object",
+      "required": ["keeper_manifest_family", "tf_resource_type", "direction"],
+      "additionalProperties": false,
+      "properties": {
+        "keeper_manifest_family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tf_resource_type": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["keeper_manifest_source", "tf_source", "bidirectional"]
+        }
+      }
+    }
+  }
+}

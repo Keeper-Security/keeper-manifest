@@ -1,0 +1,17 @@
+# Enterprise policy enforcement slice for auditors (password complexity on a role).
+# `compliance-bundle.v1` / `continuous-evidence-stream.v1` schemas are not bundled in
+# this lightweight source checkout; this manifest uses packaged `keeper-policy.v1`
+# so `validate` / `plan` remain reproducible offline.
+schema: keeper-policy.v1
+name: acme-compliance-policy-baseline
+
+password_policies:
+  - uid_ref: policy.acme.password.soc2-baseline
+    name: ACME SOC2-oriented password posture
+    description: "Demonstrates Commander-backed non-audit enforcement rows."
+    role_uid_ref: role.acme.pam-operator
+    min_length: 16
+    min_digits: 1
+    min_uppercase: 1
+    min_lowercase: 1
+    min_special: 1

@@ -1,0 +1,2 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+discovery failed: Commander login failed: KeeperApiError: two_factor_code_invalid: The Two-Factor code provided is invalid or expired.. Next: verify the Keeper admin login, password, and TOTP secret, then re-run. If the tenant requires device approval, switch to a custom helper that consents to the approval queue.

@@ -1,0 +1,18 @@
+                           Plan: 01-msp-dogfood-roles                           
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ enterprise_ro… │ platform-eng… │ Platform       │ -          │      │
+│        │                │               │ Engineer       │            │      │
+│ create │ enterprise_ro… │ auditor       │ Auditor        │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++2 create, ~0 update, -0 delete, !0 conflict, ·1 noop
+
+                              Apply results                              
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref           ┃ Keeper UID ┃ Details                     ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ create │ platform-engineer │ -          │ role_name=Platform Engineer │
+│ create │ auditor           │ -          │ role_name=Auditor           │
+└────────┴───────────────────┴────────────┴─────────────────────────────┘
+

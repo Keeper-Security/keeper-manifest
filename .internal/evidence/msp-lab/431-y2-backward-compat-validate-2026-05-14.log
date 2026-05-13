@@ -1,0 +1,29 @@
+# Y₂ backward-compat validation — ZZ admin bootstrap manifests
+# Date: 2026-05-14
+# Confirms existing 01-mc-admin-bootstraps manifests still validate after admin: bool addition
+
+=== demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-agents.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+exit: 0
+
+=== demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-corp.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+exit: 0
+
+=== demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-msp-child.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+exit: 0
+
+=== demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-pam.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+exit: 0
+
+=== demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-policy.yaml ===
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+exit: 0
+

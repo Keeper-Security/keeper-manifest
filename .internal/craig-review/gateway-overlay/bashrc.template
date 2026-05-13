@@ -1,0 +1,45 @@
+# keeper-demo bashrc — Craig Demo Terminal
+# Installed by ROCKY-GATEWAY-EXTENSION.md operator runbook.
+# Source-of-truth: .internal/craig-review/gateway-overlay/bashrc.template
+
+# Standard Rocky/RHEL skeleton — keep the system defaults intact.
+if [ -f /etc/bashrc ]; then
+    . /etc/bashrc
+fi
+
+# History
+export HISTSIZE=10000
+export HISTFILESIZE=20000
+export HISTCONTROL=ignoredups:erasedups
+shopt -s histappend
+
+# Land in the demo workspace on every login.
+cd "$HOME/keeper-manifest-demo" 2>/dev/null
+
+# Demo KSM app — separate from the gateway daemon's KSM bus.
+export KSM_CONFIG="/etc/keeper-manifest/demo-ksm-config.json"
+
+# Aliases — every command is captured by Keeper's text session recording;
+# the aliases are short on purpose so the recording stays readable.
+
+# tour: a one-screen guided walkthrough of keeper-manifest's capability surface.
+alias tour='keeper-manifest tour --short'
+
+# families: list every family that ships in this build (expect 51).
+alias families='keeper-manifest families list'
+
+# apply-demo: run a dry-run apply against the sample manifest, then a real
+# apply against the demo's sandbox folder. Both are read-mostly demos —
+# nothing destructive.
+alias apply-demo='keeper-manifest plan ~/keeper-manifest-demo/use-cases/sample-vault.yaml --provider commander --json | jq . && keeper-manifest apply ~/keeper-manifest-demo/use-cases/sample-vault.yaml --provider commander --dry-run'
+
+# lock-demo: walk through the lock-guard offline demo. Uses --state-from
+# so no live mutation happens.
+alias lock-demo='keeper-manifest plan ~/keeper-manifest-demo/use-cases/locked-records-demo.yaml --provider mock && echo "--- negative case ---" && keeper-manifest plan ~/keeper-manifest-demo/use-cases/locked-records-attempt-delete.yaml --state-from ~/keeper-manifest-demo/use-cases/locked-records-demo.yaml --allow-delete --provider mock || true'
+
+# mcp-demo: explain the MCP read-only proposal flow. No actual MCP server
+# starts here — the demo points at docs/start/MODES.md for setup.
+alias mcp-demo='keeper-manifest mcp-info'
+
+# Visual prompt — calls out the recording.
+PS1='[\u@craig-demo \W]\$ '

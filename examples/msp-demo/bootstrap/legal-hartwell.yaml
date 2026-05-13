@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Hartwell & Crane LLP (Legal)
+# Domain: @augenblik.eu
+# Admin email: admin-hartwell@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Legal demo — PAM + KSM for a law firm (privileged client data)"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "legal"
+
+target_mc: "Hartwell & Crane LLP"
+
+admin_bootstraps:
+  - uid_ref: hartwell-it-admin
+    email: admin-hartwell@augenblik.eu
+    name: "Hartwell IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "HartwellCrane"

@@ -1,0 +1,67 @@
+Successfully authenticated with Master Password
+                          Plan: msp-add-craig-review                          
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type            ┃ uid_ref      ┃ Title        ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ managed_company │ craig-review │ craig-review │ -          │      │
+└────────┴─────────────────┴──────────────┴──────────────┴────────────┴──────┘
++1 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+                                 Apply results                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref                   ┃ Keeper UID ┃ Details                    ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ create │ craig-review              │ 329236     │ dry_run=False,             │
+│        │                           │            │ mc_enterprise_id=329236,   │
+│        │                           │            │ kwargs={'name':            │
+│        │                           │            │ 'craig-review', 'plan':    │
+│        │                           │            │ 'businessPlus', 'seats':   │
+│        │                           │            │ 25, 'file_plan':           │
+│        │                           │            │ 'STORAGE_100GB', 'addon':  │
+│        │                           │            │ ['connection_manager:25',  │
+│        │                           │            │ 'password_rotation',       │
+│        │                           │            │ 'privileged_access_manage… │
+│        │                           │            │ 'remote_browser_isolation… │
+│        │                           │            │ 'secrets_manager']}        │
+│ noop   │ acme-agents               │ 329107     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+│ noop   │ acme-corp                 │ 329108     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+│ noop   │ acme-msp-child            │ 329109     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+│ noop   │ acme-pam                  │ 329110     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+│ noop   │ acme-policy               │ 329111     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+│ noop   │ agent-collab-test-source… │ 328526     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+│ noop   │ agent-collab-test-target… │ 328527     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+│ noop   │ SDK-Test-MC               │ 327071     │ dry_run=False,             │
+│        │                           │            │ reason=unmanaged           │
+│        │                           │            │ managed_company; pass      │
+│        │                           │            │ allow_delete=True to       │
+│        │                           │            │ remove                     │
+└────────┴───────────────────────────┴────────────┴────────────────────────────┘
+

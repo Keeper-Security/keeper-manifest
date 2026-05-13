@@ -1,0 +1,64 @@
+# =============================================================
+# keeper-ksm.v1 — acme-saas KSM applications
+#
+# Two KSM applications for different pipeline stages:
+#   saas-ci-cd-secrets   — CI/CD pipeline secrets (GitHub Actions, etc.)
+#   saas-runtime-secrets — Deployed service runtime secrets
+#
+# Each app has a KSM device (client) declaration.
+# Record shares reference vault records from 07-vault-records.yaml.
+#
+# Apply: MC scope for acme-saas.
+# =============================================================
+schema: keeper-ksm.v1
+
+target_mc: acme-saas
+
+metadata:
+  description: "SaaS DevOps KSM applications — CI/CD pipeline and runtime secrets management"
+
+apps:
+  - uid_ref: ksm.saas.ci-cd-secrets
+    name: "saas-ci-cd-secrets"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+  - uid_ref: ksm.saas.runtime-secrets
+    name: "saas-runtime-secrets"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+clients:
+  - uid_ref: dev.saas.ci-runner
+    app_uid_ref: keeper-ksm:apps:ksm.saas.ci-cd-secrets
+    name: "saas-ci-runner-device"
+    count: 1
+
+  - uid_ref: dev.saas.runtime-agent
+    app_uid_ref: keeper-ksm:apps:ksm.saas.runtime-secrets
+    name: "saas-runtime-agent-device"
+    count: 1
+
+tokens:
+  - uid_ref: tok.saas.ci-bootstrap
+    name: "saas-ci-cd-bootstrap-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.saas.ci-cd-secrets
+    one_time: true
+    expiry: "24h"
+
+  - uid_ref: tok.saas.runtime-bootstrap
+    name: "saas-runtime-bootstrap-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.saas.runtime-secrets
+    one_time: true
+    expiry: "24h"
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.saas.orientation
+    app_uid_ref: keeper-ksm:apps:ksm.saas.ci-cd-secrets
+    editable: false
+
+  - record_uid_ref: keeper-vault:records:rec.saas.db-url
+    app_uid_ref: keeper-ksm:apps:ksm.saas.runtime-secrets
+    editable: false

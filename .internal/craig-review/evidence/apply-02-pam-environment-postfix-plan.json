@@ -1,0 +1,515 @@
+{
+  "manifest_name": "craig-review-pam",
+  "summary": {
+    "create": 15,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "sf.craig.pam-users",
+    "sf.craig.pam-resources",
+    "gw.craig-prod",
+    "pamuser.craig.rbi-local",
+    "cfg.craig-prod",
+    "res.craig.demo-bastion",
+    "res.craig.demo-app01",
+    "res.craig.demo-win01",
+    "res.craig.demo-mysql",
+    "res.craig.webui-msp",
+    "res.craig.webui-mc",
+    "res.craig.demo-runner",
+    "pamuser.craig.bastion-root",
+    "pamuser.craig.app01-admin",
+    "pamuser.craig.win-admin",
+    "pamuser.craig.mysql-admin",
+    "pamuser.craig.demo-runner-admin"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "gw.craig-prod",
+      "resource_type": "gateway",
+      "title": "Craig Review \u2014 PAM Gateway",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "gw.craig-prod",
+        "name": "Craig Review \u2014 PAM Gateway",
+        "mode": "create",
+        "ksm_application_name": "craig-review-pam-gateway"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "cfg.craig-prod",
+      "resource_type": "pam_configuration",
+      "title": "Craig Review \u2014 Core PAM Configuration",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "cfg.craig-prod",
+        "environment": "local",
+        "title": "Craig Review \u2014 Core PAM Configuration",
+        "gateway_uid_ref": "gw.craig-prod",
+        "options": {
+          "connections": "on",
+          "rotation": "on",
+          "tunneling": "on",
+          "remote_browser_isolation": "on",
+          "graphical_session_recording": "on",
+          "text_session_recording": "on",
+          "ai_threat_detection": "off",
+          "ai_terminate_session_on_detection": "off"
+        },
+        "network_id": "craig-review-net",
+        "network_cidr": "10.120.0.0/24"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "res.craig.demo-bastion",
+      "resource_type": "pamMachine",
+      "title": "craig-demo-linux-bastion",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "res.craig.demo-bastion",
+        "title": "craig-demo-linux-bastion",
+        "pam_configuration_uid_ref": "cfg.craig-prod",
+        "shared_folder": "resources",
+        "pam_settings": {
+          "options": {
+            "connections": "on",
+            "rotation": "on",
+            "tunneling": "on",
+            "text_session_recording": "on"
+          },
+          "allow_supply_host": false,
+          "connection": {
+            "protocol": "ssh",
+            "port": "22",
+            "allow_supply_user": true,
+            "administrative_credentials_uid_ref": "***redacted***"
+          }
+        },
+        "users": [
+          {
+            "uid_ref": "pamuser.craig.bastion-root",
+            "type": "pamUser",
+            "title": "craig-bastion-root",
+            "login": "root",
+            "password": "***redacted***",
+            "rotation_settings": {
+              "rotation": "general",
+              "enabled": "on",
+              "schedule": {
+                "type": "CRON",
+                "cron": "0 3 * * 0"
+              },
+              "password_complexity": "***redacted***"
+            },
+            "saas_plugins": [],
+            "rotation_scripts": []
+          }
+        ],
+        "type": "pamMachine",
+        "host": "10.120.0.11",
+        "port": "22",
+        "ssl_verification": false,
+        "operating_system": "Linux"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "pamuser.craig.bastion-root",
+      "resource_type": "pamUser",
+      "title": "craig-bastion-root",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "pamuser.craig.bastion-root",
+        "type": "pamUser",
+        "title": "craig-bastion-root",
+        "login": "root",
+        "password": "***redacted***",
+        "rotation_settings": {
+          "rotation": "general",
+          "enabled": "on",
+          "schedule": {
+            "type": "CRON",
+            "cron": "0 3 * * 0"
+          },
+          "password_complexity": "***redacted***"
+        },
+        "saas_plugins": [],
+        "rotation_scripts": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "res.craig.demo-app01",
+      "resource_type": "pamMachine",
+      "title": "craig-demo-linux-app01",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "res.craig.demo-app01",
+        "title": "craig-demo-linux-app01",
+        "pam_configuration_uid_ref": "cfg.craig-prod",
+        "shared_folder": "resources",
+        "pam_settings": {
+          "options": {
+            "connections": "on",
+            "rotation": "off",
+            "tunneling": "on"
+          },
+          "connection": {
+            "protocol": "ssh",
+            "port": "22",
+            "allow_supply_user": true,
+            "administrative_credentials_uid_ref": "***redacted***"
+          }
+        },
+        "users": [
+          {
+            "uid_ref": "pamuser.craig.app01-admin",
+            "type": "pamUser",
+            "title": "craig-app01-admin",
+            "login": "ubuntu",
+            "password": "***redacted***",
+            "saas_plugins": [],
+            "rotation_scripts": []
+          }
+        ],
+        "type": "pamMachine",
+        "host": "10.120.0.12",
+        "port": "22",
+        "ssl_verification": false,
+        "operating_system": "Linux"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "pamuser.craig.app01-admin",
+      "resource_type": "pamUser",
+      "title": "craig-app01-admin",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "pamuser.craig.app01-admin",
+        "type": "pamUser",
+        "title": "craig-app01-admin",
+        "login": "ubuntu",
+        "password": "***redacted***",
+        "saas_plugins": [],
+        "rotation_scripts": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "res.craig.demo-win01",
+      "resource_type": "pamMachine",
+      "title": "craig-demo-windows-rdp",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "res.craig.demo-win01",
+        "title": "craig-demo-windows-rdp",
+        "pam_configuration_uid_ref": "cfg.craig-prod",
+        "shared_folder": "resources",
+        "pam_settings": {
+          "options": {
+            "connections": "on",
+            "rotation": "off",
+            "tunneling": "on"
+          },
+          "connection": {
+            "protocol": "rdp",
+            "port": "3389",
+            "administrative_credentials_uid_ref": "***redacted***",
+            "security": "nla"
+          }
+        },
+        "users": [
+          {
+            "uid_ref": "pamuser.craig.win-admin",
+            "type": "pamUser",
+            "title": "craig-windows-admin",
+            "login": "Administrator",
+            "password": "***redacted***",
+            "saas_plugins": [],
+            "rotation_scripts": []
+          }
+        ],
+        "type": "pamMachine",
+        "host": "10.120.0.13",
+        "port": "3389",
+        "ssl_verification": false,
+        "operating_system": "Windows"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "pamuser.craig.win-admin",
+      "resource_type": "pamUser",
+      "title": "craig-windows-admin",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "pamuser.craig.win-admin",
+        "type": "pamUser",
+        "title": "craig-windows-admin",
+        "login": "Administrator",
+        "password": "***redacted***",
+        "saas_plugins": [],
+        "rotation_scripts": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "res.craig.demo-mysql",
+      "resource_type": "pamDatabase",
+      "title": "craig-demo-mysql",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "res.craig.demo-mysql",
+        "title": "craig-demo-mysql",
+        "pam_configuration_uid_ref": "cfg.craig-prod",
+        "shared_folder": "resources",
+        "pam_settings": {
+          "options": {
+            "connections": "on",
+            "rotation": "on",
+            "tunneling": "on"
+          },
+          "connection": {
+            "protocol": "mysql",
+            "port": "3306",
+            "administrative_credentials_uid_ref": "***redacted***",
+            "default_database": "demo"
+          }
+        },
+        "users": [
+          {
+            "uid_ref": "pamuser.craig.mysql-admin",
+            "type": "pamUser",
+            "title": "craig-mysql-admin",
+            "login": "pam_mysql",
+            "password": "***redacted***",
+            "rotation_settings": {
+              "rotation": "general",
+              "enabled": "on",
+              "schedule": {
+                "type": "CRON",
+                "cron": "0 4 * * 0"
+              },
+              "password_complexity": "***redacted***"
+            },
+            "saas_plugins": [],
+            "rotation_scripts": []
+          }
+        ],
+        "type": "pamDatabase",
+        "database_type": "mysql",
+        "host": "10.120.0.20",
+        "port": "3306",
+        "use_ssl": false,
+        "database_id": "craig-demo-db"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "pamuser.craig.mysql-admin",
+      "resource_type": "pamUser",
+      "title": "craig-mysql-admin",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "pamuser.craig.mysql-admin",
+        "type": "pamUser",
+        "title": "craig-mysql-admin",
+        "login": "pam_mysql",
+        "password": "***redacted***",
+        "rotation_settings": {
+          "rotation": "general",
+          "enabled": "on",
+          "schedule": {
+            "type": "CRON",
+            "cron": "0 4 * * 0"
+          },
+          "password_complexity": "***redacted***"
+        },
+        "saas_plugins": [],
+        "rotation_scripts": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "res.craig.webui-msp",
+      "resource_type": "pamRemoteBrowser",
+      "title": "RBI \u2014 Keeper Manifest Web UI (MSP scope)",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "res.craig.webui-msp",
+        "type": "pamRemoteBrowser",
+        "title": "RBI \u2014 Keeper Manifest Web UI (MSP scope)",
+        "url": "http://127.0.0.1:8080/",
+        "pam_configuration_uid_ref": "cfg.craig-prod",
+        "shared_folder": "resources",
+        "pam_settings": {
+          "options": {
+            "remote_browser_isolation": "on",
+            "graphical_session_recording": "on"
+          },
+          "connection": {
+            "protocol": "http",
+            "autofill_credentials_uid_ref": "***redacted***",
+            "autofill_targets": [
+              "input[type='email']",
+              "input[type='password']"
+            ],
+            "allow_url_manipulation": false,
+            "allowed_url_patterns": [
+              "*"
+            ],
+            "allowed_resource_url_patterns": [
+              "*"
+            ]
+          }
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "res.craig.webui-mc",
+      "resource_type": "pamRemoteBrowser",
+      "title": "RBI \u2014 Keeper Manifest Web UI (MC scope)",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "res.craig.webui-mc",
+        "type": "pamRemoteBrowser",
+        "title": "RBI \u2014 Keeper Manifest Web UI (MC scope)",
+        "url": "http://127.0.0.1:8081/",
+        "pam_configuration_uid_ref": "cfg.craig-prod",
+        "shared_folder": "resources",
+        "pam_settings": {
+          "options": {
+            "remote_browser_isolation": "on",
+            "graphical_session_recording": "on"
+          },
+          "connection": {
+            "protocol": "http",
+            "autofill_credentials_uid_ref": "***redacted***",
+            "autofill_targets": [
+              "input[type='email']",
+              "input[type='password']"
+            ],
+            "allow_url_manipulation": false,
+            "allowed_url_patterns": [
+              "*"
+            ],
+            "allowed_resource_url_patterns": [
+              "*"
+            ]
+          }
+        }
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "res.craig.demo-runner",
+      "resource_type": "pamMachine",
+      "title": "Craig Demo Terminal",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "res.craig.demo-runner",
+        "title": "Craig Demo Terminal",
+        "pam_configuration_uid_ref": "cfg.craig-prod",
+        "shared_folder": "resources",
+        "pam_settings": {
+          "options": {
+            "connections": "on",
+            "tunneling": "on",
+            "graphical_session_recording": "off",
+            "text_session_recording": "on"
+          },
+          "connection": {
+            "protocol": "ssh",
+            "port": "22",
+            "allow_supply_user": true,
+            "administrative_credentials_uid_ref": "***redacted***"
+          }
+        },
+        "users": [
+          {
+            "uid_ref": "pamuser.craig.demo-runner-admin",
+            "type": "pamUser",
+            "title": "craig-demo-runner-admin",
+            "login": "keeper-demo",
+            "password": "***redacted***",
+            "saas_plugins": [],
+            "rotation_scripts": []
+          }
+        ],
+        "type": "pamMachine",
+        "host": "127.0.0.1",
+        "port": "22",
+        "ssl_verification": false,
+        "operating_system": "Linux"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "pamuser.craig.demo-runner-admin",
+      "resource_type": "pamUser",
+      "title": "craig-demo-runner-admin",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "pamuser.craig.demo-runner-admin",
+        "type": "pamUser",
+        "title": "craig-demo-runner-admin",
+        "login": "keeper-demo",
+        "password": "***redacted***",
+        "saas_plugins": [],
+        "rotation_scripts": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "pamuser.craig.rbi-local",
+      "resource_type": "login",
+      "title": "Craig Review \u2014 Local Manifest UI (autofill optional)",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "pamuser.craig.rbi-local",
+        "type": "login",
+        "title": "Craig Review \u2014 Local Manifest UI (autofill optional)",
+        "login": "manifest-operator-local",
+        "password": "***redacted***"
+      },
+      "reason": null
+    }
+  ]
+}

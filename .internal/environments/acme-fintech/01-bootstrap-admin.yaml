@@ -1,0 +1,49 @@
+# =============================================================
+# MSP target admin bootstrap — MC: acme-fintech
+#
+# Four personas for the FinTech archetype:
+#   fintech-it-admin    — Keeper Admin, TOTP (the operator)
+#   fintech-security-ops — non-admin (will receive FinTech Security Ops role)
+#   fintech-sysadmin    — non-admin (PAM operator)
+#   fintech-auditor     — non-admin (GRC read-only)
+#
+# Apply as MSP parent identity; target_mc routes into the MC.
+# =============================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "FinTech archetype demo — PAM-heavy, compliance-first financial services"
+  operator: "msawczyn+msplab@acme-demo.com"
+  created_for: "Keeper Manifest persona environments demo 2026-05"
+  ticket: "internal/persona-envs-2026-05"
+
+target_mc: acme-fintech
+
+admin_bootstraps:
+  - uid_ref: fintech-it-admin
+    email: fintech-it-admin@augenblik.eu
+    name: "FinTech IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "AcmeFinTech"
+
+  - uid_ref: fintech-security-ops
+    email: fintech-security-ops@augenblik.eu
+    name: "FinTech Security Ops"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "AcmeFinTech"
+
+  - uid_ref: fintech-sysadmin
+    email: fintech-sysadmin@augenblik.eu
+    name: "FinTech SysAdmin"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "AcmeFinTech"
+
+  - uid_ref: fintech-auditor
+    email: fintech-auditor@augenblik.eu
+    name: "FinTech Auditor"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "AcmeFinTech"

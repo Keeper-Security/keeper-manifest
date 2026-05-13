@@ -1,0 +1,46 @@
+# ============================================================
+# Tier A — MSP-parent custom-role attach for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Attaches the two custom roles authored in 01-msp-dogfood-roles.yaml
+# to the non-admin personas bootstrapped in 03-msp-dogfood-users.yaml.
+#
+# Roles are declared `external: true` because they may already exist
+# at apply time (01 ran first); the diff/apply path treats `external`
+# roles as NOOP-by-reference and forwards the role display name to
+# EnterpriseUserCommand --add-role verbatim. Same pattern as the
+# existing `02-mc-admin-roles/*.yaml` MSP-lab manifests.
+#
+# Users are declared `external` by NOT setting `external` (no such
+# flag for users) — instead, Phase F email-as-secondary-key match
+# resolves the bootstrapped user identity from 03-* without requiring
+# a CREATE row here.
+# ============================================================
+
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: msp-root
+    name: "Acme Demo Martin MSPlab"
+    external: true
+
+roles:
+  - uid_ref: platform-engineer
+    name: "Platform Engineer"
+    node_uid_ref: keeper-enterprise:nodes:msp-root
+    external: true
+
+  - uid_ref: auditor
+    name: "Auditor"
+    node_uid_ref: keeper-enterprise:nodes:msp-root
+    external: true
+
+users:
+  - uid_ref: dogfood-platform-engineer
+    email: dogfood-platform-engineer@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:platform-engineer
+
+  - uid_ref: dogfood-security-auditor
+    email: dogfood-security-auditor@augenblik.eu
+    role_uid_refs:
+      - keeper-enterprise:roles:auditor

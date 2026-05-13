@@ -1,0 +1,38 @@
+# ============================================================
+# MC test-user role attach — Acme PAM — 2026-05-14
+# MC:                acme-pam
+# mc_enterprise_id:  329110
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 05 (subagent-X-2026-05-14).
+# Composes with 04-mc-test-users/acme-pam.yaml. Attaches
+# "Privileged Manager" to the pam-operator persona per the
+# design-doc-intended role (gap-F closed — Y₃.1 + Y₃.4).
+# Placeholder "Keeper Administrator" replaced 2026-05-14.
+# pam-rotator receives no role.
+#
+# NOTE: Live role name confirmation required before apply:
+#   keeper-manifest report external-roles \
+#     --target-mc 329110 --provider commander
+#
+# See acme-corp.yaml for the apply ordering + live-smoke caveats.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329110
+
+nodes:
+  - uid_ref: acme-pam-root
+    name: "Acme PAM"
+    external: true
+
+roles:
+  - uid_ref: privileged-manager
+    name: "Privileged Manager"
+    node_uid_ref: keeper-enterprise:nodes:acme-pam-root
+    external: true
+
+users:
+  - uid_ref: pam-operator
+    email: acme-pam-op-admin@acme.com
+    role_uid_refs:
+      - keeper-enterprise:roles:privileged-manager

@@ -1,0 +1,12 @@
+== teardown-orphan-invites.sh ==
+Date:     2026-05-14 14:28:28 UTC
+Mode:     DRY-RUN
+Targets:  5 orphan(s) across 5 MCs
+
+would: SwitchToMc(329108) → enterprise-user --delete msawczyn+acme-corp-admin@augenblik.eu --force → SwitchToMsp
+would: SwitchToMc(329110) → enterprise-user --delete msawczyn+acme-pam-admin@augenblik.eu --force → SwitchToMsp
+would: SwitchToMc(329111) → enterprise-user --delete msawczyn+acme-policy-admin@augenblik.eu --force → SwitchToMsp
+would: SwitchToMc(329109) → enterprise-user --delete msawczyn+acme-msp-child-admin@augenblik.eu --force → SwitchToMsp
+would: SwitchToMc(329107) → enterprise-user --delete msawczyn+acme-agents-admin@augenblik.eu --force → SwitchToMsp
+
+== done (DRY-RUN — no Commander calls issued) ==

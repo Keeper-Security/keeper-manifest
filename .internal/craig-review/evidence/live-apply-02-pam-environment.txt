@@ -1,0 +1,30 @@
+                             Plan: craig-review-pam                             
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ gateway        │ gw.craig-prod │ Craig Review — │ -          │      │
+│        │                │               │ PAM Gateway    │            │      │
+│ create │ login          │ pamuser.crai… │ Craig Review — │ -          │      │
+│        │                │               │ Local Manifest │            │      │
+│        │                │               │ UI (autofill   │            │      │
+│        │                │               │ optional)      │            │      │
+│ create │ pam_configura… │ cfg.craig-pr… │ Craig Review — │ -          │      │
+│        │                │               │ Core PAM       │            │      │
+│        │                │               │ Configuration  │            │      │
+│ create │ pamMachine     │ res.craig.de… │ craig-demo-li… │ -          │      │
+│ create │ pamMachine     │ res.craig.de… │ craig-demo-li… │ -          │      │
+│ create │ pamMachine     │ res.craig.de… │ craig-demo-wi… │ -          │      │
+│ create │ pamDatabase    │ res.craig.de… │ craig-demo-my… │ -          │      │
+│ create │ pamRemoteBrow… │ res.craig.we… │ RBI — Keeper   │ -          │      │
+│        │                │               │ Manifest Web   │            │      │
+│        │                │               │ UI (MSP scope) │            │      │
+│ create │ pamRemoteBrow… │ res.craig.we… │ RBI — Keeper   │ -          │      │
+│        │                │               │ Manifest Web   │            │      │
+│        │                │               │ UI (MC scope)  │            │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-bastion… │ -          │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-app01-a… │ -          │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-windows… │ -          │      │
+│ create │ pamUser        │ pamuser.crai… │ craig-mysql-a… │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++13 create, ~0 update, -0 delete, !2 conflict, ·0 noop
+

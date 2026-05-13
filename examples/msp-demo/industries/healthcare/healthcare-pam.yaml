@@ -1,0 +1,150 @@
+# =============================================================================
+# HEALTHCARE PAM PACK  —  Helix Diagnostics · Cardeon Medical · PacificCare
+# =============================================================================
+# Rotated DB/SSH users nested under their resource (GA path).
+# Autofill-only users kept at top level as type: login.
+
+schema: pam-environment.v1
+version: "1"
+name: acme-demo-healthcare-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.healthcare.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: false
+
+pam_configurations:
+  - uid_ref: cfg.healthcare.core
+    mode: reference_existing
+    title: "Healthcare — Core PAM Configuration"
+    # Real UID in msawczyn+lab@acme-demo.com — created via pam project import 2026-05-15
+    keeper_uid: PpviosA86gFlOwQk3mSLlg
+
+resources:
+
+  - uid_ref: res.helix.lims-server
+    type: pamMachine
+    title: "lims-server-01 · Helix Diagnostics"
+    pam_configuration_uid_ref: cfg.healthcare.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+    # pamUser svc-lims added post-apply via: pam rotation edit -rs <uid> --admin-user root
+
+  - uid_ref: res.helix.db-results
+    type: pamDatabase
+    title: "db-results-01 · Helix Diagnostics (MySQL)"
+    pam_configuration_uid_ref: cfg.healthcare.core
+    shared_folder: resources
+    host: dsk-demo-f2-mysql-01
+    port: "3306"
+    database_type: mysql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+    # pamUser lab_results added post-apply via: pam rotation edit -rs <uid> --admin-user root
+
+  - uid_ref: res.cardeon.device-mgmt
+    type: pamMachine
+    title: "device-mgmt-01 · Cardeon Medical"
+    pam_configuration_uid_ref: cfg.healthcare.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: true
+
+  - uid_ref: res.cardeon.iot-dashboard
+    type: pamRemoteBrowser
+    title: "iot-dashboard (RBI) · Cardeon Medical"
+    pam_configuration_uid_ref: cfg.healthcare.core
+    shared_folder: resources
+    url: "http://rbi-target-portal:8081/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.cardeon.dashboard-admin
+        autofill_targets: "input[name='username']"
+
+  - uid_ref: res.pacificcare.db-patients
+    type: pamDatabase
+    title: "db-patients-01 · PacificCare Clinics (MySQL)"
+    pam_configuration_uid_ref: cfg.healthcare.core
+    shared_folder: resources
+    host: dsk-demo-f2-mysql-01
+    port: "3306"
+    database_type: mysql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+    # pamUsers ehr_user + reporting_ro added post-apply via pam rotation edit
+
+  - uid_ref: res.pacificcare.ehr-portal
+    type: pamRemoteBrowser
+    title: "ehr-portal (RBI) · PacificCare Clinics"
+    pam_configuration_uid_ref: cfg.healthcare.core
+    shared_folder: resources
+    url: "http://rbi-target-portal:8081/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.pacificcare.ehr-admin
+        autofill_targets: "input[name='username']"
+
+  - uid_ref: res.pacificcare.ldap-staff
+    type: pamDirectory
+    title: "ldap-staff-01 · PacificCare Clinics"
+    pam_configuration_uid_ref: cfg.healthcare.core
+    shared_folder: resources
+    directory_type: openldap
+    host: dsk-demo-f2-ldap-01
+    port: "389"
+    ssl_verification: false
+
+users:
+  - uid_ref: pamuser.cardeon.dashboard-admin
+    type: login
+    title: "dashboard-admin · Cardeon IoT dashboard"
+    login: "admin@cardeon-med.keeper-demo.com"
+    password: "REPLACE_ME"
+
+  - uid_ref: pamuser.pacificcare.ehr-admin
+    type: login
+    title: "ehr-admin · PacificCare EHR portal"
+    login: "ehr-admin@pacificcare.keeper-demo.com"
+    password: "REPLACE_ME"

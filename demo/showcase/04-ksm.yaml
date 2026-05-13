@@ -1,0 +1,25 @@
+# ============================================================
+# Demo — KSM application bootstrap
+# Shows: keeper-ksm.v1 (app create + record shares)
+# ============================================================
+schema: keeper-ksm.v1
+
+apps:
+  - uid_ref: ksm.demo.ci-pipeline
+    name: "keeper-manifest-demo-ksm"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:vault.demo.ci-deploy-token
+    app_uid_ref: keeper-ksm:apps:ksm.demo.ci-pipeline
+    editable: false
+
+  - record_uid_ref: keeper-vault:records:vault.demo.aws-iam-key
+    app_uid_ref: keeper-ksm:apps:ksm.demo.ci-pipeline
+    editable: false
+
+  - record_uid_ref: keeper-vault:records:vault.demo.github-pat
+    app_uid_ref: keeper-ksm:apps:ksm.demo.ci-pipeline
+    editable: false

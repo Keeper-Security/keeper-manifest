@@ -1,0 +1,51 @@
+# ============================================================
+# MC test-user bootstraps — Acme PAM — 2026-05-14
+# MC:                acme-pam
+# mc_enterprise_id:  329110
+# Personas:          pam-operator (admin-role this dispatch; conceptually
+#                                  "Privileged Manager" — see gap-F) +
+#                    pam-rotator  (no admin role)
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 04 (subagent-X-2026-05-14).
+# See acme-corp.yaml header for the family-repurpose rationale and
+# the gap-C / gap-F cross-references.
+#
+# Test-surface intent:
+#   - pam-operator — designed to operate PAM connections + RBI
+#     sessions; conceptual external role is "Privileged Manager" but
+#     this dispatch attaches "Keeper Administrator" only (gap-F: no
+#     pre-flight external-role discover lane today). Live tier 05
+#     attach is deferred until the role discover lane lands; the
+#     manifest declares the intent so the gap audit can be revisited.
+#   - pam-rotator — drives keeper-saas-rotation.v1 + rotation-policy.v1
+#     test surfaces from a dedicated KSM device (tier 06).
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329110
+
+metadata:
+  authored_by: subagent-x-2026-05-14
+  authored_at: "2026-05-14"
+  description: |
+    Dogfooding test matrix tier 04 — Acme PAM test users.
+    Provisions PAM-operator and PAM-rotator personas to exercise the
+    keeper-pam-extended.v1, pam-connection-profile.v1, and
+    keeper-saas-rotation.v1 surfaces under non-MSP-admin identities.
+  personas:
+    - pam-operator
+    - pam-rotator
+  intended_external_roles:
+    pam-operator: "Privileged Manager (deferred — see gap-F)"
+    pam-rotator: "(no admin role)"
+  follow_up_dispatch: G4-retry-then-test-matrix-apply
+
+admin_bootstraps:
+  - uid_ref: pam-operator
+    email: acme-pam-op-admin@acme.com
+    name: Acme PAM Operator
+    admin: true
+  - uid_ref: pam-rotator
+    email: acme-pam-rot-admin@acme.com
+    name: Acme PAM Rotator
+    admin: false

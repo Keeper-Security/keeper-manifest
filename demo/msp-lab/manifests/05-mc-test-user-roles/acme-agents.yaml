@@ -1,0 +1,38 @@
+# ============================================================
+# MC test-user role attach — Acme Agents — 2026-05-14
+# MC:                acme-agents
+# mc_enterprise_id:  329107
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 05 (subagent-X-2026-05-14).
+# Composes with 04-mc-test-users/acme-agents.yaml. **NEITHER**
+# persona on this MC receives an admin role — both agent-bot and
+# agent-rotator operate as non-admin enterprise users that consume
+# KSM apps for SDK access (tier 06).
+#
+# This file therefore has the SHORTEST users[] block in the matrix
+# (zero rows). Authored for completeness so the per-MC tier-05 set
+# stays uniform (5 files, one per MC) and so the dogfood-coverage
+# matrix's "every MC has a tier-05 manifest" invariant holds.
+#
+# Authoring note: an empty `users:` is valid. The external nodes +
+# roles are still declared so other manifests in the matrix can
+# reference them by uid_ref without violating the closed-world graph.
+#
+# See acme-corp.yaml for the apply ordering + live-smoke caveats.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329107
+
+nodes:
+  - uid_ref: acme-agents-root
+    name: "Acme Agents"
+    external: true
+
+roles:
+  - uid_ref: keeper-administrator
+    name: "Keeper Administrator"
+    node_uid_ref: keeper-enterprise:nodes:acme-agents-root
+    external: true
+
+users: []

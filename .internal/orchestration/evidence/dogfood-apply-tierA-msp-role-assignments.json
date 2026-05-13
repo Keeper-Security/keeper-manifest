@@ -1,0 +1,47 @@
+                     Plan: 04-msp-dogfood-role-assignments                      
+┏━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type          ┃ uid_ref       ┃ Title         ┃ Keeper UID   ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━┩
+│ update │ enterprise_u… │ dogfood-plat… │ dogfood-plat… │ 14030111967… │      │
+│ update │ enterprise_u… │ dogfood-secu… │ dogfood-secu… │ 14030111967… │      │
+└────────┴───────────────┴───────────────┴───────────────┴──────────────┴──────┘
++0 create, ~2 update, -0 delete, !0 conflict, ·3 noop
+
+
+
+         User ID: 1403011196780557
+           Email: dogfood-platform-engineer@augenblik.eu
+    Display Name: Dogfood Platform Engineer
+            Node: Acme Demo Martin MSPlab 
+          Status: Active
+     2FA Enabled: False
+ Transfer Status: Pending transfer
+            Role: All Users              
+    Share Admins: dogfood-platform-admin@augenblik.eu
+                : msawczyn+msplab@acme-demo.com
+
+
+
+
+         User ID: 1403011196780558
+           Email: dogfood-security-auditor@augenblik.eu
+    Display Name: Dogfood Security Auditor
+            Node: Acme Demo Martin MSPlab 
+          Status: Active
+     2FA Enabled: False
+ Transfer Status: Pending transfer
+            Role: All Users              
+    Share Admins: dogfood-platform-admin@augenblik.eu
+                : msawczyn+msplab@acme-demo.com
+
+
+                                 Apply results                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref                   ┃ Keeper UID ┃ Details                    ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ update │ dogfood-platform-engineer │ -          │ email=dogfood-platform-en… │
+│        │                           │            │ commander=enterprise-user  │
+│ update │ dogfood-security-auditor  │ -          │ email=dogfood-security-au… │
+│        │                           │            │ commander=enterprise-user  │
+└────────┴───────────────────────────┴────────────┴────────────────────────────┘
+

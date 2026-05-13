@@ -1,0 +1,22 @@
+Successfully authenticated with Master Password
+[OK] 9 MCs at MSP root
+[OK] 1 MSP-parent KSM apps
+[..] entering MC acme-agents (id=329107)
+[OK] acme-agents: 1 users, 0 KSM apps
+[..] entering MC acme-corp (id=329108)
+[OK] acme-corp: 2 users, 0 KSM apps
+[..] entering MC acme-msp-child (id=329109)
+[OK] acme-msp-child: 1 users, 0 KSM apps
+[..] entering MC acme-pam (id=329110)
+[OK] acme-pam: 2 users, 0 KSM apps
+[..] entering MC acme-policy (id=329111)
+WARNING:root:Throttled (attempt 1/3), retrying in 60 seconds
+[OK] acme-policy: 1 users, 0 KSM apps
+[..] entering MC agent-collab-test-source-persistent (id=328526)
+[OK] agent-collab-test-source-persistent: 0 users, 0 KSM apps
+[..] entering MC agent-collab-test-target-persistent (id=328527)
+[OK] agent-collab-test-target-persistent: 10 users, 0 KSM apps
+[..] entering MC craig-review (id=329236)
+[OK] craig-review: 1 users, 0 KSM apps
+[..] entering MC SDK-Test-MC (id=327071)
+[OK] SDK-Test-MC: 1 users, 0 KSM apps

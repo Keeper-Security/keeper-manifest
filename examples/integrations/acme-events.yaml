@@ -1,0 +1,20 @@
+# Example: keeper-integrations-events.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperIntegrationsEvents metadata.name: acme-event-routing
+schema: keeper-integrations-events.v1
+name: acme-enterprise-events
+manager: keeper-manifest
+
+automator_rules:
+  - uid_ref: ev.auto.share-alert
+    name: Webhook on privileged share
+    trigger: share
+    action: webhook
+    endpoint_uid_ref: ev.endpoint.security-webhooks
+    filter_tags: ["privileged", "prod"]
+
+audit_alerts:
+  - uid_ref: ev.alert.login-anomaly
+    name: Suspicious login volume
+    event_types: ["login_failed_burst"]
+    severity: high
+    notify_emails: ["soc@acme.example.com"]

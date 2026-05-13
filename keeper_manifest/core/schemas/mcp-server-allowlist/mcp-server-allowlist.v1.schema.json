@@ -1,0 +1,86 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "mcp-server-allowlist.v1",
+  "title": "MCP Server Allowlist Manifest (v1)",
+  "description": "Declarative allowlist of approved MCP servers for AI agent deployments. Addresses OWASP MCP Tool Poisoning (2025) and CVE-2025-6514 (CVSS 9.6). Provides schema validation and offline plan diff; write path via KSM/Commander is an upstream gap pending stable MCP registry API.",
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "mcp-server-allowlist.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "servers": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/McpServerEntry" },
+      "default": []
+    }
+  },
+  "definitions": {
+    "McpServerEntry": {
+      "type": "object",
+      "required": ["uid_ref", "name", "server_uri", "transport"],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "server_uri": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transport": {
+          "type": "string",
+          "enum": ["http", "stdio", "sse"]
+        },
+        "sha256_pin": {
+          "type": ["string", "null"]
+        },
+        "version_constraint": {
+          "type": ["string", "null"]
+        },
+        "approved_by": {
+          "type": ["string", "null"]
+        },
+        "approved_at": {
+          "type": ["string", "null"]
+        },
+        "allowed_agents": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "allowed_tools": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "credential_ref": {
+          "type": ["string", "null"]
+        },
+        "risk_level": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"],
+          "default": "medium"
+        },
+        "tags": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "default": {}
+        }
+      }
+    }
+  }
+}

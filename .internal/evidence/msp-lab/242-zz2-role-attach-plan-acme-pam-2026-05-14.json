@@ -1,0 +1,115 @@
+⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...            {
+  "manifest_name": "acme-pam",
+  "summary": {
+    "create": 0,
+    "update": 1,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 2
+  },
+  "order": [
+    "acme-pam-root",
+    "acme-pam-labadmin",
+    "keeper-administrator"
+  ],
+  "changes": [
+    {
+      "kind": "update",
+      "uid_ref": "acme-pam-labadmin",
+      "resource_type": "enterprise_user",
+      "title": "msawczyn+acme-pam-labadmin@augenblik.eu",
+      "keeper_uid": "1413516686786567",
+      "before": {
+        "name": "Acme PAM Lab Admin",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1413516686786562",
+        "role_uid_refs": null
+      },
+      "after": {
+        "name": null,
+        "node_uid_ref": null,
+        "role_uid_refs": [
+          "keeper-enterprise:roles:keeper-administrator"
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "noop",
+      "uid_ref": "acme-pam-root",
+      "resource_type": "enterprise_node",
+      "title": "Acme PAM",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "acme-pam-root",
+        "name": "Acme PAM"
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    },
+    {
+      "kind": "noop",
+      "uid_ref": "keeper-administrator",
+      "resource_type": "enterprise_role",
+      "title": "Keeper Administrator",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "keeper-administrator",
+        "name": "Keeper Administrator",
+        "node_uid_ref": "keeper-enterprise:nodes:acme-pam-root",
+        "user_uid_refs": [],
+        "team_uid_refs": [],
+        "managed_node_uid_refs": [],
+        "privileges": [],
+        "enforcements": {}
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "node.1413516686786562",
+      "resource_type": "enterprise_node",
+      "title": "acme-pam",
+      "keeper_uid": "1413516686786562",
+      "before": {
+        "uid_ref": "node.1413516686786562",
+        "name": "acme-pam"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "user.1413516686786566",
+      "resource_type": "enterprise_user",
+      "title": "msawczyn+acme-pam-admin@augenblik.eu",
+      "keeper_uid": "1413516686786566",
+      "before": {
+        "uid_ref": "user.1413516686786566",
+        "email": "msawczyn+acme-pam-admin@augenblik.eu",
+        "name": "Acme PAM Admin",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1413516686786562",
+        "status": "invited"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "role.1413516686786564",
+      "resource_type": "enterprise_role",
+      "title": "Keeper Administrator",
+      "keeper_uid": "1413516686786564",
+      "before": {
+        "uid_ref": "role.1413516686786564",
+        "name": "Keeper Administrator",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1413516686786562",
+        "visible_below": false,
+        "new_user_inherit": false,
+        "manage_nodes": true
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    }
+  ]
+}

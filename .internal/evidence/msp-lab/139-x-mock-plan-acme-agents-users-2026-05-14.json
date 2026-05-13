@@ -1,0 +1,54 @@
+{
+  "manifest_name": "msp-target-admin-bootstrap.v1",
+  "summary": {
+    "create": 2,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "agent-bot",
+    "agent-rotator"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "agent-bot",
+      "resource_type": "msp_target_admin_bootstrap",
+      "title": "msawczyn+acme-agent-bot@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "agent-bot",
+        "email": "msawczyn+acme-agent-bot@augenblik.eu",
+        "name": "Acme Agents Bot",
+        "node": null,
+        "folder": null,
+        "verbose": false,
+        "keeper_uid": null,
+        "stashed_record_uid": null
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "agent-rotator",
+      "resource_type": "msp_target_admin_bootstrap",
+      "title": "msawczyn+acme-agent-rot@augenblik.eu",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "agent-rotator",
+        "email": "msawczyn+acme-agent-rot@augenblik.eu",
+        "name": "Acme Agents Rotator",
+        "node": null,
+        "folder": null,
+        "verbose": false,
+        "keeper_uid": null,
+        "stashed_record_uid": null
+      },
+      "reason": null
+    }
+  ]
+}

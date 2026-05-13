@@ -1,0 +1,64 @@
+# =============================================================================
+# Keeper Manifest Template: Vault records (L1 login slice)
+# Use case: Bootstrap shared service + CI secrets with stable uid_refs before PAM or KSM bindings consume them.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: none
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# keeper-vault.v1 L1 only models type: login rows. folder_ref values are cross-family pointers
+# into keeper-vault-sharing; replace the tail segment with your real shared-folder uid_ref.
+
+schema: keeper-vault.v1
+
+records:
+  # Platform break-glass automation account — lives under the Infrastructure SF ACL.
+  - uid_ref: rec.vault.svc.terraform
+    type: login
+    title: "Corporate Platform — Terraform Cloud Service User"
+    folder_ref: keeper-vault-sharing:folders:sf.platform.infrastructure
+    notes: "Owned by platform guild — rotate after every operator offboarding."
+    fields:
+      - type: login
+        label: Login
+        value: ["svc-terraform@corp.example"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: URL
+        value: ["https://app.terraform.io"]
+
+  # CI deploy key material — consumed by GitHub Actions + mirrored to KSM in a sibling manifest.
+  - uid_ref: rec.vault.ci.deploy-key
+    type: login
+    title: "Corporate CI — Production Deploy Key"
+    folder_ref: keeper-vault-sharing:folders:sf.devsecops.credentials
+    fields:
+      - type: login
+        label: Username
+        value: ["git-deploy-prod"]
+      - type: keyPair
+        label: SSH Key
+        value:
+          - publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFdpbGxCZS1wbGFjZWhvbGRlcg=="
+            privateKey: "REPLACE_ME_PRIVATE_KEY"
+    custom:
+      - type: text
+        label: Allowed Repositories
+        value: ["corp/platform/*", "corp/payments/*"]
+
+  # Shared support credential — demonstrates multi-purpose API key storage on a login record.
+  - uid_ref: rec.vault.shared.support-api
+    type: login
+    title: "Corporate Shared — Support Portal API Token"
+    folder_ref: keeper-vault-sharing:folders:sf.customer-success.shared
+    fields:
+      - type: login
+        label: Login
+        value: ["svc-support-api@corp.example"]
+      - type: secret
+        label: API Token
+        value: ["REPLACE_ME_API_TOKEN"]
+      - type: url
+        label: URL
+        value: ["https://support.corp.example/api"]

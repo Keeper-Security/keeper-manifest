@@ -1,0 +1,39 @@
+# =============================================================
+# compliance-bundle.v1 — UPSTREAM-GAP / SKIPPED
+#
+# Status: compliance-bundle.v1 is NOT a packaged schema family in
+# keeper-manifest at HEAD (2026-05-15). No JSON Schema, no models,
+# no Commander apply path exists.
+#
+# Declared design intent (for review + future implementation):
+#   - SOC-2 evidence bundle: session recordings + access logs
+#   - PCI-DSS scope: password rotation proof + audit trail
+#   - Auto-export: weekly → encrypted S3 bucket
+#
+# When the family lands upstream, convert this stub to a real manifest:
+#
+#   schema: compliance-bundle.v1
+#   name: acme-fintech-soc2-pci
+#   target_mc: acme-fintech
+#   frameworks:
+#     - soc2-type2
+#     - pci-dss-v4
+#   evidence_sources:
+#     - type: session_recordings
+#       resource_uid_refs: [all]
+#     - type: rotation_audit
+#       policy_ref: acme-fintech-rotation-policy
+#     - type: access_log
+#       retention_days: 365
+#   export:
+#     schedule: weekly
+#     destination: s3://acme-fintech-compliance/keeper/
+#     encryption: sse-kms
+#
+# Gap tracking: https://github.com/Keeper-Security/keeper-manifest/issues/TBD
+# Estimated: Wave 4 (compliance evidence automation)
+# =============================================================
+
+# This file is intentionally a YAML comment block — it is not a valid
+# manifest (no schema: key) to prevent the validator from rejecting it.
+# Rename and populate when compliance-bundle.v1 ships.

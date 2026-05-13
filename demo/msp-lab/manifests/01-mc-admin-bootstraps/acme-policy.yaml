@@ -1,0 +1,46 @@
+# ============================================================
+# MSP target admin bootstrap — Acme Policy — 2026-05-14
+# MC:                acme-policy
+# mc_enterprise_id:  329111
+# Plan / seats:      enterprisePlus / 10
+# ------------------------------------------------------------
+# Purpose: provision ONE admin user inside the acme-policy MC via
+# CreateEnterpriseUserCommand (G1+G2). Replaces the rejected email-invite
+# flow at 01-mc-admin-users/acme-policy.yaml. This admin owns the
+# compliance/reporting baseline (compliance-bundle.v1 + Keeper enterprise
+# audit + breach-watch) inside this MC.
+#
+# Apply path (G4, gated):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply \
+#       demo/msp-lab/manifests/01-mc-admin-bootstraps/acme-policy.yaml --json
+#
+# Provider behaviour: identical to acme-corp; target_mc=329111 routes the
+# CreateEnterpriseUserCommand through SwitchToMcCommand("329111") scope.
+#
+# Composition with 02-mc-admin-roles/acme-policy.yaml: same uid_ref +
+# email pair; Phase F email-match resolves user identity for role attach.
+#
+# Pre-teardown plan shape (G3 evidence 43-*): 1 NOOP because the invited
+# orphan (keeper_uid=1413520981753862) currently occupies this email. Run
+# the teardown helper (G4) to convert the NOOP into a CREATE.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329111
+
+metadata:
+  authored_by: subagent-g3-2026-05-14
+  authored_at: 2026-05-14
+  description: |
+    MSP target admin bootstrap for the "Acme Policy" Managed Company.
+    Provisions an admin user via CreateEnterpriseUserCommand (bound to the
+    MSP admin's device token); credentials land in the MSP admin vault as a
+    stashed login record. Composes with 02-mc-admin-roles/acme-policy.yaml
+    for "Keeper Administrator" role attachment via Phase F email-match.
+    Re-emailed 2026-05-14 to bypass invited-orphan limbo from earlier email-invite path (see evidence 70 RCA + ZZ dispatch).
+
+admin_bootstraps:
+  - uid_ref: acme-policy-labadmin
+    email: acme-policy-admin@acme.com
+    name: Acme Policy Lab Admin

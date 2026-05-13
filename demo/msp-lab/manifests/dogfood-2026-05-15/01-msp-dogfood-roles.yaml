@@ -1,0 +1,52 @@
+# ============================================================
+# Tier A — MSP-parent custom roles for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Two custom roles under the MSP root node (id=1403011196780546):
+#
+#   - "Platform Engineer"  — operator persona (rotate creds, configure PAM,
+#     view audit, no role mgmt). For the dogfood-platform-engineer user.
+#   - "Auditor"            — read-only persona (view audit + secrets metadata,
+#     no creds, no rotation, no role mgmt). For the dogfood-security-auditor.
+#
+# The third persona "Keeper Administrator" is the canonical, tenant-built-in
+# role (id=1403011196780548 in MSP root); it is referenced as `external: true`
+# in 04-msp-dogfood-role-assignments.yaml — never created here.
+#
+# Apply path: keeper-manifest validate / plan / apply against MSP-parent
+# session (no target_mc). The provider runs EnterpriseRoleCommand inline.
+#
+# Idempotency: re-apply emits NOOP per role once the role exists.
+# ============================================================
+
+schema: keeper-enterprise.v1
+
+# All three nodes must be declared in this manifest because role rows
+# require `node_uid_ref` and the closed-world graph rejects unknown refs.
+# Mark the MSP root as `external: true` so apply NEVER attempts to
+# create or modify it.
+nodes:
+  - uid_ref: msp-root
+    name: "Acme Demo Martin MSPlab"
+    external: true
+
+roles:
+  - uid_ref: platform-engineer
+    name: "Platform Engineer"
+    node_uid_ref: keeper-enterprise:nodes:msp-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_rotate_credentials: true
+      allow_configure_pam_tunneling_settings: true
+      allow_launch_pam_tunnels: true
+      allow_view_kcm_recordings: true
+      allow_secrets_manager: true
+
+  - uid_ref: auditor
+    name: "Auditor"
+    node_uid_ref: keeper-enterprise:nodes:msp-root
+    visible_below: true
+    new_user_inherit: false
+    enforcements:
+      allow_view_kcm_recordings: true
+      allow_view_rbi_recordings: true

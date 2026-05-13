@@ -1,0 +1,15 @@
+{
+  "uid": "SRC002",
+  "record_uid": "TGT002",
+  "title": "Synthetic Database Credential",
+  "$type": "databaseCredentials",
+  "fields": [
+    {
+      "type": "host",
+      "value": [
+        "db.example.invalid"
+      ]
+    }
+  ],
+  "custom": []
+}

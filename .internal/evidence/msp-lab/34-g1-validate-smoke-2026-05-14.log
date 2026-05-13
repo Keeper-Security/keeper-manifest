@@ -1,0 +1,11 @@
+ok: schema-valid (msp-target-admin-bootstrap.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+{
+  "ok": true,
+  "family": "msp-target-admin-bootstrap.v1",
+  "mode": "schema_only",
+  "manifest_path": "/private/tmp/g1-smoke-bootstrap.yaml",
+  "stages_completed": [
+    "json_schema",
+    "semantic_rules"
+  ]
+}

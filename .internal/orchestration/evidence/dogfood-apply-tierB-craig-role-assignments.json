@@ -1,0 +1,68 @@
+
+⠋ Syncing...
+⠙ Syncing...
+⠹ Syncing...
+⠸ Syncing...
+⠼ Syncing...
+⠴ Syncing...
+⠦ Syncing...
+⠧ Syncing...
+⠇ Syncing...
+⠏ Syncing...
+⠋ Syncing...
+⠙ Syncing...
+⠹ Syncing...
+⠸ Syncing...
+⠼ Syncing...
+⠴ Syncing...
+⠦ Syncing...
+            
+                    Plan: 04-craig-dogfood-role-assignments                     
+┏━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type          ┃ uid_ref       ┃ Title         ┃ Keeper UID   ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━╇━━━━━━┩
+│ update │ enterprise_u… │ craig-dogfoo… │ craig-dogfoo… │ 14140578526… │      │
+│ update │ enterprise_u… │ craig-dogfoo… │ craig-dogfoo… │ 14140578526… │      │
+└────────┴───────────────┴───────────────┴───────────────┴──────────────┴──────┘
++0 create, ~2 update, -0 delete, !0 conflict, ·3 noop
+
+
+
+         User ID: 1414057852665869
+           Email: craig-dogfood-platform-engineer@augenblik.eu
+    Display Name: Craig Dogfood Platform Engineer
+            Node: craig-review            
+          Status: Active
+     2FA Enabled: False
+ Transfer Status: Not required
+    Share Admins: dogfood-platform-admin@augenblik.eu
+                : demoview@augenblik.eu   
+                : craig-dogfood-platform-admin@augenblik.eu
+                : msawczyn+msplab@acme-demo.com
+
+
+
+
+         User ID: 1414057852665870
+           Email: craig-dogfood-security-auditor@augenblik.eu
+    Display Name: Craig Dogfood Security Auditor
+            Node: craig-review            
+          Status: Active
+     2FA Enabled: False
+ Transfer Status: Not required
+    Share Admins: dogfood-platform-admin@augenblik.eu
+                : demoview@augenblik.eu   
+                : craig-dogfood-platform-admin@augenblik.eu
+                : msawczyn+msplab@acme-demo.com
+
+
+                                 Apply results                                  
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Action ┃ uid_ref                   ┃ Keeper UID ┃ Details                    ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ update │ craig-dogfood-platform-e… │ -          │ email=craig-dogfood-platf… │
+│        │                           │            │ commander=enterprise-user  │
+│ update │ craig-dogfood-security-a… │ -          │ email=craig-dogfood-secur… │
+│        │                           │            │ commander=enterprise-user  │
+└────────┴───────────────────────────┴────────────┴────────────────────────────┘
+

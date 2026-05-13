@@ -1,0 +1,100 @@
+{
+  "manifest_name": "acme-ksm-apps",
+  "summary": {
+    "create": 5,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "ksm.app.acme-automation",
+    "ksm.token.acme-bootstrap",
+    "_ksm_config_output:keeper-ksm:apps:ksm.app.acme-automation|artifacts/ksm/ACME_AUTOMATION_CONFIG.json",
+    "_ksm_share:keeper-ksm:apps:ksm.app.acme-automation|keeper-vault:records:rec.acme.ci.deploy-key",
+    "_ksm_share:keeper-ksm:apps:ksm.app.acme-automation|keeper-vault:records:rec.acme.svc.terraform"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "ksm.app.acme-automation",
+      "resource_type": "ksm_app",
+      "title": "ACME Platform Automation \u2014 KSM App",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "ksm.app.acme-automation",
+        "name": "ACME Platform Automation \u2014 KSM App",
+        "scopes": [
+          "CONFIGURATION",
+          "RECORD"
+        ],
+        "allowed_ips": [
+          "198.51.100.0/24",
+          "203.0.113.10/32"
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "ksm.token.acme-bootstrap",
+      "resource_type": "ksm_token",
+      "title": "acme-platform-bootstrap-2026Q2",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "ksm.token.acme-bootstrap",
+        "name": "acme-platform-bootstrap-2026Q2",
+        "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-automation",
+        "one_time": true,
+        "expiry": "2026-12-31"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share:keeper-ksm:apps:ksm.app.acme-automation:keeper-vault:records:rec.acme.ci.deploy-key",
+      "resource_type": "ksm_record_share",
+      "title": "keeper-ksm:apps:ksm.app.acme-automation -> keeper-vault:records:rec.acme.ci.deploy-key",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-automation",
+        "record_uid_ref": "keeper-vault:records:rec.acme.ci.deploy-key",
+        "editable": false
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "share:keeper-ksm:apps:ksm.app.acme-automation:keeper-vault:records:rec.acme.svc.terraform",
+      "resource_type": "ksm_record_share",
+      "title": "keeper-ksm:apps:ksm.app.acme-automation -> keeper-vault:records:rec.acme.svc.terraform",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-automation",
+        "record_uid_ref": "keeper-vault:records:rec.acme.svc.terraform",
+        "editable": true
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "config:keeper-ksm:apps:ksm.app.acme-automation:artifacts/ksm/ACME_AUTOMATION_CONFIG.json",
+      "resource_type": "ksm_config_output",
+      "title": "artifacts/ksm/ACME_AUTOMATION_CONFIG.json",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-automation",
+        "format": "json",
+        "output_path": "artifacts/ksm/ACME_AUTOMATION_CONFIG.json"
+      },
+      "reason": null
+    }
+  ]
+}
+
+EXIT_JSON_COMBINED=2

@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/msp-target-admin-bootstrap/v1.json",
+  "title": "msp-target-admin-bootstrap.v1",
+  "description": "Bootstrap one or more MC admin users in a target managed company via Commander's CreateEnterpriseUserCommand (encryptedDeviceToken + server-generated master password stashed in the MSP admin's vault). Operator-supplied passwords are explicitly rejected (additionalProperties: false + no password field in $defs.row). Observable state (keeper_uid, stashed_record_uid) lives on the Pydantic model only and is populated by the apply path once wired to live Commander.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "since_pin": "7395c34",
+    "evidence": [
+      "G4 live apply 2026-05-14 against MSP lab tenant (acme-corp MC 329108, acme-pam MC 329110)",
+      "CreateEnterpriseUserCommand inside _with_mc_context (G2 ecadb52)",
+      "Idempotent re-plan: zero actionable deltas (summary.create=0; optional NOOP row documents Phase F email match)",
+      ".internal/audits/msp-target-admin-bootstrap-G4-live-apply-2026-05-14.md"
+    ],
+    "last_verified": "2026-05-14",
+    "notes": "Commander apply live-proven G4 2026-05-14. `keeper-manifest plan --json` exits 2 when the plan has CREATE/UPDATE/DELETE rows (EXIT_CHANGES) even though JSON is valid; exit 0 when only NOOP reconciliation remains and the inventory matches (is_clean)."
+  },
+  "type": "object",
+  "required": ["schema", "target_mc", "admin_bootstraps"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "msp-target-admin-bootstrap.v1"
+    },
+    "target_mc": {
+      "description": "MC enterprise_id (integer) to provision into, or 'msp' for the parent enterprise itself, or the MC name (case-insensitive) when integer ids are unavailable to the author. Matches keeper-enterprise.v1 target_mc semantics.",
+      "oneOf": [
+        {"type": "integer", "minimum": 1},
+        {"type": "string", "minLength": 1}
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Free-form author metadata (owner, ticket id, etc.). Not consumed by the apply path."
+    },
+    "admin_bootstraps": {
+      "type": "array",
+      "minItems": 1,
+      "description": "One or more admin-bootstrap rows. Renamed from `rows[]` in G2 for descriptive API surface before consumers freeze.",
+      "items": {"$ref": "#/$defs/msp_target_admin_bootstrap_row"}
+    }
+  },
+  "$defs": {
+    "msp_target_admin_bootstrap_row": {
+      "type": "object",
+      "required": ["uid_ref", "email"],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "Lowercase symbolic identifier for this bootstrap row (kebab- or snake-cased). Used as the manifest-author handle; not the live keeper_uid."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+          "description": "Email of the new admin user. Must be inside a reserved domain attached to the target MC (e.g. *@acme.com) — Commander rejects auto-create with 'reserved domain' otherwise."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Display name. Passed as the `name` kwarg to CreateEnterpriseUserCommand and stored inside encryptedData JSON."
+        },
+        "node": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Symbolic uid_ref or live node id under the target MC. Defaults to the MC root node when absent."
+        },
+        "folder": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Vault folder for the stashed credential record. Defaults to the MSP admin's personal user folder when absent."
+        },
+        "verbose": {
+          "type": "boolean",
+          "default": false,
+          "description": "Forwarded to CreateEnterpriseUserCommand --verbose."
+        },
+        "admin": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true (the default), the apply path chains an enterprise-role attach (Keeper Administrator) immediately after provisioning the user — collapsing tier-04 + tier-05 into one operation. When false, the user is provisioned without a default role attach. Set false for non-admin personas (end-users, rotators, agent-bots). Gap-C closure 2026-05-14."
+        },
+        "enrol_totp": {
+          "type": "boolean",
+          "default": true,
+          "description": "If true (default), the provider generates a fresh base32 TOTP secret via pyotp.random_base32() at bootstrap time and writes an `otpauth://` URI into the stash record's `oneTimeCode` field. Matches the shape KsmLoginHelper expects (login + password + oneTimeCode) so any downstream automation can authenticate as the bootstrapped admin via the KSM bus. Commander's enterprise API does NOT expose an admin-on-behalf TOTP enrolment path today — the seed lives in the stash record and the user enrols it at first login (or the MSP operator shares the seed via One-Time Share). Opt out per-row by setting `enrol_totp: false`."
+        },
+        "totp_issuer": {
+          "type": "string",
+          "default": "Keeper Manifest",
+          "minLength": 1,
+          "description": "OTP issuer label shown in authenticator apps (Google Authenticator, Authy, Keeper, 1Password, etc.). Defaults to 'Keeper Manifest'. Override per-bootstrap if you want tenant-specific branding (e.g. 'Acme Corp Keeper')."
+        }
+      }
+    }
+  }
+}

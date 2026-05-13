@@ -1,0 +1,47 @@
+# ============================================================
+# MSP Lab Demo — MC admin invite manifest (per-MC)
+# MC:                acme-corp
+# mc_enterprise_id:  329108
+# Plan / seats:      enterprisePlus / 25
+# ------------------------------------------------------------
+# Purpose: invite ONE admin user into the acme-corp MC tenant so the operator
+# can subsequently log in as an MC-level admin and run per-MC manifests
+# (vault, sharing, KSM, enterprise) without re-using the MSP admin session.
+#
+# Apply path (Phase D, gated):
+#   demo/msp-lab/scripts/with-msp-auth.sh python3 -m keeper_manifest.cli.main \
+#       --provider commander apply demo/msp-lab/manifests/01-mc-admin-users/acme-corp.yaml --json
+#
+# Provider behaviour (verified by Phase C2/C3 patches):
+#   - target_mc=329108 → provider calls _with_mc_context(329108, …)
+#       → SwitchToMcCommand("329108")
+#       → discover_enterprise inside MC scope
+#       → enterprise-user --add --invite --email <email> [--displayname "<Name>"]
+#       → SwitchToMspCommand() (restore)
+#   - Commander emits an invitation email to the address below.
+#   - User status remains `invited` until the link is clicked + master password set.
+#
+# Invite-routing convention:
+#   `acme-<mc-slug>-admin@acme.com` — operator's registered acme.com
+#   inbox; the `+<mc-slug>-admin` subaddress disambiguates the 5 invites.
+#
+# Phase D-post pointer:
+#   Once the operator has accepted the invite (status active), role attach happens
+#   in `demo/msp-lab/manifests/02-mc-admin-roles/acme-corp.yaml` (TBA) via the
+#   enterprise_user UPDATE path. We do NOT attempt atomic role attach here
+#   because Commander silently no-ops --add-role for pending invites
+#   (DESIGN.md §3 "enterprise_user invite — Commander's email behaviour").
+#
+# Node placement:
+#   `node_uid_ref` deliberately OMITTED — defaults to MC root node. Avoids the
+#   prefix-stripping question (Phase C3 subagent guidance) and matches the
+#   Keeper Admin Console default "invite at root" behaviour.
+# ============================================================
+
+schema: keeper-enterprise.v1
+target_mc: 329108
+
+users:
+  - uid_ref: acme-corp-admin
+    email: acme-corp-admin@acme.com
+    name: Acme Corp Admin

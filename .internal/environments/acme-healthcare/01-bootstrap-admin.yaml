@@ -1,0 +1,41 @@
+# =============================================================
+# MSP target admin bootstrap — MC: acme-healthcare
+#
+# Three personas for the Healthcare archetype:
+#   hc-admin               — Keeper Admin, TOTP (IT admin)
+#   hc-compliance-officer  — non-admin (Compliance Officer role)
+#   hc-end-user            — non-admin (Clinical Staff role)
+#
+# Apply as MSP parent identity; target_mc routes into the MC.
+# =============================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Healthcare archetype demo — SCIM + policy + JIT, compliance-heavy"
+  operator: "msawczyn+msplab@acme-demo.com"
+  created_for: "Keeper Manifest persona environments demo 2026-05"
+  ticket: "internal/persona-envs-2026-05"
+
+target_mc: acme-healthcare
+
+admin_bootstraps:
+  - uid_ref: hc-admin
+    email: hc-admin@augenblik.eu
+    name: "HC IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "AcmeHealthcare"
+
+  - uid_ref: hc-compliance-officer
+    email: hc-compliance-officer@augenblik.eu
+    name: "HC Compliance Officer"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "AcmeHealthcare"
+
+  - uid_ref: hc-end-user
+    email: hc-end-user@augenblik.eu
+    name: "HC Clinical Staff"
+    admin: false
+    enrol_totp: true
+    totp_issuer: "AcmeHealthcare"

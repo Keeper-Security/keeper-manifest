@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — PacificCare Clinics (Healthcare)
+# Domain: @augenblik.eu
+# Admin email: admin-pacificcare@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Healthcare demo — PAM + HIPAA + session recording for a clinic network"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "healthcare"
+
+target_mc: "PacificCare Clinics"
+
+admin_bootstraps:
+  - uid_ref: pacificcare-it-admin
+    email: admin-pacificcare@augenblik.eu
+    name: "PacificCare IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "PacificCare"

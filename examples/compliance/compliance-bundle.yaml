@@ -1,0 +1,29 @@
+# Example: compliance-bundle.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: ComplianceBundle metadata.name: soc2-type2-evidence
+schema: compliance-bundle.v1
+name: soc2-type2-evidence
+version: "1"
+manager: keeper-manifest
+
+frameworks:
+  - soc2-type2
+
+scope:
+  manifest_paths:
+    - examples/rotation/rotation-policy.yaml
+    - examples/jit/jit-access.yaml
+
+output_dir: compliance-evidence/soc2/
+
+controls:
+  - control_id: CC6.1
+    description: "Logical access — privileged access and authentication controls"
+    report: compliance-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: cc61-logical-access.json
+
+  - control_id: CC6.6
+    description: "Credential rotation and revocation"
+    report: password-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: cc66-credential-rotation.json

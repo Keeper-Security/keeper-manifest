@@ -1,0 +1,433 @@
+{
+  "msp_managed_companies": [
+    {
+      "name": "acme-agents",
+      "plan": "enterprisePlus",
+      "seats": 5,
+      "file_plan": "STORAGE_1TB",
+      "addons": [
+        {
+          "name": "connection_manager",
+          "seats": 5
+        },
+        {
+          "name": "enterprise_audit_and_reporting",
+          "seats": 0
+        },
+        {
+          "name": "enterprise_breach_watch",
+          "seats": 0
+        },
+        {
+          "name": "keeper_endpoint_privilege_manager",
+          "seats": 10
+        },
+        {
+          "name": "privileged_access_manager",
+          "seats": 5
+        },
+        {
+          "name": "remote_browser_isolation",
+          "seats": 5
+        },
+        {
+          "name": "secrets_manager",
+          "seats": 0
+        }
+      ],
+      "mc_enterprise_id": 329107
+    },
+    {
+      "name": "acme-corp",
+      "plan": "enterprisePlus",
+      "seats": 25,
+      "file_plan": "STORAGE_1TB",
+      "addons": [
+        {
+          "name": "compliance_report",
+          "seats": 0
+        },
+        {
+          "name": "enterprise_audit_and_reporting",
+          "seats": 0
+        },
+        {
+          "name": "enterprise_breach_watch",
+          "seats": 0
+        },
+        {
+          "name": "secrets_manager",
+          "seats": 0
+        }
+      ],
+      "mc_enterprise_id": 329108
+    },
+    {
+      "name": "acme-msp-child",
+      "plan": "business",
+      "seats": 5,
+      "file_plan": "STORAGE_100GB",
+      "addons": [
+        {
+          "name": "secrets_manager",
+          "seats": 0
+        }
+      ],
+      "mc_enterprise_id": 329109
+    },
+    {
+      "name": "acme-pam",
+      "plan": "businessPlus",
+      "seats": 10,
+      "file_plan": "STORAGE_1TB",
+      "addons": [
+        {
+          "name": "connection_manager",
+          "seats": 10
+        },
+        {
+          "name": "enterprise_audit_and_reporting",
+          "seats": 0
+        },
+        {
+          "name": "enterprise_breach_watch",
+          "seats": 0
+        },
+        {
+          "name": "keeper_endpoint_privilege_manager",
+          "seats": 20
+        },
+        {
+          "name": "password_rotation",
+          "seats": 0
+        },
+        {
+          "name": "privileged_access_manager",
+          "seats": 10
+        },
+        {
+          "name": "remote_browser_isolation",
+          "seats": 10
+        },
+        {
+          "name": "secrets_manager",
+          "seats": 0
+        }
+      ],
+      "mc_enterprise_id": 329110
+    },
+    {
+      "name": "acme-policy",
+      "plan": "enterprisePlus",
+      "seats": 10,
+      "file_plan": "STORAGE_1TB",
+      "addons": [
+        {
+          "name": "compliance_report",
+          "seats": 0
+        },
+        {
+          "name": "enterprise_audit_and_reporting",
+          "seats": 0
+        },
+        {
+          "name": "enterprise_breach_watch",
+          "seats": 0
+        },
+        {
+          "name": "secrets_manager",
+          "seats": 0
+        }
+      ],
+      "mc_enterprise_id": 329111
+    },
+    {
+      "name": "agent-collab-test-source-persistent",
+      "plan": "business",
+      "seats": 10,
+      "file_plan": "STORAGE_100GB",
+      "addons": [],
+      "mc_enterprise_id": 328526
+    },
+    {
+      "name": "agent-collab-test-target-persistent",
+      "plan": "business",
+      "seats": 10,
+      "file_plan": "STORAGE_100GB",
+      "addons": [],
+      "mc_enterprise_id": 328527
+    },
+    {
+      "name": "craig-review",
+      "plan": "businessPlus",
+      "seats": 25,
+      "file_plan": "STORAGE_1TB",
+      "addons": [
+        {
+          "name": "connection_manager",
+          "seats": 25
+        },
+        {
+          "name": "enterprise_audit_and_reporting",
+          "seats": 0
+        },
+        {
+          "name": "enterprise_breach_watch",
+          "seats": 0
+        },
+        {
+          "name": "keeper_endpoint_privilege_manager",
+          "seats": 50
+        },
+        {
+          "name": "password_rotation",
+          "seats": 0
+        },
+        {
+          "name": "privileged_access_manager",
+          "seats": 25
+        },
+        {
+          "name": "remote_browser_isolation",
+          "seats": 25
+        },
+        {
+          "name": "secrets_manager",
+          "seats": 0
+        }
+      ],
+      "mc_enterprise_id": 329236
+    },
+    {
+      "name": "SDK-Test-MC",
+      "plan": "business",
+      "seats": 5,
+      "file_plan": "STORAGE_100GB",
+      "addons": [],
+      "mc_enterprise_id": 327071
+    }
+  ],
+  "msp_parent_ksm_apps": [
+    {
+      "app_title": "msp-target-admin-bootstrap.v1 Application",
+      "app_uid": "qFbtZ-WAjulpoDxhvEcmlw"
+    }
+  ],
+  "per_mc": {
+    "acme-agents": {
+      "mc_enterprise_id": 329107,
+      "users": [
+        {
+          "email": "msawczyn+acme-agents-labadmin@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "acme-corp": {
+      "mc_enterprise_id": 329108,
+      "users": [
+        {
+          "email": "msawczyn+acme-corp-labadmin@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "msawczyn+labg4corp01@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "acme-msp-child": {
+      "mc_enterprise_id": 329109,
+      "users": [
+        {
+          "email": "msawczyn+acme-msp-child-labadmin@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "acme-pam": {
+      "mc_enterprise_id": 329110,
+      "users": [
+        {
+          "email": "msawczyn+acme-pam-labadmin@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "msawczyn+labg4pam01@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "acme-policy": {
+      "mc_enterprise_id": 329111,
+      "users": [
+        {
+          "email": "msawczyn+acme-policy-labadmin@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "agent-collab-test-source-persistent": {
+      "mc_enterprise_id": 328526,
+      "users": [],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "agent-collab-test-target-persistent": {
+      "mc_enterprise_id": 328527,
+      "users": [
+        {
+          "email": "randomuser-fleet-002-07464c4a@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-004-76e4cacf@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-005-9a9f0c54@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-005-b9b5ef93@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-006-100fb345@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-007-4384760f@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-007-c5875c6b@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-008-b62e8360@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-009-4de610eb@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        },
+        {
+          "email": "randomuser-fleet-009-6f11987c@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator",
+        "agent-collab-test-admin-fleet-002-20260510T175215Z",
+        "agent-collab-test-admin-fleet-004-20260510T182006Z",
+        "agent-collab-test-admin-fleet-005-20260510T182134Z",
+        "agent-collab-test-admin-fleet-005-20260510T193221Z",
+        "agent-collab-test-admin-fleet-006-20260510T193433Z",
+        "agent-collab-test-admin-fleet-007-20260510T213700Z",
+        "agent-collab-test-admin-fleet-007-20260510T214546Z",
+        "agent-collab-test-admin-fleet-008-20260510T220733Z",
+        "agent-collab-test-admin-fleet-009-20260510T225747Z",
+        "agent-collab-test-admin-fleet-009-20260510T230339Z",
+        "asadf",
+        "commander (commander)",
+        "pam"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "craig-review": {
+      "mc_enterprise_id": 329236,
+      "users": [
+        {
+          "email": "demoview@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    },
+    "SDK-Test-MC": {
+      "mc_enterprise_id": 327071,
+      "users": [
+        {
+          "email": "msawczyn+msptest@augenblik.eu",
+          "status": "active",
+          "node_path": null
+        }
+      ],
+      "ksm_apps": [],
+      "error": null,
+      "roles": [
+        "Keeper Administrator"
+      ],
+      "teams": [],
+      "ksm_apps_error": "TypeError: _TransportMixin._run_cmd() got an unexpected keyword argument 'mc_params'"
+    }
+  }
+}

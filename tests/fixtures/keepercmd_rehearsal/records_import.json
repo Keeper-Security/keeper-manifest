@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "tenant": "rehearsal-anon",
+  "run_id": "rehearsal-smoke-2026-05-09",
+  "exported_at": "2026-05-09T01:00:10Z",
+  "records": [
+    {
+      "uid": "T001aaaaaaaaaaaaaa1",
+      "title": "Rehearsal-Login-1",
+      "$type": "login",
+      "fields": {
+        "login": "alice@rehearsal.anon",
+        "password": "REDACTED",
+        "url": "https://app1.rehearsal.anon"
+      },
+      "custom_fields": {},
+      "shared_folder_uid": "SF_ENG_001"
+    },
+    {
+      "uid": "T002bbbbbbbbbbbbbb2",
+      "title": "Rehearsal-Note-1",
+      "$type": "secureNote",
+      "fields": {
+        "notes": "REDACTED"
+      },
+      "custom_fields": {},
+      "shared_folder_uid": "SF_HR_001"
+    }
+  ]
+}

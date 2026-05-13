@@ -1,0 +1,49 @@
+# ============================================================
+# MC test-user bootstraps — Acme Policy — 2026-05-14
+# MC:                acme-policy
+# mc_enterprise_id:  329111
+# Personas:          policy-enforcer (admin role this dispatch;
+#                                     conceptually "Compliance Officer"
+#                                     — see gap-F) +
+#                    policy-end-user (no admin role)
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 04 (subagent-X-2026-05-14).
+# See acme-corp.yaml for the family-repurpose rationale.
+#
+# Test-surface intent:
+#   - policy-enforcer — drives keeper-policy.v1 enforcement rows +
+#     compliance-bundle.v1 evidence emission. Conceptual external
+#     role "Compliance Officer"; this dispatch attaches "Keeper
+#     Administrator" only (gap-F).
+#   - policy-end-user — exercises breach-watch and sharing-report
+#     end-user surfaces from inside the policy MC.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329111
+
+metadata:
+  authored_by: subagent-x-2026-05-14
+  authored_at: "2026-05-14"
+  description: |
+    Dogfooding test matrix tier 04 — Acme Policy test users.
+    Provisions policy-enforcer and policy-end-user personas to exercise
+    keeper-policy.v1 + compliance-bundle.v1 + sharing-report surfaces
+    under non-MSP-admin identities.
+  personas:
+    - policy-enforcer
+    - policy-end-user
+  intended_external_roles:
+    policy-enforcer: "Compliance Officer (deferred — see gap-F)"
+    policy-end-user: "(no admin role)"
+  follow_up_dispatch: G4-retry-then-test-matrix-apply
+
+admin_bootstraps:
+  - uid_ref: policy-enforcer
+    email: acme-policy-enf-admin@acme.com
+    name: Acme Policy Enforcer
+    admin: true
+  - uid_ref: policy-end-user
+    email: acme-policy-end-admin@acme.com
+    name: Acme Policy End User
+    admin: false

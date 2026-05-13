@@ -1,0 +1,35 @@
+# ============================================================
+# Tier A — MSP-parent node hierarchy for dogfood-e2e (2026-05-15)
+# ------------------------------------------------------------
+# Three nodes under the MSP root (id=1403011196780546):
+#
+#   dogfood-engineering          — parent, child of MSP root
+#   dogfood-engineering/platform — child of dogfood-engineering
+#   dogfood-engineering/security — child of dogfood-engineering
+#
+# These nodes serve as the org-chart anchor for the four dogfood
+# personas declared in 03-msp-dogfood-users.yaml. Naming convention
+# avoids collision with the existing stale "DEmo1" node (id=…550).
+#
+# Apply path: keeper-manifest applies through EnterpriseNodeCommand
+# inline (no target_mc — applies at MSP-parent scope).
+# ============================================================
+
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: msp-root
+    name: "Acme Demo Martin MSPlab"
+    external: true
+
+  - uid_ref: dogfood-engineering
+    name: "dogfood-engineering"
+    parent_uid_ref: keeper-enterprise:nodes:msp-root
+
+  - uid_ref: dogfood-engineering-platform
+    name: "platform"
+    parent_uid_ref: keeper-enterprise:nodes:dogfood-engineering
+
+  - uid_ref: dogfood-engineering-security
+    name: "security"
+    parent_uid_ref: keeper-enterprise:nodes:dogfood-engineering

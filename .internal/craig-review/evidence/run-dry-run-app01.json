@@ -1,0 +1,17 @@
+{
+  "dry_run": true,
+  "identity_id": "craig-review-ssh-app01",
+  "manifest_path": ".internal/craig-review/manifests/06-ai-token-broker.yaml",
+  "manifest_sha256": "f4a52c691f728b0d\u2026",
+  "token_name": "craig-review-ssh-app01",
+  "bound_principal": "nhi.craig-review-app01-broker",
+  "scope_resolved": [
+    "rec.craig.demo-app01-creds"
+  ],
+  "effective_ttl_seconds": 300,
+  "child_argv": [
+    "true"
+  ],
+  "audit_sink": null,
+  "note": "No credentials acquired. No child process executed."
+}

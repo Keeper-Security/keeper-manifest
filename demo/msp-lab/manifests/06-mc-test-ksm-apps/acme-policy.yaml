@@ -1,0 +1,36 @@
+# ============================================================
+# MC test-user KSM apps + OTATs — Acme Policy — 2026-05-14
+# MC:                acme-policy
+# mc_enterprise_id:  329111
+# Personas:          policy-enforcer, policy-end-user
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 06 (re-authored Y₁ gap-A closure 2026-05-14).
+# gap-A CLOSED: target_mc 329111 wires apply to acme-policy MC scope.
+# gap-D (owner_user_uid_ref): CLOSED — Y₃.2.
+#
+# Test-surface intent:
+#   policy-enforcer-ksm → KSM app for compliance-bundle.v1 evidence
+#                         emission + keeper-policy.v1 enforcement drift checks.
+#   policy-end-user-ksm → KSM app for breach-watch / sharing-report scripts.
+# ============================================================
+
+schema: keeper-ksm.v1
+target_mc: 329111
+
+apps:
+  - uid_ref: policy-enforcer-ksm
+    name: "Acme Policy — Enforcer KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:policy-enforcer
+  - uid_ref: policy-end-user-ksm
+    name: "Acme Policy — End User KSM App"
+    owner_user_uid_ref: msp-target-admin-bootstrap:admin_bootstraps:policy-end-user
+
+tokens:
+  - uid_ref: policy-enforcer-otat
+    name: "Acme Policy — Enforcer OTAT"
+    app_uid_ref: keeper-ksm:apps:policy-enforcer-ksm
+    one_time: true
+  - uid_ref: policy-end-user-otat
+    name: "Acme Policy — End User OTAT"
+    app_uid_ref: keeper-ksm:apps:policy-end-user-ksm
+    one_time: true

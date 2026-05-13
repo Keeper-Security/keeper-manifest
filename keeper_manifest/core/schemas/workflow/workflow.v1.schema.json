@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-workflow/v1.json",
+  "title": "keeper-workflow.v1",
+  "description": "PAM workflow approval graphs \u2014 approvers, workflow rows, optional request seeds. Packaged JSON Schema aligned with keeper_manifest.core.models_workflow.WorkflowManifestV1; offline validation; Commander pam workflow apply uses in-process verbs where available.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:keeper-workflow-v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema aligned with WorkflowManifestV1. Live tenant behaviour depends on Commander pam workflow surfaces for the target record types."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "keeper-workflow.v1",
+      "default": "keeper-workflow.v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "workflows": {
+      "items": {
+        "$ref": "#/$defs/WorkflowConfig"
+      },
+      "title": "Workflows",
+      "type": "array"
+    },
+    "approvers": {
+      "items": {
+        "$ref": "#/$defs/WorkflowApprover"
+      },
+      "title": "Approvers",
+      "type": "array"
+    },
+    "requests": {
+      "items": {
+        "$ref": "#/$defs/WorkflowRequest"
+      },
+      "title": "Requests",
+      "type": "array"
+    },
+    "states": {
+      "items": {
+        "$ref": "#/$defs/WorkflowState"
+      },
+      "title": "States",
+      "type": "array"
+    }
+  },
+  "$defs": {
+    "WorkflowApprover": {
+      "additionalProperties": false,
+      "description": "One PAM workflow approver identity.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "email": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Email"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "title": "WorkflowApprover",
+      "type": "object"
+    },
+    "WorkflowConfig": {
+      "additionalProperties": false,
+      "description": "One PAM workflow definition.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "resource_uid_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource Uid Ref"
+        },
+        "approver_uid_refs": {
+          "items": {
+            "pattern": "^keeper-workflow:approvers:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "type": "string"
+          },
+          "title": "Approver Uid Refs",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "title": "WorkflowConfig",
+      "type": "object"
+    },
+    "WorkflowRequest": {
+      "additionalProperties": false,
+      "description": "One desired workflow request seed.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "workflow_uid_ref": {
+          "pattern": "^keeper-workflow:workflows:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Workflow Uid Ref",
+          "type": "string"
+        },
+        "requester": {
+          "minLength": 1,
+          "title": "Requester",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "workflow_uid_ref",
+        "requester"
+      ],
+      "title": "WorkflowRequest",
+      "type": "object"
+    },
+    "WorkflowState": {
+      "additionalProperties": false,
+      "description": "Expected state metadata for a workflow request.",
+      "properties": {
+        "uid_ref": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Uid Ref",
+          "type": "string"
+        },
+        "workflow_uid_ref": {
+          "pattern": "^keeper-workflow:workflows:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Workflow Uid Ref",
+          "type": "string"
+        },
+        "status": {
+          "default": "pending",
+          "enum": [
+            "pending",
+            "approved",
+            "denied",
+            "started",
+            "ended"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uid_ref",
+        "workflow_uid_ref"
+      ],
+      "title": "WorkflowState",
+      "type": "object"
+    }
+  }
+}

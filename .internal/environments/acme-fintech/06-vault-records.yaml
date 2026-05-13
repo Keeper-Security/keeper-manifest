@@ -1,0 +1,90 @@
+# =============================================================
+# keeper-vault.v1 — acme-fintech demo vault records
+#
+# Three records demonstrating lock variety:
+#   1. fintech-demo-orientation — type: login, no lock (readable)
+#   2. fintech-prod-db-cred     — type: login, lock.mode: enforce
+#      (prod database credential sealed — gitops unlock only)
+#   3. fintech-compliance-policy — type: generalNote, no lock
+#      (compliance policy doc — HIPAA/PCI reference)
+#
+# Apply: MC scope for acme-fintech.
+# =============================================================
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.fintech.orientation
+    type: login
+    title: "Read this first — AcmeFinTech Keeper Manifest Demo"
+    notes: "Orientation record for acme-fintech MC. Shows PAM, rotation, compliance posture."
+    fields:
+      - type: login
+        value: ["fintech-it-admin@augenblik.eu"]
+      - type: password
+        value: ["SEE_BOOTSTRAP_STASHED_RECORD_IN_MSP_ADMIN_VAULT"]
+      - type: url
+        value: ["https://github.com/Keeper-Security/keeper-manifest"]
+      - type: multiline
+        label: Notes
+        value:
+          - |
+            Welcome to the AcmeFinTech Keeper Manifest demo environment.
+
+            This environment demonstrates:
+            - PAM (privileged access management): bastion + app + MySQL DB
+            - Credential rotation: weekly MySQL admin rotation (PCI-DSS aligned)
+            - Compliance posture: session recording on all resources
+            - Lock enforcement: prod-DB credentials sealed via manifest lock
+
+            Node hierarchy: IT Infrastructure / Security Operations / Compliance
+            Custom roles: FinTech Security Ops | FinTech PAM Operator | FinTech Auditor
+
+  - uid_ref: rec.fintech.prod-db-cred
+    type: login
+    title: "AcmeFinTech — Prod DB admin credential (SEALED)"
+    lock:
+      mode: enforce
+      unlock: gitops
+      reason: "Production database credentials — change lock.mode in manifest to mutate. Git history IS the audit trail."
+      sealed_at: "2026-05-15T11:00:00Z"
+    fields:
+      - type: login
+        value: ["fintech_pam_admin"]
+      - type: password
+        value: ["REPLACE_AFTER_PAM_APPLY_OR_ROTATION"]
+      - type: url
+        value: ["mysql://REPLACE_ME_DB_HOST:3306/fintech_prod"]
+      - type: multiline
+        label: Notes
+        value:
+          - "Mirrors pamUser pamuser.fintech.mysql-admin. Rotation managed by acme-fintech-rotation-policy."
+
+  - uid_ref: rec.fintech.compliance-policy
+    type: generalNote
+    title: "AcmeFinTech — Compliance Policy Reference"
+    fields:
+      - type: multiline
+        label: Policy
+        value:
+          - |
+            ACME FINTECH — KEEPER SECURITY COMPLIANCE POLICY
+            Effective: 2026-05-15
+
+            1. Credential Rotation
+               All privileged credentials rotate on a weekly schedule (PCI-DSS 8.6.3).
+               Rotation managed via keeper-manifest rotation-policy.v1.
+
+            2. Session Recording
+               All PAM sessions (SSH, RDP, MySQL) are recorded (text + graphical).
+               Recordings retained 90 days minimum.
+
+            3. MFA Enforcement
+               All users require TOTP second factor (PCI-DSS 8.4.2).
+
+            4. Least Privilege
+               Custom roles restrict vault export, rotation config, and tunnel settings
+               to the Security Ops and PAM Operator roles only.
+
+            5. Audit Trail
+               All manifest changes tracked in git history (keeper-manifest gitops).
+               Break-glass via KEEPER_MANIFEST_UNLOCK env var requires human approval.

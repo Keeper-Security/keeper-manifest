@@ -1,0 +1,18 @@
+# ============================================================
+# Demo — SaaS credential rotation
+# Shows: keeper-saas-rotation.v1 (AWS IAM key weekly rotation)
+# ============================================================
+schema: keeper-saas-rotation.v1
+
+rotations:
+  - uid_ref: saas.demo.aws-iam-ci
+    name: demo-aws-iam-ci-key-rotation
+    provider: aws
+    schedule: "0 4 * * 0"
+    enabled: true
+
+bindings:
+  - uid_ref: bind.demo.aws-ci-iam
+    rotation_uid_ref: keeper-saas-rotation:rotations:saas.demo.aws-iam-ci
+    record_uid_ref: keeper-vault:records:vault.demo.aws-iam-key
+    account: ci-deployer

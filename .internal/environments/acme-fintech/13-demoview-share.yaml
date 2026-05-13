@@ -1,0 +1,45 @@
+# =============================================================
+# keeper-vault-sharing.v1 — shared folder + demoview grantee
+# (acme-fintech MC)
+#
+# Creates a shared folder titled "AcmeFinTech / Demo View" and grants
+# demoview-fintech@augenblik.eu read-only access (manage_records:
+# false, manage_users: false). The folder is intentionally empty at
+# apply time — existing 06-vault-records records remain owned by the
+# MSP admin in the MC scope. This manifest is forward-looking:
+#
+#   - schema status is `scaffold-only` (V9b record-share lifecycle
+#     still pending), so apply MAY surface CapabilityError. Validate
+#     and plan succeed cleanly today.
+#   - When V9b lands, this manifest gains the share_folders[] kind
+#     "record" rows that move orientation + compliance-policy records
+#     into the shared folder, granting demoview read access without
+#     transferring ownership.
+#   - The lock.mode: enforce records (fintech-prod-db-cred) are
+#     intentionally OUT of scope so locks remain demonstrable.
+#
+# Until V9b lands, demoview's "see vault records" comes via Admin
+# Console (Compliance Reports show all MC records by user) — not via
+# personal-vault sharing.
+# =============================================================
+schema: keeper-vault-sharing.v1
+
+shared_folders:
+  - uid_ref: sf.acmefintech.demoview
+    path: /AcmeFinTech/Demo View
+    defaults:
+      manage_users: false
+      manage_records: false
+      can_edit: false
+      can_share: false
+
+share_folders:
+  - kind: grantee
+    uid_ref: sf.demoview.fintech.grantee
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.acmefintech.demoview
+    grantee:
+      kind: user
+      user_email: demoview-fintech@augenblik.eu
+    permissions:
+      manage_records: false
+      manage_users: false

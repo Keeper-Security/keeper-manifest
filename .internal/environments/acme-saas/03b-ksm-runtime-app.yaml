@@ -1,0 +1,36 @@
+# =============================================================
+# keeper-ksm.v1 — acme-saas runtime-secrets KSM app (split apply)
+#
+# Split from 03-ksm-apps.yaml because the ownership marker write
+# fails after the first app creation (upstream gap: KSM app records
+# are not TypedRecords, so the marker write path fails). Split allows
+# each app to be applied independently so the second app gets created.
+#
+# Apply AFTER 03-ksm-apps.yaml (which creates saas-ci-cd-secrets).
+# =============================================================
+schema: keeper-ksm.v1
+
+target_mc: acme-saas
+
+metadata:
+  description: "SaaS runtime-secrets KSM app — split apply for marker-gap workaround"
+
+apps:
+  - uid_ref: ksm.saas.runtime-secrets
+    name: "saas-runtime-secrets"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+tokens:
+  - uid_ref: tok.saas.runtime-bootstrap
+    name: "saas-runtime-bootstrap-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.saas.runtime-secrets
+    one_time: true
+    expiry: "24h"
+
+clients:
+  - uid_ref: dev.saas.runtime-agent
+    app_uid_ref: keeper-ksm:apps:ksm.saas.runtime-secrets
+    name: "saas-runtime-agent-device"
+    count: 1

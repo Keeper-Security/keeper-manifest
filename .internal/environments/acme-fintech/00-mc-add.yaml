@@ -1,0 +1,32 @@
+# =============================================================
+# Additive MSP manifest — provisions MC "acme-fintech" under MSP lab.
+#
+# Persona: Financial services customer. PAM-heavy, compliance-first.
+# Features: PAM (connections, rotation, RBI, session recording), KSM, EPM.
+# =============================================================
+schema: msp-environment.v1
+name: msp-add-acme-fintech
+manager: "Keeper Manifest Demo MSP Lab"
+
+managed_companies:
+  - name: acme-fintech
+    plan: businessPlus
+    seats: 25
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 25
+      - name: connection_manager
+        seats: 25
+      - name: secrets_manager
+        seats: 0
+      - name: password_rotation
+        seats: 25
+      - name: remote_browser_isolation
+        seats: 25
+      - name: enterprise_audit_and_reporting
+        seats: 0
+      - name: enterprise_breach_watch
+        seats: 0
+      - name: keeper_endpoint_privilege_manager
+        seats: 25

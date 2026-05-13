@@ -1,0 +1,31 @@
+{
+  "_tool": "dsk.propose_offboard",
+  "_args": {"principal_uid": "p.alice"},
+  "_invoked_at": "2026-05-14T14:50:44Z",
+  "_invoked_via": "CallMcpTool",
+  "_server": "user-dsk-mcp",
+  "_status": "green",
+  "result": {
+    "plan_object": {
+      "kind": "dsk.offboard-plan.v1",
+      "provider": "MockProvider",
+      "applied": false,
+      "principal_uid": "p.alice",
+      "cascading_changes": [
+        {"op": "revoke", "record_uid": "rec.db.prod", "remove": {"users": ["p.alice"]}},
+        {"op": "disable_principal", "principal_uid": "p.alice"}
+      ],
+      "next_action": "Review and counter-sign receipt before any separate dsk apply command."
+    },
+    "receipt": {
+      "sha256": "2799c84973d9d1365194cd2b083fa1c4352030255eaa1dfce331446ece8108c6",
+      "timestamp": "2026-05-14T14:50:44Z",
+      "tool": "dsk.propose_offboard",
+      "inputs": {"principal_uid": "p.alice"},
+      "signed_by_server": false
+    },
+    "mock_provider_only": true,
+    "applied": false,
+    "redacted": true
+  }
+}

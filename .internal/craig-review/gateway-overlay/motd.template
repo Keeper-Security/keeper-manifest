@@ -1,0 +1,26 @@
+==============================================================================
+  Craig Demo Terminal — Keeper Manifest
+==============================================================================
+
+  Welcome. You are connected via Keeper PAM tunnel as `keeper-demo`.
+
+  Every command in this session is captured by Keeper's text session
+  recording. Treat this terminal as you would any audited admin shell.
+
+  Quick start:
+
+    tour          One-screen capability tour of keeper-manifest
+    families      List all 51 families that ship in this build
+    apply-demo    Run an apply against the curated sample manifest
+    lock-demo     Walk through the lock-guard negative demo (offline)
+    mcp-demo      Walk through the MCP read-only proposal flow
+
+  Where to read next:
+
+    ~/keeper-manifest-demo/README.md      The walkthrough
+    ~/keeper-manifest-demo/use-cases/     Curated example manifests
+    ~/keeper-manifest-demo/use-cases-overview.md
+
+  Need help?  type:  cat ~/keeper-manifest-demo/README.md
+
+==============================================================================

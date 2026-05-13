@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Meridian Trust Partners (FinTech)
+# Domain: @augenblik.eu
+# Admin email: admin-meridian@augenblik.eu
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "FinTech demo — PAM + compliance for a mid-size investment firm"
+  operator: "msawczyn+lab@acme-demo.com"
+  vertical: "fintech"
+
+target_mc: "Meridian Trust Partners"
+
+admin_bootstraps:
+  - uid_ref: meridian-it-admin
+    email: admin-meridian@augenblik.eu
+    name: "Meridian IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "MeridianTrust"

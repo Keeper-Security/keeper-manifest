@@ -1,0 +1,77 @@
+# ============================================================
+# Demo MC 2 — Vault records + KSM application
+# Tenant: admin@acme.com
+# Shows: keeper-vault.v1, keeper-vault-sharing.v1, keeper-ksm.v1
+# Apply: keeper-manifest --provider commander apply 02-vault-and-ksm.yaml
+#
+# Security note: credential fields below are intentionally empty.
+#   - Records managed by rotation (CI token, DB password) have empty
+#     password fields — the rotation engine fills them on first run.
+#   - One-time secrets (AWS IAM key, GitHub PAT) have empty values.
+#     Set these post-apply via Vault Web UI or a sealed seed manifest:
+#       keeper-manifest apply --ack-sealed my-seed.yaml
+# ============================================================
+schema: keeper-vault.v1
+
+records:
+  # ── Service credentials (login records) ──────────────────
+  - uid_ref: vault.demo.ci-deploy-token
+    type: login
+    title: "Demo — CI/CD Deploy Token"
+    fields:
+      - type: login
+        value: ["ci-deployer@acme.local"]
+      - type: password
+        value: []
+        # value is empty — set by keeper-saas-rotation.v1 on first rotation.
+      - type: url
+        value: ["https://ci.acme.local"]
+      - type: multiline
+        label: Notes
+        value: ["Managed by keeper-manifest. Rotation via keeper-saas-rotation.v1."]
+
+  - uid_ref: vault.demo.aws-iam-key
+    type: login
+    title: "Demo — AWS IAM Access Key (CI Deployer)"
+    fields:
+      - type: login
+        value: ["AKIADEMOEXAMPLE0001"]
+      - type: password
+        value: []
+        # Set the secret access key post-apply via Vault Web UI,
+        # or use a sealed seed manifest for bulk import.
+      - type: url
+        value: ["https://console.aws.amazon.com"]
+      - type: multiline
+        label: Notes
+        value: ["AWS IAM key for demo CI pipeline. Rotated weekly via keeper-saas-rotation.v1."]
+
+  - uid_ref: vault.demo.db-app-password
+    type: login
+    title: "Demo — App Database Password"
+    fields:
+      - type: login
+        value: ["app_service@acme.local"]
+      - type: password
+        value: []
+        # Rotated by pam-environment PAM rotation policy; leave empty.
+      - type: url
+        value: ["postgresql://10.100.0.20:5432/appdb"]
+      - type: multiline
+        label: Notes
+        value: ["Rotated by pam-environment PAM rotation policy."]
+
+  - uid_ref: vault.demo.github-pat
+    type: login
+    title: "Demo — GitHub Personal Access Token"
+    fields:
+      - type: login
+        value: ["admin-demo"]
+      - type: password
+        value: []
+        # Set the PAT post-apply via Vault Web UI or a sealed seed manifest.
+      - type: url
+        value: ["https://github.com"]
+      - type: multiline
+        label: Notes
+        value: ["Demo PAT. KSM-exposed to CI pipeline via keeper-manifest-demo-ksm app."]

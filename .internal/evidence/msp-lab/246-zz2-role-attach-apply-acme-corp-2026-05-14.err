@@ -1,0 +1,4 @@
+<frozen runpy>:130: RuntimeWarning: 'keeper_manifest.cli.main' found in sys.modules after import of package 'keeper_manifest.cli', but prior to execution of 'keeper_manifest.cli.main'; this may result in unpredictable behaviour
+Successfully authenticated with Master Password
+WARNING:root:User acme-corp-labadmin is not found: Skipping
+provider error: [enterprise_user uid_ref=acme-corp-labadmin] Enterprise user update failed: CommandError: enterprise-user: No such user(s). Next: verify Commander enterprise admin permissions, target user acceptance state, and role/team identifiers, then retry

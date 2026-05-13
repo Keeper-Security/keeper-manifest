@@ -1,0 +1,101 @@
+⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...⠦ Syncing...⠧ Syncing...⠇ Syncing...⠏ Syncing...⠋ Syncing...⠙ Syncing...⠹ Syncing...⠸ Syncing...⠼ Syncing...⠴ Syncing...            {
+  "manifest_name": "acme-msp-child",
+  "summary": {
+    "create": 0,
+    "update": 1,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 2
+  },
+  "order": [
+    "acme-msp-child-root",
+    "acme-msp-child-admin",
+    "keeper-administrator"
+  ],
+  "changes": [
+    {
+      "kind": "update",
+      "uid_ref": "acme-msp-child-admin",
+      "resource_type": "enterprise_user",
+      "title": "msawczyn+acme-msp-child-admin@augenblik.eu",
+      "keeper_uid": "1413512391819270",
+      "before": {
+        "name": "Acme MSP Child Admin",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1413512391819266",
+        "role_uid_refs": null,
+        "status": "invited"
+      },
+      "after": {
+        "name": null,
+        "node_uid_ref": null,
+        "role_uid_refs": [
+          "keeper-enterprise:roles:keeper-administrator"
+        ],
+        "status": "active"
+      },
+      "reason": null
+    },
+    {
+      "kind": "noop",
+      "uid_ref": "acme-msp-child-root",
+      "resource_type": "enterprise_node",
+      "title": "Acme MSP Child",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "acme-msp-child-root",
+        "name": "Acme MSP Child"
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    },
+    {
+      "kind": "noop",
+      "uid_ref": "keeper-administrator",
+      "resource_type": "enterprise_role",
+      "title": "Keeper Administrator",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "keeper-administrator",
+        "name": "Keeper Administrator",
+        "node_uid_ref": "keeper-enterprise:nodes:acme-msp-child-root",
+        "user_uid_refs": [],
+        "team_uid_refs": [],
+        "managed_node_uid_refs": [],
+        "privileges": [],
+        "enforcements": {}
+      },
+      "reason": "external: tenant-pre-existing object adopted by reference"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "node.1413512391819266",
+      "resource_type": "enterprise_node",
+      "title": "acme-msp-child",
+      "keeper_uid": "1413512391819266",
+      "before": {
+        "uid_ref": "node.1413512391819266",
+        "name": "acme-msp-child"
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    },
+    {
+      "kind": "skip",
+      "uid_ref": "role.1413512391819268",
+      "resource_type": "enterprise_role",
+      "title": "Keeper Administrator",
+      "keeper_uid": "1413512391819268",
+      "before": {
+        "uid_ref": "role.1413512391819268",
+        "name": "Keeper Administrator",
+        "node_uid_ref": "keeper-enterprise:nodes:node.1413512391819266",
+        "visible_below": false,
+        "new_user_inherit": false,
+        "manage_nodes": true
+      },
+      "after": {},
+      "reason": "unmanaged enterprise object; pass allow_delete=True to remove"
+    }
+  ]
+}

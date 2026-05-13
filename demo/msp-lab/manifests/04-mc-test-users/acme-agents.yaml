@@ -1,0 +1,51 @@
+# ============================================================
+# MC test-user bootstraps — Acme Agents — 2026-05-14
+# MC:                acme-agents
+# mc_enterprise_id:  329107
+# Personas:          agent-bot (no admin role; KSM SDK consumer) +
+#                    agent-rotator (no admin role; rotation/automation)
+# ------------------------------------------------------------
+# Dogfooding test matrix tier 04 (subagent-X-2026-05-14).
+# See acme-corp.yaml for the family-repurpose rationale.
+#
+# Test-surface intent:
+#   - agent-bot — exercises NHI-style KSM-only access (vault read +
+#     KSM SDK fetch). NOT given an admin role; receives a dedicated
+#     KSM app + OTAT in tier 06 to drive the SDK loop.
+#   - agent-rotator — exercises rotation SDK + automation flows.
+#     Same posture as agent-bot — KSM-only, no admin role.
+#
+# Note: acme-agents has the smallest seat count (5) of the 5 MCs; both
+# personas fit comfortably within the seat budget alongside the
+# pre-existing acme-agents-admin.
+# ============================================================
+
+schema: msp-target-admin-bootstrap.v1
+target_mc: 329107
+
+metadata:
+  authored_by: subagent-x-2026-05-14
+  authored_at: "2026-05-14"
+  description: |
+    Dogfooding test matrix tier 04 — Acme Agents test users.
+    Provisions agent-bot and agent-rotator personas to exercise
+    NHI-style KSM-driven access from non-MSP-admin identities. Both
+    personas operate without admin role; tier 06 binds each to a
+    dedicated KSM app + OTAT for SDK-driven smoke loops.
+  personas:
+    - agent-bot
+    - agent-rotator
+  intended_external_roles:
+    agent-bot: "(no admin role)"
+    agent-rotator: "(no admin role)"
+  follow_up_dispatch: G4-retry-then-test-matrix-apply
+
+admin_bootstraps:
+  - uid_ref: agent-bot
+    email: acme-agent-bot-admin@acme.com
+    name: Acme Agents Bot
+    admin: false
+  - uid_ref: agent-rotator
+    email: acme-agent-rot-admin@acme.com
+    name: Acme Agents Rotator
+    admin: false
