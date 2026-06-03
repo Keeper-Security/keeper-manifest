@@ -1,0 +1,88 @@
+{
+  "manifest_name": "acme-vault-records",
+  "summary": {
+    "create": 2,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "rec.acme.svc.terraform",
+    "rec.acme.ci.deploy-key"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "rec.acme.svc.terraform",
+      "resource_type": "login",
+      "title": "ACME \u2014 Terraform automation user",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "rec.acme.svc.terraform",
+        "type": "login",
+        "title": "ACME \u2014 Terraform automation user",
+        "folder_ref": "keeper-vault-sharing:folders:acme.sf.devops",
+        "notes": "Owned by platform \u2014 replace secrets with KSM in higher environments.",
+        "fields": [
+          {
+            "type": "login",
+            "label": "Login",
+            "value": [
+              "svc-terraform@acme.com"
+            ]
+          },
+          {
+            "type": "password",
+            "label": "Password",
+            "value": [
+              "***redacted***"
+            ]
+          },
+          {
+            "type": "url",
+            "label": "URL",
+            "value": [
+              "https://git.acme.com"
+            ]
+          }
+        ]
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "rec.acme.ci.deploy-key",
+      "resource_type": "login",
+      "title": "ACME CI \u2014 deploy key material",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "rec.acme.ci.deploy-key",
+        "type": "login",
+        "title": "ACME CI \u2014 deploy key material",
+        "folder_ref": "keeper-vault-sharing:folders:acme.sf.devops",
+        "fields": [
+          {
+            "type": "login",
+            "label": "Username",
+            "value": [
+              "git-deploy-prod"
+            ]
+          },
+          {
+            "type": "keyPair",
+            "label": "SSH Key",
+            "value": [
+              "***redacted***"
+            ]
+          }
+        ]
+      },
+      "reason": null
+    }
+  ]
+}
+
+EXIT_JSON_COMBINED=2

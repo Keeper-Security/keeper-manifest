@@ -1,0 +1,273 @@
+"""Mixin - ``gateway-ha.v1`` partial Commander apply support."""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_keepercommander_version_for_apply,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+_COMMAND = "pam gateway set-max-instances"
+_COMMAND_MODULE = "keepercommander.commands.discoveryrotation"
+_COMMAND_NAME = "PAMSetMaxInstancesCommand"
+_UPGRADE_NEXT_ACTION = "upgrade keepercommander to a build with gateway HA verbs"
+_UNSUPPORTED_NEXT_ACTION = "monitor Keeper Gateway HA API - no release date confirmed"
+_ALLOWED_FIELDS = frozenset(
+    {
+        "gateway",
+        "gateway_uid",
+        "gateway_uid_ref",
+        "max_instances",
+        "name",
+    }
+)
+_IGNORED_DEFAULTS: dict[str, Any] = {
+    "strategy": "active_passive",
+    "members": [],
+    "health_check": {
+        "interval_seconds": 30,
+        "timeout_seconds": 10,
+        "failure_threshold": 3,
+        "recovery_threshold": 2,
+    },
+    "failover_delay_seconds": 0,
+    "session_persistence": False,
+}
+
+
+def _plan_changes(plan: Plan) -> list[Change]:
+    ordered = plan.ordered()
+    seen = {id(change) for change in ordered}
+    return ordered + [change for change in plan.changes if id(change) not in seen]
+
+
+def _change_payload(change: Change) -> dict[str, Any]:
+    return change.before if change.kind is ChangeKind.DELETE else change.after
+
+
+def _unsupported_field(payload: Mapping[str, Any]) -> str | None:
+    for field, value in payload.items():
+        if field in _ALLOWED_FIELDS:
+            continue
+        if field in _IGNORED_DEFAULTS and value == _IGNORED_DEFAULTS[field]:
+            continue
+        if value in (None, "", [], {}):
+            continue
+        return field
+    return None
+
+
+def _gateway_selector(change: Change, payload: Mapping[str, Any]) -> str:
+    value = (
+        payload.get("gateway")
+        or payload.get("gateway_uid")
+        or payload.get("gateway_uid_ref")
+        or change.keeper_uid
+        or payload.get("name")
+        or change.title
+        or change.uid_ref
+    )
+    if not value:
+        raise CapabilityError(
+            reason="gateway-ha.v1 max_instances apply requires a gateway name or UID",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="set gateway/name on the gateway-ha.v1 row",
+        )
+    return str(value)
+
+
+def _max_instances(change: Change, payload: Mapping[str, Any]) -> int:
+    raw = payload.get("max_instances")
+    if raw is None:
+        raise CapabilityError(
+            reason="gateway-ha.v1 Commander apply supports only max_instances",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UNSUPPORTED_NEXT_ACTION,
+        )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise CapabilityError(
+            reason="gateway-ha.v1 max_instances must be an integer >= 1",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="set max_instances to an integer >= 1",
+        ) from exc
+    if value < 1:
+        raise CapabilityError(
+            reason="gateway-ha.v1 max_instances must be an integer >= 1",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="set max_instances to an integer >= 1",
+        )
+    return value
+
+
+def _command_class(change: Change) -> type[Any]:
+    _ensure_keepercommander_version_for_apply()
+    try:
+        module = importlib.import_module(_COMMAND_MODULE)
+        command_cls = getattr(module, _COMMAND_NAME)
+    except (ImportError, AttributeError) as exc:
+        raise CapabilityError(
+            reason=f"Commander {_COMMAND_NAME} is unavailable: {exc}",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UPGRADE_NEXT_ACTION,
+        ) from exc
+    return command_cls
+
+
+def _argv(gateway: str, max_instances: int) -> list[str]:
+    return [
+        "pam",
+        "gateway",
+        "set-max-instances",
+        "--gateway",
+        gateway,
+        "--max-instances",
+        str(max_instances),
+    ]
+
+
+class _GatewayHaMixin:
+    if TYPE_CHECKING:
+
+        def _get_keeper_params(self) -> Any: ...
+
+        def _with_keeper_session_refresh(self, fn: Callable[[], Any]) -> Any: ...
+
+    def discover_gateway_ha(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
+        """Return live gateway HA configuration from PAM module."""
+        try:
+            from keepercommander.commands.pam.pam_cmd import (  # noqa: PLC0415
+                PAMGatewayListCommand,
+            )
+
+            params = self._get_keeper_params()
+            cmd = PAMGatewayListCommand()
+            result = cmd.execute(params, output="json") or {}
+            gateways = result.get("gateways", []) if isinstance(result, dict) else []
+            return {
+                str(gw.get("uid") or gw.get("name") or i): gw
+                for i, gw in enumerate(gateways)
+                if isinstance(gw, dict)
+            }
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def apply_gateway_ha_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``gateway-ha.v1`` max_instances through Commander.
+
+        Full HA topology, health policy, failover, and cluster membership remain
+        upstream-blocked until Commander exposes dedicated HA verbs.
+        """
+        outcomes: list[ApplyOutcome] = []
+        for change in _plan_changes(plan):
+            if change.kind is ChangeKind.CONFLICT:
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=change.keeper_uid or "",
+                        action="conflict",
+                        details={"reason": change.reason or "blocked"},
+                    )
+                )
+                continue
+
+            if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=change.keeper_uid or "",
+                        action="noop",
+                        details={"dry_run": dry_run, "skipped": change.kind.value},
+                    )
+                )
+                continue
+
+            if change.kind is ChangeKind.DELETE:
+                raise CapabilityError(
+                    reason="gateway-ha.v1 DELETE has no Commander verb",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=_UNSUPPORTED_NEXT_ACTION,
+                )
+
+            payload = _change_payload(change)
+            unsupported = _unsupported_field(payload)
+            if unsupported:
+                raise CapabilityError(
+                    reason=f"gateway-ha.v1 field '{unsupported}' has no Commander verb",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=_UNSUPPORTED_NEXT_ACTION,
+                )
+
+            gateway = _gateway_selector(change, payload)
+            max_instances = _max_instances(change, payload)
+            commander_argv = _argv(gateway, max_instances)
+
+            if dry_run:
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or gateway,
+                        keeper_uid=change.keeper_uid or "",
+                        action=change.kind.value,
+                        details={
+                            "dry_run": True,
+                            "command": _COMMAND,
+                            "commander_argv": commander_argv,
+                        },
+                    )
+                )
+                continue
+
+            command_cls = _command_class(change)
+            kwargs = {"gateway": gateway, "max_instances": max_instances}
+
+            def _run() -> Any:
+                return command_cls().execute(self._get_keeper_params(), **kwargs)
+
+            try:
+                if hasattr(self, "_with_keeper_session_refresh"):
+                    self._with_keeper_session_refresh(_run)
+                else:
+                    _run()
+            except CapabilityError:
+                raise
+            except Exception as exc:
+                raise CapabilityError(
+                    reason=f"gateway-ha.v1 max_instances apply failed: {type(exc).__name__}: {exc}",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="inspect Commander output and retry",
+                    context={"kwargs": kwargs},
+                ) from exc
+
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or gateway,
+                    keeper_uid=change.keeper_uid or "",
+                    action=change.kind.value,
+                    details={"dry_run": False, "command": _COMMAND, "kwargs": kwargs},
+                )
+            )
+
+        return outcomes
+
+
+__all__ = ["_GatewayHaMixin"]

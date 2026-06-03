@@ -1,0 +1,48 @@
+schema: ai-token.v1
+name: keeper-manifest-run-codex-agent
+version: "1"
+manager: keeper-manifest
+
+# An AI coding agent identity for a Codex-style agent running in a sandbox.
+#
+# Usage:
+#   keeper-manifest run --identity codex-dev-agent -- codex --task "add unit tests"
+#   keeper-manifest run --identity codex-dev-agent --dry-run -- codex --task "refactor auth module"
+#
+# The agent receives the minimum secrets it needs to do its job (dev DB
+# password + read-only API key) for exactly 30 minutes.  No human operator
+# holds or rotates these values during the session.
+
+tokens:
+  - name: codex-dev-agent
+    description: >
+      Short-lived execute credential for an AI coding agent working on the
+      development environment.  Scoped to dev infrastructure only; never
+      touches staging or production resources.
+    agent_uid_ref: nhi.codex-dev-agent      # uid_ref of the AI agent NHI record
+    ttl_seconds: 1800                        # 30 minutes per coding task
+    revocation: task_complete                # revoke when the agent signals done
+    audit_log: true
+    max_issuances_per_hour: 5               # low rate limit — each task gets one token
+
+    resources:
+      - uid_ref: rec.dev-postgres-password   # development DB credentials
+        scope: execute
+        allow_secret_fetch: true
+        allow_connection: true              # PAM tunnel for DB schema inspection
+
+      - uid_ref: rec.dev-api-key            # internal REST API key (read-only)
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false
+
+      - uid_ref: rec.github-app-token       # GitHub App token for PR creation
+        scope: execute
+        allow_secret_fetch: true
+        allow_connection: false
+
+    workload_identity:
+      federation_type: spiffe
+      issuer_uri: https://spiffe.internal.acme.com
+      subject_pattern: "spiffe://acme.com/codex-sandbox/dev"
+      max_token_lifetime_seconds: 3600

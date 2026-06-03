@@ -1,0 +1,85 @@
+# State files (contain UIDs, environment-specific)
+.keeper-manifest-state.json
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+.venv-*/
+venv/
+
+# Local credentials and scratch files
+*.creds.env
+/tmp/*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Live smoke logs (never commit)
+.smoke-runs/
+.live-smoke/
+.keeper-manifest-smoke-locks/
+
+# Raw transcript artefacts before they are reviewed and promoted into
+# docs/live-proof/. Keep raw outputs out of git; only the sanitized,
+# pin-stamped copy under docs/live-proof/ is committed.
+evidence/
+# Curated persona lab verification transcripts (ACME-only; paths scrubbed to <repo>/).
+!examples/use-cases/**/evidence/
+!examples/use-cases/**/evidence/**
+
+# MkDocs (build locally / CI; do not commit HTML output)
+site/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+tests/fixtures/minisign-rehearsal/signing_key.pem
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Co-Orchestrator watcher heartbeat log (per-machine; not source of truth)
+# See .internal/scripts/co-orchestrator-watcher/README.md + .internal/audits/watcher-pattern-audit-2026-05-14.md Q12
+.internal/orchestration/co-orchestrator-watcher.log
+docs/co-orchestrator-watcher.log
+
+# Sealed seed manifests — contain plain-text credentials for one-time import.
+# NEVER commit these. Apply once, then delete or encrypt with SOPS/age.
+# See docs/security/credential-handling.md
+*-seed.yaml
+*-seed.yml
+*-sealed.yaml
+*-sealed.yml
+*-secrets.yaml
+*-secrets.yml
+*-credentials.yaml
+*-credentials.yml
+*-creds.yaml
+*-creds.yml
+
+# Local demo tree (showcase + msp-lab) — recovered from history; not published upstream
+demo/
+
+# Agent session internals — development journal, lessons, scaffolds, review artifacts
+.internal/
+
+# Local FastHTML or WebUI runtime folders
+.keeper-manifest-webui/
+**/_sqlite.db
+**/_sessions.json
+**/sessions.json
+*.pdf
+

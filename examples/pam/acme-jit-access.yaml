@@ -1,0 +1,39 @@
+# ACME JIT access gallery: privileged SSH and database access windows.
+schema: jit-access.v1
+name: acme-jit-access
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: acme-prod-ssh-jit
+    description: "Time-boxed admin access to the production bastion."
+    resources:
+      - uid_ref: res.acme.web01
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 60
+      max_extensions: 1
+    approval:
+      mode: single
+      approvers:
+        - "sre-oncall@acme.example"
+    audit_log: true
+    auto_revoke: true
+
+  - name: acme-database-readonly-jit
+    description: "Short-lived database troubleshooting access."
+    resources:
+      - uid_ref: res.acme.pg01
+        role: read_only
+        justification_required: true
+    window:
+      duration_minutes: 30
+      max_extensions: 0
+    approval:
+      mode: dual
+      approvers:
+        - "dba-lead@acme.example"
+        - "security@acme.example"
+    audit_log: true
+    auto_revoke: true

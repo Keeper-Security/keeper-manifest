@@ -1,0 +1,174 @@
+# =============================================================================
+# Keeper Manifest Template: AWS production fleet
+# Use case: Single AWS org — RDS endpoints + EC2 jump/RDP + IAM-style rotation on service users.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: none (use resources[].users[].rotation_settings — not pam_configurations[].default_rotation_schedule)
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# Replace REPLACE_ME_* audit keys with least-privilege discovery credentials created
+# for Commander/PAM — never paste long-lived root keys into Git.
+
+schema: pam-environment.v1
+version: "1"
+name: corp-prod-aws-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.corp-prod.users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.corp-prod.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.corp-prod.aws
+    name: "Corporate Production — AWS PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.corp-prod.aws
+    environment: aws
+    title: "Corporate Production — AWS Cloud PAM Configuration"
+    gateway_uid_ref: gw.corp-prod.aws
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "on"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    aws_id: "123456789012"
+    aws_access_key_id: "REPLACE_ME_AWS_ACCESS_KEY_ID"
+    aws_secret_access_key: "REPLACE_ME_AWS_SECRET_ACCESS_KEY"
+    aws_region_names:
+      - us-east-1
+      - eu-west-1
+    port_mapping:
+      - "2222=ssh"
+      - "33306=mysql"
+      - "35432=postgresql"
+
+resources:
+  # EC2 bastion — SSH sessions and tunnel egress to private RDS.
+  - uid_ref: res.corp-prod.ec2.bastion
+    type: pamMachine
+    title: "corp-prod-ec2-bastion-a"
+    pam_configuration_uid_ref: cfg.corp-prod.aws
+    shared_folder: resources
+    host: ec2-bastion-a.corp-prod.example
+    port: "22"
+    ssl_verification: true
+    operating_system: Linux
+    provider_region: us-east-1
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      port_forward:
+        port: "2222"
+        reuse_port: true
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.corp-prod.bastion.admin
+    users:
+      - uid_ref: pamuser.corp-prod.bastion.admin
+        type: pamUser
+        title: "corp-prod-bastion-sudo"
+        login: ssm-bootstrap
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: iam_user
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "30 4 * * 0"
+          password_complexity: "40,10,10,10,5"
+
+  # PostgreSQL (Aurora-style) primary writer endpoint.
+  - uid_ref: res.corp-prod.rds.orders-pg
+    type: pamDatabase
+    title: "corp-prod-rds-orders-postgres"
+    pam_configuration_uid_ref: cfg.corp-prod.aws
+    shared_folder: resources
+    database_type: postgresql
+    database_id: aurora-orders-pg
+    host: orders-pg.corp-prod.xxxxx.us-east-1.rds.amazonaws.com
+    port: "5432"
+    use_ssl: true
+    provider_region: us-east-1
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      port_forward:
+        port: "35432"
+        reuse_port: true
+      connection:
+        protocol: postgresql
+        port: "5432"
+        administrative_credentials_uid_ref: pamuser.corp-prod.pg.admin
+        default_database: orders
+    users:
+      - uid_ref: pamuser.corp-prod.pg.admin
+        type: pamUser
+        title: "corp-prod-orders-pg-admin"
+        login: pam_orders_admin
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "15 3 * * *"
+          password_complexity: "32,5,5,5,5"
+
+  # MySQL-compatible analytics replica — separate schedule to reduce blast radius.
+  - uid_ref: res.corp-prod.rds.analytics-mysql
+    type: pamDatabase
+    title: "corp-prod-rds-analytics-mysql"
+    pam_configuration_uid_ref: cfg.corp-prod.aws
+    shared_folder: resources
+    database_type: mysql
+    database_id: analytics-mysql-001
+    host: analytics-mysql.corp-prod.xxxxx.eu-west-1.rds.amazonaws.com
+    port: "3306"
+    use_ssl: true
+    provider_region: eu-west-1
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      port_forward:
+        port: "33306"
+        reuse_port: true
+      connection:
+        protocol: mysql
+        port: "3306"
+        administrative_credentials_uid_ref: pamuser.corp-prod.mysql.admin
+        default_database: analytics
+    users:
+      - uid_ref: pamuser.corp-prod.mysql.admin
+        type: pamUser
+        title: "corp-prod-analytics-mysql-admin"
+        login: pam_analytics_admin
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "20 2 * * 6"
+          password_complexity: "32,5,5,5,5"

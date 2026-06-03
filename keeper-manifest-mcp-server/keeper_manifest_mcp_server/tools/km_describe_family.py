@@ -1,0 +1,60 @@
+"""MCP tool: km_describe_family — describe a manifest family.
+
+Read-only. Returns schema path, capability status, example manifest path.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def km_describe_family(family_id: str) -> dict[str, Any]:
+    """Describe a keeper-manifest family: schema path, capability status, example path.
+
+    Args:
+        family_id: The family identifier (e.g. 'keeper-vault.v1').
+
+    Returns:
+        dict with: family_id, found (bool), schema_resource (str),
+                   example_path (str or None), description (str).
+    """
+    from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
+
+    if family_id not in SCHEMA_RESOURCE_BY_FAMILY:
+        return {
+            "family_id": family_id,
+            "found": False,
+            "error": (
+                f"Family '{family_id}' not found in schema registry. "
+                f"Use km_list_families() to see all {len(SCHEMA_RESOURCE_BY_FAMILY)} families."
+            ),
+        }
+
+    schema_resource = SCHEMA_RESOURCE_BY_FAMILY[family_id]
+
+    example_path: str | None = None
+    examples_dir = _REPO_ROOT / "examples"
+    if examples_dir.exists():
+        for yaml_file in examples_dir.rglob("*.yaml"):
+            try:
+                content = yaml_file.read_text()
+                if family_id in content:
+                    example_path = str(yaml_file.relative_to(_REPO_ROOT))
+                    break
+            except OSError:
+                continue
+
+    return {
+        "family_id": family_id,
+        "found": True,
+        "schema_resource": str(schema_resource),
+        "example_path": example_path,
+        "description": (
+            f"Manifest family '{family_id}'. Schema resource: {schema_resource}. "
+            f"Use keeper-manifest validate/plan/apply with a YAML file declaring "
+            f"'schema: {family_id}'."
+        ),
+    }

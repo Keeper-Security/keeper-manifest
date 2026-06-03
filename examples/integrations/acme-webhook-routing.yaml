@@ -1,0 +1,45 @@
+# ACME integrations gallery: webhook routes for Keeper event streams.
+schema: keeper-integrations-events.v1
+name: acme-webhook-routing
+manager: keeper-manifest
+
+automator_rules:
+  - uid_ref: events.rule.acme.privileged-share
+    name: Privileged share webhook
+    trigger: share
+    action: webhook
+    endpoint_uid_ref: events.route.acme.soc-webhook
+    filter_tags:
+      - privileged
+      - production
+
+audit_alerts:
+  - uid_ref: events.alert.acme.failed-logins
+    name: Failed login burst
+    event_types:
+      - login_failed
+      - device_login_failed
+    severity: high
+    notify_emails:
+      - soc@acme.example
+
+api_keys:
+  - uid_ref: events.api.acme.soc
+    name: ACME SOC event reader
+    scopes:
+      - events:read
+    expiry_days: 90
+    ip_allowlist:
+      - 203.0.113.50/32
+
+event_routes:
+  - uid_ref: events.route.acme.soc-webhook
+    name: SOC webhook route
+    event_types:
+      - login_failed
+      - record_shared
+    webhook_url: https://soc.acme.example/keeper-events
+    auth_header: "Bearer ${keeper-vault:records:acme-soc-token}"
+    cert_errors: enforce
+    frequency: "1:event"
+    active: true

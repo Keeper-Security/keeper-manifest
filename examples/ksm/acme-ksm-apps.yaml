@@ -1,0 +1,40 @@
+# ACME KSM apps gallery: app, clients, record shares, and config output.
+schema: keeper-ksm.v1
+
+metadata:
+  owner: platform-security
+  ticket: SEC-1234
+
+apps:
+  - uid_ref: ksm.app.acme-platform
+    name: "ACME Platform Automation"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+    allowed_ips:
+      - 203.0.113.10/32
+      - 198.51.100.0/24
+
+clients:
+  - uid_ref: ksm.client.acme-platform-ci
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-platform
+    name: acme-platform-ci
+    count: 2
+    unlock_ip: true
+    first_access_expires_in_min: 60
+    access_expires_in_min: 1440
+    client_type: 1
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.acme.ci.deploy-key
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-platform
+    editable: false
+
+  - shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.acme.platform-secrets
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-platform
+    editable: true
+
+config_outputs:
+  - app_uid_ref: keeper-ksm:apps:ksm.app.acme-platform
+    format: json
+    output_path: artifacts/ksm/acme-platform-config.json

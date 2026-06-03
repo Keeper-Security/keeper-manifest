@@ -1,0 +1,4 @@
+# Minimal pam-environment.v1 manifest for schema validation.
+schema: pam-environment.v1
+version: "1"
+name: minimal-pam-environment

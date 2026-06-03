@@ -1,0 +1,77 @@
+{
+  "_template": {
+    "description": "Sanitized Cursor MCP server configuration for keeper-manifest-staging.",
+    "usage": [
+      "Copy the mcpServers block into ~/.cursor/mcp.json or repo-root mcp-servers.json.",
+      "Replace every placeholder tag below with your local paths and credentials.",
+      "Do not commit populated configs that contain real hostnames, keys, or home-directory paths."
+    ],
+    "placeholders": {
+      "<WORKSPACE_PATH>": "Absolute path to this repository checkout (keeper-manifest-staging root).",
+      "<HOME_DIR>": "Your user home directory (e.g. /home/you or /Users/you).",
+      "<LAB_BIN>": "Path to the lab CLI used for SSH ProxyCommand (e.g. /usr/local/bin/lab).",
+      "<SSH_KNOWN_HOSTS_PATH>": "SSH known_hosts file for the remote bastion or gateway.",
+      "<SSH_PRIVATE_KEY_PATH>": "Private key file used to authenticate to the remote MCP host.",
+      "<SSH_USER>": "SSH login user on the remote MCP host (e.g. root or deploy).",
+      "<REMOTE_HOST>": "Hostname or IP of the remote MCP host (never commit a production address).",
+      "<KEEPER_MCP_NODE_PATH>": "Path to keeper-mcp-node dist/index.js on your machine."
+    }
+  },
+
+  "mcpServers": {
+    "keeper-manifest-mcp-msp": {
+      "command": "/usr/local/bin/python3",
+      "args": ["-m", "keeper_manifest_mcp_server.server"],
+      "env": {
+        "KEEPER_MANIFEST_MCP_MANIFEST": "<WORKSPACE_PATH>/examples/msp-demo",
+        "KEEPER_CONFIG": "<HOME_DIR>/.keeper/lab-commander-config.json",
+        "PYTHONPATH": "<WORKSPACE_PATH>:<WORKSPACE_PATH>/keeper-manifest-mcp-server"
+      }
+    },
+
+    "keeper-manifest-mcp-demo": {
+      "command": "/usr/local/bin/python3",
+      "args": ["-m", "keeper_manifest_mcp_server.server"],
+      "env": {
+        "KEEPER_MANIFEST_MCP_MANIFEST": "<WORKSPACE_PATH>/demo/showcase/02-vault-and-ksm.yaml",
+        "KEEPER_MANIFEST_WORKSPACE_ROOT": "<WORKSPACE_PATH>/demo/showcase",
+        "KEEPER_CONFIG": "<HOME_DIR>/.keeper/lab-commander-config.json",
+        "PYTHONPATH": "<WORKSPACE_PATH>:<WORKSPACE_PATH>/keeper-manifest-mcp-server"
+      }
+    },
+
+    "keeper-manifest-mcp-fintech": {
+      "command": "/usr/bin/ssh",
+      "args": [
+        "-o", "ProxyCommand=<LAB_BIN> ssh-rocky -W %h:%p",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "UserKnownHostsFile=<SSH_KNOWN_HOSTS_PATH>",
+        "-i", "<SSH_PRIVATE_KEY_PATH>",
+        "-p", "22",
+        "<SSH_USER>@<REMOTE_HOST>",
+        "KEEPER_MANIFEST_MCP_MANIFEST=/opt/keeper-manifest-src/examples/msp-demo/industries/fintech KEEPER_CONFIG=/opt/keeper-manifest-src/examples/msp-demo/.keeper-config.json /opt/keeper-manifest-webui/venv/bin/python3 -m keeper_manifest_mcp_server.server"
+      ]
+    },
+
+    "keeper-manifest-mcp-healthcare": {
+      "command": "/usr/bin/ssh",
+      "args": [
+        "-o", "ProxyCommand=<LAB_BIN> ssh-rocky -W %h:%p",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "UserKnownHostsFile=<SSH_KNOWN_HOSTS_PATH>",
+        "-i", "<SSH_PRIVATE_KEY_PATH>",
+        "-p", "22",
+        "<SSH_USER>@<REMOTE_HOST>",
+        "KEEPER_MANIFEST_MCP_MANIFEST=/opt/keeper-manifest-src/examples/msp-demo/industries/healthcare KEEPER_CONFIG=/opt/keeper-manifest-src/examples/msp-demo/.keeper-config.json /opt/keeper-manifest-webui/venv/bin/python3 -m keeper_manifest_mcp_server.server"
+      ]
+    },
+
+    "keeper-ksm": {
+      "command": "/usr/local/bin/node",
+      "args": ["<KEEPER_MCP_NODE_PATH>"],
+      "env": {
+        "KSM_CONFIG_FILE": "<HOME_DIR>/.keeper/keeper-mcp-cursor.json"
+      }
+    }
+  }
+}

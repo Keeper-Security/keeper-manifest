@@ -1,0 +1,122 @@
+{
+  "manifest_name": "acme-scim-record-bridge",
+  "summary": {
+    "create": 5,
+    "update": 1,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "node.acme.root",
+    "node.acme.idp-bridge",
+    "role.acme.scim-user",
+    "team.acme.engineering",
+    "user.acme.alice",
+    "scim.push.acme.record"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "node.acme.root",
+      "resource_type": "scim_node",
+      "title": "Acme Corp",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "node.acme.root",
+        "name": "Acme Corp"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "node.acme.idp-bridge",
+      "resource_type": "scim_node",
+      "title": "Corporate IdP Bridge",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "node.acme.idp-bridge",
+        "name": "Corporate IdP Bridge",
+        "parent_uid_ref": "node.acme.root"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "role.acme.scim-user",
+      "resource_type": "scim_role",
+      "title": "SCIM provisioned user",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "role.acme.scim-user",
+        "name": "SCIM provisioned user",
+        "node_uid_ref": "node.acme.idp-bridge",
+        "enforce_2fa": true,
+        "restrict_vault_ip": false,
+        "disable_offline_mode": false
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "team.acme.engineering",
+      "resource_type": "scim_team",
+      "title": "Engineering",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "team.acme.engineering",
+        "name": "Engineering",
+        "node_uid_ref": "node.acme.idp-bridge",
+        "member_uid_refs": [
+          "user.acme.alice"
+        ],
+        "restrict_edit": false,
+        "restrict_share": false,
+        "restrict_view": false
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "user.acme.alice",
+      "resource_type": "scim_user",
+      "title": "Alice Example",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "user.acme.alice",
+        "email": "alice@acme.com",
+        "display_name": "Alice Example",
+        "role_uid_refs": [
+          "role.acme.scim-user"
+        ],
+        "team_uid_refs": [
+          "team.acme.engineering"
+        ],
+        "node_uid_ref": "node.acme.idp-bridge"
+      },
+      "reason": null
+    },
+    {
+      "kind": "update",
+      "uid_ref": "scim.push.acme.record",
+      "resource_type": "scim_push",
+      "title": "scim push acme-scim-bridge",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "node_id": "acme-scim-bridge",
+        "push_type": "all",
+        "uid_ref": "scim.push.acme.record",
+        "source": "record"
+      },
+      "reason": null
+    }
+  ]
+}
+
+EXIT_JSON_COMBINED=2

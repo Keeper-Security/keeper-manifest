@@ -1,0 +1,95 @@
+name: Performance regression
+
+# Manual-trigger only. The benchmark suite under tests/perf/ is excluded from
+# the default pytest collection (it requires a stable runner and a benchmark
+# baseline cache), so this workflow is opt-in. Maintainers run it on
+# ubuntu-latest to seed the .benchmarks cache, then compare on subsequent runs.
+#
+# To run:
+#   gh workflow run "Performance regression"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install deps
+        run: pip install -e ".[dev]"
+        env:
+          KEEPER_MANIFEST_CI: "1"
+
+      - name: Restore benchmark history
+        id: restore-benchmark-history
+        uses: actions/cache/restore@v4
+        with:
+          path: .benchmarks
+          key: keeper-manifest-perf-${{ runner.os }}-py3-main-${{ github.run_id }}
+          restore-keys: |
+            keeper-manifest-perf-${{ runner.os }}-py3-main-
+            keeper-manifest-perf-${{ runner.os }}-py3-
+
+      - name: Check for benchmark baseline
+        id: benchmark-baseline
+        shell: bash
+        run: |
+          if find .benchmarks -type f -name '*.json' -print -quit 2>/dev/null | grep -q .; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compare against baseline
+        if: steps.benchmark-baseline.outputs.present == 'true'
+        run: |
+          pytest tests/perf/ \
+            --benchmark-only \
+            --benchmark-storage=file://./.benchmarks \
+            --benchmark-compare \
+            --benchmark-compare-fail=mean:10% \
+            --benchmark-autosave \
+            --benchmark-json=benchmark-results.json
+
+      - name: Seed baseline when history is absent
+        if: steps.benchmark-baseline.outputs.present != 'true'
+        run: |
+          echo "::warning::No pytest-benchmark baseline restored; seeding .benchmarks for the next run."
+          pytest tests/perf/ \
+            --benchmark-only \
+            --benchmark-storage=file://./.benchmarks \
+            --benchmark-save=ci-baseline \
+            --benchmark-json=benchmark-results.json
+
+      - name: Upload benchmark JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: keeper-manifest-perf-benchmark-${{ github.run_id }}
+          path: |
+            benchmark-results.json
+            .benchmarks/**/*.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Save benchmark history
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .benchmarks
+          key: keeper-manifest-perf-${{ runner.os }}-py3-main-${{ github.run_id }}

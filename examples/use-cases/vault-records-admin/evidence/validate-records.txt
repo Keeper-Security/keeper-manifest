@@ -1,0 +1,3 @@
+ok: vault (2 uid_refs)
+
+EXIT=0

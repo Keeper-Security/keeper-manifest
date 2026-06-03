@@ -1,0 +1,226 @@
+{
+  "generated_ts": "2026-05-20T08:44:58.177007+00:00",
+  "port": 8766,
+  "workspace": "<repo-root>",
+  "viewport": "1440x900",
+  "device_scale_factor": 2,
+  "stuck_notes": [],
+  "screenshots": [
+    {
+      "filename": "boot-sequence/01-dashboard-fresh-light.png",
+      "frame_label": "01 dashboard-fresh",
+      "hash_route": "#dashboard",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:25.138976+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/01-dashboard-fresh-dark.png",
+      "frame_label": "01 dashboard-fresh",
+      "hash_route": "#dashboard",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:25.671199+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/02-dashboard-doctor-run-light.png",
+      "frame_label": "02 dashboard-doctor-run",
+      "hash_route": "#dashboard",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:26.599813+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/02-dashboard-doctor-run-dark.png",
+      "frame_label": "02 dashboard-doctor-run",
+      "hash_route": "#dashboard",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:26.994442+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/03-manifests-scan-light.png",
+      "frame_label": "03 manifests-scan",
+      "hash_route": "#manifests",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:28.304059+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/03-manifests-scan-dark.png",
+      "frame_label": "03 manifests-scan",
+      "hash_route": "#manifests",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:28.676462+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/04-manifests-preview-active-light.png",
+      "frame_label": "04 manifests-preview-active",
+      "hash_route": "#manifests",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:29.650030+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/04-manifests-preview-active-dark.png",
+      "frame_label": "04 manifests-preview-active",
+      "hash_route": "#manifests",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:30.053684+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/05-validate-result-light.png",
+      "frame_label": "05 validate-result",
+      "hash_route": "#validate",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:31.738481+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/05-validate-result-dark.png",
+      "frame_label": "05 validate-result",
+      "hash_route": "#validate",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:32.080464+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/06-plan-result-light.png",
+      "frame_label": "06 plan-result",
+      "hash_route": "#plan",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:33.741237+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "boot-sequence/06-plan-result-dark.png",
+      "frame_label": "06 plan-result",
+      "hash_route": "#plan",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:34.102111+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/07-diff-result-light.png",
+      "frame_label": "07 diff-result",
+      "hash_route": "#diff",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:35.784375+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/07-diff-result-dark.png",
+      "frame_label": "07 diff-result",
+      "hash_route": "#diff",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:36.164781+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/08-apply-dry-run-light.png",
+      "frame_label": "08 apply-dry-run",
+      "hash_route": "#apply",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:37.737090+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/08-apply-dry-run-dark.png",
+      "frame_label": "08 apply-dry-run",
+      "hash_route": "#apply",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:38.093273+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/09-migrate-form-light.png",
+      "frame_label": "09 migrate-form",
+      "hash_route": "#migrate",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:39.595617+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/09-migrate-form-dark.png",
+      "frame_label": "09 migrate-form",
+      "hash_route": "#migrate",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:39.954044+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/10-timeline-empty-or-default-light.png",
+      "frame_label": "10 timeline-empty-or-default",
+      "hash_route": "#timeline",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:44.792586+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/10-timeline-empty-or-default-dark.png",
+      "frame_label": "10 timeline-empty-or-default",
+      "hash_route": "#timeline",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:45.144986+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/11-reports-precondition-light.png",
+      "frame_label": "11 reports-precondition",
+      "hash_route": "#reports",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:47.118368+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/11-reports-precondition-dark.png",
+      "frame_label": "11 reports-precondition",
+      "hash_route": "#reports",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:47.463737+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/12-settings-drawer-light.png",
+      "frame_label": "12 settings-drawer",
+      "hash_route": "#dashboard",
+      "theme": "light",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:49.291802+00:00",
+      "stuck": false
+    },
+    {
+      "filename": "views/12-settings-drawer-dark.png",
+      "frame_label": "12 settings-drawer",
+      "hash_route": "#dashboard",
+      "theme": "dark",
+      "viewport": "1440x900@2x",
+      "capture_ts": "2026-05-20T08:44:58.150603+00:00",
+      "stuck": false
+    }
+  ]
+}

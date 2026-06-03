@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "keeper-manifest": {
+      "command": "keeper-manifest-mcp",
+      "env": {
+        "KEEPER_SERVICE_URL": "http://localhost:4020",
+        "KEEPER_SERVICE_API_KEY": "${KEEPER_MANIFEST_API_KEY}"
+      }
+    }
+  }
+}

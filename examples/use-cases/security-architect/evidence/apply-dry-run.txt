@@ -1,0 +1,14 @@
+                            Plan: acme-refusal-pack                             
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ pam_configura… │ cfg.acme.edg… │ ACME —         │ -          │      │
+│        │                │               │ Security       │            │      │
+│        │                │               │ review PAM     │            │      │
+│        │                │               │ configuration  │            │      │
+│ create │ pamMachine     │ res.acme.rev… │ acme-security… │ -          │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++2 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+
+EXIT=2

@@ -1,0 +1,31 @@
+kind: keeper-manifest-example.v1
+principals:
+  - uid: p.alice
+    name: Alice Admin
+    kind: user
+  - uid: team.ops
+    name: Operations
+    kind: team
+records:
+  - uid: rec.db.prod
+    title: Production database credential
+    kind: credential
+    scope: prod
+    last_rotated: "2026-04-01"
+    grants:
+      users:
+        - p.alice
+      teams:
+        - team.ops
+    rotation_settings:
+      cadence_days: 30
+  - uid: rec.api.deploy
+    title: API deployment token
+    kind: credential
+    scope: prod
+    last_rotated: "2026-04-15"
+    grants:
+      teams:
+        - team.ops
+    rotation_settings:
+      cadence_days: 14

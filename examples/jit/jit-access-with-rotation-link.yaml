@@ -1,0 +1,52 @@
+schema: jit-access.v1
+name: acme-jit-with-rotation
+version: "1"
+manager: keeper-manifest
+
+# Pair this manifest with examples/rotation/rotation-policy-for-jit.yaml in the same plan.
+# The rotation-policy.v1 manifest must be present in the same `keeper-manifest plan` invocation for
+# the cross-ref rule to pass.
+#
+# PREVIEW NOTE: rotation_on_release apply is preview-gated — validate and plan work
+# without opt-in; apply requires KEEPER_MANIFEST_PREVIEW=1 until the Commander runtime hook is
+# confirmed.  The plan stage will emit a CONFLICT row for any policy that sets
+# rotation_on_release when KEEPER_MANIFEST_PREVIEW is not set.
+
+policies:
+  - name: db-prod-emergency
+    description: >
+      Emergency break-glass access to production DB.
+      On release, the DB credentials are immediately rotated via the linked
+      rotation-policy.v1 manifest.
+    resources:
+      - uid_ref: res.db-prod
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 60
+      max_extensions: 1
+      extension_minutes: 30
+    approval:
+      mode: dual
+      approvers:
+        - "security-lead@acme.com"
+        - "dba-lead@acme.com"
+    audit_log: true
+    auto_revoke: true
+    rotation_on_release:
+      policy_ref: "rotation-policy.v1/acme-jit-rotation-policy"
+      deferred_seconds: 0
+
+  - name: ci-pipeline-readonly
+    description: >
+      CI pipeline read-only access — no rotation on release (low-risk credential).
+    resources:
+      - uid_ref: res.ci-secrets
+        role: read
+        justification_required: false
+    window:
+      duration_minutes: 15
+    approval:
+      mode: auto
+    audit_log: true
+    auto_revoke: true

@@ -1,0 +1,242 @@
+site_name: keeper-manifest
+site_description: Declarative substrate for Keeper. validate, plan, apply.
+site_url: https://keeper-security.github.io/keeper-manifest/
+repo_url: https://github.com/Keeper-Security/keeper-manifest
+repo_name: Keeper-Security/keeper-manifest
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+  links:
+    not_found: warn
+    unrecognized_links: ignore
+
+# Pre-publish safety: never render internal logs, scratch dirs, live-proof raw data,
+# author-only scaffold files, or internal review reports.
+exclude_docs: |
+  .internal/
+  co-orchestrator-watcher.log
+  **/*.log
+  **/.live-smoke/
+  evidence/raw/
+  **/scratch/
+  **/SCAFFOLD.md
+  _includes/
+  CODE_QUALITY_REPORT.md
+  RECONCILIATION-WEBUI-SCREENSHOTS-2026-05-19.md
+  RELEASE_PREP.md
+  SECURITY_BLUE_TEAM_REPORT.md
+  SECURITY_RED_TEAM_REPORT.md
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.tabs
+    - search.suggest
+    - content.code.copy
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+nav:
+  - Home: index.md
+  - Documentation index: documentation-index.md
+
+  - Getting started:
+      - Quick start: start/QUICK_START.md
+      - Installation: start/INSTALLATION.md
+      - Hands-on demo: start/DEMO.md
+      - Modes (CLI · Web UI · MCP · run): start/MODES.md
+      - Engineer onboarding: start/onboarding.md
+      - Agent runbook: start/AGENT_RUNBOOK.md
+      - Commander login helper: start/LOGIN.md
+      - Migrating a legacy codebase: start/MIGRATION.md
+      - Snapshot an existing tenant: start/snapshot-existing-tenant.md
+      - Migrating from raw migration tool: integrations/migration-from-raw-migrate.md
+      - Glossary: glossary.md
+
+  - Capabilities:
+      - Capability tour: capabilities/TOUR.md
+      - Capability status (support contract): capabilities/CAPABILITY_STATUS.md
+      - Per-family matrix: capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md
+      - Commander upstream matrix: capabilities/CAPABILITY_MATRIX.md
+      - Commander integration: capabilities/COMMANDER.md
+      - Commander coverage: capabilities/COMMANDER_COVERAGE.md
+      - Commander service mode: capabilities/COMMANDER_SERVICE_MODE.md
+      - Commander roadmap: capabilities/COMMANDER_ROADMAP.md
+      - Commander pam-user fix: capabilities/COMMANDER_FIX_PAMUSER.md
+      - Compatibility: capabilities/COMPATIBILITY.md
+      - API landscape: capabilities/API_LANDSCAPE.md
+      - PAM parity program: capabilities/PAM_PARITY_PROGRAM.md
+      - Gap analysis: capabilities/GAP_ANALYSIS.md
+      - Upstream blockers: capabilities/UPSTREAM_BLOCKERS.md
+      - Live test results: capabilities/LIVE_TEST_RESULTS.md
+      - Roadmap: capabilities/ROADMAP.md
+
+  - Manifest families:
+      - keeper-manifest-spec.v1 (manifests-in-vault): families/keeper-manifest-spec.v1.md
+      - MSP family design: families/MSP_FAMILY_DESIGN.md
+      - KSM integration: families/KSM_INTEGRATION.md
+      - KSM bootstrap: families/KSM_BOOTSTRAP.md
+      - Vault L1 design: families/VAULT_L1_DESIGN.md
+      - Teams and roles write design: families/TEAMS_ROLES_WRITE_DESIGN.md
+      - Enterprise write design: families/ENTERPRISE_WRITE_DESIGN.md
+      - Rotation policy: families/ROTATION_POLICY.md
+      - JIT access: families/JIT_ACCESS.md
+      - JIT design: families/JIT_DESIGN.md
+      - JIT / rotation link: families/JIT_ROTATION_LINK.md
+      - Gateway create design: families/GATEWAY_CREATE_DESIGN.md
+      - RBI readback design: families/RBI_READBACK_DESIGN.md
+      - Discovery: families/DISCOVERY.md
+      - DB access policy: families/DB_ACCESS_POLICY.md
+      - EPM policy: families/EPM_POLICY.md
+      - NHI governance: families/NHI_GOVERNANCE.md
+      - NHI / AI agent design: families/NHI_AI_AGENT_DESIGN.md
+      - Personal / shared report: families/PERSONAL_SHARED_REPORT.md
+      - Drift watch: families/DRIFT_WATCH.md
+      - keeper-manifest run broker: families/KEEPER_MANIFEST_RUN.md
+
+  - Use cases:
+      - Overview: use-cases/README.md
+      - PAM administrator: use-cases/pam-administrator.md
+      - MSP administrator: use-cases/msp-administrator.md
+      - Vault records admin: use-cases/vault-records-admin.md
+      - KSM owner / DevSecOps: use-cases/ksm-owner.md
+      - Identity / compliance: use-cases/identity-compliance.md
+      - AI agent platform: use-cases/ai-agent-platform.md
+      - Security architect: use-cases/security-architect.md
+      - Compliance engineer: use-cases/compliance-engineer.md
+
+  - Integrations:
+      - Integration roadmap: integrations/INTEGRATION_ROADMAP.md
+      - Terraform: integrations/TERRAFORM_INTEGRATION.md
+      - Kubernetes operator design: integrations/K8S_OPERATOR_DESIGN.md
+      - Kubernetes ESO: integrations/K8S_ESO_INTEGRATION.md
+      - ESO backend design: integrations/ESO_BACKEND_DESIGN.md
+      - ESO live test: integrations/ESO_LIVE_TEST.md
+      - GitOps: integrations/GITOPS_INTEGRATION.md
+      - GitHub Actions: integrations/GITHUB_ACTIONS.md
+      - Pulumi provider (preview): integrations/PULUMI_PROVIDER.md
+      - Crossplane (preview): integrations/CROSSPLANE_INTEGRATION.md
+      - Pipeline ephemeral environments: integrations/PIPELINE_EPHEMERAL.md
+      - AI integration: integrations/AI_INTEGRATION.md
+      - Cloud JIT federation: integrations/CLOUD_JIT_FEDERATION.md
+      - CSPM remediation: integrations/CSPM_REMEDIATION.md
+      - SIEM integration: integrations/SIEM_INTEGRATION.md
+      - Pre-commit intercept: integrations/PRE_COMMIT_INTERCEPT.md
+      - Secret scanner bridge: integrations/SECRET_SCANNER_BRIDGE.md
+      - Slack approval gate: integrations/SLACK_APPROVAL_GATE.md
+      - ITSM approval gate: integrations/ITSM_APPROVAL_GATE.md
+      - Ticket gate: integrations/TICKET_GATE.md
+      - Workflow gate: integrations/WORKFLOW_GATE.md
+      - Sync upstream extractor: integrations/SYNC_UPSTREAM_EXTRACTOR.md
+
+  - MCP and agents:
+      - MCP server: mcp/MCP_SERVER.md
+      - MCP secrets binding: mcp/MCP_SECRETS_BINDING.md
+      - Agent kit: mcp/AGENT_KIT.md
+
+  - MSP:
+      - MSP overview: msp/README.md
+      - Target admin provisioning: msp/target-admin-provisioning.md
+      - Target admin design: msp/target-admin-design.md
+
+  - Security:
+      - Threat model: security/threat-model.md
+      - Credential handling: security/credential-handling.md
+      - Minisign integration flow: security/minisign-integration-flow.md
+      - Resource limits audit: security/resource-limits-audit.md
+      - Require output signature: security/require-output-signature.md
+      - Architecture gaps: security/ARCHITECTURE_GAPS.md
+      - Audit chain extension: security/AUDIT_CHAIN_EXTENSION.md
+      - Policy as code: security/POLICY_AS_CODE.md
+      - Post-quantum policy: security/PQC_POLICY.md
+      - SPIFFE binding: security/SPIFFE_BINDING.md
+      - AI capability tokens: security/AI_CAPABILITY_TOKENS.md
+      - AI session policy: security/AI_SESSION_POLICY.md
+      - AI trust chain: security/AI_TRUST_CHAIN.md
+      - AI coding agent security: security/AI_CODING_AGENT_SECURITY.md
+      - AI agent threat research: security/AI_AGENT_THREAT_RESEARCH.md
+
+  - Compliance:
+      - Control mapping: compliance/control-mapping.md
+      - Compliance bundle: compliance/COMPLIANCE_BUNDLE.md
+      - Continuous evidence stream: compliance/CONTINUOUS_EVIDENCE.md
+      - CMMC profile (draft): compliance/CMMC_PROFILE.md
+      - DORA profile (draft): compliance/DORA_PROFILE.md
+      - EU AI Act profile (draft): compliance/AI_ACT_PROFILE.md
+
+  - Architecture:
+      - Overview: architecture/overview.md
+      - Data flow: architecture/data-flow.md
+      - Audit chain: architecture/audit-chain.md
+      - Intent vs reality: architecture/intent-vs-reality.md
+      - Extension API proposal: architecture/extension-api-proposal.md
+      - keeper-migrate shim design: architecture/keeper-migrate-shim-design.md
+
+  - Reference:
+      - CLI reference: reference/CLI_REFERENCE.md
+      - Library API (Python): reference/LIBRARY_API.md
+      - Validation stages: reference/VALIDATION_STAGES.md
+      - Migrate reference: reference/MIGRATE.md
+      - Examples index: reference/EXAMPLES.md
+      - API stability tiers: api/stability.md
+      - Auth contexts: guides/AUTH_CONTEXTS.md
+
+  - Operations:
+      - Releasing: operations/RELEASING.md
+      - Release checklist: operations/RELEASE_CHECKLIST.md
+      - Publishing: operations/publishing.md
+      - Testing: operations/testing.md
+      - Observability: operations/observability.md
+      - File locking: operations/file-locking.md
+      - Output contract runbook: operations/output-contract-runbook.md
+      - Live test runbook: operations/LIVE_TEST_RUNBOOK.md
+      - Runbooks:
+          - Routine verification: operations/runbooks/01-routine-verification.md
+          - Incident suspect marker: operations/runbooks/02-incident-suspect-marker.md
+          - Rollback after failed import: operations/runbooks/03-rollback-after-failed-import.md
+
+  - Quality:
+      - Coverage gap analysis: quality/coverage-gap-analysis.md
+      - Dependency hygiene: quality/dependency-hygiene.md
+      - Fuzz coverage: quality/fuzz-coverage.md
+      - Strict typing prep: quality/typing.md
+
+  - ADRs:
+      - ADRs index: adr/README.md
+      - ADR-0001 Pydantic vault models: adr/ADR-0001-pydantic-vault-models.md
+      - ADR-0002 Commander subprocesses: adr/ADR-0002-subprocess-commander-operations.md
+      - ADR-0003 MCP tier guidance: adr/ADR-0003-tier-placement-guidance.md
+      - ADR-0004 Library-provider gate: adr/ADR-0004-library-provider-gate.md
+      - ADR-0005 Suspect markers: adr/ADR-0005-fail-closed-suspect-markers.md
+      - ADR-0006 Per-agent MCP tokens: adr/ADR-0006-per-agent-mcp-tokens.md
+      - ADR-0007 Audit log chain: adr/ADR-0007-audit-log-sha256-chain.md
+      - v2 roadmap decisions: adr/v2-roadmap-decisions.md
+      - JIT support boundary: adr/jit-support-boundary.md
+      - Gateway create projects design: adr/gateway-create-projects-design.md
+
+  - About:
+      - Pitch: about/PITCH.md
+      - Executive summary: about/PITCH_EXEC_SUMMARY.md
+      - Positioning: about/POSITIONING.md
+      - Market research: about/MARKET_RESEARCH.md
+      - Ecosystem roadmap: about/ECOSYSTEM_ROADMAP.md
+      - Live proof:
+          - Overview: live-proof/README.md
+          - Lab proof 2026-06-03: live-proof/2026-06-03-lab-live-proof.md
+          - MSP proof 2026-06-03: live-proof/2026-06-03-msp-live-proof.md
+
+  - Contributing:
+      - Documentation style guide: STYLE.md

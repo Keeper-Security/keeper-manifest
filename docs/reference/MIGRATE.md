@@ -1,0 +1,373 @@
+# `keeper-manifest migrate` and `keeper-manifest ksm-ref` — command reference
+
+Two command groups close the gap between "credentials live in files" and "credentials live in KSM":
+
+- `migrate` — automated migration of a legacy codebase. Scans arbitrary files, generates a vault-import manifest, rewrites the source files, and writes language-specific SDK bootstrap.
+- `ksm-ref` — Tier-2 credential reference workflow. Connects existing KSM records to manifest credential fields (`password_ksm_ref`, `value_ksm_ref`, etc.) without ever printing a value.
+
+For the conceptual model see [`docs/security/credential-handling.md`](../security/credential-handling.md). For the end-to-end walkthrough see [`docs/start/MIGRATION.md`](../start/MIGRATION.md).
+
+---
+
+## `keeper-manifest migrate scan PATH`
+
+Detect credential patterns in any file or directory.
+
+```text
+keeper-manifest migrate scan PATH
+                              [--min-confidence FLOAT]
+                              [--type {dotenv|shell|python|yaml|docker|github|k8s|terraform}]
+                              [--ignore GLOB]...
+                              [--json]
+```
+
+**Description.** Walks `PATH` recursively (or scans a single file), routing each file through the matching detector. Skips binaries, lockfiles, virtualenvs, `node_modules`, `.git`, and user-supplied `--ignore` globs. Returns a list of `CredentialCandidate`s with file, line, key name, four-character value preview (never full), confidence (0.0–1.0), pattern type, severity, and a suggested `uid_ref` slug. The scanner never reads, transmits, or logs full credential values.
+
+**Options.**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--min-confidence FLOAT` | `0.6` | Drop findings below this confidence score. |
+| `--type STRING` | (all types) | Only scan files of this type. Useful for narrowing scope. |
+| `--ignore GLOB` | (empty, repeatable) | Extra glob patterns to skip, evaluated against the path *relative* to the scan root. |
+| `--json` | off | Emit machine-readable JSON instead of the human table. |
+
+**Exit codes.** `0` when no CRITICAL findings, `2` when at least one CRITICAL finding, `1` on internal error.
+
+**Example.**
+
+```bash
+keeper-manifest migrate scan . --min-confidence 0.7 --ignore "legacy/**" --json
+```
+
+---
+
+## `keeper-manifest migrate plan PATH`
+
+Generate a complete migration plan from a codebase scan.
+
+```text
+keeper-manifest migrate plan PATH
+                              [--output DIR]
+                              [--app-name STRING]
+                              [--vault-folder STRING]
+                              [--min-confidence FLOAT]
+                              [--ignore GLOB]...
+                              [--json]
+```
+
+**Description.** Runs the scanner, deduplicates by normalised key name, then writes a complete migration artefact bundle to `--output` (default `./ksm-migration/`):
+
+| File | Purpose |
+|---|---|
+| `vault-import.yaml` | A `keeper-vault.v1` manifest with one record per unique credential. Every field uses `generate: true` so the file is commit-safe. |
+| `rewrite-plan.json` | Machine-readable per-file rewrite plan. Consumed by `migrate apply`. |
+| `uid-map.yaml` | Skeleton mapping `uid_ref → KSM UID` shipped with `PASTE_UID_HERE` markers. Fill in after applying the vault import; this is the same file `migrate apply --uid-map` consumes (no rename step). |
+| `vault-folders.yaml` | Optional `keeper-vault-sharing.v1` companion (only emitted when the plan has at least one record). Creates a named shared folder and places every migrated record into it declaratively via `share_folders[].kind=record`. Apply with `keeper-manifest apply vault-folders.yaml` after `vault-import.yaml`. The folder name comes from `--vault-folder` (default `ksm-migrated`). |
+| `MIGRATION-GUIDE.md` | Step-by-step guide tailored to this project's findings. |
+| `ksm-env.sh`, `ksm_init.py` | Universal SDK bootstraps (shell + Python). |
+
+**Options.**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output DIR` | `./ksm-migration` | Where to write the artefact bundle. |
+| `--app-name STRING` | `my-app` | Short app name prefix for generated vault record titles. |
+| `--vault-folder STRING` | `ksm-migrated` | `folder:` value in the generated vault-import manifest. |
+| `--min-confidence FLOAT` | `0.6` | Forwarded to the scanner. |
+| `--ignore GLOB` | (empty, repeatable) | Forwarded to the scanner. |
+| `--json` | off | Emit the plan summary as JSON instead of writing files. |
+
+**Exit codes.** `0` on success. `1` on internal error.
+
+**Example.**
+
+```bash
+keeper-manifest migrate plan . --output ./ksm-migration --app-name acme
+```
+
+---
+
+## `keeper-manifest migrate apply PLAN_DIR`
+
+Rewrite source files using a saved plan.
+
+```text
+keeper-manifest migrate apply PLAN_DIR
+                               [--uid-map PATH]
+                               [--mode {env|notation}]
+                               [--dry-run] [--no-dry-run]
+                               [--no-backup]
+```
+
+**Description.** Reads `rewrite-plan.json` from `PLAN_DIR`, then visits each source file and applies the recorded `LineRewrite`s. **`--dry-run` is the default** — you must pass `--no-dry-run` to mutate files. Every modified file gets a `.ksm-backup` sibling unless `--no-backup` is passed. In `--mode notation` (requires `--uid-map`), value references are rendered as `ksm://uid:field` strings; in the default `--mode env` they are rendered as `${ENV_VAR}` references.
+
+**Options.**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--uid-map PATH` | none | YAML mapping `uid_ref → KSM UID`, required for `--mode notation`. |
+| `--mode {env\|notation}` | `env` | `env` → `${VAR}` (universal); `notation` → `ksm://uid:field` (KSM-specific). |
+| `--dry-run` / `--no-dry-run` | `--dry-run` | `--dry-run` (default) prints the diff; `--no-dry-run` writes files. |
+| `--no-backup` | off | Skip creating `.ksm-backup` files. Not recommended. |
+
+**Exit codes.** `0` on success (including dry-run). `1` on internal error or missing plan file.
+
+**Examples.**
+
+```bash
+# Preview only (safe default)
+keeper-manifest migrate apply ./ksm-migration/
+
+# Actually rewrite, env-var mode
+keeper-manifest migrate apply ./ksm-migration/ --no-dry-run
+
+# Rewrite with KSM notation
+keeper-manifest migrate apply ./ksm-migration/ \
+  --uid-map ./ksm-migration/uid-map.yaml \
+  --mode notation --no-dry-run
+```
+
+---
+
+## `keeper-manifest migrate inject-sdk PATH`
+
+Write KSM SDK bootstrap files into a project.
+
+```text
+keeper-manifest migrate inject-sdk PATH
+                                   [--language LANG]
+                                   [--output DIR]
+                                   [--ksm-config PATH]
+                                   [--plan DIR]
+```
+
+**Description.** Writes a language-specific bootstrap file that detects missing KSM-managed env vars at startup and guides the developer to `keeper-manifest run --`. The generated file never embeds credential values or a live KSM SDK call.
+
+| Language | Generated file(s) |
+|---|---|
+| `python` | `ksm_init.py` |
+| `node` / `javascript` / `typescript` | `ksm-init.js`, `ksm-init.ts` |
+| `java` | `KsmInit.java` |
+| `go` | `ksm_init.go` |
+| `shell` / `bash` | `ksm-env.sh` |
+| `ruby` | `ksm_init.rb` |
+| `dotnet` / `csharp` | `KsmInit.cs` |
+
+**Options.**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--language LANG` | `python` | Target language / runtime. |
+| `--output DIR` | (alongside source) | Write the bootstrap file(s) here instead. |
+| `--ksm-config PATH` | `ksm-config.json` | Path string embedded in the generated boilerplate. |
+| `--plan DIR` | none | Read env-var names from a `rewrite-plan.json` in this directory instead of re-scanning. |
+
+**Exit codes.** `0` on success. `1` on internal error.
+
+**Example.**
+
+```bash
+keeper-manifest migrate inject-sdk . --language python --plan ./ksm-migration/
+```
+
+---
+
+## Importing from external secret stores
+
+All `migrate from-*` bridges write the same core artifacts:
+
+| File | Purpose |
+|---|---|
+| `vault-import.yaml` | `keeper-vault.v1` manifest with records generated from the source store. |
+| `uid-map.yaml` | `uid_ref -> PASTE_UID_HERE` template to fill after applying the vault import. |
+| `MIGRATION-GUIDE.md` | Store-specific migration steps and safety notes. |
+
+Generated bridge artifacts can contain secret values. Keep output directories out of git.
+
+### `migrate from-aws`
+
+**Description.** Imports AWS SSM Parameter Store and Secrets Manager values into a `keeper-vault.v1` manifest. Uses `boto3` and the ambient AWS credential chain.
+
+**Required options.** `--region` or `AWS_DEFAULT_REGION`. Optional `--path-prefix` limits SSM discovery; optional `--source {ssm|secretsmanager|all}` narrows the AWS source.
+
+```bash
+keeper-manifest migrate from-aws --region us-east-1 --path-prefix /prod/app --output ./ksm-migration
+```
+
+### `migrate from-vault`
+
+**Description.** Imports HashiCorp Vault KV v1/v2 secret paths into a `keeper-vault.v1` manifest.
+
+**Required options.** `--address` or `VAULT_ADDR`, and `--token` or `VAULT_TOKEN`. Optional `--path` selects the KV path; optional `--kv-version` selects v1 or v2.
+
+```bash
+keeper-manifest migrate from-vault --address https://vault.example.com --token "$VAULT_TOKEN" --path secret/app --output ./ksm-migration
+```
+
+### `migrate from-1password`
+
+**Description.** Imports a local 1Password `.1pux` export into a `keeper-vault.v1` manifest. No 1Password API call is made.
+
+**Required options.** `--input PATH` to the `.1pux` export. Optional `--vault` filters one exported vault.
+
+```bash
+keeper-manifest migrate from-1password --input ./export.1pux --vault Engineering --output ./ksm-migration
+```
+
+### `migrate from-azure`
+
+**Description.** Imports Azure Key Vault secrets into a `keeper-vault.v1` manifest. Uses `azure-keyvault-secrets` plus `azure-identity` and authenticates with `DefaultAzureCredential`.
+
+**Required options.** `--vault-url`, for example `https://myvault.vault.azure.net/`.
+
+```bash
+keeper-manifest migrate from-azure --vault-url https://myvault.vault.azure.net/ --output ./ksm-migration
+```
+
+### `migrate from-gcp`
+
+**Description.** Imports latest versions from GCP Secret Manager into a `keeper-vault.v1` manifest. Uses `google-cloud-secret-manager` and Application Default Credentials.
+
+**Required options.** `--project` with the GCP project ID.
+
+```bash
+keeper-manifest migrate from-gcp --project acme-prod --output ./ksm-migration
+```
+
+### `migrate from-kubernetes`
+
+**Description.** Imports Kubernetes `Secret` YAML/JSON manifests from a GitOps repo. Base64 `data:` values are decoded; non-reference `stringData:` values are imported directly.
+
+**Required options.** `PATH` to a file or directory. Optional `--namespace` filters one namespace.
+
+```bash
+keeper-manifest migrate from-kubernetes ./clusters/prod --namespace production --output ./ksm-migration
+```
+
+### `migrate from-env`
+
+**Description.** Imports `.env` files directly without scanner pattern matching. Every explicit non-placeholder `KEY=VALUE` line becomes one KSM record.
+
+**Required options.** `PATH` to a `.env` file or directory containing `.env`, `.env.*`, or `*.env` files.
+
+```bash
+keeper-manifest migrate from-env ./.env --output ./ksm-migration
+```
+
+---
+
+## `keeper-manifest ksm-ref list`
+
+List all KSM records visible to the current application.
+
+```text
+keeper-manifest ksm-ref list [--ksm-config PATH] [--json]
+```
+
+**Description.** Calls `CredentialResolver.list_records()` and renders a table of UIDs, titles, field shapes, and the default notation to paste into `password_ksm_ref:` in a manifest. **No credential values are ever printed.**
+
+**Options.**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--ksm-config PATH` | `$KEEPER_MANIFEST_KSM_CONFIG` | Path to a KSM config file. |
+| `--json` | off | Emit JSON instead of a table. |
+
+**Exit codes.** `0` on success. `1` on KSM error.
+
+---
+
+## `keeper-manifest ksm-ref show UID`
+
+Show every copy-paste notation for a single KSM record.
+
+```text
+keeper-manifest ksm-ref show UID [--ksm-config PATH] [--json]
+```
+
+**Description.** Prints one line per field in the record, each prefixed by the recommended manifest key (`password_ksm_ref` for `password`/`secret`/`pincode`, `otp_ksm_ref` for `oneTimeCode`/`otp`, `value_ksm_ref` for everything else). The first row is the shorthand form (UID only) which resolves the default `password` field.
+
+**Exit codes.** `0` on success. `1` on KSM error.
+
+---
+
+## `keeper-manifest ksm-ref scan MANIFEST`
+
+Scan a manifest and categorise every credential field.
+
+```text
+keeper-manifest ksm-ref scan MANIFEST [--show-linked] [--json]
+```
+
+**Description.** Walks the manifest AST and reports every credential-bearing field under one of five patterns:
+
+| Pattern | Meaning |
+|---|---|
+| `ksm_ref` | Already backed by a `*_ksm_ref` notation. |
+| `env_ref` | Already backed by a `*_env_ref` notation. |
+| `generate` | Uses `generate: true` — commit-safe, no ref needed. |
+| `empty` | No value set yet — candidate for `ksm-ref inject`. |
+| `plain` | Explicit plain-text value — security risk. |
+
+By default `ksm_ref` and `env_ref` rows are hidden; pass `--show-linked` to include them.
+
+**Exit codes.** `0` when no `plain` rows. `2` when at least one `plain` row.
+
+---
+
+## `keeper-manifest ksm-ref inject MANIFEST`
+
+Rewrite a manifest to add KSM credential references.
+
+```text
+keeper-manifest ksm-ref inject MANIFEST
+                               [--uid-ref REF --ksm-uid UID]...
+                               [--ksm-field FIELD]...
+                               [--interactive] [--auto-match]
+                               [--ksm-config PATH]
+                               [--dry-run] [--output PATH]
+```
+
+**Description.** Three operating modes:
+
+1. **Explicit** — repeat `--uid-ref / --ksm-uid` pairs (and optional `--ksm-field`, default `password`).
+2. **Interactive (`-i` / `--interactive`)** — lists available KSM records, then prompts for each unlinked credential field. Numeric or UID input both accepted.
+3. **Auto-match (`--auto-match`)** — fuzzy title match between manifest field titles and KSM record titles. Only mappings with score ≥ 0.7 are applied. Combine with `--dry-run` to preview.
+
+**Options.**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--uid-ref REF` | (empty, repeatable) | Manifest `uid_ref` to target. Paired with `--ksm-uid`. |
+| `--ksm-uid UID` | (empty, repeatable) | KSM record UID to link. Paired with `--uid-ref`. |
+| `--ksm-field FIELD` | `password` | Per-pair KSM field type (`password`, `login`, `secret`, `oneTimeCode`, custom). |
+| `--interactive` / `-i` | off | Guided per-field prompts. |
+| `--auto-match` | off | Title-similarity matching with `min_score=0.7`. |
+| `--dry-run` | off | Show the diff without writing. |
+| `--output PATH` | overwrite input | Write to a different file. |
+| `--ksm-config PATH` | `$KEEPER_MANIFEST_KSM_CONFIG` | Path to a KSM config file. |
+
+**Exit codes.** `0` on success. `1` on argument or KSM error.
+
+---
+
+## How `apply` resolves the refs
+
+When you run `keeper-manifest apply manifest.yaml` and the manifest contains any `*_ksm_ref` or `*_env_ref` keys:
+
+1. `_resolve_credential_refs_to_tmpfile()` walks the loaded document.
+2. For each ref it calls `CredentialResolver.resolve_ref(notation)` — either a KSM read or an env-var lookup.
+3. The resolved values are written into an ephemeral tmpfile manifest. The original on-disk file is never touched.
+4. `apply` proceeds against the tmpfile, then `shred`s it.
+
+`validate`, `plan`, `diff`, and `export` do **not** resolve refs. They emit the notation strings unchanged, which the redaction allow-list recognises and never masks. This keeps the round-trip property: `export` of a ref-bearing tenant always produces commit-safe YAML.
+
+---
+
+## See also
+
+- [`docs/security/credential-handling.md`](../security/credential-handling.md) — three-tier model + the redaction allow-list.
+- [`docs/start/MIGRATION.md`](../start/MIGRATION.md) — end-to-end walkthrough.
+- [`docs/families/KSM_INTEGRATION.md`](../families/KSM_INTEGRATION.md) — referencing KSM records from any manifest family.
+- [`keeper_manifest/cli/cmd_migrate.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/cli/cmd_migrate.py) and [`keeper_manifest/cli/cmd_ksm_ref.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/cli/cmd_ksm_ref.py) — implementation.

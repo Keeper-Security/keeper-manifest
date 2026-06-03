@@ -1,0 +1,3 @@
+✓ No refusal violations
+
+EXIT=0

@@ -1,0 +1,17 @@
+# ACME enterprise API-key gallery: SIEM and CSPM read tokens.
+schema: keeper-enterprise-api-key.v1
+
+api_keys:
+  - uid_ref: api.acme.siem-read
+    name: ACME SIEM Reader
+    roles:
+      - name: SIEM
+        action: read
+    expires: 30d
+
+  - uid_ref: api.acme.cspm-read
+    name: ACME CSPM Reader
+    roles:
+      - name: CSPM
+        action: read
+    expires: 7d

@@ -1,0 +1,168 @@
+# =============================================================================
+# MANUFACTURING / OT PAM PACK  —  Irongate · Lumina · Tethys Controls
+# =============================================================================
+# Rotated OT users nested under their resource (GA path).
+# Autofill-only users (RBI) kept at top level as type: login.
+
+schema: pam-environment.v1
+version: "1"
+name: acme-demo-manufacturing-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.ot.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: false
+
+pam_configurations:
+  - uid_ref: cfg.ot.core
+    mode: reference_existing
+    title: "OT/Manufacturing — Core PAM Configuration"
+    # Real UID in reviewer-lab.invalid — created via pam project import 2026-05-15
+    keeper_uid: LVhfpv1EL4byxXFvtM4dYQ
+
+resources:
+
+  - uid_ref: res.irongate.cnc-controller
+    type: pamMachine
+    title: "cnc-controller-01 · Irongate Fabrication"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+    # pamUser cnc_operator added post-apply via pam rotation edit
+
+  - uid_ref: res.irongate.ldap-factory
+    type: pamDirectory
+    title: "ldap-factory-01 · Irongate Fabrication"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    directory_type: openldap
+    host: dsk-demo-f2-ldap-01
+    port: "389"
+    ssl_verification: false
+
+  - uid_ref: res.irongate.erp-portal
+    type: pamRemoteBrowser
+    title: "erp-portal (RBI) · Irongate Fabrication"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    url: "http://rbi-target-portal:8081/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.irongate.erp-admin
+        autofill_targets: "input[name='username']"
+
+  - uid_ref: res.lumina.plc-line
+    type: pamMachine
+    title: "plc-line-01 · Lumina Packaging"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: true
+
+  - uid_ref: res.lumina.hmi
+    type: pamRemoteBrowser
+    title: "hmi-01 (RBI) · Lumina Packaging HMI"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    url: "http://lab-dashboard-app:8770/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.lumina.hmi-op
+        autofill_targets: "input[type='password']"
+
+  - uid_ref: res.tethys.ad-corp
+    type: pamDirectory
+    title: "ad-corp-01 · Tethys Controls (AD/LDAP)"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    directory_type: active_directory
+    host: dsk-demo-f2-ldap-01
+    port: "389"
+    ssl_verification: false
+
+  - uid_ref: res.tethys.historian
+    type: pamMachine
+    title: "historian-01 · Tethys Controls (SCADA)"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+    # pamUser historian_svc (NERC CIP JIT) added post-apply via pam rotation edit
+
+  - uid_ref: res.tethys.scada-web
+    type: pamRemoteBrowser
+    title: "scada-web (RBI) · Tethys Controls"
+    pam_configuration_uid_ref: cfg.ot.core
+    shared_folder: resources
+    url: "http://lab-dashboard-app:8770/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.tethys.scada-op
+        autofill_targets: "input[type='password']"
+
+users:
+  - uid_ref: pamuser.irongate.erp-admin
+    type: login
+    title: "erp-admin · Irongate ERP portal"
+    login: "erp-admin@irongate-fab.keeper-demo.com"
+    password: "REPLACE_ME"
+
+  - uid_ref: pamuser.lumina.hmi-op
+    type: login
+    title: "hmi-operator · Lumina HMI"
+    login: "hmi-op@lumina-packaging.keeper-demo.com"
+    password: "REPLACE_ME"
+
+  - uid_ref: pamuser.tethys.scada-op
+    type: login
+    title: "scada-operator · Tethys Controls (JIT — IEC 62443)"
+    login: "scada-op@tethys-controls.keeper-demo.com"
+    password: "REPLACE_ME"

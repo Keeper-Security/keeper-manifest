@@ -1,0 +1,88 @@
+# ACME PAM gateway gallery: machine, database, and browser resources.
+schema: pam-environment.v1
+version: "1"
+name: acme-pam-gateway
+
+shared_folders:
+  resources:
+    uid_ref: sf.acme.pam.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.acme.prod
+    name: "ACME Production Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.acme.prod
+    environment: local
+    title: "ACME Production PAM Configuration"
+    gateway_uid_ref: gw.acme.prod
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "on"
+      graphical_session_recording: "on"
+      text_session_recording: "off"
+    network_id: acme-prod-net
+    network_cidr: 10.50.0.0/22
+
+resources:
+  - uid_ref: res.acme.web01
+    type: pamMachine
+    title: "acme-web-01"
+    pam_configuration_uid_ref: cfg.acme.prod
+    shared_folder: resources
+    host: 10.50.10.10
+    port: "22"
+    ssl_verification: true
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+
+  - uid_ref: res.acme.pg01
+    type: pamDatabase
+    title: "acme-postgres-01"
+    pam_configuration_uid_ref: cfg.acme.prod
+    shared_folder: resources
+    database_type: postgresql
+    database_id: acme-prod-orders
+    host: 10.50.20.20
+    port: "5432"
+    use_ssl: true
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: postgresql
+        port: "5432"
+        default_database: orders
+
+  - uid_ref: res.acme.browser.console
+    type: pamRemoteBrowser
+    title: "acme-admin-console"
+    pam_configuration_uid_ref: cfg.acme.prod
+    shared_folder: resources
+    url: "https://console.acme.example/login"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: http
+        allow_url_manipulation: false
+        disable_copy: true
+        disable_paste: true
+        ignore_server_cert: false

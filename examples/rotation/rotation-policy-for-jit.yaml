@@ -1,0 +1,35 @@
+schema: rotation-policy.v1
+name: acme-jit-rotation-policy
+version: "1"
+manager: keeper-manifest
+
+# Companion rotation policy for examples/jit/jit-access-with-rotation-link.yaml.
+# Referenced by:
+#   rotation_on_release.policy_ref: "rotation-policy.v1/acme-jit-rotation-policy"
+#
+# Both manifests must be passed together in the same `keeper-manifest plan` invocation for the
+# JIT cross-ref validation to pass.
+
+policies:
+  - name: db-prod-on-jit-release
+    description: >
+      Rotate DB production credentials immediately after each JIT access window closes.
+      Ensures no session credentials persist after the emergency access window ends.
+    applies_to:
+      - res.db-prod
+    schedule:
+      type: manual
+    password:
+      min_length: 32
+      max_length: 64
+      require_uppercase: true
+      require_lowercase: true
+      require_digits: true
+      require_special: true
+    notification:
+      mode: slack
+      target: "https://hooks.slack.com/services/EXAMPLE"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true
+    max_consecutive_failures: 3

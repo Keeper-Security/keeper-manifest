@@ -1,0 +1,15 @@
+{
+  "uid": "SRC004",
+  "record_uid": "TGT004",
+  "title": "Synthetic Server Credential",
+  "$type": "serverCredentials",
+  "fields": [
+    {
+      "type": "host",
+      "value": [
+        "server.example.invalid"
+      ]
+    }
+  ],
+  "custom": []
+}

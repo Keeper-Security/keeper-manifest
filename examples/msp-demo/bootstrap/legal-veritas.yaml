@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Veritas Compliance Group (Legal)
+# Domain: @example.com
+# Admin email: admin-veritas@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Legal demo — PAM + compliance for a regulatory advisory firm"
+  operator: "reviewer-lab.invalid"
+  vertical: "legal"
+
+target_mc: "Veritas Compliance Group"
+
+admin_bootstraps:
+  - uid_ref: veritas-it-admin
+    email: admin-veritas@example.com
+    name: "Veritas IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "VeritasCompliance"

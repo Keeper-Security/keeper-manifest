@@ -1,0 +1,200 @@
+# =============================================================================
+# MSP UNIVERSE — Acme-Demo MSP Tenant
+# =============================================================================
+# 18 Managed Companies across 6 verticals.
+# Apply this manifest against the MSP parent account.
+#
+# Gateway assignments (defined in 02-gateway-infrastructure.yaml):
+#   GW-MSP-CORE       → FinTech MCs   (lab · ec2-user_gateway-net)
+#   GW-HEALTHCARE-01  → Healthcare + Legal MCs
+#   GW-SAAS-01        → SaaS + Retail MCs
+#   GW-OT-01          → Manufacturing MCs
+#
+# Usage:
+#   keeper-manifest validate examples/msp-demo/00-msp-universe.yaml
+#   keeper-manifest plan     examples/msp-demo/00-msp-universe.yaml
+#   keeper-manifest apply    examples/msp-demo/00-msp-universe.yaml
+# =============================================================================
+
+schema: msp-environment.v1
+name: acme-demo-msp-universe
+manager: keeper-manifest-msp-demo
+
+managed_companies:
+
+  # ── FinTech / Banking ───────────────────────────────────────────────────────
+
+  - name: "Meridian Trust Partners"
+    plan: enterprise
+    seats: 200
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 150
+      - name: compliance_report
+        seats: 200
+
+  - name: "Apex Payment Solutions"
+    plan: enterprise
+    seats: 85
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 50
+      - name: secrets_manager
+        seats: 50
+
+  - name: "Cornerstone Credit Union"
+    plan: enterprise
+    seats: 320
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 100
+      - name: compliance_report
+        seats: 320
+
+  # ── Healthcare / MedTech ────────────────────────────────────────────────────
+
+  - name: "Helix Diagnostics Inc"
+    plan: enterprise
+    seats: 150
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 75
+      - name: compliance_report
+        seats: 150
+
+  - name: "Cardeon Medical Systems"
+    plan: businessPlus
+    seats: 90
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 40
+
+  - name: "PacificCare Clinics"
+    plan: enterprise
+    seats: 410
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 200
+      - name: compliance_report
+        seats: 410
+
+  # ── Retail / eCommerce ──────────────────────────────────────────────────────
+
+  - name: "Elevate Commerce Group"
+    plan: businessPlus
+    seats: 75
+    file_plan: STORAGE_1TB
+    addons:
+      - name: secrets_manager
+        seats: 30
+
+  - name: "Nordic Goods Co"
+    plan: businessPlus
+    seats: 45
+    file_plan: STORAGE_100GB
+
+  - name: "Prism Marketplace"
+    plan: enterprise
+    seats: 180
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 80
+      - name: secrets_manager
+        seats: 80
+
+  # ── SaaS / Tech ─────────────────────────────────────────────────────────────
+
+  - name: "Stackwise Labs"
+    plan: businessPlus
+    seats: 60
+    file_plan: STORAGE_1TB
+    addons:
+      - name: secrets_manager
+        seats: 60
+
+  - name: "Aurea Analytics"
+    plan: enterprise
+    seats: 95
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 60
+      - name: secrets_manager
+        seats: 60
+
+  - name: "Nexbridge Systems"
+    plan: enterprise
+    seats: 120
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 80
+
+  # ── Manufacturing / OT ──────────────────────────────────────────────────────
+
+  - name: "Irongate Fabrication"
+    plan: enterprise
+    seats: 280
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 120
+      - name: compliance_report
+        seats: 280
+
+  - name: "Lumina Packaging"
+    plan: enterprise
+    seats: 195
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 90
+
+  - name: "Tethys Controls"
+    plan: enterprise
+    seats: 110
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 60
+      - name: compliance_report
+        seats: 110
+
+  # ── Legal / Professional Services ───────────────────────────────────────────
+
+  - name: "Hartwell & Crane LLP"
+    plan: businessPlus
+    seats: 65
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 35
+      - name: secrets_manager
+        seats: 35
+
+  - name: "Veritas Compliance Group"
+    plan: enterprise
+    seats: 85
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 40
+      - name: compliance_report
+        seats: 85
+
+  - name: "Quorum Advisory Partners"
+    plan: businessPlus
+    seats: 130
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 70
+
+policies: {}

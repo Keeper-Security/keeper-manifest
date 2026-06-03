@@ -1,0 +1,25 @@
+schema: keeper-siem.v1
+name: acme-siem-alerts
+alerts:
+  - uid_ref: alert.failed-logins
+    name: "Failed Login Alert"
+    frequency: "5:minute"
+    audit_events: [login_fail, login_ip_block]
+    active: true
+    recipients:
+      - type: webhook
+        endpoint: https://hooks.slack.com/services/T00000/B00000/XXXXXXXXXXXXXXXXXXXXXXXX
+        http_body: '{"text": "Keeper alert: {{alert_name}} — {{event_count}} events"}'
+        cert_errors: enforce
+  - uid_ref: alert.admin-actions
+    name: "Admin Action Monitor"
+    frequency: "1:event"
+    audit_events: [admin_login, role_change, user_created, user_deleted]
+    active: true
+    recipients:
+      - type: webhook
+        endpoint: https://your-siem.example.com/keeper/events
+        http_body: '{"source": "keeper", "alert": "{{alert_name}}", "user": "{{username}}"}'
+        cert_errors: enforce
+      - type: email
+        endpoint: security-ops@acme.example.com

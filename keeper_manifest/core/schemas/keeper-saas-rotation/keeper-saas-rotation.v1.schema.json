@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-saas-rotation.v1.schema.json",
+  "title": "keeper-saas-rotation.v1",
+  "description": "Preview-gated schema for SaaS rotation configs and record bindings. Commander 18.0.0 ships pam action saas verbs; Keeper Manifest wires config/set/update/remove, with live proof pending.",
+  "x-keeper-live-proof": {
+    "status": "live-proven",
+    "evidence": [
+      "Commander 18.0.0 pam action saas registry",
+      "docs/capabilities/LIVE_TEST_RESULTS.md"
+    ],
+    "provider": "commander",
+    "tested": "2026-05-17",
+    "test_environment": "lab",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "last_verified": "2026-05-17",
+    "notes": "SaaS rotation requires a bound gateway; the schema/model expose gateway_uid_ref/gateway_uid and the Commander kwargs carry the gateway, but the family stays wired rather than live-proven until a gateway-binding manifest applies cleanly."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-saas-rotation.v1"
+    },
+    "rotations": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/saas_rotation_config"
+      }
+    },
+    "bindings": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/saas_rotation_binding"
+      }
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "rotation_ref": {
+      "type": "string",
+      "pattern": "^keeper-saas-rotation:rotations:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "vault_record_ref": {
+      "type": "string",
+      "pattern": "^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "nullable_non_empty_string": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "saas_rotation_config": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "provider"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "gateway_uid_ref"
+          ]
+        },
+        {
+          "required": [
+            "gateway_uid"
+          ]
+        }
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "provider": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "gateway_uid_ref": {
+          "$ref": "#/$defs/uid_ref",
+          "description": "Gateway name, UID, or manifest reference passed to Commander pam action saas gateway resolution."
+        },
+        "gateway_uid": {
+          "$ref": "#/$defs/non_empty_string",
+          "description": "Concrete Keeper PAM gateway UID passed to Commander pam action saas gateway resolution."
+        },
+        "schedule": {
+          "$ref": "#/$defs/nullable_non_empty_string"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "saas_rotation_binding": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "rotation_uid_ref",
+        "record_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "rotation_uid_ref": {
+          "$ref": "#/$defs/rotation_ref"
+        },
+        "record_uid_ref": {
+          "$ref": "#/$defs/vault_record_ref"
+        },
+        "account": {
+          "$ref": "#/$defs/nullable_non_empty_string"
+        }
+      }
+    }
+  }
+}

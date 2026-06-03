@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Apex Payment Solutions (FinTech)
+# Domain: @example.com
+# Admin email: admin-apex@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "FinTech demo — KSM secrets rotation for a payment processor"
+  operator: "reviewer-lab.invalid"
+  vertical: "fintech"
+
+target_mc: "Apex Payment Solutions"
+
+admin_bootstraps:
+  - uid_ref: apex-it-admin
+    email: admin-apex@example.com
+    name: "Apex IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "ApexPayments"

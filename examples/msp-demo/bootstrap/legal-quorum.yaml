@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Quorum Advisory Partners (Legal)
+# Domain: @example.com
+# Admin email: admin-quorum@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Legal demo — PAM for a management consultancy with sensitive engagements"
+  operator: "reviewer-lab.invalid"
+  vertical: "legal"
+
+target_mc: "Quorum Advisory Partners"
+
+admin_bootstraps:
+  - uid_ref: quorum-it-admin
+    email: admin-quorum@example.com
+    name: "Quorum IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "QuorumAdvisory"

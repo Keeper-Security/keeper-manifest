@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-manifest-spec/v1.json",
+  "title": "keeper-manifest-spec.v1",
+  "description": "Store Keeper Manifest YAML documents as clear-text records in the Keeper Vault — author once, edit in the Web Vault UI, pull back to disk, re-apply. Each spec entry maps to a single Vault record carrying a multiline `manifest_yaml` typed field plus optional metadata (source_path, family, sha256, last_synced). The Vault Web UI renders multiline fields as in-place textareas, so operators get author-once / edit-anywhere round-trip without leaving the browser.",
+  "x-keeper-live-proof": {
+    "status": "wired",
+    "evidence": "tests/test_keeper_manifest_spec_provider.py",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Packaged JSON Schema aligned with KeeperManifestSpecManifestV1. Default record type is `generalNote` (a Keeper built-in) so the apply path works without admin pre-registration. An opt-in custom `keeperManifestSpec` record type buys monospace styling in the Web Vault UI; admins must pre-register it via `keeper record-type-add` until Commander exposes an admin-set custom record type endpoint (gap documented in docs/families/keeper-manifest-spec.v1.md)."
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "specs"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-manifest-spec.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional manifest name used in audit logs and Commander markers."
+    },
+    "version": {
+      "type": "string",
+      "const": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "specs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/manifest_spec_entry" },
+      "minItems": 1,
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "record_type": {
+      "description": "Vault record type used to store the manifest. Defaults to `generalNote` (built-in, no admin registration needed). Use `keeperManifestSpec` for the strongest Web Vault UI editing surface; that record type must be pre-registered by an enterprise admin.",
+      "anyOf": [
+        { "type": "string", "enum": ["generalNote", "keeperManifestSpec"] },
+        { "type": "string", "minLength": 1 }
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[A-Fa-f0-9]{64}$",
+      "description": "Hex SHA-256 of the canonical manifest_yaml payload. Used for tamper-detection on pull-back."
+    },
+    "iso_timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"
+    },
+    "manifest_spec_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uid_ref", "title", "manifest_yaml"],
+      "properties": {
+        "uid_ref": { "$ref": "#/$defs/uid_ref" },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable title shown in the Web Vault UI. Recommended: filename of the source manifest."
+        },
+        "record_type": { "$ref": "#/$defs/record_type" },
+        "manifest_yaml": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The full YAML body of the Keeper Manifest you want to store in the vault. Stored as a multiline typed field on the vault record."
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional on-disk path the manifest_yaml was sourced from. `keeper-manifest pull` writes here if set."
+        },
+        "family": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional family-key hint (e.g. `pam-environment.v1`) for operator-friendly indexing in the vault."
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "last_synced": { "$ref": "#/$defs/iso_timestamp" },
+        "folder_ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional folder hint. When unset, the provider uses `KEEPER_MANIFEST_SPECS_FOLDER` or its auto-discover bootstrap path."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional free-text notes carried on the vault record."
+        },
+        "keeper_uid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Live record UID. Populated automatically on the first apply; do not set by hand."
+        }
+      }
+    }
+  }
+}

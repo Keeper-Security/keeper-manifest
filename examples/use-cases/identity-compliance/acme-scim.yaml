@@ -1,0 +1,39 @@
+
+# SCIM bridge manifest (record-sourced push) aligned with identity walkthrough.
+schema: keeper-scim.v1
+name: acme-scim-record-bridge
+description: "SCIM intent for ACME — keep bindings compatible with regression fixtures"
+
+nodes:
+  - uid_ref: node.acme.root
+    name: "Acme Corp"
+  - uid_ref: node.acme.idp-bridge
+    name: "Corporate IdP Bridge"
+    parent_uid_ref: node.acme.root
+
+roles:
+  - uid_ref: role.acme.scim-user
+    name: "SCIM provisioned user"
+    node_uid_ref: node.acme.idp-bridge
+    enforce_2fa: true
+
+teams:
+  - uid_ref: team.acme.engineering
+    name: "Engineering"
+    node_uid_ref: node.acme.idp-bridge
+    member_uid_refs:
+      - user.acme.alice
+
+users:
+  - uid_ref: user.acme.alice
+    email: alice@acme.com
+    display_name: "Alice Example"
+    role_uid_refs: [role.acme.scim-user]
+    team_uid_refs: [team.acme.engineering]
+    node_uid_ref: node.acme.idp-bridge
+
+endpoints:
+  - uid_ref: scim.push.acme.record
+    node_id: "acme-scim-bridge"
+    push_type: all
+    source: record

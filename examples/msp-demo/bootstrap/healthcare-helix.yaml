@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Helix Diagnostics Inc (Healthcare)
+# Domain: @example.com
+# Admin email: admin-helix@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Healthcare demo — PAM + HIPAA compliance for a diagnostics lab"
+  operator: "reviewer-lab.invalid"
+  vertical: "healthcare"
+
+target_mc: "Helix Diagnostics Inc"
+
+admin_bootstraps:
+  - uid_ref: helix-it-admin
+    email: admin-helix@example.com
+    name: "Helix IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "HelixDiagnostics"

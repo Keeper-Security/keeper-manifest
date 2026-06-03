@@ -1,0 +1,54 @@
+# Example: keeper-pam-extended.v1 | docs.keeper.io
+#
+# discovery_rules — apply(commander) LIVE (2026-05-16)
+#   Wired to PAMGatewayActionDiscoverRuleAddCommand (Commander 18.0.0).
+#   gateway_uid_ref: REQUIRED for Commander apply (gateway name or UID).
+#   statement is auto-built: recordType == 'pamMachine' and ip in ['<target_cidr>']
+#
+# rotation_schedules — upstream-gap
+#   Named schedule API absent in Commander 18.0.0.
+#   Workaround: pam rotation edit <record-uid>
+#
+# gateway_configs, service_mappings — planned (offline plan/validate only)
+schema: keeper-pam-extended.v1
+
+# --- Live-wired: discovery rules --------------------------------------------
+discovery_rules:
+  - name: scan-corp-ssh-machines
+    uid_ref: dr-corp-ssh-01
+    scan_network: true
+    target_cidr: 10.16.0.0/20           # maps to: ip in ['10.16.0.0/20']
+    protocol: ssh                        # maps to: recordType == 'pamMachine'
+    credential_uid_ref: corp-admin-cred
+    # Required for apply(commander):
+    gateway_uid_ref: GW-HEALTHCARE-01   # gateway name or UID
+    rule_action: add                    # add | ignore | prompt (default: add)
+    priority: 1                         # Commander rule priority (default: 1)
+
+  - name: scan-corp-databases
+    uid_ref: dr-corp-db-01
+    scan_network: true
+    target_cidr: 10.16.0.0/20
+    protocol: database                   # maps to: recordType == 'pamDatabase'
+    credential_uid_ref: corp-db-cred
+    gateway_uid_ref: GW-HEALTHCARE-01
+    rule_action: add
+    priority: 2
+
+# --- Offline only (schema + plan validate; apply raises CapabilityError) ----
+resources:
+  - name: db-admin-rotation
+    gateway_ref: gw.edge-cluster
+    rotation_policy:
+      type: on-demand
+    jit_policy:
+      enabled: false
+    tags:
+      env: production
+      owner: platform-sre
+
+gateway_configs:
+  - gateway_uid_ref: gw.edge-cluster
+    network_segment: dmz-privileged
+    allowed_ports: [22, 443]
+    health_check_interval_s: 60

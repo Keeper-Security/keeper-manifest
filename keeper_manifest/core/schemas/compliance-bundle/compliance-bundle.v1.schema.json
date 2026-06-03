@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/compliance-bundle/compliance-bundle.v1.schema.json",
+  "title": "compliance-bundle.v1",
+  "description": "Evidence-generation-only compliance bundle. Commander report commands can export evidence files; Commander does not expose compliance policy or attestation-record apply verbs.",
+  "x-keeper-live-proof": {
+    "status": "evidence-generation-only",
+    "evidence": "Commander security-audit, compliance, and risk-management report commands",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Apply may generate evidence files. Vault attestation records are planned references until a safe Commander write path exists."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "compliance-bundle.v1",
+      "description": "Must be 'compliance-bundle.v1'"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string",
+      "default": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "frameworks": {
+      "type": "array",
+      "items": {
+        "enum": ["fedramp-high", "fedramp-moderate", "soc2-type2", "iso27001", "nist-csf"]
+      },
+      "default": []
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "manifest_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "node": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "controls": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["control_id", "description", "report", "evidence_file"],
+        "additionalProperties": true,
+        "properties": {
+          "control_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "report": {
+            "enum": [
+              "password-report",
+              "compliance-report",
+              "risk-report",
+              "security-audit",
+              "security-audit-report"
+            ]
+          },
+          "report_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "evidence_file": {
+            "type": "string"
+          },
+          "attestation_record_uid_ref": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "attestation_records": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["uid_ref", "title"],
+        "additionalProperties": true,
+        "properties": {
+          "uid_ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "record_type": {
+            "type": "string",
+            "default": "keeper_compliance_attestation"
+          },
+          "evidence_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "notes": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "output_dir": {
+      "type": "string",
+      "default": "compliance-evidence/"
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "last_generated_at": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}

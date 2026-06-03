@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "keeper-manifest-mcp": {
+      "command": "keeper-manifest-mcp-server",
+      "args": [],
+      "env": {
+        "KEEPER_MANIFEST_MCP_MANIFEST": "/path/to/your-manifest.yaml"
+      }
+    }
+  }
+}

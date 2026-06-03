@@ -1,0 +1,206 @@
+"""Plan rendering and notification helpers for CLI commands."""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+import click
+
+from keeper_manifest._obs import get_logger, log_event
+from keeper_manifest.core import CapabilityError, Change, ChangeKind, redact
+from keeper_manifest.core.plan_explainer import explain as explain_plan_change
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.url_guard import require_safe_url as _require_safe_url
+
+_LOG = get_logger(__name__)
+
+
+def _resolve_plan_output_format(as_json: bool, output_format: str | None) -> str:
+    if output_format is None:
+        return "json" if as_json else "table"
+
+    normalized = output_format.strip().lower()
+    if normalized in {"json", "table", "atlantis", "github-comment"}:
+        return normalized
+
+    raise CapabilityError(
+        reason=(
+            f"plan output format `{output_format}` is not implemented "
+            "(supported formats: json, table, atlantis, github-comment)"
+        ),
+        next_action=(
+            "use `--json`, `--format json`, `--format table`, "
+            "`--format atlantis`, or `--format github-comment`"
+        ),
+    )
+
+
+def _exit_from_plan(plan_obj: Plan) -> int:
+    from keeper_manifest.cli.main import EXIT_CHANGES, EXIT_CONFLICT, EXIT_OK
+
+    if plan_obj.conflicts:
+        return EXIT_CONFLICT
+    if plan_obj.is_clean:
+        return EXIT_OK
+    return EXIT_CHANGES
+
+
+def _plan_to_dict(
+    plan_obj: Plan,
+    *,
+    explain: bool = False,
+    allow_delete: bool = False,
+) -> dict[str, Any]:
+    return {
+        "manifest_name": redact(plan_obj.manifest_name),
+        "summary": {
+            "create": len(plan_obj.creates),
+            "update": len(plan_obj.updates),
+            "delete": len(plan_obj.deletes),
+            "conflict": len(plan_obj.conflicts),
+            "noop": len(plan_obj.noops),
+        },
+        "order": plan_obj.order,
+        "changes": [
+            (
+                {
+                    "kind": change.kind.value,
+                    "uid_ref": redact(change.uid_ref),
+                    "resource_type": change.resource_type,
+                    "title": redact(change.title),
+                    "keeper_uid": redact(change.keeper_uid),
+                    "before": redact(change.before),
+                    "after": redact(change.after),
+                    "reason": redact(change.reason),
+                }
+                | (
+                    {"explanation": explain_plan_change(change, allow_delete=allow_delete)}
+                    if explain
+                    else {}
+                )
+            )
+            for change in plan_obj.changes
+        ],
+    }
+
+
+def _render_atlantis_plan(plan_obj: Plan, manifest_path: Path) -> str:
+    rows = [
+        f"**Keeper Manifest Plan** - `{_markdown_escape(str(redact(str(manifest_path))))}`",
+        "",
+        "| Resource | Action | Details |",
+        "|----------|--------|---------|",
+    ]
+    changes = [*plan_obj.ordered(), *plan_obj.conflicts]
+    for change in changes:
+        resource = f"{change.resource_type} / {change.uid_ref or change.title}"
+        rows.append(
+            "| "
+            f"{_markdown_escape(str(redact(resource)))} | "
+            f"{change.kind.value.upper()} | "
+            f"{_markdown_escape(_markdown_change_details(change))} |"
+        )
+    if not changes:
+        rows.append("| - | NOOP | No changes |")
+    rows.extend(
+        [
+            "",
+            (
+                "Summary: "
+                f"{len(plan_obj.creates)} create, "
+                f"{len(plan_obj.updates)} update, "
+                f"{len(plan_obj.deletes)} deletes"
+            ),
+        ]
+    )
+    return "\n".join(rows)
+
+
+def _render_github_comment_plan(plan_obj: Plan, manifest_path: Path) -> str:
+    change_count = (
+        len(plan_obj.creates)
+        + len(plan_obj.updates)
+        + len(plan_obj.deletes)
+        + len(plan_obj.conflicts)
+    )
+    body = _render_atlantis_plan(plan_obj, manifest_path)
+    return (
+        f"<details><summary>Keeper Manifest Plan: {change_count} changes</summary>\n\n"
+        f"{body}\n\n"
+        "</details>"
+    )
+
+
+def _markdown_change_details(change: Change) -> str:
+    if change.reason:
+        return str(redact(change.reason))
+    if change.kind is ChangeKind.CREATE:
+        return f"New {change.resource_type}"
+    if change.kind is ChangeKind.DELETE:
+        return "Removed from manifest"
+    if change.kind is ChangeKind.CONFLICT:
+        return "Conflict"
+    if change.kind is ChangeKind.UPDATE:
+        for key in sorted(set(change.before) | set(change.after)):
+            before = change.before.get(key)
+            after = change.after.get(key)
+            if before != after:
+                return f"{key}: {redact(before)} -> {redact(after)}"
+        return "Fields changed"
+    return "No change"
+
+
+def _markdown_escape(value: str) -> str:
+    return value.replace("\n", " ").replace("|", "\\|")
+
+
+def _validate_notify_webhook_url(url: str) -> None:
+    """Raise CapabilityError when *url* is not a safe http/https URL."""
+    try:
+        _require_safe_url(url, context="--notify-webhook URL")
+    except ValueError as exc:
+        raise CapabilityError(
+            reason=str(exc),
+            next_action=(
+                "Only http:// and https:// schemes are accepted (SSRF guard). "
+                "Cloud IMDS addresses (169.254.169.254 etc.) are also blocked."
+            ),
+        ) from exc
+
+
+def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
+    """POST *plan_dict* as JSON to *url*. Log a stderr warning on errors."""
+    try:
+        _validate_notify_webhook_url(url)
+    except CapabilityError as exc:
+        click.echo(f"WARNING: drift webhook URL rejected: {redact(str(exc))}", err=True)
+        return
+    try:
+        km_version = metadata.version("keeper-manifest")
+    except Exception:  # noqa: BLE001 - package metadata fallback
+        km_version = "0.1.0"
+
+    body = json.dumps(plan_dict).encode()
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": f"keeper-manifest/{km_version}",
+        },
+        method="POST",
+    )
+    try:
+        # URL is validated by _validate_notify_webhook_url before request construction.
+        with urllib.request.urlopen(req, timeout=10):  # nosec B310
+            pass
+        log_event(_LOG, "drift_webhook.sent", url=url)
+    except urllib.error.URLError as exc:
+        click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc.reason}", err=True)
+    except Exception as exc:  # noqa: BLE001 - webhook warning path
+        click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc}", err=True)

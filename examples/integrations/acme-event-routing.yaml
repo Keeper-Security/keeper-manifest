@@ -1,0 +1,31 @@
+# Example: keeper-integrations-events.v1 | audit-alert webhook routing
+schema: keeper-integrations-events.v1
+name: acme-event-routing
+manager: keeper-manifest
+
+event_routes:
+  - uid_ref: events.route.splunk
+    name: Splunk HEC audit events
+    event_types:
+      - login_failed
+      - record_shared
+      - enterprise_setting_changed
+    webhook_url: https://splunk.acme.example.com/services/collector
+    auth_header: "Bearer ${keeper-vault:records:splunk-hec-token}"
+    cert_errors: enforce
+
+  - uid_ref: events.route.sentinel
+    name: Sentinel incident webhook
+    event_types:
+      - login_failed
+      - role_created
+    webhook_url: https://sentinel.acme.example.com/api/keeper-webhook
+    cert_errors: ignore
+
+api_keys:
+  - uid_ref: events.api.siem
+    name: ACME SIEM Webhook API
+    roles:
+      - name: SIEM
+        action: read
+    expires: 30d

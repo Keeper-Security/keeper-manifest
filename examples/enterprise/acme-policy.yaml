@@ -1,0 +1,43 @@
+# ACME enterprise policy gallery: password, sharing, and 2FA enforcements.
+schema: keeper-policy.v1
+name: acme-enterprise-policy
+manager: keeper-manifest
+
+password_policies:
+  - uid_ref: policy.acme.password.platform
+    name: ACME platform password posture
+    description: "Require strong passwords and periodic changes for PAM operators."
+    role_uid_ref: keeper-enterprise:roles:role.acme.pam-operator
+    min_length: 16
+    min_digits: 1
+    min_uppercase: 1
+    min_lowercase: 1
+    min_special: 1
+    max_age_days: 90
+    reuse_restrict_days: 365
+    mask_passwords_while_editing: true
+
+sharing_policies:
+  - uid_ref: policy.acme.sharing.security
+    name: ACME security sharing guardrails
+    description: "Restrict external sharing for security administrators."
+    role_uid_ref: keeper-enterprise:roles:role.acme.security-admin
+    restrict_enterprise_outgoing: true
+    restrict_file_upload: false
+    restrict_export: true
+    restrict_link_sharing: true
+    restrict_record_share_attachments: true
+
+two_factor_policies:
+  - uid_ref: policy.acme.2fa.all-admins
+    name: ACME admin 2FA
+    description: "Require phishing-resistant 2FA on admin roles."
+    role_uid_ref: keeper-enterprise:roles:role.acme.security-admin
+    require_two_factor: true
+    duration_web: login
+    duration_mobile: 12_hours
+    duration_desktop: 12_hours
+    restrict_text: true
+    restrict_google: false
+    restrict_security_keys: false
+    require_security_key_pin: true

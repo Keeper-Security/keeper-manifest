@@ -1,0 +1,39 @@
+# ACME compliance bundle gallery: evidence paths for access and rotation.
+schema: compliance-bundle.v1
+name: acme-compliance-bundle
+version: "1"
+manager: keeper-manifest
+
+frameworks:
+  - soc2-type2
+  - iso27001
+
+scope:
+  manifest_paths:
+    - examples/pam/acme-pam-gateway.yaml
+    - examples/pam/acme-rotation.yaml
+    - examples/pam/acme-jit-access.yaml
+
+output_dir: compliance-evidence/acme/
+
+controls:
+  - control_id: CC6.1
+    description: "Logical access controls for privileged production resources."
+    report: compliance-report
+    report_args:
+      - "--sanitize-uids"
+    evidence_file: cc61-logical-access.json
+
+  - control_id: CC6.6
+    description: "Credential rotation and revocation evidence."
+    report: password-report
+    report_args:
+      - "--sanitize-uids"
+    evidence_file: cc66-credential-rotation.json
+
+  - control_id: A.5.15
+    description: "Access control review for Keeper-managed secrets."
+    report: security-audit-report
+    report_args:
+      - "--sanitize-uids"
+    evidence_file: iso27001-a515-access-control.json

@@ -1,0 +1,17 @@
+# Workflow gate for acme-jit-vendor-access.yaml.
+# Apply this AFTER the keeper-privileged-access.v1 manifest so the workflow
+# can reference the provisioned PAM user. Both files together model the
+# full vendor-access lifecycle: this declares the approval gate, the
+# companion file declares the user the gate releases.
+schema: keeper-workflow.v1
+approvers:
+  - uid_ref: security-team
+    name: Security Team
+    email: security-team@example.com
+workflows:
+  - uid_ref: workflow.vendor-access
+    name: Vendor Access Approval
+    requires_approval: true
+    resource_uid_ref: pam.production-db
+    approver_uid_refs:
+      - keeper-workflow:approvers:security-team

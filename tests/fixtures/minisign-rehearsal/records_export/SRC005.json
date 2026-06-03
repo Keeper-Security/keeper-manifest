@@ -1,0 +1,15 @@
+{
+  "uid": "SRC005",
+  "record_uid": "TGT005",
+  "title": "Synthetic Software License",
+  "$type": "softwareLicense",
+  "fields": [
+    {
+      "type": "licenseNumber",
+      "value": [
+        "LIC-EXAMPLE-0005"
+      ]
+    }
+  ],
+  "custom": []
+}

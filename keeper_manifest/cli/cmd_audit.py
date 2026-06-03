@@ -1,0 +1,219 @@
+"""`keeper-manifest audit` forensic helpers."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import click
+from rich.console import Console
+from rich.table import Table
+
+from keeper_manifest._obs import get_logger, log_event
+from keeper_manifest.cli.audit_chain import AuditChainCorrupt, AuditExplainResult, explain_audit_log
+
+EXIT_OK = 0
+EXIT_GENERIC = 1
+EXIT_CAPABILITY = 5
+_LOG = get_logger(__name__)
+
+_STATUS_STYLE: dict[str, str] = {
+    "live": "green",
+    "stub": "yellow",
+    "not-implemented": "red",
+    "unknown": "dim",
+}
+
+
+def _short(value: str, *, length: int = 12) -> str:
+    if not value:
+        return "-"
+    return value[:length]
+
+
+def _print_chain(console: Console, result: AuditExplainResult) -> None:
+    table = Table(title=f"audit.log SHA256 chain: {result.path}")
+    table.add_column("Line", justify="right")
+    table.add_column("Status")
+    table.add_column("Operation")
+    table.add_column("Prev")
+    table.add_column("Signature")
+    table.add_column("Line hash")
+    table.add_column("Context")
+
+    for entry in result.entries:
+        status = "[green]ok[/]" if entry.ok else "[red]FAIL[/]"
+        context = entry.error or entry.raw_context
+        table.add_row(
+            str(entry.line_no),
+            status,
+            entry.operation,
+            _short(entry.prev_hash),
+            _short(entry.signature),
+            _short(entry.line_hash),
+            context,
+        )
+
+    console.print(table)
+    if result.failures:
+        console.print("failures:")
+        for failure in result.failures:
+            console.print(f"  line {failure.line_no}: {failure.error}")
+
+
+def _print_summary(console: Console, result: AuditExplainResult) -> None:
+    summary = Table(title="audit.log summary")
+    summary.add_column("Metric")
+    summary.add_column("Value")
+
+    started, finished = result.time_span
+    summary.add_row("entries", str(len(result.entries)))
+    summary.add_row("failures", str(len(result.failures)))
+    summary.add_row("time_start", started or "-")
+    summary.add_row("time_end", finished or "-")
+    summary.add_row(
+        "operations",
+        ", ".join(f"{name}={count}" for name, count in sorted(result.operation_counts.items()))
+        or "-",
+    )
+    summary.add_row(
+        "suspicious_patterns",
+        "; ".join(result.suspicious_patterns) if result.suspicious_patterns else "-",
+    )
+    console.print(summary)
+
+
+def _render_audit_explain_result(
+    console: Console, result: AuditExplainResult, *, summary: bool
+) -> int:
+    _print_chain(console, result)
+    if summary:
+        _print_summary(console, result)
+
+    if result.failures:
+        console.print(f"[red]audit chain corrupt:[/] {len(result.failures)} failure(s)")
+        return EXIT_CAPABILITY
+
+    console.print("[green]audit chain verified[/]")
+    return EXIT_OK
+
+
+@click.group("audit")
+def audit_cmd() -> None:
+    """Audit log inspection and forensics helpers."""
+
+
+@audit_cmd.command("explain")
+@click.argument("audit_log", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--summary", is_flag=True, default=False, help="Print operation counts and span.")
+def audit_explain_cmd(audit_log: Path, summary: bool) -> None:
+    """Explain a legacy migration audit.log SHA256 chain line by line."""
+
+    console = Console()
+    log_event(_LOG, "cli.audit_explain.start", audit_log=str(audit_log), summary=summary)
+    try:
+        result = explain_audit_log(audit_log)
+    except AuditChainCorrupt as exc:
+        console.print(f"[red]error:[/] {exc}")
+        sys.exit(EXIT_GENERIC)
+
+    exit_code = _render_audit_explain_result(console, result, summary=summary)
+    log_event(
+        _LOG,
+        "cli.audit_explain.complete",
+        audit_log=str(audit_log),
+        failures=len(result.failures),
+        exit_code=exit_code,
+    )
+    sys.exit(exit_code)
+
+
+def _render_discover_gap_table(console: Console, rows: list[dict[str, Any]]) -> None:
+    table = Table(title="discover_* method gap report")
+    table.add_column("Family")
+    table.add_column("Method")
+    table.add_column("Status")
+    table.add_column("Source")
+
+    for row in rows:
+        status = row["status"]
+        style = _STATUS_STYLE.get(status, "")
+        status_cell = f"[{style}]{status}[/]" if style else status
+        table.add_row(
+            row["family"],
+            row["method"],
+            status_cell,
+            row["source_file"],
+        )
+
+    console.print(table)
+
+
+@audit_cmd.command("capability-gap")
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json"]),
+    default="table",
+    show_default=True,
+    help="Output format.",
+)
+@click.option(
+    "--only-gaps",
+    is_flag=True,
+    default=False,
+    help="Print only stub and not-implemented rows.",
+)
+def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
+    """List discover_* methods classified as stub, live, or not-implemented.
+
+    Stubs return {} without making any Commander call; these correspond to
+    upstream-gap families where readback is not yet wired. Live methods make
+    real Commander calls. Not-implemented methods raise NotImplementedError.
+
+    Exit codes:
+      0  all methods live (no gaps)
+      5  one or more stub/not-implemented methods found
+    """
+    from scripts.coverage.capability_audit import build_discover_gap_report  # noqa: PLC0415
+
+    console = Console()
+    err_console = Console(stderr=True)
+    log_event(_LOG, "cli.audit_capability_gap.start")
+
+    all_rows = build_discover_gap_report()
+    display_rows = (
+        [r for r in all_rows if r["status"] in ("stub", "not-implemented")]
+        if only_gaps
+        else all_rows
+    )
+    gap_rows = [r for r in all_rows if r["status"] in ("stub", "not-implemented")]
+
+    if fmt == "json":
+        console.print_json(json.dumps(display_rows, indent=2, sort_keys=True))
+    else:
+        _render_discover_gap_table(console, display_rows)
+
+    if gap_rows:
+        err_console.print(
+            f"\n[yellow]{len(gap_rows)} method(s) are stubs or not-implemented "
+            f"(upstream-gap families with no live Commander readback).[/]"
+        )
+        log_event(
+            _LOG,
+            "cli.audit_capability_gap.complete",
+            total=len(all_rows),
+            gaps=len(gap_rows),
+        )
+        sys.exit(EXIT_CAPABILITY)
+
+    err_console.print(f"[green]{len(all_rows)} discover method(s) — all live.[/]")
+    log_event(
+        _LOG,
+        "cli.audit_capability_gap.complete",
+        total=len(all_rows),
+        gaps=0,
+    )
+    sys.exit(EXIT_OK)

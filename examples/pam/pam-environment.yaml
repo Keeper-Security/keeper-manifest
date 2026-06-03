@@ -1,0 +1,41 @@
+# Example: pam-environment.v1 | docs.keeper.io
+# Minimal PAM environment manifest — one machine, one user, one shared folder.
+# Run:
+#   keeper-manifest validate examples/pam/pam-environment.yaml
+version: "1"
+name: acme-pam-environment
+
+gateways:
+  - uid_ref: gw.acme-lab
+    name: "Acme Lab Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.acme-lab
+    environment: local
+    title: "Acme Lab PAM Configuration"
+    gateway_uid_ref: gw.acme-lab
+
+resources:
+  - uid_ref: acme.machine.web01
+    type: pamMachine
+    title: web-server-01
+    host: 10.0.1.10
+    operating_system: Linux
+    port: 22
+    pam_configuration_uid_ref: cfg.acme-lab
+    shared_folder: resources
+    pam_settings:
+      connection:
+        protocol: ssh
+    users:
+      - uid_ref: acme.user.svc-deploy
+        type: pamUser
+        title: svc-deploy
+        login: svc-deploy
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 3 * * *"

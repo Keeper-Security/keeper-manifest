@@ -1,0 +1,93 @@
+# Changelog
+
+All notable changes for Keeper Manifest are recorded here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-06-03
+
+### Added
+- **Core CLI:** Introduces the `keeper-manifest` CLI and Python package for `validate`, `plan`, `apply`, `diff`, `import`, `adopt`, `export`, `report`, `run`, `pre-commit`, `live-smoke`, `audit`, `verify`, `webui`, `mcp serve`, `drift-watch`, `integrations`, `spiffe-verify`, `orient`, `doctor`, and related operator workflows.
+- **Manifest families:** Covers 55 manifest families across PAM, vault, sharing, MSP, KSM, enterprise, SCIM, NHI, AI-token, GitOps, Kubernetes, compliance, database access, rotation policy, and manifest-in-vault scenarios.
+- **Ecosystem distributions:** Ships optional sibling distributions for the MCP server, local WebUI, and drift-watch daemon; all four distributions are versioned together at `0.1.0`.
+- **Developer workflow tooling (W17):**
+  - `keeper-manifest init` — interactive scaffold wizard generating a starter manifest in 5 questions
+  - `keeper-manifest fmt` — YAML normaliser with `--check` mode for CI enforcement
+  - `keeper-manifest lint` — semantic rule engine with 5 built-in rules beyond JSON Schema validation
+  - `keeper-manifest run --` — process wrapper injecting live KSM env vars (Doppler/Chamber pattern)
+  - `keeper-manifest hooks install` — pre-commit secret scanning hook integration
+- **CI/CD native integration (W18):**
+  - `keeper-manifest ci-check` — exits 2 on drift, 0 on clean; purpose-built for CI status gates
+  - `keeper-manifest generate-workflow` — GitHub Actions and GitLab CI manifest validation templates
+  - `migrate scan --format sarif` — GitHub Code Scanning SARIF output for automated PR annotations
+  - `plan --format atlantis` / `--format github-comment` — PR comment formats for Atlantis and GitHub
+- **Secret lifecycle management (W19):**
+  - `keeper-manifest staleness-report` — rotation age report sourced from Commander audit log
+  - `keeper-manifest orphan-detect` — finds live Keeper resources absent from every manifest
+  - `keeper-manifest audit-refs` — validates all `ksm://` refs resolve to live records
+  - `keeper-manifest rotation-coverage` — PAM rotation coverage with `--min-coverage` CI threshold
+  - `keeper-manifest env` — inspects KSM env mappings for a manifest without running apply
+  - Manifest family **`keeper-manifest-spec.v1`** — store Keeper Manifest YAMLs as clear-text records in the Keeper Vault so operators can author once on disk and edit in place via the Web Vault UI. Ships with a packaged JSON Schema, typed Pydantic model, diff function, standalone `KeeperManifestSpecProvider` (plus an in-memory backend for tests / mock flow and a Commander-wired backend for live use), `keeper-manifest pull` CLI command, customer-facing brief at `docs/families/keeper-manifest-spec.v1.md`, a worked example under `examples/use-cases/manifests-in-vault/`, and 26 new regression tests. Composes cleanly with the lock pre-loader; provider-side live verification is operator-gated through `keeper-manifest live-smoke`.
+- **External migration bridges (W20):**
+  - `migrate from-aws` — AWS SSM Parameter Store + Secrets Manager → `keeper-vault.v1`
+  - `migrate from-vault` — HashiCorp Vault KV v1/v2 → `keeper-vault.v1`
+  - `migrate from-1password` — 1Password `.1pux` export → `keeper-vault.v1`
+  - `generate-compose` — `docker-compose.override.yml` + `inject-secrets.sh` sidecar
+  - `generate-k8s-externalsecret` — ExternalSecret CRD for Keeper ESO provider
+- **Observability and reporting (W21):**
+  - `keeper-manifest history` — audit log timeline for all keeper-manifest operations
+  - `keeper-manifest snapshot --format spdx` / `--format cyclonedx` — SBOM export
+  - `keeper-manifest plan --explain` — human-readable per-row diff explanation
+  - WebUI Timeline tab — visual history of apply operations
+- **Commander-backed release coverage:** `keeper-vault-sharing.v1` can now place records into shared folders declaratively via `share_folders[].kind=record`; `keeper-manifest-spec.v1` plan/diff now route through `KeeperManifestSpecProvider`; the rehearse report pipeline and Commander service-provider path are wired and covered by regression tests.
+- **Live-proof documentation:** Phase G evidence includes sanitized lab proof, enterprise online validate, workflow create/readback/delete, KSM helper lifecycle/usage proof, EPM policy add/list/delete proof, and MSP `msp-environment.v1` create -> verify -> surgical teardown proof. `msp-target-admin-bootstrap.v1` remains labelled as plan-level/idempotent-replan evidence.
+- **Documentation (W22):**
+  - Lurey-style audit of all 166 `docs/` markdown files: removed session vocabulary, apologetic framing, passive constructions, and hedging verbs.
+- **Code review enhancements:**
+  - `capability_audit.py --emit-doc-fragment` — single computed source for family counts
+  - WebUI: in-memory IP rate limiter (20 req/60s pre-auth, 120 req/60s post-auth)
+  - CI provider warning when `--provider` is unset in CI environments
+  - `keeper_manifest.api` — stable module alias for the Tier-1 `shim.*` surface
+  - `require_explicit_approval_opt_in: true` required for `on_timeout: auto_approve`
+  - `detect-secrets` CI gate + `.secrets.baseline`
+  - README: delivery-class badges per family (✅ live / ⚡ partial / 📋 schema-only)
+  - YAML alias-bomb cap: pre-parse alias count check (max 100) before `yaml.safe_load`
+  - `.github/ISSUE_TEMPLATE/` — bug, family-coverage request, and security templates
+  - `migrate/scanner.py` path-traversal guard verified
+
+### Changed
+- **CLI/core structure:** Split CLI command registration/output/plan context and manifest loading/validation modules into cohesive files without changing behavior; characterization tests pin the public dispatch and loader surfaces.
+- **WebUI/provider structure:** Split WebUI `create_app` routes and mock-provider apply capabilities by family, reducing router/provider churn while preserving the existing CLI-backed UX.
+- **Release packaging:** Builds all four distributions with typed package markers, twine checks, an honest coverage floor, and a dedicated release checklist.
+- **Capability documentation:** `docs/capabilities/GAP_ANALYSIS.md`, `CAPABILITY_STATUS.md`, and `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` now agree on 55 canonical families, 20 Commander-backed rows, 15 partial Commander rows, 2 REST/env rows, 2 external CLI rows, and 16 upstream gaps as of 2026-06-03.
+
+### Fixed
+- **fix(msp):** `msp-environment.v1` managed-company delete planning is marker-gated. Under `--allow-delete`, unmarked or foreign-managed live managed companies are no longer deletion candidates; no marker means no edit.
+- **fix(siem/apply):** `keeper-siem.v1` Commander apply now preserves provider error semantics and exit-code handling across the multi-auth apply path.
+- **fix(pam-rotation):** `pam rotation info` runtime-state enums (`RRS_NO_ROTATION`, `RRS_ONLINE`, etc.) now map to human-readable `"off"` / `"on"` values in rotation readback and diff output instead of leaking opaque enum strings into plan drift.
+- **fix(ksm):** `_ksm_app_detail` now catches Commander 18.0.0 plain-text table output for `secrets-manager app get ... --format json` and degrades through existing share/client fallbacks instead of aborting discovery.
+- **BUG-04** `pam-environment.v1 shared_folders.resources` now accepts `name` field.
+- **BUG-11** Gateway `mode: create` auto-creates KSM app when absent.
+- **BUG-13** PAM configs with `reference_existing` gateways use `extend` path correctly.
+- **BUG-15** `reference_existing` validates UID existence at plan time.
+- **BUG-16** Mock provider emits conspicuous warning to stderr when used without explicit `--provider`.
+- **BUG-17** `pam project import` uses `extend` when gateway already exists.
+- **BUG-33** Shared folder lookup uses cached UID after apply.
+- **BUG-34** Gateway listing uses managed company context.
+- **BUG-35** `plan`/`diff` with mock provider warns when discovery is unavailable.
+- **BUG-37** Commander login clears cached session on user mismatch.
+- **SEC CRITICAL:** LangChain ApplyTool no longer defaults to `--auto-approve` unconditionally.
+- **SEC HIGH:** `MIN_SECRET_LENGTH` no longer allows short OTP tokens to leak.
+- **SEC HIGH:** URL validators reject IMDS-style metadata endpoints such as `169.254.169.254`.
+- **SEC HIGH:** OPA `policy_path` validates extension and existence before use.
+- **SEC MEDIUM:** `_consteq` avoids a timing oracle caused by early exit on length mismatch.
+- **SEC MEDIUM:** WebUI now sends security response headers.
+
+### Known gaps / limitations at v0.1.0
+- Live manifest-driven MSP managed-company deletion is intentionally disabled against real tenants until a persisted per-MC ownership marker exists. The delete-safety footgun is resolved through marker-gated planning, but live MSP managed-company removal remains an explicit surgical `msp-remove` operation until Commander exposes durable marker/readback.
+- `jit-access.v1.rotation_on_release` apply emits a `CONFLICT` row outside `KEEPER_MANIFEST_PREVIEW=1` because the Commander runtime hook for rotation-on-release confirmation is pending.
+- Audit-policy enforcement rows (`keeper-policy.v1`) are schema-only; Commander has no verb to set the policy server-side. Non-audit role enforcements use the Preview `enterprise-role --enforcement` path.
+- `keeper-saas-rotation.v1` live rotation proof remains blocked on a provisioned PAM user UID in the lab registry. SaaS config/set/update/remove paths are wired, but no live rotation apply proof is claimed.
+- Some families' declarative live-readback returns `CapabilityError` or empty state by design until the upstream Commander/product API ships. The v0.1.0 support audit tracks 16 upstream-gap families in `docs/capabilities/GAP_ANALYSIS.md`.
+- `keeper-manifest run` cannot mint truly scoped KSM credentials yet because the public KSM scoped-client API is not available. The broker fails closed by default; explicit credential passthrough remains opt-in and documented.

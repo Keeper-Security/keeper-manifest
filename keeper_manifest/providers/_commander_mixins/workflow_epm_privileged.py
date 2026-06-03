@@ -1,0 +1,686 @@
+"""Privileged-access discovery and apply helpers for the workflow/EPM mixin."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_keepercommander_version_for_apply,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
+    _run_commander_verb,
+)
+from keeper_manifest.providers.commander_cli import _plan_changes, _source_dict
+
+_PRIVILEGED_ACCESS_COMMAND_MODULE = "keepercommander.commands.pam_cloud.pam_privileged_access"
+_UPGRADE_KEEPERCOMMANDER = (
+    "upgrade keepercommander to 18.0.0+ and verify Commander session permissions"
+)
+
+
+def _privileged_access_dry_run_outcome(
+    change: Change, kwargs: Mapping[str, Any], action: str
+) -> ApplyOutcome:
+    """Build a dry-run ApplyOutcome for privileged-access verb blocks."""
+    return ApplyOutcome(
+        uid_ref=change.uid_ref or "",
+        keeper_uid=change.keeper_uid or "",
+        action="would_apply",
+        details={"dry_run": True, "would": action, "kwargs": dict(kwargs)},
+    )
+
+
+def _privileged_access_norm(value: Any) -> str:
+    return str(value or "").strip().casefold()
+
+
+def _privileged_access_config_uid(value: Any) -> str:
+    return str(value or "").removeprefix("keeper-vault:records:").strip()
+
+
+def _privileged_access_first(row: Mapping[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = row.get(key)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _privileged_access_user_name(row: Mapping[str, Any] | Any) -> str:
+    if isinstance(row, Mapping):
+        value = _privileged_access_first(
+            row,
+            "principal",
+            "username",
+            "user",
+            "login",
+            "email",
+            "name",
+            "idp_user_id",
+            "id",
+        )
+        return "" if value in (None, "") else str(value)
+    return "" if row in (None, "") else str(row)
+
+
+def _privileged_access_group_name(row: Mapping[str, Any]) -> str:
+    value = _privileged_access_first(row, "name", "group", "group_name", "group_id", "id")
+    return "" if value in (None, "") else str(value)
+
+
+def _privileged_access_keeper_uid(row: Mapping[str, Any]) -> str | None:
+    value = _privileged_access_first(
+        row,
+        "keeper_uid",
+        "record_uid",
+        "user_record_uid",
+        "group_uid",
+        "group_id",
+        "id",
+    )
+    return None if value in (None, "") else str(value)
+
+
+def _privileged_access_idp_user_id(row: Mapping[str, Any]) -> str | None:
+    value = _privileged_access_first(row, "idp_user_id", "user_id", "id")
+    return None if value in (None, "") else str(value)
+
+
+def _privileged_access_rows_from_value(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, Mapping):
+        for key in ("users", "groups", "rows", "result", "data"):
+            rows = value.get(key)
+            if isinstance(rows, Mapping):
+                return [dict(row) for row in rows.values() if isinstance(row, Mapping)]
+            if isinstance(rows, Sequence) and not isinstance(rows, str | bytes | bytearray):
+                return [dict(row) for row in rows if isinstance(row, Mapping)]
+        return [dict(row) for row in value.values() if isinstance(row, Mapping)]
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return [dict(row) for row in value if isinstance(row, Mapping)]
+    return []
+
+
+def _privileged_access_rows_from_command_output(
+    result: Any,
+    stdout: str,
+    *,
+    command_label: str,
+) -> list[dict[str, Any]]:
+    if isinstance(result, str):
+        raw = result.strip()
+    elif result is not None:
+        return _privileged_access_rows_from_value(result)
+    else:
+        raw = stdout.strip()
+    if not raw or raw.lower() == "no groups found.":
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CapabilityError(
+            reason=f"Commander {command_label} returned non-JSON output: {exc.msg}",
+            resource_type="privileged_access",
+            next_action="run the pam access list command with JSON output and verify Commander",
+            context={"stdout": raw[:500]},
+        ) from exc
+    return _privileged_access_rows_from_value(parsed)
+
+
+def _privileged_access_command_rows(
+    command_cls: Any,
+    params: Any,
+    *,
+    command_label: str,
+    kwargs: dict[str, Any],
+) -> list[dict[str, Any]]:
+    buf_out = io.StringIO()
+    with contextlib.redirect_stdout(buf_out):
+        result = command_cls().execute(params, **kwargs)
+    return _privileged_access_rows_from_command_output(
+        result,
+        buf_out.getvalue(),
+        command_label=command_label,
+    )
+
+
+def _privileged_access_config_uids(manifest_source: Any) -> list[str]:
+    data = _source_dict(manifest_source)
+    default = _privileged_access_config_uid(
+        data.get("pam_configuration_uid_ref") or data.get("pam_config_uid")
+    )
+    config_uids: list[str] = []
+    if default:
+        config_uids.append(default)
+    for row in data.get("users") or []:
+        if not isinstance(row, Mapping):
+            continue
+        config_uid = _privileged_access_config_uid(
+            row.get("pam_configuration_uid_ref") or row.get("pam_config_uid") or default
+        )
+        if config_uid and config_uid not in config_uids:
+            config_uids.append(config_uid)
+    return config_uids
+
+
+def _privileged_access_desired_refs(
+    manifest_source: Any,
+) -> tuple[
+    dict[tuple[str, str], str],
+    dict[str, str],
+    dict[tuple[str, str, str], str],
+]:
+    data = _source_dict(manifest_source)
+    default = _privileged_access_config_uid(
+        data.get("pam_configuration_uid_ref") or data.get("pam_config_uid")
+    )
+    user_refs: dict[tuple[str, str], str] = {}
+    user_principal_by_ref: dict[str, str] = {}
+    user_config_by_ref: dict[str, str] = {}
+    for user in data.get("users") or []:
+        if not isinstance(user, Mapping):
+            continue
+        uid_ref = str(user.get("uid_ref") or "")
+        principal = str(user.get("principal") or "")
+        config_uid = _privileged_access_config_uid(
+            user.get("pam_configuration_uid_ref") or user.get("pam_config_uid") or default
+        )
+        if uid_ref:
+            user_principal_by_ref[uid_ref] = principal
+            user_config_by_ref[uid_ref] = config_uid
+        if principal and config_uid:
+            user_refs[(config_uid, _privileged_access_norm(principal))] = uid_ref
+
+    group_refs: dict[str, str] = {}
+    group_name_by_ref: dict[str, str] = {}
+    for group in data.get("groups") or []:
+        if not isinstance(group, Mapping):
+            continue
+        uid_ref = str(group.get("uid_ref") or "")
+        name = str(group.get("name") or "")
+        if uid_ref:
+            group_name_by_ref[uid_ref] = name
+        if name:
+            group_refs[_privileged_access_norm(name)] = uid_ref
+
+    membership_refs: dict[tuple[str, str, str], str] = {}
+    for membership in data.get("group_memberships") or []:
+        if not isinstance(membership, Mapping):
+            continue
+        user_ref = str(membership.get("user_uid_ref") or "").rsplit(":", 1)[-1]
+        group_ref = str(membership.get("group_uid_ref") or "").rsplit(":", 1)[-1]
+        principal = user_principal_by_ref.get(user_ref, user_ref)
+        group_name = group_name_by_ref.get(group_ref, group_ref)
+        config_uid = user_config_by_ref.get(user_ref, default)
+        if config_uid and principal and group_name:
+            membership_refs[
+                (
+                    config_uid,
+                    _privileged_access_norm(principal),
+                    _privileged_access_norm(group_name),
+                )
+            ] = str(membership.get("uid_ref") or "")
+    return user_refs, group_refs, membership_refs
+
+
+def _privileged_access_user_ref(
+    desired_user_refs: Mapping[tuple[str, str], str],
+    *,
+    config_uid: str,
+    username: str,
+) -> str:
+    uid_ref = desired_user_refs.get((config_uid, _privileged_access_norm(username)))
+    return uid_ref or username
+
+
+def _privileged_access_group_ref(
+    desired_group_refs: Mapping[str, str],
+    *,
+    name: str,
+    group_id: str,
+) -> str:
+    uid_ref = desired_group_refs.get(_privileged_access_norm(name))
+    return uid_ref or name or group_id
+
+
+def _privileged_access_full_user_ref(uid_ref: str) -> str:
+    if uid_ref.startswith("keeper-privileged-access:users:"):
+        return uid_ref
+    return f"keeper-privileged-access:users:{uid_ref}"
+
+
+def _privileged_access_full_group_ref(uid_ref: str) -> str:
+    if uid_ref.startswith("keeper-privileged-access:groups:"):
+        return uid_ref
+    return f"keeper-privileged-access:groups:{uid_ref}"
+
+
+def _privileged_access_merge_user(
+    users: dict[tuple[str, str], dict[str, Any]],
+    *,
+    config_uid: str,
+    source: Mapping[str, Any] | Any,
+    desired_user_refs: Mapping[tuple[str, str], str],
+) -> None:
+    username = _privileged_access_user_name(source)
+    if not username:
+        return
+    key = (config_uid, _privileged_access_norm(username))
+    if key in users:
+        return
+    row = source if isinstance(source, Mapping) else {}
+    uid_ref = _privileged_access_user_ref(
+        desired_user_refs,
+        config_uid=config_uid,
+        username=username,
+    )
+    out: dict[str, Any] = {
+        "uid_ref": uid_ref,
+        "principal": username,
+        "pam_configuration_uid_ref": config_uid,
+    }
+    keeper_uid = _privileged_access_keeper_uid(row)
+    if keeper_uid:
+        out["keeper_uid"] = keeper_uid
+    idp_user_id = _privileged_access_idp_user_id(row)
+    if idp_user_id:
+        out["idp_user_id"] = idp_user_id
+    users[key] = out
+
+
+def _privileged_access_user_list_unimplemented(exc: CapabilityError) -> bool:
+    text = str(exc).casefold()
+    return "user listing is not yet implemented" in text
+
+
+def _privileged_access_empty_state() -> dict[str, list[dict[str, Any]]]:
+    return {"users": [], "groups": [], "group_memberships": []}
+
+
+def discover_privileged_access(
+    provider: Any,
+    manifest_source: Any,
+    params_override: Any | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Read privileged IdP users/groups for declared PAM configurations."""
+    import importlib
+
+    config_uids = _privileged_access_config_uids(manifest_source)
+    if not config_uids:
+        return _privileged_access_empty_state()
+    desired_user_refs, desired_group_refs, desired_membership_refs = (
+        _privileged_access_desired_refs(manifest_source)
+    )
+
+    _ensure_keepercommander_version_for_apply()
+    try:
+        mod = importlib.import_module(_PRIVILEGED_ACCESS_COMMAND_MODULE)
+        group_list_cls = getattr(mod, "PAMAccessGroupListCommand")
+        user_list_cls = getattr(mod, "PAMAccessUserListCommand", None)
+    except (ImportError, AttributeError) as exc:
+        raise CapabilityError(
+            reason=f"Commander privileged-access discovery is unavailable: {exc}",
+            resource_type="privileged_access",
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        ) from exc
+
+    def _run() -> dict[str, list[dict[str, Any]]]:
+        params = params_override if params_override is not None else provider._get_keeper_params()
+        users_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        groups_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        memberships_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+        for config_uid in config_uids:
+            if user_list_cls is not None:
+                try:
+                    user_rows = _privileged_access_command_rows(
+                        user_list_cls,
+                        params,
+                        command_label="PAMAccessUserListCommand",
+                        kwargs={"config_uid": config_uid},
+                    )
+                except CapabilityError as exc:
+                    if _privileged_access_user_list_unimplemented(exc):
+                        user_rows = []
+                    else:
+                        raise
+                for row in user_rows:
+                    _privileged_access_merge_user(
+                        users_by_key,
+                        config_uid=config_uid,
+                        source=row,
+                        desired_user_refs=desired_user_refs,
+                    )
+
+            group_rows = _privileged_access_command_rows(
+                group_list_cls,
+                params,
+                command_label="PAMAccessGroupListCommand",
+                kwargs={"config_uid": config_uid, "output_format": "json"},
+            )
+            for row in group_rows:
+                group_name = _privileged_access_group_name(row)
+                group_id = str(_privileged_access_first(row, "group_id", "id", "keeper_uid") or "")
+                if not group_name and not group_id:
+                    continue
+                group_ref = _privileged_access_group_ref(
+                    desired_group_refs,
+                    name=group_name,
+                    group_id=group_id,
+                )
+                group_key = (config_uid, _privileged_access_norm(group_name or group_id))
+                if group_key not in groups_by_key:
+                    group_out: dict[str, Any] = {
+                        "uid_ref": group_ref,
+                        "name": group_name or group_id,
+                        "pam_configuration_uid_ref": config_uid,
+                    }
+                    keeper_uid = _privileged_access_keeper_uid(row)
+                    if keeper_uid:
+                        group_out["keeper_uid"] = keeper_uid
+                    if group_id:
+                        group_out["group_id"] = group_id
+                    groups_by_key[group_key] = group_out
+
+                members = row.get("users") or row.get("members") or row.get("usernames") or []
+                if not isinstance(members, list):
+                    continue
+                for member in members:
+                    username = _privileged_access_user_name(member)
+                    if not username:
+                        continue
+                    _privileged_access_merge_user(
+                        users_by_key,
+                        config_uid=config_uid,
+                        source=member,
+                        desired_user_refs=desired_user_refs,
+                    )
+                    membership_key = (
+                        config_uid,
+                        _privileged_access_norm(username),
+                        _privileged_access_norm(group_name or group_id),
+                    )
+                    if membership_key in memberships_by_key:
+                        continue
+                    user_ref = _privileged_access_user_ref(
+                        desired_user_refs,
+                        config_uid=config_uid,
+                        username=username,
+                    )
+                    membership_uid_ref = desired_membership_refs.get(membership_key)
+                    if not membership_uid_ref:
+                        membership_uid_ref = f"{user_ref}:{group_ref}"
+                    membership_out: dict[str, Any] = {
+                        "uid_ref": membership_uid_ref,
+                        "user_uid_ref": _privileged_access_full_user_ref(user_ref),
+                        "group_uid_ref": _privileged_access_full_group_ref(group_ref),
+                        "pam_configuration_uid_ref": config_uid,
+                        "username": username,
+                        "group": group_name or group_id,
+                    }
+                    if group_id:
+                        membership_out["group_id"] = group_id
+                    membership_out["keeper_uid"] = f"{group_id or group_name}:{username}"
+                    memberships_by_key[membership_key] = membership_out
+
+        return {
+            "users": list(users_by_key.values()),
+            "groups": list(groups_by_key.values()),
+            "group_memberships": list(memberships_by_key.values()),
+        }
+
+    try:
+        return provider._with_keeper_session_refresh(_run)
+    except CapabilityError:
+        raise
+    except Exception as exc:
+        raise CapabilityError(
+            reason=f"Commander privileged-access discovery failed: {type(exc).__name__}: {exc}",
+            resource_type="privileged_access",
+            next_action="verify PAM configuration UID, gateway reachability, and IdP permissions",
+        ) from exc
+
+
+def apply_privileged_access_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply keeper-privileged-access.v1 rows via Commander pam access verbs."""
+    outcomes: list[ApplyOutcome] = []
+    command_classes: dict[str, Any] = {}
+    for change in _plan_changes(plan):
+        if change.kind is ChangeKind.CONFLICT:
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid or "",
+                    action="conflict",
+                    details={"reason": change.reason or "blocked"},
+                )
+            )
+            continue
+
+        if change.resource_type == "privileged_group":
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid or "",
+                    action="noop",
+                    details={
+                        "reason": "no Commander verb for privileged_group creation; add users via group_memberships"
+                    },
+                )
+            )
+            continue
+
+        if change.resource_type == "privileged_user":
+            apply_privileged_user(provider, change, dry_run, command_classes, outcomes)
+            continue
+
+        if change.resource_type == "privileged_group_membership":
+            apply_privileged_group_membership(provider, change, dry_run, command_classes, outcomes)
+            continue
+
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or "",
+                action="noop",
+                details={"dry_run": dry_run, "skipped": change.resource_type},
+            )
+        )
+    return outcomes
+
+
+def apply_privileged_user(
+    provider: Any,
+    change: Change,
+    dry_run: bool,
+    command_classes: dict[str, Any],
+    outcomes: list[ApplyOutcome],
+) -> None:
+    """Handle privileged_user CREATE / DELETE via PAMAccessUser provision verbs."""
+    config_uid = change.after.get("_pam_config_uid") or change.after.get("pam_config_uid") or None
+    if not config_uid:
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or "",
+                action="noop",
+                details={
+                    "reason": "pam_config_uid not set on PrivilegedUser — set it to enable provisioning"
+                },
+            )
+        )
+        return
+
+    principal = change.after.get("principal", "")
+
+    if change.kind is ChangeKind.CREATE:
+        kwargs: dict[str, Any] = {
+            "config_uid": config_uid,
+            "username": principal,
+            "save_record": True,
+        }
+        if dry_run:
+            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "create"))
+            return
+        _run_commander_verb(
+            provider._with_keeper_session_refresh,
+            provider._get_keeper_params,
+            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
+            command_name="PAMAccessUserProvisionCommand",
+            kwargs=kwargs,
+            change=change,
+            cache=command_classes,
+            cache_key="provision",
+            failure_label="privileged_user provision",
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        )
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or principal,
+                action="create",
+                details={"dry_run": False, "kwargs": kwargs},
+            )
+        )
+        return
+
+    if change.kind is ChangeKind.DELETE:
+        kwargs = {"config_uid": config_uid, "username": principal, "force": True}
+        if dry_run:
+            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "delete"))
+            return
+        _run_commander_verb(
+            provider._with_keeper_session_refresh,
+            provider._get_keeper_params,
+            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
+            command_name="PAMAccessUserDeprovisionCommand",
+            kwargs=kwargs,
+            change=change,
+            cache=command_classes,
+            cache_key="deprovision",
+            failure_label="privileged_user deprovision",
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        )
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or principal,
+                action="delete",
+                details={"dry_run": False, "kwargs": kwargs},
+            )
+        )
+        return
+
+    outcomes.append(
+        ApplyOutcome(
+            uid_ref=change.uid_ref or "",
+            keeper_uid=change.keeper_uid or "",
+            action="noop",
+            details={"dry_run": dry_run, "skipped": change.kind.value},
+        )
+    )
+
+
+def apply_privileged_group_membership(
+    provider: Any,
+    change: Change,
+    dry_run: bool,
+    command_classes: dict[str, Any],
+    outcomes: list[ApplyOutcome],
+) -> None:
+    """Handle privileged_group_membership CREATE / DELETE via PAMAccessGroup verbs."""
+    config_uid = change.after.get("_pam_config_uid") or change.after.get("pam_config_uid") or None
+    username = change.after.get("_resolved_principal", "")
+    group_id = change.after.get("_resolved_group_name", "")
+
+    if not config_uid or not username or not group_id:
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or "",
+                action="noop",
+                details={
+                    "reason": "missing pam_config_uid, _resolved_principal, or _resolved_group_name — set pam_config_uid on the PrivilegedUser or manifest to enable group membership apply"
+                },
+            )
+        )
+        return
+
+    if change.kind is ChangeKind.CREATE:
+        kwargs: dict[str, Any] = {
+            "config_uid": config_uid,
+            "username": username,
+            "group_id": group_id,
+        }
+        if dry_run:
+            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "create"))
+            return
+        _run_commander_verb(
+            provider._with_keeper_session_refresh,
+            provider._get_keeper_params,
+            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
+            command_name="PAMAccessGroupAddUserCommand",
+            kwargs=kwargs,
+            change=change,
+            cache=command_classes,
+            cache_key="group_add",
+            failure_label="privileged_group_membership add",
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        )
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or "",
+                action="create",
+                details={"dry_run": False, "kwargs": kwargs},
+            )
+        )
+        return
+
+    if change.kind is ChangeKind.DELETE:
+        kwargs = {"config_uid": config_uid, "username": username, "group_id": group_id}
+        if dry_run:
+            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "delete"))
+            return
+        _run_commander_verb(
+            provider._with_keeper_session_refresh,
+            provider._get_keeper_params,
+            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
+            command_name="PAMAccessGroupRemoveUserCommand",
+            kwargs=kwargs,
+            change=change,
+            cache=command_classes,
+            cache_key="group_remove",
+            failure_label="privileged_group_membership remove",
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        )
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or "",
+                action="delete",
+                details={"dry_run": False, "kwargs": kwargs},
+            )
+        )
+        return
+
+    outcomes.append(
+        ApplyOutcome(
+            uid_ref=change.uid_ref or "",
+            keeper_uid=change.keeper_uid or "",
+            action="noop",
+            details={"dry_run": dry_run, "skipped": change.kind.value},
+        )
+    )

@@ -1,0 +1,20 @@
+# Example: keeper-k8s-eso.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperK8sEso metadata.name: prod-eso-bridge
+schema: keeper-k8s-eso.v1
+
+eso_stores:
+  - name: keeper-prod
+    ks_uid: keeper-ksm-cluster-secret
+    namespace: external-secrets
+
+external_secrets:
+  - name: payments-api-database
+    store_ref: keeper-prod
+    target_k8s_secret: payments-api-db
+    data:
+      - keeper_uid_ref: keeper-vault:records:rec.prod-pg-credentials
+        remote_key: username
+        property: login
+      - keeper_uid_ref: keeper-vault:records:rec.prod-pg-credentials
+        remote_key: password
+        property: password

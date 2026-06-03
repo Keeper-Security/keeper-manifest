@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/_meta/x-keeper-live-proof.v1.json",
+  "title": "x-keeper-live-proof",
+  "description": "Annotation that every per-family schema document MUST carry as the top-level extension field `x-keeper-live-proof`. Records the live-tenant verification status of the schema's contract surface against a specific Commander pin. Decision basis: docs/adr/v2-roadmap-decisions.md Q4.",
+  "type": "object",
+  "required": ["status", "evidence", "since_pin", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["supported", "live-proven", "partial-live", "wired", "partial", "preview-gated", "upstream-gap", "mapping-report-only", "evidence-generation-only", "scheduled-export-pattern", "scaffold-only", "dropped-design"],
+      "description": "Schema-level live-proof status. Public support mapping: supported/live-proven = Supported; partial-live/wired/partial/preview-gated/mapping-report-only/evidence-generation-only/scheduled-export-pattern = Preview or specialized preview; upstream-gap = Gap; scaffold-only = schema scaffold only; dropped-design = rejected family. See docs/capabilities/CAPABILITY_STATUS.md for customer-facing support terms."
+    },
+    "evidence": {
+      "anyOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        }
+      ],
+      "description": "Path(s) to live-proof transcripts, test files, design memos, or the literal string 'pending'."
+    },
+    "provider": {
+      "type": "string",
+      "enum": ["commander", "mock", "service", "k8s", "terraform"],
+      "description": "Provider used for the most recent live-proof refresh when applicable."
+    },
+    "tested": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Date of the most recent live test result when applicable."
+    },
+    "test_environment": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Non-secret label for the tenant or lab used in the most recent live test."
+    },
+    "since_pin": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "description": "Commander commit SHA at which this status was last verified."
+    },
+    "notes": {
+      "type": "string",
+      "minLength": 1
+    },
+    "last_verified": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Date of the live-proof refresh when applicable."
+    }
+  }
+}

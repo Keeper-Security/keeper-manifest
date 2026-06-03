@@ -1,0 +1,15 @@
+
+# Approved MCP servers for agent workloads (mock plan today; Commander hook upstream-gap).
+schema: mcp-server-allowlist.v1
+name: acme-mcp-allowlist
+
+servers:
+  - uid_ref: mcp.acme.internal.docs
+    name: "ACME internal docs MCP"
+    server_uri: "https://mcp.acme.com/docs"
+    transport: http
+    allowed_agents: ["nhi.acme.ml.inference"]
+    allowed_tools: ["search", "fetch"]
+    risk_level: medium
+    approved_by: "security@acme.com"
+    approved_at: "2026-05-14"

@@ -1,0 +1,91 @@
+name: Keeper Manifest Plan on PR
+
+on:
+  pull_request:
+    paths:
+      - 'examples/**/*.yaml'
+      - 'examples/**/*.yml'
+      - 'manifests/**/*.yaml'
+      - 'manifests/**/*.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  keeper-manifest-plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # The composite action under .github/actions/keeper-manifest is shipped
+      # for downstream consumers; it pip-installs from
+      # git+https://github.com/Keeper-Security/keeper-manifest.git@<ref>.
+      # That doesn't work for this repo's own PR CI (private repo, ref may not
+      # exist yet). Install from the checked-out source instead.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - run: pip install -e .
+      - run: keeper-manifest --version
+
+      - name: Keeper Manifest validate (template manifest)
+        run: keeper-manifest validate examples/templates/minimal-lab.yaml
+
+      - name: Keeper Manifest plan (template manifest, mock provider)
+        id: plan
+        run: |
+          set +e
+          OUTPUT=$(keeper-manifest --provider mock plan examples/templates/minimal-lab.yaml --json 2>&1)
+          EXIT_CODE=$?
+          echo "$OUTPUT"
+          echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          SUMMARY=$(echo "$OUTPUT" | python3 -c "
+          import json, re, sys
+          text = sys.stdin.read()
+          m = re.search(r'(\{[^{}]*\"summary\"[^{}]*\})', text, re.DOTALL)
+          if m:
+              try:
+                  data = json.loads(m.group(1))
+                  print(json.dumps(data.get('summary', {})))
+              except Exception:
+                  print('{}')
+          else:
+              print('{}')
+          " 2>/dev/null || echo '{}')
+          echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+          # Exit 2 = changes pending (intentional, see docs/VALIDATION_STAGES.md).
+          if [[ "$EXIT_CODE" == "0" || "$EXIT_CODE" == "2" ]]; then
+            exit 0
+          fi
+          exit "$EXIT_CODE"
+
+      - name: Comment plan on PR
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const summary = '${{ steps.plan.outputs.plan-summary }}';
+            const exitCode = '${{ steps.plan.outputs.exit-code }}';
+            const statusEmoji = exitCode === '0' ? '✅' : exitCode === '2' ? '📋' : '❌';
+            const body = [
+              `## ${statusEmoji} Keeper Manifest Plan`,
+              '',
+              `**Exit code:** \`${exitCode}\` (0=clean, 2=changes, 3=ref-error, 4=conflict)`,
+              '',
+              summary && summary !== '{}' ? `**Summary:** \`${summary}\`` : '',
+              '',
+              '_See Actions step summary for full plan output._'
+            ].filter(Boolean).join('\n');
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body
+            });

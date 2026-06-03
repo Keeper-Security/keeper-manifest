@@ -1,0 +1,93 @@
+{
+  "manifest_name": "acme-enterprise",
+  "summary": {
+    "create": 4,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [
+    "node.acme.root",
+    "user.acme.pam-admin",
+    "role.acme.pam-operator",
+    "team.acme.platform"
+  ],
+  "changes": [
+    {
+      "kind": "create",
+      "uid_ref": "node.acme.root",
+      "resource_type": "enterprise_node",
+      "title": "ACME Root",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "node.acme.root",
+        "name": "ACME Root"
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "user.acme.pam-admin",
+      "resource_type": "enterprise_user",
+      "title": "admin@acme.com",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "user.acme.pam-admin",
+        "email": "admin@acme.com",
+        "name": "ACME PAM Admin",
+        "node_uid_ref": "keeper-enterprise:nodes:node.acme.root",
+        "status": "active",
+        "role_uid_refs": [],
+        "team_uid_refs": [],
+        "aliases": []
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "role.acme.pam-operator",
+      "resource_type": "enterprise_role",
+      "title": "ACME PAM Operator",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "role.acme.pam-operator",
+        "name": "ACME PAM Operator",
+        "node_uid_ref": "keeper-enterprise:nodes:node.acme.root",
+        "user_uid_refs": [
+          "keeper-enterprise:users:user.acme.pam-admin"
+        ],
+        "team_uid_refs": [],
+        "managed_node_uid_refs": [],
+        "privileges": [],
+        "enforcements": {}
+      },
+      "reason": null
+    },
+    {
+      "kind": "create",
+      "uid_ref": "team.acme.platform",
+      "resource_type": "enterprise_team",
+      "title": "Platform Engineering",
+      "keeper_uid": null,
+      "before": {},
+      "after": {
+        "uid_ref": "team.acme.platform",
+        "name": "Platform Engineering",
+        "node_uid_ref": "keeper-enterprise:nodes:node.acme.root",
+        "user_uid_refs": [
+          "keeper-enterprise:users:user.acme.pam-admin"
+        ],
+        "role_uid_refs": [
+          "keeper-enterprise:roles:role.acme.pam-operator"
+        ]
+      },
+      "reason": null
+    }
+  ]
+}
+
+EXIT_JSON_COMBINED=2

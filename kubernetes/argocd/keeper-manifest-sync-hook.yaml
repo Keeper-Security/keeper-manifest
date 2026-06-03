@@ -1,0 +1,58 @@
+# ArgoCD Resource Hook — Keeper Manifest sync
+# Place this in the same git repo as your Keeper Manifest manifests.
+# ArgoCD runs this Job before syncing other resources.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keeper-manifest-sync
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: keeper-manifest-sync
+          image: python:3.11-slim
+          command:
+            - /bin/sh
+            - -c
+            - |
+              pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@main"
+              keeper-manifest validate /manifests/environment.yaml
+              keeper-manifest apply /manifests/environment.yaml --auto-approve
+          env:
+            - name: KEEPER_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: keeper-credentials
+                  key: email
+            - name: KEEPER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keeper-credentials
+                  key: password
+            - name: KEEPER_TOTP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: keeper-credentials
+                  key: totpSecret
+          volumeMounts:
+            - name: manifests
+              mountPath: /manifests
+      volumes:
+        - name: manifests
+          configMap:
+            name: keeper-manifest-manifests
+---
+# Kubernetes Secret for Keeper credentials (populate from KSM or external secret)
+# apiVersion: v1
+# kind: Secret
+# metadata:
+#   name: keeper-credentials
+# type: Opaque
+# data:
+#   email: <base64>
+#   password: <base64>
+#   totpSecret: <base64>

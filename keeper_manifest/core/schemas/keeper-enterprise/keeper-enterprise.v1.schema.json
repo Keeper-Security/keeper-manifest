@@ -1,0 +1,599 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-enterprise.v1.schema.json",
+  "title": "keeper-enterprise.v1",
+  "description": "Enterprise declarative manifest v1 for offline modeling of Commander enterprise-node, enterprise-user, enterprise-role, enterprise-team, role enforcements, and user aliases. The schema, typed loader, graph, and diff are supported offline; online validate and provider apply remain future slices.",
+  "x-keeper-live-proof": {
+    "status": "live-proven",
+    "evidence": [
+      "Enterprise apply: 5/5 lab invitations via managed-company context (2026-05-14)",
+      "Enterprise plan: post-framing-fix cohort plan against lab tenant (2026-05-14)",
+      "Cohort plan smoke after enterprise diff hardening (2026-05-14)",
+      "Phase F cohort replan: 5/5 clean rows (2026-05-14)",
+      "Apply summary captured for release verification (2026-05-14)",
+      "Replan summary aligned with offline regression fixtures (2026-05-14)",
+      "UPDATE live-proven 2026-05-16 (session 3): role enforcement, visible_below, user role-attach, node CREATE \u2014 acme-healthcare MC 329267"
+    ],
+    "since_pin": "89047920a0df857e01fb59adcb0bfb9fa6db70bf",
+    "last_verified": "2026-05-16",
+    "notes": "CREATE apply live-proven 2026-05-14 (5/5 invitations issued to lab MCs via _with_mc_context). UPDATE / role-attach apply live-proven 2026-05-16 for role enforcement, visible_below, user role-attach, and node CREATE. Schema, typed models, uid_ref graph, Phase F email-secondary-key match, and field-level diff have been offline-supported since v0.1.0."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-enterprise.v1"
+    },
+    "target_mc": {
+      "description": "Optional MSP managed-company scope. When set, the entire manifest is applied inside the named MC's session context via Commander switch-to-mc. Required posture: caller is logged in as an MSP admin. Accepts the MC name (case-insensitive) or numeric mc_enterprise_id. Omit for direct-enterprise apply (non-MSP or apply against the MSP parent itself).",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nodes": {
+      "default": [],
+      "oneOf": [
+        {
+          "const": []
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        }
+      ]
+    },
+    "users": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/user"
+      }
+    },
+    "roles": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/role"
+      }
+    },
+    "teams": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/team"
+      }
+    },
+    "enforcements": {
+      "default": [],
+      "oneOf": [
+        {
+          "const": []
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/enforcement"
+          }
+        }
+      ]
+    },
+    "aliases": {
+      "default": [],
+      "oneOf": [
+        {
+          "const": []
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/alias"
+          }
+        }
+      ]
+    },
+    "role_assignments": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/role_assignment"
+      }
+    },
+    "enterprise_pushes": {
+      "type": "array",
+      "default": [],
+      "maxItems": 0
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "node_ref": {
+      "type": "string",
+      "pattern": "^keeper-enterprise:nodes:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "user_ref": {
+      "type": "string",
+      "pattern": "^keeper-enterprise:users:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "role_ref": {
+      "type": "string",
+      "pattern": "^keeper-enterprise:roles:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "team_ref": {
+      "type": "string",
+      "pattern": "^keeper-enterprise:teams:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "nullable_node_ref": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/node_ref"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "nullable_non_empty_string": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scalar": {
+      "type": [
+        "string",
+        "number",
+        "integer",
+        "boolean",
+        "null"
+      ]
+    },
+    "enforcement_value": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/scalar"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/scalar"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/scalar"
+          }
+        }
+      ]
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "parent_uid_ref": {
+          "$ref": "#/$defs/nullable_node_ref"
+        },
+        "isolated": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "invite_email": {
+          "$ref": "#/$defs/nullable_non_empty_string"
+        },
+        "external": {
+          "description": "When true the node already exists in the target tenant; the manifest only NAMES it for reference. Diff treats the row as NOOP (never CREATE) and apply skips EnterpriseNodeCommand. Closed-world graph still requires the row to be declared so other internal rows can resolve references to it; outbound parent_uid_ref need not resolve to a declared internal node.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "user": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "email"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "email": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "name": {
+          "$ref": "#/$defs/nullable_non_empty_string"
+        },
+        "node_uid_ref": {
+          "$ref": "#/$defs/nullable_node_ref"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "invited",
+            "disabled",
+            "locked"
+          ],
+          "default": "active"
+        },
+        "job_title": {
+          "$ref": "#/$defs/nullable_non_empty_string"
+        },
+        "role_uid_refs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/role_ref"
+          }
+        },
+        "team_uid_refs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/team_ref"
+          }
+        },
+        "aliases": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          }
+        },
+        "hide_shared_folders": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expire_master_password": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "disable_2fa": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lock_status": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "locked",
+                "unlocked"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pending_approval": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "role": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "node_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "node_uid_ref": {
+          "$ref": "#/$defs/node_ref"
+        },
+        "user_uid_refs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/user_ref"
+          }
+        },
+        "team_uid_refs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/team_ref"
+          }
+        },
+        "managed_node_uid_refs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/node_ref"
+          }
+        },
+        "privileges": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          }
+        },
+        "enforcements": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "$ref": "#/$defs/enforcement_value"
+          }
+        },
+        "cascade_node_management": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visible_below": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "new_user_inherit": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "manage_nodes": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "external": {
+          "description": "When true the role already exists in the target tenant; the manifest only NAMES it for reference (e.g. the auto-created 'Keeper Administrator' role). Diff treats the row as NOOP (never CREATE) and apply skips EnterpriseRoleCommand. Closed-world graph still requires the row to be declared so user rows can carry its role_uid_ref; outbound node_uid_ref need not resolve to a declared internal node. EnterpriseUserCommand --add-role receives this row's display name verbatim, NOT the stripped uid_ref slug.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "team": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "node_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "node_uid_ref": {
+          "$ref": "#/$defs/node_ref"
+        },
+        "user_uid_refs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/user_ref"
+          }
+        },
+        "role_uid_refs": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/role_ref"
+          }
+        },
+        "hide_shared_folders": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approve": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restrict_edit": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restrict_share": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "restrict_view": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "enforcement": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "role_uid_ref",
+        "key",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "role_uid_ref": {
+          "$ref": "#/$defs/role_ref"
+        },
+        "key": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "value": {
+          "$ref": "#/$defs/enforcement_value"
+        }
+      }
+    },
+    "alias": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "user_uid_ref",
+        "email"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "user_uid_ref": {
+          "$ref": "#/$defs/user_ref"
+        },
+        "email": {
+          "$ref": "#/$defs/non_empty_string"
+        }
+      }
+    },
+    "role_assignment": {
+      "type": "object",
+      "required": [
+        "user_uid_ref",
+        "role_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "user_uid_ref": {
+          "$ref": "#/$defs/user_ref"
+        },
+        "role_uid_ref": {
+          "$ref": "#/$defs/role_ref"
+        },
+        "is_admin": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

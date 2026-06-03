@@ -1,0 +1,134 @@
+# =============================================================================
+# KSM APPLICATIONS — vault records documenting KSM app consumers per MC
+# =============================================================================
+# These are vault records (keeper-vault.v1) that document each KSM application.
+# They live in Keeper Manifest / KSM Applications/ in the +lab vault.
+# The actual KSM application objects are provisioned via `keeper-manifest apply`
+# against the target MC vault (requires per-MC admin auth).
+# =============================================================================
+
+schema: keeper-vault.v1
+
+records:
+
+  - uid_ref: rec.ksm.apex.ci-pipeline
+    type: login
+    title: "KSM · Apex Payments — CI Pipeline"
+    notes: |
+      KSM Application: apex-ci-pipeline
+      Consumer: GitHub Actions (KEEPER_SECRET_ID env)
+      Secrets vended: DB_PASSWORD, STRIPE_SECRET_KEY, SENDGRID_API_KEY
+      Rotation: nightly via GitHub Actions workflow
+    fields:
+      - type: login
+        label: App Name
+        value: ["apex-ci-pipeline"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=apex-payments"]
+
+  - uid_ref: rec.ksm.apex.fraud-engine
+    type: login
+    title: "KSM · Apex Payments — Fraud Engine"
+    notes: |
+      KSM Application: apex-fraud-engine
+      Consumer: AWS Lambda (env injection via KSM SDK)
+      Secrets vended: REDIS_PASSWORD, ML_MODEL_API_KEY, KAFKA_SASL_PASSWORD
+    fields:
+      - type: login
+        label: App Name
+        value: ["apex-fraud-engine"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=apex-payments"]
+
+  - uid_ref: rec.ksm.elevate.shopify-webhook
+    type: login
+    title: "KSM · Elevate Commerce — Shopify Webhook"
+    notes: |
+      KSM Application: elevate-shopify-webhook
+      Consumer: Vercel serverless (KEEPER_ONE_TIME_TOKEN)
+      Secrets vended: SHOPIFY_WEBHOOK_SECRET, KLAVIYO_API_KEY, RECHARGE_TOKEN
+    fields:
+      - type: login
+        label: App Name
+        value: ["elevate-shopify-webhook"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=elevate-commerce"]
+
+  - uid_ref: rec.ksm.stackwise.github-actions
+    type: login
+    title: "KSM · Stackwise Labs — GitHub Actions"
+    notes: |
+      KSM Application: stackwise-github-actions
+      Consumer: GitHub Actions (KEEPER_SECRET_ID in workflow env)
+      Secrets vended: NPM_TOKEN, DOCKER_PASSWORD, ARGOCD_TOKEN, SONARQUBE_TOKEN
+      Rotation: triggered on each merge to main
+    fields:
+      - type: login
+        label: App Name
+        value: ["stackwise-github-actions"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=stackwise-labs"]
+
+  - uid_ref: rec.ksm.aurea.snowflake-etl
+    type: login
+    title: "KSM · Aurea Analytics — Snowflake ETL"
+    notes: |
+      KSM Application: aurea-snowflake-etl
+      Consumer: dbt Cloud (env vars via KSM CLI)
+      Secrets vended: SNOWFLAKE_PASSWORD, DBT_PROFILES_YML, DATABRICKS_TOKEN
+    fields:
+      - type: login
+        label: App Name
+        value: ["aurea-snowflake-etl"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=aurea-analytics"]
+
+  - uid_ref: rec.ksm.aurea.openai
+    type: login
+    title: "KSM · Aurea Analytics — OpenAI API"
+    notes: |
+      KSM Application: aurea-openai
+      Consumer: Python data pipeline (KSM SDK)
+      Secrets vended: OPENAI_API_KEY, ANTHROPIC_API_KEY, PINECONE_API_KEY
+    fields:
+      - type: login
+        label: App Name
+        value: ["aurea-openai"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=aurea-analytics"]
+
+  - uid_ref: rec.ksm.hartwell.docusign
+    type: login
+    title: "KSM · Hartwell & Crane — DocuSign API"
+    notes: |
+      KSM Application: hartwell-docusign
+      Consumer: iManage integration (Python SDK)
+      Secrets vended: DOCUSIGN_INTEGRATION_KEY, DOCUSIGN_USER_ID, DATAROOM_KEY
+    fields:
+      - type: login
+        label: App Name
+        value: ["hartwell-docusign"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=hartwell-crane"]
+
+  - uid_ref: rec.ksm.prism.aws-lambda
+    type: login
+    title: "KSM · Prism Marketplace — AWS Lambda"
+    notes: |
+      KSM Application: prism-aws-lambda
+      Consumer: AWS Lambda (IAM role + KSM SDK)
+      Secrets vended: POSTGRES_PASSWORD, STRIPE_WEBHOOK_SECRET, ALGOLIA_API_KEY
+    fields:
+      - type: login
+        label: App Name
+        value: ["prism-aws-lambda"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=prism-marketplace"]

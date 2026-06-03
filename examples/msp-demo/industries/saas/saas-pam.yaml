@@ -1,0 +1,136 @@
+# =============================================================================
+# SAAS & TECH PAM PACK  —  Aurea Analytics · Nexbridge Systems · Stackwise
+# =============================================================================
+# Rotated DB/SSH users nested under their resource (GA path).
+# Autofill-only users kept at top level as type: login.
+
+schema: pam-environment.v1
+version: "1"
+name: acme-demo-saas-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.saas.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: false
+
+pam_configurations:
+  - uid_ref: cfg.saas.core
+    mode: reference_existing
+    title: "SaaS & Retail — Core PAM Configuration"
+    # Real UID in reviewer-lab.invalid — created via pam project import 2026-05-15
+    keeper_uid: jec7Q3BXPY2ff05cBNeApw
+
+resources:
+
+  - uid_ref: res.aurea.db-warehouse
+    type: pamDatabase
+    title: "db-warehouse-01 · Aurea Analytics (PostgreSQL)"
+    pam_configuration_uid_ref: cfg.saas.core
+    shared_folder: resources
+    host: dsk-demo-f2-pg-01
+    port: "5432"
+    database_type: postgresql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: postgresql
+        port: "5432"
+    # pamUsers etl_service + analyst_ro added post-apply via pam rotation edit
+
+  - uid_ref: res.aurea.spark-head
+    type: pamMachine
+    title: "spark-head-01 · Aurea Analytics"
+    pam_configuration_uid_ref: cfg.saas.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+
+  - uid_ref: res.nexbridge.mule-runtime
+    type: pamMachine
+    title: "mule-runtime-01 · Nexbridge Systems"
+    pam_configuration_uid_ref: cfg.saas.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: true
+
+  - uid_ref: res.nexbridge.db-config
+    type: pamDatabase
+    title: "db-config-01 · Nexbridge Systems (MySQL)"
+    pam_configuration_uid_ref: cfg.saas.core
+    shared_folder: resources
+    host: dsk-demo-f2-mysql-01
+    port: "3306"
+    database_type: mysql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+    # pamUser runtime_svc added post-apply via pam rotation edit
+
+  - uid_ref: res.nexbridge.anypoint-portal
+    type: pamRemoteBrowser
+    title: "anypoint-portal (RBI) · Nexbridge"
+    pam_configuration_uid_ref: cfg.saas.core
+    shared_folder: resources
+    url: "http://rbi-target-portal:8081/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.nexbridge.anypoint-admin
+        autofill_targets: "input[name='username']"
+
+  - uid_ref: res.stackwise.ci-runner
+    type: pamMachine
+    title: "ci-runner-01 · Stackwise Labs"
+    pam_configuration_uid_ref: cfg.saas.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+
+users:
+  - uid_ref: pamuser.nexbridge.anypoint-admin
+    type: login
+    title: "anypoint-admin · Nexbridge portal"
+    login: "admin@nexbridge.keeper-demo.com"
+    password: "REPLACE_ME"

@@ -1,0 +1,38 @@
+schema: cspm-remediation.v1
+name: acme-cspm-remediation
+version: "1"
+manager: keeper-manifest
+
+webhook:
+  source: wiz
+  listen_port: 8087
+  secret_env_var: CSPM_WEBHOOK_SECRET
+
+  finding_rules:
+    - finding_type: EXPOSED_VM
+      min_severity: high
+      action: add_pam_gateway
+      target_manifest: manifests/aws-production.yaml
+      auto_approve: false
+      create_pr: true
+
+    - finding_type: OVERPRIVILEGED_ROLE
+      min_severity: critical
+      action: create_jit_policy
+      target_manifest: manifests/jit-policies.yaml
+      auto_approve: false
+      create_pr: true
+
+    - finding_type: STALE_CREDENTIALS
+      min_severity: medium
+      action: enforce_rotation
+      target_manifest: manifests/rotation-policies.yaml
+      auto_approve: false
+      create_pr: true
+
+    - finding_type: UNMANAGED_VM
+      min_severity: high
+      action: add_to_manifest
+      target_manifest: manifests/aws-production.yaml
+      auto_approve: false
+      create_pr: true

@@ -1,0 +1,35 @@
+schema: gateway-ha.v1
+name: acme-gateway-clusters
+version: "1"
+manager: keeper-manifest
+
+clusters:
+  - name: aws-prod-gw-cluster
+    description: "AWS production gateway HA cluster — active/passive, 3 members"
+    strategy: active_passive
+    members:
+      - uid_ref: gw.aws-prod-primary
+        priority: 300
+        weight: 1
+        labels:
+          region: us-east-1
+          role: primary
+      - uid_ref: gw.aws-prod-secondary
+        priority: 200
+        weight: 1
+        labels:
+          region: us-east-1
+          role: secondary
+      - uid_ref: gw.aws-prod-dr
+        priority: 100
+        weight: 1
+        labels:
+          region: us-west-2
+          role: dr
+    health_check:
+      interval_seconds: 30
+      timeout_seconds: 10
+      failure_threshold: 3
+      recovery_threshold: 2
+    failover_delay_seconds: 0
+    session_persistence: false

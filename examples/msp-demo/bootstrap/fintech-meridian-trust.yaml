@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Meridian Trust Partners (FinTech)
+# Domain: @example.com
+# Admin email: admin-meridian@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "FinTech demo — PAM + compliance for a mid-size investment firm"
+  operator: "reviewer-lab.invalid"
+  vertical: "fintech"
+
+target_mc: "Meridian Trust Partners"
+
+admin_bootstraps:
+  - uid_ref: meridian-it-admin
+    email: admin-meridian@example.com
+    name: "Meridian IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "MeridianTrust"

@@ -1,0 +1,14 @@
+{
+  "manifest_name": "acme-drive-evidence-stub",
+  "summary": {
+    "create": 0,
+    "update": 0,
+    "delete": 0,
+    "conflict": 0,
+    "noop": 0
+  },
+  "order": [],
+  "changes": []
+}
+
+EXIT_JSON_COMBINED=0

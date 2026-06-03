@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-tunnel/keeper-tunnel.v1.schema.json",
+  "title": "keeper-tunnel.v1",
+  "description": "Keeper Tunnel \u2014 declare PAM tunnel connection policy and endpoint routing. Offline validation; Commander apply awaits dedicated tunnel policy API GA.",
+  "x-keeper-live-proof": {
+    "status": "wired",
+    "evidence": "memo:keeper-tunnel.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "apply_tunnel_m_plan wired via PAMTunnelEditCommand/PAMConnectionEditCommand (Commander 18.0.0). Durable tunnel config and connection profiles apply cleanly. Active tunnel session lifecycle (start/stop) is runtime state — not declarative apply scope. Live readback via PAMTunnelListCommand is best-effort; requires live tenant auth."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-tunnel.v1",
+      "description": "Must be 'keeper-tunnel.v1'"
+    }
+  }
+}

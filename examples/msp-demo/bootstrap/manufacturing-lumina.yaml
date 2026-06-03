@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap — Lumina Packaging (Manufacturing)
+# Domain: @example.com
+# Admin email: admin-lumina@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Manufacturing demo — PAM for a packaging line + ERP access"
+  operator: "reviewer-lab.invalid"
+  vertical: "manufacturing"
+
+target_mc: "Lumina Packaging"
+
+admin_bootstraps:
+  - uid_ref: lumina-it-admin
+    email: admin-lumina@example.com
+    name: "Lumina IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "LuminaPackaging"

@@ -1,0 +1,1081 @@
+"""Provider for ``keeper-manifest-spec.v1``.
+
+This module is intentionally self-contained: it does not import from
+``keeper_manifest.providers._commander_mixins.vault`` or share state with
+``keeper-vault.v1``'s code paths. The new family ships with its own KSM
+application scope (``keeper-manifest-specs``) and its own folder pin so
+operators can apply spec-storage permissions independently of the secrets
+vault.
+
+The provider is organised around a small :class:`SpecRecordBackend`
+protocol with four operations: ``list_records``, ``create_record``,
+``update_record``, ``delete_record``. The default in-memory backend
+(:class:`InMemorySpecBackend`) powers tests and the mock provider
+flow; the Commander-wired backend
+(:class:`CommanderSpecBackend`) calls ``keepercommander.commands.recordv3``
+in-process and is used by the live provider.
+
+Web Vault UI editing contract
+-----------------------------
+
+Each spec record carries:
+
+* ``title`` — the human-facing record title (recommend the source file
+  basename).
+* a typed ``multiline`` custom field named ``manifest_yaml`` — the full
+  YAML body. The Web Vault UI renders this as a textarea, edit in place,
+  click save.
+* typed ``text`` custom fields ``manifest_family``, ``source_path``,
+  ``sha256``, ``last_synced`` — metadata that ``keeper-manifest pull``
+  reads back.
+* the standard ownership marker custom field (so subsequent ``apply``
+  runs distinguish managed from unmanaged records — same convention as
+  :mod:`keeper_manifest.providers._commander_mixins.vault`, but with a
+  family-scoped value).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.field_names import field_name_matches
+from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.metadata import (
+    MARKER_FIELD_LABEL,
+    decode_marker,
+    encode_marker,
+    serialize_marker,
+    utc_timestamp,
+)
+from keeper_manifest.core.models_keeper_manifest_spec import (
+    DEFAULT_RECORD_TYPE,
+    KEEPER_MANIFEST_SPEC_FAMILY,
+    KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+    KeeperManifestSpecManifestV1,
+    canonical_sha256,
+    compute_keeper_manifest_spec_diff,
+)
+from keeper_manifest.core.planner import Plan, build_plan
+
+LOGGER = logging.getLogger(__name__)
+
+
+def _looks_like_keeper_uid(value: str) -> bool:
+    cleaned = value.strip()
+    return len(cleaned) >= 20 and cleaned.count("-") >= 2 and "/" not in cleaned
+
+
+#: The custom-field label that carries the multiline YAML body.
+MANIFEST_YAML_LABEL = "manifest_yaml"
+
+#: Metadata labels written alongside the YAML body. These appear as
+#: text-typed custom fields on the vault record and are read back by
+#: ``keeper-manifest pull``.
+META_LABELS = (
+    "manifest_family",
+    "source_path",
+    "sha256",
+    "last_synced",
+)
+
+#: Default folder name when ``KEEPER_MANIFEST_SPECS_FOLDER`` is unset.
+DEFAULT_SPECS_FOLDER_NAME = "keeper-manifest-specs"
+
+#: Demo / operator path used when ``KEEPER_MANIFEST_SPECS_FOLDER_NAME`` is unset
+#: and the showcase sharing manifest already created this tree.
+DEFAULT_SPECS_FOLDER_PATH_DEMO = "/2026 Keeper Manifest Demo/Engineering Secrets"
+
+#: Environment variables this provider respects. Distinct from the
+#: secrets-vault env vars so the two KSM applications can be permissioned
+#: independently.
+ENV_FOLDER_UID = "KEEPER_MANIFEST_SPECS_FOLDER"
+ENV_FOLDER_NAME = "KEEPER_MANIFEST_SPECS_FOLDER_NAME"
+ENV_KSM_CONFIG = "KEEPER_MANIFEST_SPECS_KSM_CONFIG"
+
+
+@dataclass
+class LiveSpecRecord:
+    """One row returned by :meth:`SpecRecordBackend.list_records`."""
+
+    keeper_uid: str
+    uid_ref: str
+    title: str
+    manifest_yaml: str
+    record_type: str = DEFAULT_RECORD_TYPE
+    sha256: str | None = None
+    family: str | None = None
+    source_path: str | None = None
+    last_synced: str | None = None
+    notes: str | None = None
+    marker: dict[str, Any] = field(default_factory=dict)
+
+    def as_live_row(self) -> dict[str, Any]:
+        """Return the dict shape that ``compute_keeper_manifest_spec_diff`` consumes."""
+        return {
+            "uid_ref": self.uid_ref,
+            "keeper_uid": self.keeper_uid,
+            "title": self.title,
+            "record_type": self.record_type,
+            "manifest_yaml": self.manifest_yaml,
+            "sha256": self.sha256 or canonical_sha256(self.manifest_yaml),
+            "family": self.family,
+            "source_path": self.source_path,
+            "last_synced": self.last_synced,
+            "notes": self.notes,
+        }
+
+
+class SpecRecordBackend(Protocol):
+    """The four-operation surface a backend must implement."""
+
+    def list_records(self) -> list[LiveSpecRecord]:
+        """Return all managed records in the configured folder scope."""
+
+    def create_record(self, payload: Mapping[str, Any]) -> str:
+        """Create a vault record from a manifest entry payload. Return Keeper UID."""
+
+    def update_record(self, keeper_uid: str, payload: Mapping[str, Any]) -> None:
+        """Update the vault record at ``keeper_uid`` with the new payload."""
+
+    def delete_record(self, keeper_uid: str) -> None:
+        """Remove the vault record at ``keeper_uid``."""
+
+
+class InMemorySpecBackend:
+    """Deterministic, in-process backend used by tests and the mock provider.
+
+    Records are keyed by ``uid_ref`` for round-trip lookup. ``keeper_uid`` is
+    assigned on create — a short UUID that mimics the Keeper UID shape
+    without colliding with live tenant UIDs.
+    """
+
+    def __init__(self) -> None:
+        self._records: dict[str, LiveSpecRecord] = {}
+        # Public call log for assertion-heavy tests.
+        self.create_calls: list[dict[str, Any]] = []
+        self.update_calls: list[tuple[str, dict[str, Any]]] = []
+        self.delete_calls: list[str] = []
+
+    def list_records(self) -> list[LiveSpecRecord]:
+        return list(self._records.values())
+
+    def create_record(self, payload: Mapping[str, Any]) -> str:
+        keeper_uid = "spec-" + uuid.uuid4().hex[:18]
+        uid_ref = str(payload["uid_ref"])
+        record = LiveSpecRecord(
+            keeper_uid=keeper_uid,
+            uid_ref=uid_ref,
+            title=str(payload.get("title") or uid_ref),
+            manifest_yaml=str(payload.get("manifest_yaml") or ""),
+            record_type=str(payload.get("record_type") or DEFAULT_RECORD_TYPE),
+            sha256=str(
+                payload.get("sha256") or canonical_sha256(payload.get("manifest_yaml") or "")
+            ),
+            family=payload.get("family"),
+            source_path=payload.get("source_path"),
+            last_synced=payload.get("last_synced"),
+            notes=payload.get("notes"),
+            marker=dict(
+                payload.get("__marker__")
+                or {
+                    "uid_ref": uid_ref,
+                    "manifest": str(payload.get("__manifest_name__") or ""),
+                    "resource_type": KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                }
+            ),
+        )
+        self._records[uid_ref] = record
+        self.create_calls.append(dict(payload))
+        return keeper_uid
+
+    def update_record(self, keeper_uid: str, payload: Mapping[str, Any]) -> None:
+        for uid_ref, record in self._records.items():
+            if record.keeper_uid == keeper_uid:
+                merged = LiveSpecRecord(
+                    keeper_uid=keeper_uid,
+                    uid_ref=uid_ref,
+                    title=str(payload.get("title") or record.title),
+                    manifest_yaml=str(payload.get("manifest_yaml") or record.manifest_yaml),
+                    record_type=str(payload.get("record_type") or record.record_type),
+                    sha256=str(
+                        payload.get("sha256")
+                        or canonical_sha256(
+                            str(payload.get("manifest_yaml") or record.manifest_yaml)
+                        )
+                    ),
+                    family=payload.get("family", record.family),
+                    source_path=payload.get("source_path", record.source_path),
+                    last_synced=payload.get("last_synced", record.last_synced),
+                    notes=payload.get("notes", record.notes),
+                    marker=dict(payload.get("__marker__") or record.marker),
+                )
+                self._records[uid_ref] = merged
+                self.update_calls.append((keeper_uid, dict(payload)))
+                return
+        raise CapabilityError(
+            reason=f"keeper-manifest-spec update: unknown keeper_uid {keeper_uid!r}",
+            next_action="re-run discover / pull before updating",
+        )
+
+    def delete_record(self, keeper_uid: str) -> None:
+        for uid_ref, record in list(self._records.items()):
+            if record.keeper_uid == keeper_uid:
+                del self._records[uid_ref]
+                self.delete_calls.append(keeper_uid)
+                return
+        raise CapabilityError(
+            reason=f"keeper-manifest-spec delete: unknown keeper_uid {keeper_uid!r}",
+            next_action="re-run discover / pull before deleting",
+        )
+
+    # Test helper — pre-seed the backend with a live record.
+    def seed(self, record: LiveSpecRecord) -> None:
+        self._records[record.uid_ref] = record
+
+
+class KeeperManifestSpecProvider:
+    """Standalone plan/apply/pull provider for ``keeper-manifest-spec.v1``.
+
+    Constructed with a backend implementing :class:`SpecRecordBackend`. The
+    default in-memory backend is sufficient for the mock provider flow and
+    every test in :mod:`tests.test_keeper_manifest_spec_provider`. The
+    Commander-wired backend (:class:`CommanderSpecBackend`) is constructed
+    lazily by :meth:`from_commander` and routes through
+    ``keepercommander.commands.recordv3`` in-process.
+    """
+
+    family = KEEPER_MANIFEST_SPEC_FAMILY
+
+    def __init__(
+        self,
+        backend: SpecRecordBackend | None = None,
+        *,
+        manifest_name: str | None = None,
+    ) -> None:
+        self._backend: SpecRecordBackend = backend or InMemorySpecBackend()
+        self._manifest_name = manifest_name
+
+    @property
+    def backend(self) -> SpecRecordBackend:
+        return self._backend
+
+    @classmethod
+    def from_commander(
+        cls,
+        *,
+        keeper_params: Any | None = None,
+        folder_uid: str | None = None,
+        manifest_name: str | None = None,
+    ) -> KeeperManifestSpecProvider:
+        """Build a Commander-wired provider.
+
+        Raises :class:`CapabilityError` if ``keepercommander`` is not
+        importable; honours the same ``next_action`` shape the vault
+        mixin uses so operator runbooks stay consistent.
+        """
+        backend = CommanderSpecBackend(
+            keeper_params=keeper_params,
+            folder_uid=folder_uid,
+        )
+        return cls(backend=backend, manifest_name=manifest_name)
+
+    # -- plan / apply / discover / pull -------------------------------
+
+    def discover(self) -> dict[str, Any]:
+        """Return the live snapshot in the shape ``compute_*_diff`` expects."""
+        return {"specs": [row.as_live_row() for row in self._backend.list_records()]}
+
+    def plan(
+        self,
+        manifest: KeeperManifestSpecManifestV1,
+        *,
+        allow_delete: bool = False,
+    ) -> Plan:
+        """Compute a plan against the configured backend."""
+        live = self.discover()
+        changes = compute_keeper_manifest_spec_diff(
+            manifest,
+            live if live.get("specs") else None,
+            manifest_name=self._manifest_name or manifest.name,
+            allow_delete=allow_delete,
+        )
+        return build_plan(
+            self._manifest_name or manifest.name or KEEPER_MANIFEST_SPEC_FAMILY,
+            changes,
+            manifest.iter_uid_refs(),
+        )
+
+    def apply(
+        self,
+        manifest: KeeperManifestSpecManifestV1,
+        *,
+        dry_run: bool = False,
+        allow_delete: bool = False,
+    ) -> list[ApplyOutcome]:
+        """One-shot plan + apply."""
+        plan = self.plan(manifest, allow_delete=allow_delete)
+        return self.apply_plan(plan, dry_run=dry_run)
+
+    def apply_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply a pre-built plan. Lock-gate composition happens *before* this call."""
+        outcomes: list[ApplyOutcome] = []
+        now = utc_timestamp()
+        manifest_name = plan.manifest_name or KEEPER_MANIFEST_SPEC_FAMILY
+
+        for change in plan.ordered():
+            if change.kind is ChangeKind.CREATE:
+                if dry_run:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid="",
+                            action="create",
+                            details={"dry_run": True},
+                        )
+                    )
+                    continue
+                payload = self._payload_for_backend(change.after, manifest_name=manifest_name)
+                marker = encode_marker(
+                    uid_ref=change.uid_ref or change.title,
+                    manifest=manifest_name,
+                    resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                    last_applied_at=now,
+                )
+                payload["__marker__"] = marker
+                keeper_uid = self._backend.create_record(payload)
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=keeper_uid,
+                        action="create",
+                        details={
+                            "marker_written": True,
+                            "marker": serialize_marker(marker),
+                            "sha256": payload.get("sha256"),
+                        },
+                    )
+                )
+            elif change.kind is ChangeKind.UPDATE:
+                keeper_uid = change.keeper_uid or ""
+                if not keeper_uid:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid="",
+                            action="update",
+                            details={"skipped": True, "reason": "no keeper_uid on update"},
+                        )
+                    )
+                    continue
+                if dry_run:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid=keeper_uid,
+                            action="update",
+                            details={"dry_run": True},
+                        )
+                    )
+                    continue
+                payload = self._payload_for_backend(change.after, manifest_name=manifest_name)
+                payload["__marker__"] = encode_marker(
+                    uid_ref=change.uid_ref or change.title,
+                    manifest=manifest_name,
+                    resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                    last_applied_at=now,
+                )
+                self._backend.update_record(keeper_uid, payload)
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=keeper_uid,
+                        action="update",
+                        details={
+                            "record_updated": True,
+                            "sha256": payload.get("sha256"),
+                        },
+                    )
+                )
+        for change in plan.noops:
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid or "",
+                    action="noop",
+                    details={"reason": change.reason or ""} if change.reason else {},
+                )
+            )
+
+        for change in plan.deletes:
+            keeper_uid = change.keeper_uid or ""
+            if dry_run:
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=keeper_uid,
+                        action="delete",
+                        details={"dry_run": True},
+                    )
+                )
+                continue
+            if not keeper_uid:
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid="",
+                        action="delete",
+                        details={"skipped": True, "reason": "no keeper_uid on delete"},
+                    )
+                )
+                continue
+            self._backend.delete_record(keeper_uid)
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=keeper_uid,
+                    action="delete",
+                    details={"removed": True},
+                )
+            )
+
+        for change in plan.conflicts:
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid or "",
+                    action="conflict",
+                    details={"reason": change.reason or ""},
+                )
+            )
+
+        return outcomes
+
+    def pull(
+        self,
+        manifest: KeeperManifestSpecManifestV1,
+    ) -> list[dict[str, Any]]:
+        """Read live records back and return per-entry pull results.
+
+        Each result dict has shape::
+
+            {
+                "uid_ref": <str>,
+                "title": <str>,
+                "manifest_yaml": <str>,       # the live YAML body
+                "sha256_live": <str>,
+                "sha256_manifest": <str>,
+                "drift": <bool>,              # live ≠ manifest pinned
+                "source_path": <str | None>,  # echoed from manifest entry
+            }
+
+        Operators consume this to write the live YAML back to disk. The
+        family logs WARN (not error) when ``drift=True`` — the operator
+        may have intentionally edited in the Web Vault UI.
+        """
+        live = self.discover()
+        live_by_uid_ref: dict[str, dict[str, Any]] = {
+            row["uid_ref"]: row for row in live.get("specs") or []
+        }
+
+        results: list[dict[str, Any]] = []
+        for entry in manifest.specs:
+            row = live_by_uid_ref.get(entry.uid_ref)
+            if row is None:
+                results.append(
+                    {
+                        "uid_ref": entry.uid_ref,
+                        "title": entry.title,
+                        "manifest_yaml": entry.manifest_yaml,
+                        "sha256_live": None,
+                        "sha256_manifest": entry.expected_sha256(),
+                        "drift": False,
+                        "source_path": entry.source_path,
+                        "missing_in_vault": True,
+                    }
+                )
+                continue
+            live_sha = str(row.get("sha256") or "").lower()
+            manifest_sha = entry.expected_sha256()
+            drift = bool(live_sha) and live_sha != manifest_sha
+            if drift:
+                LOGGER.warning(
+                    "keeper-manifest-spec.pull: drift detected for uid_ref=%s "
+                    "(live sha256=%s, manifest sha256=%s); the operator may have edited "
+                    "the YAML in the Web Vault UI",
+                    entry.uid_ref,
+                    live_sha[:12],
+                    manifest_sha[:12],
+                )
+            results.append(
+                {
+                    "uid_ref": entry.uid_ref,
+                    "title": entry.title,
+                    "manifest_yaml": str(row.get("manifest_yaml") or ""),
+                    "sha256_live": live_sha or None,
+                    "sha256_manifest": manifest_sha,
+                    "drift": drift,
+                    "source_path": entry.source_path,
+                    "missing_in_vault": False,
+                }
+            )
+        return results
+
+    # -- helpers ------------------------------------------------------
+
+    def _payload_for_backend(
+        self,
+        change_after: Mapping[str, Any],
+        *,
+        manifest_name: str,
+    ) -> dict[str, Any]:
+        payload = dict(change_after or {})
+        payload["__manifest_name__"] = manifest_name
+        if "sha256" not in payload or not payload["sha256"]:
+            payload["sha256"] = canonical_sha256(str(payload.get("manifest_yaml") or ""))
+        if "record_type" not in payload or not payload["record_type"]:
+            payload["record_type"] = DEFAULT_RECORD_TYPE
+        return payload
+
+
+class CommanderSpecBackend:
+    """Backend that drives ``keepercommander.commands.recordv3``.
+
+    Lazy import of ``keepercommander`` keeps the offline test suite free of
+    optional-runtime requirements. The error shape matches the vault mixin
+    so operator-facing ``next_action`` lines stay consistent.
+    """
+
+    def __init__(
+        self,
+        *,
+        keeper_params: Any | None = None,
+        folder_uid: str | None = None,
+    ) -> None:
+        self._keeper_params = keeper_params
+        self._explicit_folder_uid = folder_uid
+        self._folder_uid = folder_uid or os.environ.get(ENV_FOLDER_UID)
+
+    def _params(self) -> Any:
+        if self._keeper_params is None:
+            raise CapabilityError(
+                reason="keeper-manifest-spec backend has no Commander KeeperParams set",
+                next_action=(
+                    "construct KeeperManifestSpecProvider.from_commander(...) with a "
+                    "KeeperParams instance, or set the keeper_params attribute"
+                ),
+            )
+        return self._keeper_params
+
+    def _ensure_commander(self) -> None:
+        try:
+            import keepercommander  # noqa: F401 — import probe
+        except ImportError as exc:
+            raise CapabilityError(
+                reason=(
+                    f"cannot apply keeper-manifest-spec.v1: keepercommander unavailable: {exc}"
+                ),
+                next_action="install keepercommander in the same interpreter as the SDK",
+            ) from exc
+
+    def _ensure_folder(self) -> str:
+        if self._explicit_folder_uid:
+            return str(self._explicit_folder_uid)
+
+        if self._folder_uid and _looks_like_keeper_uid(self._folder_uid):
+            return self._folder_uid
+
+        env_uid = os.environ.get(ENV_FOLDER_UID, "").strip()
+        if env_uid:
+            self._folder_uid = env_uid
+            return env_uid
+
+        pinned_uid = (self._folder_uid or "").strip()
+        if pinned_uid and _looks_like_keeper_uid(pinned_uid):
+            self._folder_uid = pinned_uid
+            return self._folder_uid
+
+        path = (
+            (pinned_uid if pinned_uid and not _looks_like_keeper_uid(pinned_uid) else "")
+            or os.environ.get(ENV_FOLDER_NAME, "").strip()
+            or DEFAULT_SPECS_FOLDER_NAME
+        )
+        try:
+            self._folder_uid = self._resolve_folder_uid_by_path(path)
+        except CapabilityError:
+            if path != DEFAULT_SPECS_FOLDER_PATH_DEMO:
+                self._folder_uid = self._resolve_folder_uid_by_path(DEFAULT_SPECS_FOLDER_PATH_DEMO)
+            else:
+                raise
+        return self._folder_uid
+
+    def _resolve_folder_uid_by_path(self, path: str) -> str:
+        self._ensure_commander()
+        params = self._params()
+
+        def resolve_once() -> str | None:
+            from keepercommander import api  # noqa: PLC0415
+            from keepercommander.subfolder import get_folder_uids  # noqa: PLC0415
+
+            api.sync_down(params)
+            uids = sorted(uid for uid in get_folder_uids(params, path) if uid)
+            return str(uids[0]) if uids else None
+
+        uid = resolve_once()
+        if uid:
+            return uid
+        raise CapabilityError(
+            reason=f"keeper-manifest-spec could not resolve folder path {path!r}",
+            next_action=(
+                f"create the folder in Keeper, or export {ENV_FOLDER_UID}=<uid> / "
+                f"{ENV_FOLDER_NAME}=<path> and retry"
+            ),
+        )
+
+    def list_records(self) -> list[LiveSpecRecord]:  # pragma: no cover - covered by integration
+        self._ensure_commander()
+        folder_uid = self._ensure_folder()
+        params = self._params()
+        try:
+            rows: list[LiveSpecRecord] = []
+            for keeper_uid in self._candidate_record_uids(params, folder_uid):
+                record = self._load_cached_record(params, keeper_uid)
+                row = _live_spec_record_from_commander_record(keeper_uid, record)
+                if row is not None:
+                    rows.append(row)
+            return rows
+        except CapabilityError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CapabilityError(
+                reason=f"keeper-manifest-spec live discover failed: {type(exc).__name__}: {exc}",
+                next_action=(
+                    "sync the Commander vault cache, verify the spec folder UID, "
+                    "and retry list/plan"
+                ),
+            ) from exc
+
+    @staticmethod
+    def _candidate_record_uids(params: Any, folder_uid: str) -> list[str]:
+        subfolder_cache = getattr(params, "subfolder_record_cache", None)
+        if isinstance(subfolder_cache, Mapping) and folder_uid in subfolder_cache:
+            return [str(uid) for uid in subfolder_cache.get(folder_uid) or []]
+        record_cache = getattr(params, "record_cache", None)
+        if isinstance(record_cache, Mapping):
+            return [str(uid) for uid in record_cache]
+        return []
+
+    @staticmethod
+    def _load_cached_record(params: Any, keeper_uid: str) -> Any:
+        record_cache = getattr(params, "record_cache", None)
+        cached = record_cache.get(keeper_uid) if isinstance(record_cache, Mapping) else None
+        try:
+            from keepercommander import vault  # noqa: PLC0415
+
+            loaded = vault.KeeperRecord.load(params, keeper_uid)
+            if loaded is not None:
+                return loaded
+        except Exception:  # noqa: BLE001 - cache fallback keeps list testable/offline
+            LOGGER.debug(
+                "keeper-manifest-spec: falling back to raw Commander cache for %s",
+                keeper_uid,
+                exc_info=True,
+            )
+        return cached
+
+    def create_record(self, payload: Mapping[str, Any]) -> str:  # pragma: no cover - operator-gated
+        self._ensure_commander()
+        folder_uid = self._ensure_folder()
+        record_data = _commander_record_data(payload)
+        from keepercommander.commands.recordv3 import RecordAddCommand  # noqa: PLC0415
+
+        params = self._params()
+        # Ensure the folder cache is fully populated before trying to write.
+        # After in-process login the cache can be sparse; sync_down fixes it.
+        try:
+            import keepercommander.api as _kapi  # noqa: PLC0415
+
+            _kapi.sync_down(params)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            uid = RecordAddCommand().execute(
+                params,
+                data=__import__("json").dumps(record_data),
+                force=False,
+                folder=folder_uid,
+                attach=[],
+            )
+        except Exception as exc:  # noqa: BLE001 - upstream raises bare Exception
+            raise CapabilityError(
+                reason=f"keeper-manifest-spec record-add failed: {type(exc).__name__}: {exc}",
+                next_action=(
+                    "verify the operator can write to the spec folder, and that the "
+                    "configured record_type exists in the tenant"
+                ),
+            ) from exc
+        uid_str = str(uid or "").strip()
+        if not uid_str:
+            raise CapabilityError(
+                reason="Commander record-add did not return a record UID",
+                next_action="inspect Commander stderr and retry",
+            )
+        return uid_str
+
+    def update_record(  # pragma: no cover - operator-gated
+        self, keeper_uid: str, payload: Mapping[str, Any]
+    ) -> None:
+        self._ensure_commander()
+        self._ensure_folder()
+        record_data = _commander_record_data(payload)
+        from keepercommander.commands.recordv3 import RecordEditCommand  # noqa: PLC0415
+
+        params = self._params()
+        try:
+            return_result: dict[str, Any] = {}
+            RecordEditCommand().execute(
+                params,
+                record=keeper_uid,
+                data=__import__("json").dumps(record_data),
+                return_result=return_result,
+            )
+            if not return_result.get("update_record_v3"):
+                raise CapabilityError(
+                    reason=(
+                        "keeper-manifest-spec update: RecordEditCommand returned without "
+                        "applying a v3 update"
+                    ),
+                    next_action=(
+                        "confirm the record is v3 typed; inspect Commander stderr and retry"
+                    ),
+                )
+        except CapabilityError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CapabilityError(
+                reason=f"keeper-manifest-spec record-edit failed: {type(exc).__name__}: {exc}",
+                next_action="verify the record UID and that the operator has edit rights",
+            ) from exc
+
+    def delete_record(self, keeper_uid: str) -> None:  # pragma: no cover - operator-gated
+        self._ensure_commander()
+        self._ensure_folder()
+        params = self._params()
+        try:
+            from keepercommander.commands.record import RecordRemoveCommand  # noqa: PLC0415
+        except ImportError as exc:
+            raise CapabilityError(
+                reason="keeper-manifest-spec record-remove command is unavailable",
+                next_action="upgrade keepercommander or delete the spec record manually",
+            ) from exc
+        try:
+            RecordRemoveCommand().execute(params, records=[keeper_uid], force=True)
+        except Exception as exc:  # noqa: BLE001
+            raise CapabilityError(
+                reason=f"keeper-manifest-spec record-remove failed: {type(exc).__name__}: {exc}",
+                next_action="verify the record UID and that the operator has delete rights",
+            ) from exc
+
+
+def _live_spec_record_from_commander_record(
+    keeper_uid: str,
+    record: Any,
+) -> LiveSpecRecord | None:
+    data = _record_data(record, keeper_uid)
+    if data is None:
+        return None
+    marker_raw = _field_value(data, MARKER_FIELD_LABEL)
+    marker = decode_marker(marker_raw)
+    if not isinstance(marker, dict):
+        return None
+    if marker.get("resource_type") != KEEPER_MANIFEST_SPEC_RESOURCE_TYPE:
+        return None
+    uid_ref = marker.get("uid_ref")
+    if not isinstance(uid_ref, str) or not uid_ref:
+        return None
+    manifest_yaml = _field_value(data, MANIFEST_YAML_LABEL)
+    if manifest_yaml is None:
+        return None
+
+    title = _string_or_none(data.get("title")) or keeper_uid
+    record_type = (
+        _string_or_none(data.get("record_type"))
+        or _string_or_none(data.get("type"))
+        or DEFAULT_RECORD_TYPE
+    )
+    sha256 = _field_value(data, "sha256") or canonical_sha256(manifest_yaml)
+    return LiveSpecRecord(
+        keeper_uid=keeper_uid,
+        uid_ref=uid_ref,
+        title=title,
+        manifest_yaml=manifest_yaml,
+        record_type=record_type,
+        sha256=sha256,
+        family=_field_value(data, "manifest_family"),
+        source_path=_field_value(data, "source_path"),
+        last_synced=_field_value(data, "last_synced"),
+        notes=_string_or_none(data.get("notes")),
+        marker=marker,
+    )
+
+
+def _record_data(record: Any, keeper_uid: str) -> dict[str, Any] | None:
+    if record is None:
+        return None
+    if isinstance(record, Mapping):
+        return _record_data_from_mapping(record, keeper_uid)
+    custom = getattr(record, "custom", None) or getattr(record, "custom_fields", None) or []
+    return {
+        "keeper_uid": getattr(record, "record_uid", None)
+        or getattr(record, "uid", None)
+        or keeper_uid,
+        "title": getattr(record, "title", None) or keeper_uid,
+        "record_type": getattr(record, "record_type", None)
+        or getattr(record, "type_name", None)
+        or getattr(record, "type", None)
+        or DEFAULT_RECORD_TYPE,
+        "fields": getattr(record, "fields", None) or [],
+        "custom": custom,
+        "notes": getattr(record, "notes", None),
+    }
+
+
+def _record_data_from_mapping(record: Mapping[str, Any], keeper_uid: str) -> dict[str, Any]:
+    raw_data = record.get("data_unencrypted")
+    if isinstance(raw_data, bytes):
+        raw_data = raw_data.decode("utf-8", errors="replace")
+    if isinstance(raw_data, str) and raw_data:
+        try:
+            parsed = json.loads(raw_data)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            out = dict(parsed)
+            out.setdefault(
+                "keeper_uid", record.get("record_uid") or record.get("uid") or keeper_uid
+            )
+            out.setdefault("record_type", out.get("type") or record.get("record_type"))
+            return out
+    out = dict(record)
+    out.setdefault("keeper_uid", record.get("record_uid") or record.get("uid") or keeper_uid)
+    out.setdefault("record_type", record.get("type") or record.get("resource_type"))
+    out.setdefault("title", record.get("record_title") or record.get("name") or keeper_uid)
+    return out
+
+
+def _field_value(data: Mapping[str, Any], label: str) -> str | None:
+    for block_name in ("custom", "custom_fields", "fields"):
+        block = data.get(block_name)
+        value = _field_value_from_block(block, label)
+        if value is not None:
+            return value
+    value = data.get(label)
+    return _string_or_none(value)
+
+
+def _field_value_from_block(block: Any, label: str) -> str | None:
+    if isinstance(block, Mapping):
+        for field_label, value in block.items():
+            if field_name_matches(str(field_label), label):
+                return _first_field_value(value)
+        return None
+    if not isinstance(block, list):
+        return None
+    for entry in block:
+        entry_label = _field_label(entry)
+        if entry_label and field_name_matches(entry_label, label):
+            return _first_field_value(_field_raw_value(entry))
+    return None
+
+
+def _field_label(entry: Any) -> str | None:
+    if isinstance(entry, Mapping):
+        return _string_or_none(entry.get("label") or entry.get("name"))
+    return _string_or_none(getattr(entry, "label", None) or getattr(entry, "name", None))
+
+
+def _field_raw_value(entry: Any) -> Any:
+    if isinstance(entry, Mapping):
+        return entry.get("value")
+    return getattr(entry, "value", None)
+
+
+def _first_field_value(value: Any) -> str | None:
+    if isinstance(value, list):
+        if not value:
+            return None
+        return _string_or_none(value[0])
+    return _string_or_none(value)
+
+
+def _string_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return None
+
+
+def _commander_record_data(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate a manifest payload into Commander RecordAdd/Edit ``data`` JSON.
+
+    Field shape:
+
+    * ``manifest_yaml`` → custom field ``type=multiline``,
+      ``label=manifest_yaml``, ``value=[<yaml>]``.
+    * each metadata label → custom field ``type=text``,
+      ``label=<key>``, ``value=[<str>]``.
+    * standard ownership marker is appended.
+    """
+    record_type = str(payload.get("record_type") or DEFAULT_RECORD_TYPE)
+    title = str(payload.get("title") or payload.get("uid_ref") or "manifest")
+    yaml_body = str(payload.get("manifest_yaml") or "")
+    custom: list[dict[str, Any]] = [
+        {"type": "multiline", "label": MANIFEST_YAML_LABEL, "value": [yaml_body]},
+    ]
+    # Map record-field label -> manifest payload key. The manifest stores
+    # ``family`` (short, customer-facing); the record-field label is
+    # ``manifest_family`` to disambiguate from other label namespaces.
+    label_to_payload_key = {
+        "manifest_family": "family",
+        "source_path": "source_path",
+        "sha256": "sha256",
+        "last_synced": "last_synced",
+    }
+    for label in META_LABELS:
+        value = payload.get(label_to_payload_key[label])
+        if value is None:
+            continue
+        custom.append({"type": "text", "label": label, "value": [str(value)]})
+    marker = payload.get("__marker__")
+    if marker is None and payload.get("uid_ref"):
+        marker = encode_marker(
+            uid_ref=str(payload["uid_ref"]),
+            manifest=str(payload.get("__manifest_name__") or KEEPER_MANIFEST_SPEC_FAMILY),
+            resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+        )
+    if isinstance(marker, Mapping):
+        custom.append(
+            {
+                "type": "text",
+                "label": MARKER_FIELD_LABEL,
+                "value": [serialize_marker(dict(marker))],
+            }
+        )
+    elif marker:
+        custom.append({"type": "text", "label": MARKER_FIELD_LABEL, "value": [str(marker)]})
+    notes_value = payload.get("notes")
+    if notes_value:
+        return {
+            "type": record_type,
+            "title": title,
+            "fields": [],
+            "custom": custom,
+            "notes": str(notes_value),
+        }
+    return {
+        "type": record_type,
+        "title": title,
+        "fields": [],
+        "custom": custom,
+    }
+
+
+def make_mock_provider(
+    manifest_name: str | None = None,
+    *,
+    state_manifest: KeeperManifestSpecManifestV1 | None = None,
+) -> KeeperManifestSpecProvider:
+    """Convenience factory for the in-memory provider (used by ``--provider mock``)."""
+    backend = InMemorySpecBackend()
+    if state_manifest is not None:
+        _seed_mock_backend(backend, state_manifest, manifest_name=manifest_name)
+    return KeeperManifestSpecProvider(
+        backend=backend,
+        manifest_name=manifest_name,
+    )
+
+
+def _seed_mock_backend(
+    backend: InMemorySpecBackend,
+    state_manifest: KeeperManifestSpecManifestV1,
+    *,
+    manifest_name: str | None = None,
+) -> None:
+    """Seed mock live state from an earlier spec manifest."""
+    seed_manifest_name = state_manifest.name or manifest_name or KEEPER_MANIFEST_SPEC_FAMILY
+    for idx, entry in enumerate(state_manifest.specs, start=1):
+        backend.seed(
+            LiveSpecRecord(
+                keeper_uid=entry.keeper_uid or f"spec-mock-{idx:04d}",
+                uid_ref=entry.uid_ref,
+                title=entry.title,
+                manifest_yaml=entry.manifest_yaml,
+                record_type=entry.record_type or DEFAULT_RECORD_TYPE,
+                sha256=entry.sha256 or entry.expected_sha256(),
+                family=entry.family,
+                source_path=entry.source_path,
+                last_synced=entry.last_synced,
+                notes=entry.notes,
+                marker=encode_marker(
+                    uid_ref=entry.uid_ref,
+                    manifest=seed_manifest_name,
+                    resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                ),
+            )
+        )
+
+
+def spec_provider_for_cli(
+    *,
+    provider_name: str,
+    manifest_name: str | None = None,
+    folder_uid: str | None = None,
+    state_manifest: KeeperManifestSpecManifestV1 | None = None,
+) -> KeeperManifestSpecProvider:
+    """Build a spec provider for CLI plan/apply/diff (mock or Commander session)."""
+    if provider_name == "mock":
+        return make_mock_provider(manifest_name=manifest_name, state_manifest=state_manifest)
+    if provider_name == "service":
+        raise CapabilityError(
+            reason=("keeper-manifest-spec.v1 is not implemented for the service provider"),
+            next_action=(
+                "use `--provider commander` for live Vault-backed spec records, "
+                "or `--provider mock --state-from <spec.yaml>` for offline plan/diff"
+            ),
+        )
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    cli = CommanderCliProvider(
+        folder_uid=folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER", ""),
+    )
+    return KeeperManifestSpecProvider.from_commander(
+        manifest_name=manifest_name,
+        keeper_params=cli._get_keeper_params(),
+    )
+
+
+__all__ = [
+    "CommanderSpecBackend",
+    "DEFAULT_SPECS_FOLDER_NAME",
+    "ENV_FOLDER_NAME",
+    "ENV_FOLDER_UID",
+    "ENV_KSM_CONFIG",
+    "InMemorySpecBackend",
+    "KeeperManifestSpecProvider",
+    "LiveSpecRecord",
+    "MANIFEST_YAML_LABEL",
+    "META_LABELS",
+    "SpecRecordBackend",
+    "make_mock_provider",
+    "spec_provider_for_cli",
+]

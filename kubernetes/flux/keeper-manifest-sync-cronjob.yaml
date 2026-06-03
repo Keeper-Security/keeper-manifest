@@ -1,0 +1,55 @@
+# Flux GitOps — Keeper Manifest sync CronJob
+# Runs keeper-manifest apply on a schedule or when triggered by Flux.
+# Pair with a Flux ImageUpdateAutomation or GitRepository watch.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: keeper-manifest-gitops-sync
+  namespace: keeper-system
+spec:
+  schedule: "*/15 * * * *"   # Every 15 minutes
+  concurrencyPolicy: Forbid   # Never run two syncs concurrently (matches Keeper Manifest FileLock)
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: keeper-manifest-sync-sa
+          containers:
+            - name: keeper-manifest-sync
+              image: python:3.11-slim
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@main"
+                  cd /git-repo
+                  git pull --ff-only
+                  bash /scripts/sync.sh manifests/ --dry-run
+              env:
+                - name: KEEPER_EMAIL
+                  valueFrom:
+                    secretKeyRef:
+                      name: keeper-credentials
+                      key: email
+                - name: KEEPER_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: keeper-credentials
+                      key: password
+                - name: KEEPER_TOTP_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: keeper-credentials
+                      key: totpSecret
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+          volumes:
+            - name: scripts
+              configMap:
+                name: keeper-manifest-scripts
+                items:
+                  - key: sync.sh
+                    path: sync.sh
+                    mode: 0755

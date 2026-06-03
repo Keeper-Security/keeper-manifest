@@ -1,0 +1,60 @@
+{
+  "keeper_manifest_report_version": 1,
+  "command": "personal-shared-candidates",
+  "meta": {
+    "days": 30,
+    "min_score": 2.0,
+    "quiet": false,
+    "sanitize_uids": false,
+    "total_records_scanned": 142,
+    "candidates_found": 3,
+    "checked_at": "2024-06-01T12:00:00Z"
+  },
+  "rows": [
+    {
+      "record_uid": "BQqe3pR8fHw1YkLsZnXvAm2T",
+      "title": "prod-db-admin",
+      "record_type": "databaseCredentials",
+      "score": 4.0,
+      "signals": [
+        "multi_user_access",
+        "shared_asset_name",
+        "personal_root",
+        "unprotected_rotation_target"
+      ],
+      "distinct_accessor_count": 4,
+      "in_personal_root": true,
+      "has_rotation_signal": true,
+      "record_url": "postgres://db.prod.internal:5432/app"
+    },
+    {
+      "record_uid": "Xm7Kp9sWqR2fYbLdNzCvHt4E",
+      "title": "infra-github-deploy-key",
+      "record_type": "sshKeys",
+      "score": 3.0,
+      "signals": [
+        "shared_asset_name",
+        "personal_root",
+        "unprotected_rotation_target"
+      ],
+      "distinct_accessor_count": 1,
+      "in_personal_root": true,
+      "has_rotation_signal": true,
+      "record_url": "ssh://github.com/corp/deploy"
+    },
+    {
+      "record_uid": "TzPn5hVcGj8wUrEiMoQxSl1A",
+      "title": "team-slack-webhook",
+      "record_type": "login",
+      "score": 2.0,
+      "signals": [
+        "multi_user_access",
+        "personal_root"
+      ],
+      "distinct_accessor_count": 2,
+      "in_personal_root": true,
+      "has_rotation_signal": false,
+      "record_url": "https://hooks.slack.com/services/T0/B0/xyz"
+    }
+  ]
+}

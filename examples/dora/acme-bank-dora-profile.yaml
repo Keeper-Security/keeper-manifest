@@ -1,0 +1,95 @@
+schema: dora-profile.v1
+name: acme-bank-dora-ict-profile
+version: "1"
+manager: keeper-manifest
+
+entity_name: "Acme Bank S.A."
+lei_code: "213800EXAMPLE0000001"
+reviewed_by: "CISO Office"
+review_date: "2026-01-17"
+
+reporting:
+  output_dir: "dora-evidence/"
+  include_session_logs: true
+  include_rotation_history: true
+  audit_period_days: 365
+
+controls:
+  - article: art-9
+    paragraph: "4"
+    control_description: >
+      ICT risk management — privileged access to critical systems controlled
+      via automated PAM with session recording and MFA enforcement
+    status: satisfied
+    keeper_resources:
+      - gw.prod-gateway
+      - cfg.prod-pam-config
+      - res.db-prod
+      - res.k8s-admin
+    evidence_types:
+      - session_recording
+      - mfa_enforcement
+      - pam_configuration_snapshot
+
+  - article: art-9
+    paragraph: "4.a"
+    control_description: >
+      Password policies — privileged credentials rotated on schedule,
+      no standing passwords older than 90 days
+    status: satisfied
+    keeper_resources:
+      - rotation.standard-90d
+    evidence_types:
+      - rotation_log
+
+  - article: art-10
+    paragraph: null
+    control_description: >
+      Protection and prevention — privileged access restricted to
+      approved JIT sessions with automated time-bound revocation
+    status: partial
+    keeper_resources:
+      - res.db-prod
+    evidence_types:
+      - jit_access_record
+      - access_log
+    remediation_note: >
+      JIT coverage incomplete for legacy mainframe (res.mainframe-legacy).
+      Remediation planned Q3 2026.
+
+  - article: art-11
+    paragraph: null
+    control_description: >
+      Detection — anomalous PAM session behaviour detected via AI session
+      policy with automated alert and optional termination
+    status: satisfied
+    keeper_resources:
+      - res.db-prod
+      - res.k8s-admin
+    evidence_types:
+      - compliance_report
+      - session_recording
+
+  - article: art-28
+    paragraph: null
+    control_description: >
+      Third-party ICT risk — KSM used by third-party integrations
+      governed declaratively; rotation evidence available on demand
+    status: satisfied
+    keeper_resources:
+      - res.vendor-api-key
+    evidence_types:
+      - rotation_log
+      - compliance_report
+
+  - article: art-12
+    paragraph: null
+    control_description: >
+      Response and recovery — break-glass access documented and tested
+      quarterly; session recordings retained 12 months
+    status: satisfied
+    keeper_resources:
+      - res.break-glass-admin
+    evidence_types:
+      - session_recording
+      - access_log

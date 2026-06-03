@@ -1,0 +1,48 @@
+{
+  "_contract_version": "1.1",
+  "schema_version": "1.1",
+  "generated_by": "dsk-minisign-rehearsal",
+  "counts": {
+    "records": 6
+  },
+  "entities": {
+    "records": [
+      {
+        "uid": "TGT001",
+        "source_uid": "SRC001",
+        "title": "Synthetic Admin Login",
+        "type": "login"
+      },
+      {
+        "uid": "TGT002",
+        "source_uid": "SRC002",
+        "title": "Synthetic Database Credential",
+        "type": "databaseCredentials"
+      },
+      {
+        "uid": "TGT003",
+        "source_uid": "SRC003",
+        "title": "Synthetic SSH Key",
+        "type": "sshKeys"
+      },
+      {
+        "uid": "TGT004",
+        "source_uid": "SRC004",
+        "title": "Synthetic Server Credential",
+        "type": "serverCredentials"
+      },
+      {
+        "uid": "TGT005",
+        "source_uid": "SRC005",
+        "title": "Synthetic Software License",
+        "type": "softwareLicense"
+      },
+      {
+        "uid": "TGT006",
+        "source_uid": "SRC006",
+        "title": "Synthetic Membership",
+        "type": "membership"
+      }
+    ]
+  }
+}

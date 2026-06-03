@@ -1,0 +1,59 @@
+# ACME rotation-policy gallery: cron, interval, and manual schedules.
+schema: rotation-policy.v1
+name: acme-rotation
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: acme-linux-nightly
+    description: "Nightly Linux service-account rotation during the maintenance window."
+    applies_to:
+      - res.acme.web01
+    rotation_profile: general
+    schedule:
+      type: cron
+      cron: "0 3 * * *"
+      window_start: "02:00"
+      window_end: "04:00"
+    password:
+      min_length: 24
+      require_special: true
+    notification:
+      mode: email
+      target: "pam-ops@acme.example"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true
+
+  - name: acme-database-weekly
+    description: "Weekly database credential rotation for production PostgreSQL."
+    resource_uid_ref: res.acme.pg01
+    config_uid_ref: cfg.acme.prod
+    schedule:
+      type: interval
+      interval_hours: 168
+      window_start: "01:00"
+      window_end: "03:00"
+    password_complexity: "32,4,4,4,4"
+    notification:
+      mode: slack
+      target: "#keeper-pam"
+      on_failure: true
+    max_consecutive_failures: 2
+
+  - name: acme-break-glass-manual
+    description: "Break-glass credentials rotate only after approved manual use."
+    applies_to:
+      - rec.acme.break-glass-admin
+    schedule:
+      type: manual
+    password:
+      min_length: 48
+      require_uppercase: true
+      require_lowercase: true
+      require_digits: true
+      require_special: true
+    notification:
+      mode: email
+      target: "security@acme.example"
+      on_failure: true

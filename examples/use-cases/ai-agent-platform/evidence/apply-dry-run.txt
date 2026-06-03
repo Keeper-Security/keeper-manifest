@@ -1,0 +1,14 @@
+                           Plan: acme-nhi-governance                            
+┏━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type      ┃ uid_ref          ┃ Title            ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ nhi_agent │ nhi.acme.ml.inf… │ ACME ML          │ -          │      │
+│        │           │                  │ inference agent  │            │      │
+│ create │ nhi_agent │ nhi.acme.ci.dep… │ ACME CI          │ -          │      │
+│        │           │                  │ production       │            │      │
+│        │           │                  │ identity         │            │      │
+└────────┴───────────┴──────────────────┴──────────────────┴────────────┴──────┘
++2 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+
+EXIT=2

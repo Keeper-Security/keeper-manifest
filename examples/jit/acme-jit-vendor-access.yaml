@@ -1,0 +1,21 @@
+# JIT Vendor Access - workflow-gated PAM provisioning
+# This manifest models temporary vendor access via PAM workflow approval + PAM access user provisioning.
+# Full declarative JIT lifecycle (policy templates, time-limit enforcement, auto-revoke)
+# requires Commander Vendor PAM API (target: 18.x).
+#
+# Apply alongside acme-jit-vendor-workflow.yaml — that file declares the
+# keeper-workflow.v1 manifest that gates this provisioning.
+schema: keeper-privileged-access.v1
+name: acme-jit-vendor-access
+pam_configuration_uid_ref: pam.production-db
+users:
+  - uid_ref: vendor.contractor-alice
+    principal: contractor-alice@vendor.example.com
+    provider: generic
+    enabled: true
+    pam_configuration_uid_ref: pam.production-db
+
+# Pair with workflow gate for approval.
+# Rotation-on-release is the revoke-time operational step: deprovision the user,
+# then run pam action rotate for touched PAM user/credential records until Vendor PAM
+# exposes a release hook.

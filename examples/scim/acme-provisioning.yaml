@@ -1,0 +1,72 @@
+# =============================================================================
+# Keeper Manifest SCIM Provisioning Template
+# Use case: Declarative enterprise user/team provisioning
+# Family: keeper-scim.v1 (preview)
+# Addresses: SCIM async delays + complex multi-domain setup
+# =============================================================================
+
+schema: keeper-scim.v1
+name: acme-enterprise-provisioning
+description: >
+  Declarative SCIM provisioning for Acme Corp.
+  Run keeper-manifest apply to converge team memberships, role assignments, and node structure.
+
+nodes:
+  - uid_ref: node.root
+    name: "Acme Corp"
+    parent_uid_ref: null  # root node
+
+  - uid_ref: node.engineering
+    name: "Engineering"
+    parent_uid_ref: node.root
+
+  - uid_ref: node.operations
+    name: "Operations"
+    parent_uid_ref: node.root
+
+roles:
+  - uid_ref: role.pam-admin
+    name: "PAM Administrators"
+    node_uid_ref: node.engineering
+    enforce_2fa: true
+
+  - uid_ref: role.readonly
+    name: "Read Only Access"
+    node_uid_ref: node.root
+    enforce_2fa: false
+
+teams:
+  - uid_ref: team.platform
+    name: "Platform Engineering"
+    node_uid_ref: node.engineering
+    member_uid_refs:
+      - user.alice
+      - user.bob
+    restrict_edit: false
+    restrict_share: false
+
+  - uid_ref: team.ops
+    name: "Operations Team"
+    node_uid_ref: node.operations
+    member_uid_refs:
+      - user.charlie
+
+users:
+  - uid_ref: user.alice
+    email: alice@acme.com
+    display_name: "Alice Smith"
+    role_uid_refs: [role.pam-admin]
+    team_uid_refs: [team.platform]
+    node_uid_ref: node.engineering
+
+  - uid_ref: user.bob
+    email: bob@acme.com
+    display_name: "Bob Jones"
+    role_uid_refs: [role.pam-admin]
+    team_uid_refs: [team.platform]
+
+  - uid_ref: user.charlie
+    email: charlie@acme.com
+    role_uid_refs: [role.readonly]
+    team_uid_refs: [team.ops]
+    node_uid_ref: node.operations

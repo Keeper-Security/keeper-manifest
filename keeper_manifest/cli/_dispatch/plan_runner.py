@@ -1,0 +1,215 @@
+"""Plan dispatch runners for CLI manifests."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+import click
+
+from keeper_manifest.core import (
+    CapabilityError,
+    Change,
+    compute_diff,
+    compute_msp_diff,
+)
+from keeper_manifest.core.epm_diff import compute_epm_diff, compute_epm_policy_diff
+from keeper_manifest.core.msp_target_admin_bootstrap_diff import (
+    compute_msp_target_admin_bootstrap_diff,
+)
+from keeper_manifest.core.msp_target_admin_bootstrap_diff import (
+    scrub_password_fields as _scrub_admin_bootstrap_password_fields,
+)
+from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider
+from keeper_manifest.providers.terraform_provider import TerraformProvider
+
+from .registry import DispatchRegistry
+
+if TYPE_CHECKING:
+    from keeper_manifest.cli.main import PlanLoadBundle
+
+
+_PLAN_EMPTY_STATE_ATTRS: frozenset[str] = frozenset()
+_PLAN_STATE_ATTRS: dict[str, str] = {
+    "ksm": "live_ksm",
+    "policy": "live_policies",
+    "scim": "live_scim_endpoints",
+    "enterprise": "live_enterprise",
+    "enterprise_api_key": "live_enterprise_api_keys",
+    "identity": "live_identity_configuration",
+    "events": "live_events_configuration",
+    "workflow": "live_workflows",
+    "workflow_gate": "live_workflow_gates",
+    "siem": "live_siem_alerts",
+    "saas_rotation": "live_saas_rotation",
+    "tunnel_m": "live_tunnel_configs",
+    "connection_profile_m": "live_connection_profiles",
+    "gateway_ha": "live_gateway_ha",
+    "privileged_access": "live_privileged_access",
+    "pam_extended": "live_pam_extended",
+    "keeper_drive_m": "live_keeper_drive",
+    "epm_policy": "live_epm_policy_rules",
+}
+
+
+def _plan_state_arg(bundle: PlanLoadBundle, attr: str) -> Any:
+    if attr in _PLAN_EMPTY_STATE_ATTRS:
+        return {}
+    state_attr = _PLAN_STATE_ATTRS.get(attr)
+    if state_attr is not None:
+        return getattr(bundle, state_attr)
+    return None
+
+
+def _dispatch_registered_plan_changes(
+    bundle: PlanLoadBundle,
+    attr: str,
+    *,
+    allow_delete: bool,
+) -> tuple[list[Change], Any]:
+    manifest = getattr(bundle, attr)
+    registry = DispatchRegistry()
+    fn = cast("Callable[..., list[Change]]", registry.plan_dispatch[attr])
+    changes = fn(
+        manifest,
+        _plan_state_arg(bundle, attr),
+        manifest_name=bundle.manifest_name,
+        allow_delete=allow_delete,
+    )
+    return changes, manifest
+
+
+def _dispatch_plan_changes(
+    ctx: click.Context,
+    manifest_path: Path,
+    bundle: PlanLoadBundle,
+    *,
+    allow_delete: bool,
+) -> tuple[list[Change], Any]:
+    registry = DispatchRegistry()
+    for attr in registry.plan_order:
+        if getattr(bundle, attr, None) is None:
+            continue
+        if attr == "epm_policy":
+            assert bundle.epm_policy is not None
+            changes = list(bundle.live_epm_policy_conflicts)
+            changes.extend(
+                compute_epm_policy_diff(
+                    bundle.epm_policy,
+                    bundle.live_epm_policy_rules,
+                    manifest_name=bundle.manifest_name,
+                    allow_delete=allow_delete,
+                )
+            )
+            return changes, bundle.epm_policy
+        if attr in registry.plan_dispatch:
+            return _dispatch_registered_plan_changes(
+                bundle,
+                attr,
+                allow_delete=allow_delete,
+            )
+        if attr == "pam":
+            assert bundle.pam is not None
+            return (
+                compute_diff(
+                    bundle.pam,
+                    bundle.live,
+                    manifest_name=bundle.manifest_name,
+                    allow_delete=allow_delete,
+                ),
+                bundle.pam,
+            )
+        if attr == "vault":
+            from keeper_manifest.cli.main import compute_vault_diff as _compute_vault_diff
+
+            assert bundle.vault is not None
+            return (
+                _compute_vault_diff(
+                    bundle.vault,
+                    bundle.live,
+                    manifest_name=bundle.manifest_name,
+                    allow_delete=allow_delete,
+                    live_record_type_defs=bundle.live_record_type_defs,
+                ),
+                bundle.vault,
+            )
+        if attr == "msp":
+            assert bundle.msp is not None
+            return (
+                compute_msp_diff(
+                    bundle.msp,
+                    bundle.live_msp,
+                    allow_delete=allow_delete,
+                ),
+                bundle.msp,
+            )
+        if attr == "sharing":
+            from keeper_manifest.cli.main import _build_sharing_changes
+
+            assert bundle.sharing is not None
+            return (
+                _build_sharing_changes(
+                    bundle.provider,
+                    bundle.sharing,
+                    allow_delete=allow_delete,
+                ),
+                bundle.sharing,
+            )
+        if attr == "epm":
+            assert bundle.epm is not None
+            changes = compute_epm_diff(
+                bundle.epm,
+                bundle.live_epm_policies,
+                manifest_name=bundle.manifest_name,
+                allow_delete=allow_delete,
+            )
+            return changes, bundle.epm
+        if attr == "admin_bootstrap":
+            assert bundle.admin_bootstrap is not None
+            raw_changes = compute_msp_target_admin_bootstrap_diff(
+                bundle.admin_bootstrap,
+                live_tenant_users=cast(
+                    list[Mapping[str, Any]],
+                    bundle.live_admin_bootstrap_users,
+                ),
+                manifest_name=bundle.manifest_name,
+            )
+            return (
+                [_scrub_admin_bootstrap_password_fields(c) for c in raw_changes],
+                bundle.admin_bootstrap,
+            )
+        if attr == "terraform":
+            assert bundle.terraform is not None
+            workdir = ctx.obj.get("_manifest_workdir") or manifest_path.parent
+            tf_plan = TerraformProvider(workdir=workdir).plan(bundle.terraform)
+            return list(tf_plan.changes), bundle.terraform
+        if attr == "k8s_eso":
+            assert bundle.k8s_eso is not None
+            if ctx.obj.get("provider") == "mock":
+                k8s_plan = K8sEsoProvider.offline_plan(bundle.k8s_eso)
+            else:
+                k8s_plan = K8sEsoProvider().plan(bundle.k8s_eso)
+            return list(k8s_plan.changes), bundle.k8s_eso
+        if attr == "rotation":
+            from keeper_manifest.cli.main import _build_rotation_policy_changes
+
+            assert bundle.rotation is not None
+            return (
+                _build_rotation_policy_changes(
+                    bundle.rotation,
+                    bundle.live_rotation_policies,
+                ),
+                bundle.rotation,
+            )
+        if attr == "jit":
+            from keeper_manifest.cli.main import _build_jit_policy_changes
+
+            assert bundle.jit is not None
+            return _build_jit_policy_changes(bundle.jit, bundle.provider), bundle.jit
+        break
+    raise CapabilityError(
+        "plan is not supported for this manifest family; "
+        "use `keeper-manifest validate` to check schema only",
+        next_action="keeper-manifest validate <path>",
+    )
