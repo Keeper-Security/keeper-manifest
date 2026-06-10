@@ -1,0 +1,40 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · spiffe-binding.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: SPIFFE/SVID workload identity binding.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet — the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/spiffe-binding.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: spiffe-binding.v1
+name: acme-lab-spiffe
+version: "1"
+manager: keeper-manifest
+trust_domain: acme.com
+
+rules:
+  - spiffe_id: "spiffe://acme.com/ns/prod/sa/ci-runner"
+    match: exact
+    trust_domain: acme.com
+    resources:
+      - uid_ref: res.ci-secrets
+        role: read
+        ttl_seconds: 900
+    allow_jit: false
+    audit_log: true
+
+  - spiffe_id: "spiffe://acme.com/ns/prod/sa/"
+    match: prefix
+    trust_domain: acme.com
+    resources:
+      - uid_ref: res.db-prod
+        role: read
+        ttl_seconds: 3600
+    allow_jit: true
+    audit_log: true

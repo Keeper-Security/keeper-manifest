@@ -1,334 +1,64 @@
-"""Mixin — ``keeper-tunnel.v1`` resource family for CommanderCliProvider."""
+"""Mixin wrapper for ``keeper-tunnel.v1`` Commander integration."""
 
 from __future__ import annotations
 
-import importlib
-from collections.abc import Mapping
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
-_TUNNEL_MODULE = "keepercommander.commands.tunnel_and_connections"
-_TUNNEL_RESOURCE_TYPES = {"tunnel_config", "connection_config"}
-
-
-def _change_payload(change: Change) -> dict[str, Any]:
-    return change.before if change.kind is ChangeKind.DELETE else change.after
-
-
-def _plan_changes(plan: Plan) -> list[Change]:
-    ordered = plan.ordered()
-    seen = {id(change) for change in ordered}
-    return ordered + [change for change in plan.changes if id(change) not in seen]
-
-
-def _payload_value(payload: Mapping[str, Any], *keys: str) -> Any:
-    for key in keys:
-        value = payload.get(key)
-        if value not in (None, ""):
-            return value
-    return None
-
-
-def _on_off(value: Any) -> str | None:
-    if value is True:
-        return "on"
-    if value is False:
-        return "off"
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in {"on", "off", "default"}:
-            return lowered
-    return None
-
-
-def _tunnel_record_uid(change: Change, payload: Mapping[str, Any]) -> str:
-    value = _payload_value(payload, "record_uid", "record")
-    if value is None and change.keeper_uid:
-        value = change.keeper_uid
-    if value is not None:
-        return str(value)
-    raise CapabilityError(
-        reason="keeper-tunnel.v1 apply requires record_uid on each tunnel row",
-        uid_ref=change.uid_ref,
-        resource_type=change.resource_type,
-        next_action="set record_uid to the PAM resource record UID",
-    )
-
-
-def _tunnel_command_kwargs(record_uid: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {"record": record_uid, "silent": True}
-    enabled = payload.get("enable_tunneling")
-    if enabled is None and "enabled" in payload:
-        enabled = payload.get("enabled")
-    if enabled is True:
-        kwargs["enable_tunneling"] = True
-    elif enabled is False:
-        kwargs["disable_tunneling"] = True
-
-    config = _payload_value(
-        payload,
-        "configuration",
-        "config",
-        "configuration_uid",
-        "pam_configuration_uid_ref",
-        "pam_config_uid_ref",
-    )
-    if config is not None:
-        kwargs["config"] = config
-
-    override_port = _payload_value(payload, "tunneling_override_port", "override_port")
-    if override_port is not None:
-        kwargs["tunneling_override_port"] = override_port
-
-    if payload.get("remove_tunneling_override_port") is True:
-        kwargs["remove_tunneling_override_port"] = True
-
-    keeper_db_proxy = _payload_value(payload, "keeper_db_proxy")
-    if keeper_db_proxy is not None:
-        kwargs["keeper_db_proxy"] = keeper_db_proxy
-    return kwargs
-
-
-def _connection_command_kwargs(record_uid: str, payload: Mapping[str, Any]) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {"record": record_uid, "silent": True}
-
-    config = _payload_value(
-        payload,
-        "configuration",
-        "config",
-        "configuration_uid",
-        "pam_configuration_uid_ref",
-        "pam_config_uid_ref",
-    )
-    if config is not None:
-        kwargs["config"] = config
-
-    protocol = _payload_value(payload, "protocol")
-    if protocol is not None:
-        kwargs["protocol"] = protocol
-
-    connections = _payload_value(payload, "connections")
-    if connections is None and "connections_enabled" in payload:
-        connections = _on_off(payload.get("connections_enabled"))
-    if connections is not None:
-        kwargs["connections"] = connections
-
-    recording = _payload_value(payload, "recording", "connections_recording", "recording_quality")
-    recording_value = _on_off(recording)
-    if recording_value is not None:
-        kwargs["recording"] = recording_value
-    elif recording is not None:
-        kwargs["recording"] = recording
-
-    typescript = _payload_value(payload, "typescriptrecording", "typescript_recording")
-    typescript_value = _on_off(typescript)
-    if typescript_value is not None:
-        kwargs["typescriptrecording"] = typescript_value
-    elif typescript is not None:
-        kwargs["typescriptrecording"] = typescript
-
-    override_port = _payload_value(payload, "connections_override_port", "override_port", "port")
-    if override_port is not None:
-        kwargs["connections_override_port"] = override_port
-
-    admin = _payload_value(payload, "admin", "admin_user", "admin_user_uid_ref")
-    if admin is not None:
-        kwargs["admin"] = admin
-
-    launch_user = _payload_value(payload, "launch_user", "launch_user_uid_ref")
-    if launch_user is not None:
-        kwargs["launch_user"] = launch_user
-
-    key_events = _payload_value(payload, "key_events")
-    if key_events is not None:
-        kwargs["key_events"] = key_events
-    return kwargs
-
-
-def _command_class(name: str, change: Change) -> type[Any]:
-    try:
-        return getattr(importlib.import_module(_TUNNEL_MODULE), name)
-    except (ImportError, AttributeError) as exc:
-        raise CapabilityError(
-            reason=f"Commander {name} is unavailable: {exc}",
-            uid_ref=change.uid_ref,
-            resource_type=change.resource_type,
-            next_action="upgrade keepercommander to 18.0.0+ and retry",
-        ) from exc
+from keeper_manifest.providers._commander_handlers.tunnel import (
+    TunnelHandler,
+    _change_payload,
+    _command_class,
+    _connection_command_kwargs,
+    _on_off,
+    _payload_value,
+    _plan_changes,
+    _tunnel_command_kwargs,
+    _tunnel_record_uid,
+    importlib,
+)
 
 
 class _TunnelMixin:
+    """Compatibility surface for keeper-tunnel.v1 Commander methods."""
+
     if TYPE_CHECKING:
 
         def _get_keeper_params(self) -> Any: ...
-
         def _with_keeper_session_refresh(self, fn: Callable[[], Any]) -> Any: ...
 
+    def _tunnel_handler(self) -> TunnelHandler:
+        refresh = (
+            self._with_keeper_session_refresh
+            if hasattr(self, "_with_keeper_session_refresh")
+            else None
+        )
+        return TunnelHandler(
+            get_keeper_params=lambda: self._get_keeper_params(),
+            with_keeper_session_refresh=refresh,
+        )
+
     def discover_tunnel_m(self, manifest_source: Any) -> dict[str, Any]:
-        """Alias: delegate to discover_tunnel_configs for keeper-tunnel.v1."""
-        return self.discover_tunnel_configs(manifest_source)
+        return self._tunnel_handler().discover_tunnel_m(manifest_source)
 
     def apply_tunnel_m_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
-        """Apply ``keeper-tunnel.v1`` changes via Commander tunnel commands."""
-        outcomes: list[ApplyOutcome] = []
+        return self._tunnel_handler().apply_tunnel_m_plan(plan, dry_run=dry_run)
 
-        for change in _plan_changes(plan):
-            if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
-                continue
-
-            if change.resource_type not in _TUNNEL_RESOURCE_TYPES:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"skipped_resource_type": change.resource_type},
-                    )
-                )
-                continue
-
-            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.kind.value},
-                    )
-                )
-                continue
-
-            payload = _change_payload(change)
-            record_uid = _tunnel_record_uid(change, payload)
-            action = change.kind.value
-
-            if dry_run:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or record_uid,
-                        keeper_uid=record_uid,
-                        action=action,
-                        details={"dry_run": True},
-                    )
-                )
-                continue
-
-            if change.resource_type == "tunnel_config":
-                command_name = "PAMTunnelEditCommand"
-                kwargs = _tunnel_command_kwargs(record_uid, payload)
-                detail_command = "pam tunnel edit"
-            else:
-                command_name = "PAMConnectionEditCommand"
-                kwargs = _connection_command_kwargs(record_uid, payload)
-                detail_command = "pam connection edit"
-
-            cls = _command_class(command_name, change)
-
-            def _run() -> Any:
-                return cls().execute(self._get_keeper_params(), **kwargs)
-
-            try:
-                if hasattr(self, "_with_keeper_session_refresh"):
-                    self._with_keeper_session_refresh(_run)
-                else:
-                    _run()
-            except CapabilityError:
-                raise
-            except Exception as exc:
-                raise CapabilityError(
-                    reason=f"keeper-tunnel.v1 {action} failed: {type(exc).__name__}: {exc}",
-                    uid_ref=change.uid_ref,
-                    resource_type=change.resource_type,
-                    next_action="inspect Commander output and retry",
-                    context={"kwargs": kwargs},
-                ) from exc
-
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or record_uid,
-                    keeper_uid=record_uid,
-                    action=action,
-                    details={"command": detail_command, "record": record_uid, "kwargs": kwargs},
-                )
-            )
-
-        return outcomes
-
-    def discover_tunnel_configs(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
-        """Read live tunnel configs via ``PAMTunnelListCommand`` best-effort."""
-        import json as _json
-
-        try:
-            params = self._get_keeper_params()
-            cmd = _command_class(
-                "PAMTunnelListCommand",
-                Change(
-                    kind=ChangeKind.NOOP,
-                    uid_ref=None,
-                    resource_type="tunnel_config",
-                    title="tunnel list",
-                ),
-            )()
-            raw = cmd.execute(params, format="json")
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError(
-                reason=f"Commander tunnel discovery failed: {type(exc).__name__}: {exc}",
-                next_action="verify Commander login and tunnel list command support",
-            ) from exc
-        try:
-            if isinstance(raw, str):
-                data = _json.loads(raw)
-            else:
-                data = raw
-        except Exception as exc:
-            raise CapabilityError(
-                reason=f"Commander tunnel discovery returned invalid JSON: {type(exc).__name__}: {exc}",
-                next_action="upgrade keepercommander or inspect tunnel list output",
-            ) from exc
-        if isinstance(data, dict):
-            rows = data.get("tunnels") or data.get("records") or data.get("configs") or []
-        elif isinstance(data, list):
-            rows = data
-        else:
-            return {}
-
-        result: dict[str, Any] = {}
-        for idx, row in enumerate(rows):
-            if not isinstance(row, dict):
-                continue
-            uid = (
-                row.get("uid_ref")
-                or row.get("record_uid")
-                or row.get("record_uid_ref")
-                or row.get("keeper_uid")
-                or row.get("tunnel_uid")
-                or row.get("name")
-                or row.get("title")
-                or f"tunnel.{idx}"
-            )
-            result[str(uid)] = row
-        return result
+    def discover_tunnel_configs(self, manifest_source: Any) -> dict[str, Any]:
+        return self._tunnel_handler().discover_tunnel_configs(manifest_source)
 
 
 __all__ = [
     "_TunnelMixin",
+    "_change_payload",
+    "_command_class",
     "_connection_command_kwargs",
+    "_on_off",
+    "_payload_value",
+    "_plan_changes",
     "_tunnel_command_kwargs",
+    "_tunnel_record_uid",
+    "importlib",
 ]

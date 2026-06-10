@@ -1,0 +1,32 @@
+# =============================================================================
+# SHOWCASE · SaaS (Aurea) · INTEGRATIONS — IDENTITY
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-integrations-identity.v1 ... PARTIAL (live with caveats — SSO/SCIM
+#                                       provider wiring partially supported).
+#
+# AUTH CONTEXT: MC-admin auth (Aurea). Okta SCIM + SAML SSO for the data org.
+#
+# SANITIZED: domains/URLs are example.com; token_uid_ref logical.
+# =============================================================================
+schema: keeper-integrations-identity.v1
+
+domains:
+  - name: aurea.example.com
+    verified: true
+    primary: true
+
+scim:
+  - name: Okta workforce
+    uid_ref: id.aurea.scim.okta
+    provider: okta
+    sync_groups: true
+    base_url: https://aurea.okta.example.com/scim/v2
+    token_uid_ref: keeper-vault:records:rec.aurea.okta-scim-token
+
+sso_providers:
+  - name: Aurea SSO
+    uid_ref: id.aurea.sso.primary
+    type: saml
+    entity_id: https://sso.aurea.example.com/saml/metadata
+    metadata_url: https://sso.aurea.example.com/metadata.xml

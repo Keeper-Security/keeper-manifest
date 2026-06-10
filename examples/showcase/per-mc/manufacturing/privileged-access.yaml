@@ -1,0 +1,28 @@
+# =============================================================================
+# SHOWCASE · Manufacturing (Tethys) · PRIVILEGED ACCESS
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-privileged-access.v1 ... PARTIAL (live with caveats — privileged
+#                                   user/group model partially wired to provider).
+#
+# AUTH CONTEXT: MC-admin auth (Tethys). Maps OT operators + group membership for
+#   zero-standing-privilege governance.
+#
+# SANITIZED: principals illustrative; provider=aws for the cloud control plane.
+# =============================================================================
+schema: keeper-privileged-access.v1
+
+users:
+  - uid_ref: priv.tethys.ot-operator
+    principal: scada_ops
+    provider: aws
+
+groups:
+  - uid_ref: priv.tethys.ot-ops
+    name: OT Operators
+    provider: aws
+
+group_memberships:
+  - uid_ref: priv.tethys.mem.ops
+    user_uid_ref: keeper-privileged-access:users:priv.tethys.ot-operator
+    group_uid_ref: keeper-privileged-access:groups:priv.tethys.ot-ops

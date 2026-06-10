@@ -60,10 +60,15 @@ EXPECTED_MIXIN_PUBLIC_METHODS = {
         "apply_events_plan",
         "apply_identity_plan",
     ],
+    "_EmailConfigMixin": [
+        "discover_email_configs",
+        "apply_email_config_plan",
+    ],
     "_RotationMixin": [
         "apply_rotation_plan",
         "discover_pam_extended",
         "apply_pam_extended_plan",
+        "discover_rotation_schedules",
         "discover_rotation_policies",
     ],
     "_SiemMixin": ["apply_siem_plan", "discover_siem_alerts"],
@@ -77,6 +82,7 @@ EXPECTED_MIXIN_PUBLIC_METHODS = {
         "apply_connection_profile_m_plan",
         "discover_connection_profile_m",
         "apply_saas_rotation_plan",
+        "apply_secrets_sync_plan",
         "discover_epm_policy",
         "apply_epm_policy_plan",
         "discover_policy",
@@ -92,6 +98,7 @@ EXPECTED_MIXIN_PUBLIC_METHODS = {
         "apply_nhi_plan",
         "discover_policies",
         "discover_saas_rotation",
+        "discover_secrets_sync",
     ],
     "_KeeperDriveMixin": [
         "discover_keeper_drive_m",
@@ -136,10 +143,12 @@ EXPECTED_PROVIDER_METHOD_OWNERS = {
     "discover_gateway_ha": "_GatewayHaMixin",
     "apply_events_plan": "_IntegrationsMixin",
     "apply_identity_plan": "_IntegrationsMixin",
+    "apply_email_config_plan": "_EmailConfigMixin",
     "apply_rotation_plan": "_RotationMixin",
     "discover_rotation_policies": "_RotationMixin",
     "apply_siem_plan": "_SiemMixin",
     "discover_siem_alerts": "_SiemMixin",
+    "discover_email_configs": "_EmailConfigMixin",
     "apply_workflow_plan": "_WorkflowEpmMixin",
     "discover_workflows": "_WorkflowEpmMixin",
     "apply_epm_policy_plan": "_WorkflowEpmMixin",
@@ -165,7 +174,7 @@ EXPECTED_PROVIDER_METHOD_OWNERS = {
 
 
 def test_commander_provider_current_mixin_inheritance_order() -> None:
-    assert [cls.__name__ for cls in CommanderCliProvider.__mro__[1:19]] == [
+    assert [cls.__name__ for cls in CommanderCliProvider.__mro__[1:21]] == [
         "_TransportMixin",
         "_ServiceModeTransportMixin",
         "_KsmMixin",
@@ -179,11 +188,13 @@ def test_commander_provider_current_mixin_inheritance_order() -> None:
         "_EnterpriseApiKeyMixin",
         "_GatewayHaMixin",
         "_IntegrationsMixin",
+        "_EmailConfigMixin",
         "_RotationMixin",
         "_SiemMixin",
         "_WorkflowEpmMixin",
         "_KeeperDriveMixin",
         "_TunnelMixin",
+        "_ComplianceMixin",
     ]
 
 

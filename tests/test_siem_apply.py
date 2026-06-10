@@ -24,6 +24,7 @@ from keeper_manifest.core.models_siem import (
 )
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.core.siem_diff import compute_siem_diff
+from keeper_manifest.providers._commander_handlers.siem import SiemHandler
 from keeper_manifest.providers.mock import MockProvider
 
 # ---------------------------------------------------------------------------
@@ -406,6 +407,19 @@ def test_commander_apply_siem_dry_run_create() -> None:
     assert len(would_apply) == 1
     assert would_apply[0].details["would"] == "create"
     assert would_apply[0].details["name"] == "dry-webhook"
+
+
+def test_siem_handler_dry_run_create() -> None:
+    manifest = _alert_manifest({"name": "handler-dry-run"})
+    plan = _make_siem_plan(manifest)
+    params = SimpleNamespace(enterprise={})
+    handler = SiemHandler(get_keeper_params=lambda: params)
+
+    with patch("importlib.import_module", return_value=MagicMock()):
+        outcomes = handler.apply_siem_plan(plan, dry_run=True)
+
+    assert outcomes[0].action == "dry-run"
+    assert outcomes[0].details == {"would": "create", "name": "handler-dry-run"}
 
 
 def test_commander_apply_siem_import_error_raises_capability_error() -> None:
@@ -1049,3 +1063,105 @@ def test_commander_discover_siem_alerts_normalises_bad_frequency_filter_and_reci
     assert live["Bad Recipient"]["frequency"] == "1:minute"
     assert live["Bad Recipient"]["audit_events"] == ["login_failed"]
     assert live["Bad Recipient"]["recipients"] == []
+
+
+# ---------------------------------------------------------------------------
+# Commander apply_siem_plan — webhook sinks (quick win: sinks via audit-alert)
+# ---------------------------------------------------------------------------
+
+
+def _sink_manifest(*sinks: dict[str, Any]) -> SiemManifestV1:
+    return SiemManifestV1(**{"schema": SIEM_FAMILY, "name": "test-siem", "sinks": list(sinks)})
+
+
+def _plan_from_manifest(manifest: SiemManifestV1) -> Plan:
+    changes = compute_siem_diff(manifest, live_siem=None, manifest_name=SIEM_FAMILY)
+    order = [uid_ref for uid_ref, _ in manifest.iter_uid_refs()]
+    return build_plan(SIEM_FAMILY, changes, order)
+
+
+def test_commander_apply_siem_webhook_sink_calls_audit_alert_add() -> None:
+    """A webhook siem_sink applies via AuditAlertAdd + AuditAlertRecipients."""
+    provider = _make_patched_provider()
+    manifest = _sink_manifest(
+        {
+            "uid_ref": "sink.webhook",
+            "name": "edge-webhook-sink",
+            "type": "webhook",
+            "endpoint": "https://siem.example.com/hec",
+            "filter": {"event_types": ["login_failed", "vault_record_view"]},
+        }
+    )
+    plan = _plan_from_manifest(manifest)
+
+    add_calls: list[dict[str, Any]] = []
+    recipient_calls: list[dict[str, Any]] = []
+
+    class _FakeAuditAlertList:
+        def execute(self, params: Any, **kwargs: Any) -> str:
+            return "[]"
+
+    class _FakeAuditAlertAdd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            add_calls.append(dict(kwargs))
+
+    class _FakeAuditAlertRecipients:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            recipient_calls.append(dict(kwargs))
+
+    fake_mod = MagicMock(
+        AuditAlertList=_FakeAuditAlertList,
+        AuditAlertAdd=_FakeAuditAlertAdd,
+        AuditAlertRecipients=_FakeAuditAlertRecipients,
+    )
+    with patch("importlib.import_module", return_value=fake_mod):
+        outcomes = provider.apply_siem_plan(plan, dry_run=False)
+
+    assert len(add_calls) == 1
+    assert add_calls[0]["name"] == "edge-webhook-sink"
+    assert add_calls[0]["audit_event"] == ["login_failed", "vault_record_view"]
+    assert len(recipient_calls) == 1
+    assert recipient_calls[0]["webhook"] == "https://siem.example.com/hec"
+    assert any(o.action == "created" for o in outcomes)
+
+
+def test_commander_apply_siem_non_webhook_sink_is_declaration_only() -> None:
+    """A splunk siem_sink has no Commander push verb → declaration-only noop."""
+    provider = _make_patched_provider()
+    manifest = _sink_manifest(
+        {
+            "uid_ref": "sink.splunk",
+            "name": "splunk-sink",
+            "type": "splunk",
+            "endpoint": "https://splunk.internal/hec",
+        }
+    )
+    plan = _plan_from_manifest(manifest)
+
+    with patch("importlib.import_module", return_value=MagicMock()):
+        outcomes = provider.apply_siem_plan(plan, dry_run=False)
+
+    assert len(outcomes) == 1
+    assert outcomes[0].action == "noop"
+    assert "no Commander push verb" in outcomes[0].details["reason"]
+
+
+def test_commander_apply_siem_webhook_sink_dry_run() -> None:
+    """Dry-run on a webhook sink reports a would-create without Commander calls."""
+    provider = _make_patched_provider()
+    manifest = _sink_manifest(
+        {
+            "uid_ref": "sink.webhook",
+            "name": "dry-sink",
+            "type": "webhook",
+            "endpoint": "https://siem.example.com/hook",
+        }
+    )
+    plan = _plan_from_manifest(manifest)
+
+    with patch("importlib.import_module", return_value=MagicMock()):
+        outcomes = provider.apply_siem_plan(plan, dry_run=True)
+
+    would = [o for o in outcomes if o.action == "dry-run"]
+    assert len(would) == 1
+    assert would[0].details["name"] == "dry-sink"

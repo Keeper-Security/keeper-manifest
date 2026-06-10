@@ -18,6 +18,7 @@ from keeper_manifest.core.gateway_ha_diff import compute_gateway_ha_diff
 from keeper_manifest.core.models_gateway_ha import GATEWAY_HA_FAMILY, GatewayHaManifestV1
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.providers import commander_cli
+from keeper_manifest.providers._commander_handlers.gateway_ha import GatewayHaHandler
 from keeper_manifest.providers._commander_mixins import gateway_ha as gateway_ha_mixin
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from keeper_manifest.providers.mock import MockProvider
@@ -152,7 +153,7 @@ def test_gateway_ha_diff_emits_max_instances_only_payload() -> None:
 
 
 def test_gateway_ha_diff_live_snapshot_not_supported() -> None:
-    with pytest.raises(NotImplementedError, match="live readback is not implemented"):
+    with pytest.raises(NotImplementedError, match="live readback requires Commander gateway HA"):
         compute_gateway_ha_diff(_manifest(), live={"clusters": []})
 
 
@@ -182,6 +183,25 @@ def test_gateway_ha_discover_reads_gateway_list(
     assert live == {
         "GW1": {"uid": "GW1", "name": "edge-primary"},
         "edge-secondary": {"name": "edge-secondary"},
+    }
+
+
+def test_gateway_ha_handler_discovers_gateway_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    params = object()
+
+    class ListCommand:
+        def execute(self, call_params: object, *, output: str) -> dict[str, object]:
+            assert call_params is params
+            assert output == "json"
+            return {"gateways": [{"uid": "GW1", "name": "edge-primary"}]}
+
+    _install_pam_gateway_module(monkeypatch, command_cls=ListCommand)
+    handler = GatewayHaHandler(get_keeper_params=lambda: params)
+
+    assert handler.discover_gateway_ha(_manifest()) == {
+        "GW1": {"uid": "GW1", "name": "edge-primary"}
     }
 
 
@@ -572,3 +592,30 @@ def test_gateway_ha_live_apply_without_refresh_hook_and_capability_passthrough(
             _RawPlan("edge-ha", [change], []),
             dry_run=False,
         )
+
+
+def test_gateway_ha_max_instances_example_plans_to_commander_argv(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The max_instances quick-win example plans to a `pam gateway set-max-instances` call."""
+    import yaml
+
+    example = Path("examples/gateway-ha/acme-gw-max-instances.yaml")
+    manifest = GatewayHaManifestV1.model_validate(yaml.safe_load(example.read_text()))
+
+    changes = compute_gateway_ha_diff(manifest)
+    assert len(changes) == 1
+    assert changes[0].after == {"name": "edge-prod-gateway", "max_instances": 3}
+
+    provider, _params = _commander_provider(monkeypatch)
+    outcomes = provider.apply_gateway_ha_plan(_RawPlan("edge", changes, []), dry_run=True)
+
+    assert outcomes[0].details["commander_argv"] == [
+        "pam",
+        "gateway",
+        "set-max-instances",
+        "--gateway",
+        "edge-prod-gateway",
+        "--max-instances",
+        "3",
+    ]

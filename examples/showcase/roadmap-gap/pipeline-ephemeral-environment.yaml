@@ -1,0 +1,54 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · pipeline-ephemeral-environment.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: Ephemeral CI/CD environment credentials.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet — the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/pipeline-ephemeral-environment.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: pipeline-ephemeral-environment.v1
+name: acme-pipeline-environments
+version: "1"
+manager: keeper-manifest
+
+environments:
+  - name: pr-test-db
+    description: "Ephemeral test DB per PR — auto-destroy after 60 min or completion"
+    provider: github_actions
+    trigger_on: [pull_request]
+    branch_pattern: "feature/*"
+    max_lifetime_minutes: 60
+    destroy_on_completion: true
+    isolate_per_pr: true
+    audit_log: true
+    resources:
+      - uid_ref: res.db-test
+        credential_scope: write
+        rotate_on_destroy: true
+        inject_as_env: TEST_DATABASE_URL
+
+      - uid_ref: res.secrets-test
+        credential_scope: read
+        rotate_on_destroy: true
+        inject_as_env: TEST_API_KEY
+
+  - name: main-deploy-env
+    description: "Main branch deploy — staging credentials, auto-rotate on completion"
+    provider: github_actions
+    trigger_on: [push]
+    branch_pattern: main
+    max_lifetime_minutes: 120
+    destroy_on_completion: true
+    isolate_per_pr: false
+    audit_log: true
+    resources:
+      - uid_ref: res.staging-server
+        credential_scope: execute
+        rotate_on_destroy: true
+        inject_as_env: DEPLOY_SSH_KEY

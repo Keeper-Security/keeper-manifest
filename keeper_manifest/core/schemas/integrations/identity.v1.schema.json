@@ -7,7 +7,7 @@
     "status": "partial",
     "evidence": "tests/test_integrations_apply.py",
     "since_pin": "0000000000000000000000000000000000000000",
-    "notes": "domains apply through domain reserve add/token/delete, scim applies through scim create/edit/delete, api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand, and automators apply through automator create/edit/delete. sso_providers and outbound_email remain declaration-only."
+    "notes": "domains apply through domain reserve add/token/delete, scim applies through scim create/edit/delete, api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand, automators apply through automator create/edit/delete, and sso_providers apply through sso-cloud (SAML only; metadata upload + sso_idp_entity_id). default_role_uid_ref and outbound_email remain declaration-only."
   },
   "type": "object",
   "required": [

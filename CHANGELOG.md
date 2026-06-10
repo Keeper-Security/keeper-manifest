@@ -5,11 +5,48 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`keeper-secrets-sync.v1` (Universal Secrets Sync):** New manifest family that
+  declaratively manages Keeper Commander's Universal Secrets Sync configs. Maps to
+  `pam universal-sync-config` (alias `usc`) `add`/`edit`/`remove` plus optional
+  `pam universal-sync-run`, attaching a `universal_sync` config to a PAM cloud
+  configuration record (`pamAws/Azure/Gcp`). Schema/model, plan/diff, mock provider,
+  and the Commander provider mapping ship together; the family count rises 55 → 56.
+  The Commander live path is capability-guarded and requires `keepercommander` 18.0.5+
+  (`pam universal-sync-config`); the repo e2e venv pins 18.0.0, so live apply/readback
+  is upstream-version-gap while mock + plan are offline-complete. See
+  `docs/capabilities/UNIVERSAL_SECRETS_SYNC_FINDINGS.md`.
+- **`keeper-manifest-apply-envelope.v1`:** Multi-context apply envelope that
+  sequences MSP + vault manifests in a single run. Adds schema/model, CLI
+  `--context` overrides for Commander auth split, mock plan/apply coverage, and
+  context-aware output; family count rises 56 → 57.
+- **`gateway-ha.v1`:** `max_instances` per cluster now applies live via
+  `pam gateway set-max-instances`. Schema formalised (`clusters[].max_instances`);
+  example `examples/gateway-ha/acme-gw-max-instances.yaml`.
+- **`keeper-siem.v1`:** webhook-type `siem_sink` rows now apply live via
+  `audit-alert` (AuditAlertAdd + webhook recipient). Non-webhook sink types
+  (splunk/datadog/elk/s3) remain declaration-only catalogue rows. Example
+  `examples/siem/acme-siem-webhook-sink.yaml`.
+- **`rotation-policy.v1`:** tenant-wide rotation schedule discovery via
+  `discover_rotation_schedules` (router helper). Capability-guarded; mock returns
+  an empty map.
+- **`keeper-email.v1`:** outbound email provider configs (SMTP / AWS SES /
+  SendGrid / Gmail-OAuth / Microsoft-OAuth) mapped to Commander
+  `email-config create/list/delete`. Secrets are vault record refs resolved at
+  apply. Family count rises 57 → 58.
+- **`keeper-integrations-identity.v1` SSO providers:** `sso_providers` now map to Commander `sso-cloud` (SAML only) including metadata upload and `sso_idp_entity_id` configuration; `default_role_uid_ref` remains declaration-only.
+- **Cedar policy engine:** local `cedar authorize` evaluator runs when the Cedar CLI is present; missing binary returns `evaluated=false` without crashing validation.
+
+### Changed
+- **`keeper-drive.v1` wiring:** Commander integration now uses `nested_share_folder` helpers (`create_folder_v3`, `create_record_v3`, `share_record_v3`) to match the 18.0.7 command surface.
+
 ## [0.1.0] - 2026-06-03
 
 ### Added
 - **Core CLI:** Introduces the `keeper-manifest` CLI and Python package for `validate`, `plan`, `apply`, `diff`, `import`, `adopt`, `export`, `report`, `run`, `pre-commit`, `live-smoke`, `audit`, `verify`, `webui`, `mcp serve`, `drift-watch`, `integrations`, `spiffe-verify`, `orient`, `doctor`, and related operator workflows.
-- **Manifest families:** Covers 55 manifest families across PAM, vault, sharing, MSP, KSM, enterprise, SCIM, NHI, AI-token, GitOps, Kubernetes, compliance, database access, rotation policy, and manifest-in-vault scenarios.
+- **Manifest families:** Covers 58 manifest families across PAM, vault, sharing, MSP, KSM, enterprise, SCIM, NHI, AI-token, GitOps, Kubernetes, compliance, database access, rotation policy, and manifest-in-vault scenarios.
 - **Ecosystem distributions:** Ships optional sibling distributions for the MCP server, local WebUI, and drift-watch daemon; all four distributions are versioned together at `0.1.0`.
 - **Developer workflow tooling (W17):**
   - `keeper-manifest init` — interactive scaffold wizard generating a starter manifest in 5 questions
@@ -60,7 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CLI/core structure:** Split CLI command registration/output/plan context and manifest loading/validation modules into cohesive files without changing behavior; characterization tests pin the public dispatch and loader surfaces.
 - **WebUI/provider structure:** Split WebUI `create_app` routes and mock-provider apply capabilities by family, reducing router/provider churn while preserving the existing CLI-backed UX.
 - **Release packaging:** Builds all four distributions with typed package markers, twine checks, an honest coverage floor, and a dedicated release checklist.
-- **Capability documentation:** `docs/capabilities/GAP_ANALYSIS.md`, `CAPABILITY_STATUS.md`, and `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` now agree on 55 canonical families, 20 Commander-backed rows, 15 partial Commander rows, 2 REST/env rows, 2 external CLI rows, and 16 upstream gaps as of 2026-06-03.
+- **Capability documentation:** `docs/capabilities/GAP_ANALYSIS.md`, `CAPABILITY_STATUS.md`, and `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` now agree on 58 canonical families, 20 Commander-backed rows, 18 partial Commander rows, 2 REST/env rows, 2 external CLI rows, and 16 upstream gaps as of 2026-06-10.
 
 ### Fixed
 - **fix(msp):** `msp-environment.v1` managed-company delete planning is marker-gated. Under `--allow-delete`, unmarked or foreign-managed live managed companies are no longer deletion candidates; no marker means no edit.

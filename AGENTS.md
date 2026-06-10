@@ -18,8 +18,8 @@ lifecycle:
 validate -> plan -> apply
            |
            +-> diff (field-level, with redaction)
-           +-> import (adopt unmanaged records)
-           +-> export (lift current state to a manifest envelope)
+           +-> import (adopt unmanaged live records; writes ownership markers)
+           +-> export / discover (reverse-engineer Commander PAM JSON into a manifest)
 ```
 
 Everything is deterministic, dry-runnable, and speaks integer exit codes.
@@ -64,9 +64,11 @@ Sibling entry points:
 | `plan` | Compute the diff between manifest desired-state and tenant actual-state. | 0 no changes / 2 changes pending / 4 conflict |
 | `apply` | Execute the planned changes. Idempotent; writes ownership markers. | 0 ok / 5 provider error |
 | `diff` | Side-by-side field-level diff with redaction for human review. | 0 / 2 |
-| `import` | Reverse-engineer existing tenant state into a manifest. | 0 / 5 |
-| `adopt` | Adopt records produced by `keeper-migrate`. | 0 / 5 |
-| `export` | Emit a sanitized JSON envelope for compliance evidence. | 0 / 5 |
+| `import` | Adopt **unmanaged live records matching the manifest** and write ownership markers (PAM family; enterprise/MSP adopt under mock). Mutating; shows the adoption plan first. | 0 / 5 |
+| `adopt` | Adopt records emitted by the external tenant-migration tool (`keeper_tenant_migrate`) — consumes its `OUTPUT_CONTRACT` run-dir. | 0 / 5 |
+| `export` | **Reverse-engineer** a manifest from a Commander-shaped PAM project JSON (credentials redacted to `generate: true`; `--split-sealed` for a one-time seed). | 0 / 5 |
+| `discover` | Emit an **unmanaged-PAM adoption skeleton** from Commander PAM JSON, offline (skips rows already bearing ownership markers). Read-only. | 0 / 5 |
+| `migrate` | In-repo **secrets-in-files** subsystem: `scan`/`plan`/`apply`/`inject-sdk` (+`from-*` store bridges) lift hardcoded secrets in `.env`/yaml/etc into KSM via `keeper-vault.v1` import skeletons and rewrite source files. Distinct from `adopt`'s external tenant-migration tool. | 0 / 1 / 2 |
 | `report` | Built-in reports (vault-health, personal-shared-candidates, etc). | 0 / 5 |
 | `run` | Agent identity broker: `ai-token.v1` -> process-scoped credential -> exec child. Fail-closed by default. | 0 / 5 / child's exit |
 | `pre-commit` | git-hook secret intercept + `precommit-secret-policy.v1` emitter. | 0 / 1 |
@@ -140,10 +142,16 @@ or ship behind an explicit compatibility flag.
 |---|---|---|
 | `mock` (default) | Simulates a tenant in-memory; no network. | Unit tests, schema fuzzing, offline validation. |
 | `commander` | Wraps `keepercommander` Python imports for actual tenant mutation. | Local desktop / CI with KSM credentials. |
-| `service` | Calls a remote daemon over HTTPS. | Multi-tenant orchestration, MSP scenarios. |
+| `service` | HTTP client to **Commander's own Service Mode daemon** (single api-key; same capability set as `commander`, PAM-focused). No new write/readback capability — unsupported keys stay plan conflicts. | When a Commander Service Mode daemon is already running (e.g. Terraform sidecar pattern). |
 
 Select via `--provider {mock,commander,service}` or env var
 `KEEPER_MANIFEST_PROVIDER`.
+
+> **Service-mode scoping is a known gap.** Service mode authenticates with one
+> api-key against one Commander session; per-MC / per-persona credential scoping
+> is **not** available today (roadmap: an MCP front-door). Do not present it as a
+> multi-tenant MSP control plane. See
+> [`docs/capabilities/COMMANDER_SERVICE_MODE.md`](./docs/capabilities/COMMANDER_SERVICE_MODE.md).
 
 ## Authentication
 
@@ -194,7 +202,7 @@ default). All inbound webhook integrations fail closed when their
 `*_WEBHOOK_SECRET` env var is unset. See [`SECURITY.md`](./SECURITY.md)
 for the full posture.
 
-## Manifest families (55 total)
+## Manifest families (58 total)
 
 See [`docs/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
 for the family×verb matrix,

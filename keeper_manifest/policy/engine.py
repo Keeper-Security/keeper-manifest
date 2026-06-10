@@ -47,10 +47,11 @@ def _manifest_to_opa_input(manifest_data: dict[str, Any]) -> dict[str, Any]:
     return {"manifest": manifest_data}
 
 
-_SAFE_POLICY_EXTENSIONS = frozenset({".rego", ".json"})
+_OPA_POLICY_EXTENSIONS = frozenset({".rego", ".json"})
+_CEDAR_POLICY_EXTENSIONS = frozenset({".cedar"})
 
 
-def _validate_policy_path(policy_path: str) -> Path:
+def _validate_opa_policy_path(policy_path: str) -> Path:
     """Reject policy_path values that would let OPA read arbitrary files.
 
     Gates:
@@ -64,7 +65,7 @@ def _validate_policy_path(policy_path: str) -> Path:
     if not policy_path or not policy_path.strip():
         raise ValueError("policy_path must be a non-empty string")
     resolved = Path(policy_path).resolve()
-    if resolved.suffix.lower() not in _SAFE_POLICY_EXTENSIONS:
+    if resolved.suffix.lower() not in _OPA_POLICY_EXTENSIONS:
         raise ValueError(
             f"OPA policy_path must have a .rego or .json extension; got {resolved.suffix!r}. "
             "Passing arbitrary file paths to OPA is blocked (path-disclosure guard)."
@@ -73,6 +74,23 @@ def _validate_policy_path(policy_path: str) -> Path:
         raise FileNotFoundError(f"OPA policy not found: {resolved}")
     if not resolved.is_file():
         raise ValueError(f"OPA policy_path must be a regular file: {resolved}")
+    return resolved
+
+
+def _validate_cedar_policy_path(policy_path: str) -> Path:
+    """Reject policy_path values that would let Cedar read arbitrary files."""
+    if not policy_path or not policy_path.strip():
+        raise ValueError("policy_path must be a non-empty string")
+    resolved = Path(policy_path).resolve()
+    if resolved.suffix.lower() not in _CEDAR_POLICY_EXTENSIONS:
+        raise ValueError(
+            f"Cedar policy_path must have a .cedar extension; got {resolved.suffix!r}. "
+            "Passing arbitrary file paths to Cedar is blocked (path-disclosure guard)."
+        )
+    if not resolved.exists():
+        raise FileNotFoundError(f"Cedar policy not found: {resolved}")
+    if not resolved.is_file():
+        raise ValueError(f"Cedar policy_path must be a regular file: {resolved}")
     return resolved
 
 
@@ -88,7 +106,7 @@ def validate_with_opa(
     Returns PolicyResult with all violations.
     """
     try:
-        safe_policy = _validate_policy_path(policy_path)
+        safe_policy = _validate_opa_policy_path(policy_path)
     except (ValueError, FileNotFoundError) as exc:
         return PolicyResult(
             passed=False,
@@ -171,16 +189,138 @@ def validate_with_cedar(
     Requires: `cedar` CLI on PATH (from AWS Cedar Rust implementation).
     Returns PolicyResult — Cedar integration is a future milestone.
     """
-    # Cedar CLI integration is a future milestone.
-    # Cedar requires entities + schema in its own format.
-    # evaluated=False signals that no validation ran — callers must NOT treat
-    # passed=False as a policy failure; it means "skipped, not evaluated".
-    return PolicyResult(
-        passed=False,
-        evaluated=False,
-        engine=PolicyEngine.CEDAR,
-        error="Cedar not integrated — validation skipped (milestone planned for Wave V.1)",
-    )
+    try:
+        safe_policy = _validate_cedar_policy_path(policy_path)
+    except (ValueError, FileNotFoundError) as exc:
+        return PolicyResult(
+            passed=False,
+            evaluated=False,
+            engine=PolicyEngine.CEDAR,
+            error=f"Cedar policy_path rejected: {exc}",
+        )
+
+    manifest_entity = {
+        "uid": {"type": "Manifest", "id": "manifest"},
+        "attrs": {"document": manifest_data},
+    }
+    request = {
+        "principal": {"type": "Manifest", "id": "manifest"},
+        "action": {"type": "Action", "id": "apply"},
+        "resource": {"type": "Manifest", "id": "manifest"},
+        "context": {},
+    }
+
+    entities_file: str | None = None
+    request_file: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            entities_file = f.name
+            json.dump({"entities": [manifest_entity]}, f)
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            request_file = f.name
+            json.dump(request, f)
+
+        result = subprocess.run(
+            [
+                "cedar",
+                "authorize",
+                "--policies",
+                str(safe_policy),
+                "--entities",
+                entities_file,
+                "--request",
+                request_file,
+                "--format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=POLICY_EVAL_TIMEOUT_SECONDS,
+        )
+        if result.returncode != 0:
+            return PolicyResult(
+                passed=False,
+                evaluated=False,
+                engine=PolicyEngine.CEDAR,
+                error=f"Cedar error: {result.stderr[:200]}",
+            )
+        decision = _cedar_decision(result.stdout)
+        if decision is None:
+            return PolicyResult(
+                passed=False,
+                evaluated=False,
+                engine=PolicyEngine.CEDAR,
+                error="Cedar output parse failed (no decision found)",
+            )
+        if decision == "ALLOW":
+            return PolicyResult(
+                passed=True,
+                evaluated=True,
+                engine=PolicyEngine.CEDAR,
+            )
+        return PolicyResult(
+            passed=False,
+            evaluated=True,
+            engine=PolicyEngine.CEDAR,
+            violations=[
+                PolicyViolation(
+                    resource_uid_ref="manifest",
+                    rule="deny",
+                    message="Cedar policy denied the request",
+                )
+            ],
+        )
+    except subprocess.TimeoutExpired:
+        return PolicyResult(
+            passed=False,
+            evaluated=False,
+            engine=PolicyEngine.CEDAR,
+            error=f"Cedar evaluation timed out after {POLICY_EVAL_TIMEOUT_SECONDS}s",
+        )
+    except FileNotFoundError as exc:
+        return PolicyResult(
+            passed=False,
+            evaluated=False,
+            engine=PolicyEngine.CEDAR,
+            error=str(exc),
+        )
+    except (json.JSONDecodeError, ValueError) as exc:
+        return PolicyResult(
+            passed=False,
+            evaluated=False,
+            engine=PolicyEngine.CEDAR,
+            error=str(exc),
+        )
+    finally:
+        if entities_file is not None:
+            Path(entities_file).unlink(missing_ok=True)
+        if request_file is not None:
+            Path(request_file).unlink(missing_ok=True)
+
+
+def _cedar_decision(output: str) -> str | None:
+    text = output.strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict):
+        decision = parsed.get("decision")
+        if isinstance(decision, str):
+            return decision.upper()
+        response = parsed.get("response") or {}
+        if isinstance(response, dict):
+            inner = response.get("decision")
+            if isinstance(inner, str):
+                return inner.upper()
+    upper = text.upper()
+    if "ALLOW" in upper:
+        return "ALLOW"
+    if "DENY" in upper:
+        return "DENY"
+    return None
 
 
 def validate_policy(

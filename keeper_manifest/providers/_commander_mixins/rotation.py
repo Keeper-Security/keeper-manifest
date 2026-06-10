@@ -42,6 +42,16 @@ _SCHEDULE_ALIAS = {
 }
 
 
+def _encode_router_uid(km_utils: Any, value: Any) -> str | None:
+    """Base64-url-encode a raw router UID; return None for empty values."""
+    if value in (None, b"", ""):
+        return None
+    try:
+        return str(km_utils.base64_url_encode(value))
+    except Exception:  # noqa: BLE001 - tolerate already-encoded / odd UID shapes
+        return str(value) if value else None
+
+
 def _rotation_readback_schedule_type(value: Any) -> str | None:
     if value in (None, ""):
         return None
@@ -499,6 +509,60 @@ class _RotationMixin:
     # ------------------------------------------------------------------ #
     # Discover / readback helpers                                          #
     # ------------------------------------------------------------------ #
+
+    def discover_rotation_schedules(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
+        """List every tenant rotation schedule via the PAM router primitive.
+
+        Unlike :meth:`discover_rotation_policies` (which reads back per-record
+        rotation info for the manifest's ``applies_to`` UIDs), this enumerates
+        *all* rotation schedules registered with the router — including records
+        not referenced by the manifest. It wraps
+        ``router_helper.router_get_rotation_schedules`` with a
+        ``PAMGenericUidsRequest`` (the same primitive behind
+        ``pam rotation list``). Returns a dict keyed by record UID string.
+
+        Live readback requires a Commander session with a reachable PAM router;
+        ``--provider mock`` returns an empty map for offline planning.
+        """
+        try:
+            _ensure_keepercommander_version_for_apply()
+            router_helper = importlib.import_module("keepercommander.commands.pam.router_helper")
+            pam_pb2 = importlib.import_module("keepercommander.proto.pam_pb2")
+            km_utils = importlib.import_module("keepercommander.utils")
+        except (ImportError, AttributeError) as exc:
+            raise CapabilityError(
+                reason=f"Commander rotation schedule listing is unavailable: {exc}",
+                next_action="upgrade keepercommander or use --provider mock for offline planning",
+            ) from exc
+
+        try:
+            params = self._get_keeper_params()
+            request = pam_pb2.PAMGenericUidsRequest()
+            response = router_helper.router_get_rotation_schedules(params, request)
+        except Exception as exc:
+            raise CapabilityError(
+                reason=(f"Commander rotation schedule listing failed: {type(exc).__name__}: {exc}"),
+                next_action="run keeper login and verify the PAM router is reachable",
+            ) from exc
+
+        schedules = list(getattr(response, "schedules", []) or []) if response else []
+        result: dict[str, Any] = {}
+        for entry in schedules:
+            record_uid = _encode_router_uid(km_utils, getattr(entry, "recordUid", None))
+            if not record_uid:
+                continue
+            result[record_uid] = {
+                "record_uid_ref": record_uid,
+                "configuration_uid": _encode_router_uid(
+                    km_utils, getattr(entry, "configurationUid", None)
+                ),
+                "controller_uid": _encode_router_uid(
+                    km_utils, getattr(entry, "controllerUid", None)
+                ),
+                "schedule_data": list(getattr(entry, "scheduleData", []) or []),
+                "no_schedule": bool(getattr(entry, "noSchedule", False)),
+            }
+        return result
 
     def discover_rotation_policies(self, manifest_source: Any) -> dict[str, Any]:
         """Return live rotation policy info keyed by record_uid string.

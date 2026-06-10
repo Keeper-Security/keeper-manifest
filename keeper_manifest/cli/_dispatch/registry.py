@@ -22,6 +22,7 @@ from keeper_manifest.core.cspm_diff import compute_cspm_diff
 from keeper_manifest.core.db_access_diff import compute_db_access_diff
 from keeper_manifest.core.device_approval_diff import compute_device_approval_diff
 from keeper_manifest.core.dora_diff import compute_dora_diff
+from keeper_manifest.core.email_diff import compute_email_diff
 from keeper_manifest.core.enterprise_api_key_diff import compute_enterprise_api_key_diff
 from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
 from keeper_manifest.core.epm_diff import compute_epm_policy_diff
@@ -41,6 +42,7 @@ from keeper_manifest.core.privileged_access_diff import compute_privileged_acces
 from keeper_manifest.core.saas_rotation_diff import compute_saas_rotation_diff
 from keeper_manifest.core.scim_diff import compute_scim_diff
 from keeper_manifest.core.secret_scanner_diff import compute_secret_scanner_diff
+from keeper_manifest.core.secrets_sync_diff import compute_secrets_sync_diff
 from keeper_manifest.core.slack_gate_diff import compute_slack_gate_diff
 from keeper_manifest.core.spiffe_diff import compute_spiffe_diff
 from keeper_manifest.core.trust_chain_diff import compute_trust_chain_diff
@@ -85,6 +87,8 @@ _PLAN_DISPATCH_ORDER: tuple[str, ...] = (
     "privileged_access",
     "workflow",
     "saas_rotation",
+    "secrets_sync",
+    "email",
     "ai_act",
     "ai_policy",
     "ai_token",
@@ -132,6 +136,8 @@ _PLAN_DISPATCH: dict[str, Any] = {
     "privileged_access": compute_privileged_access_diff,
     "workflow": compute_workflow_diff,
     "saas_rotation": compute_saas_rotation_diff,
+    "secrets_sync": compute_secrets_sync_diff,
+    "email": compute_email_diff,
     "ai_act": compute_ai_act_diff,
     "ai_policy": compute_ai_policy_diff,
     "ai_token": compute_ai_token_diff,
@@ -177,6 +183,8 @@ _APPLY_DISPATCH_ORDER: tuple[str, ...] = (
     "privileged_access",
     "workflow",
     "saas_rotation",
+    "secrets_sync",
+    "email",
     "events",
     "siem",
     "epm_policy",
@@ -228,6 +236,8 @@ _APPLY_DISPATCH: dict[str, str] = {
     "privileged_access": "apply_privileged_access_plan",
     "workflow": "apply_workflow_plan",
     "saas_rotation": "apply_saas_rotation_plan",
+    "secrets_sync": "apply_secrets_sync_plan",
+    "email": "apply_email_config_plan",
     "events": "apply_events_plan",
     "siem": "apply_siem_plan",
     "epm_policy": "apply_epm_policy_plan",

@@ -12,7 +12,7 @@
 
 | SHA | Type | Subject | Action |
 |-----|------|---------|--------|
-| `27907ea` | feat | wave8 — doc sync (55 families), shared_folders gate, BUG-12, drift-watch | **keep** |
+| `27907ea` | feat | wave8 — doc sync (historical family count), shared_folders gate, BUG-12, drift-watch | **keep** |
 | `28bf0cd` | feat | wave7 — drift webhook, secret-scanner rotation loop, BUG-14 fix | **keep** |
 | `ab2c370` | feat | wave6 — keeper-automator.v1, BUG-16 mock warning, BUG-18/21 safety fixes | **keep** |
 | `81b1544` | chore | wave5 tail — pytest markers, mock round-trip, Bandit fixes | **keep** |

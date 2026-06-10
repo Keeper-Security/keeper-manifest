@@ -2,6 +2,7 @@
 
 from keeper_manifest.providers._commander_mixins.automator import _AutomatorMixin
 from keeper_manifest.providers._commander_mixins.compliance import _ComplianceMixin
+from keeper_manifest.providers._commander_mixins.email_config import _EmailConfigMixin
 from keeper_manifest.providers._commander_mixins.enterprise import _EnterpriseMixin
 from keeper_manifest.providers._commander_mixins.enterprise_api_key import _EnterpriseApiKeyMixin
 from keeper_manifest.providers._commander_mixins.gateway_ha import _GatewayHaMixin
@@ -40,4 +41,5 @@ __all__ = [
     "_TunnelMixin",
     "_AutomatorMixin",
     "_ComplianceMixin",
+    "_EmailConfigMixin",
 ]

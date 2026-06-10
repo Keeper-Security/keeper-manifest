@@ -17,6 +17,7 @@ Per-family and cross-cutting **design** documents: how MSP, PAM, KSM, vault, JIT
 | `DRIFT_WATCH.md` | Drift-watch family alignment. |
 | `DISCOVERY.md` | Discovery-oriented design notes. |
 | `ENTERPRISE_WRITE_DESIGN.md` | Enterprise write paths. |
+| `MULTI_CONTEXT_APPLY_ENVELOPE.md` | Design note for multi-context apply across MSP + vault. |
 | `NHI_GOVERNANCE.md` / `NHI_AI_AGENT_DESIGN.md` | Non-human identity and AI agent policy angles. |
 
 ## Relationships

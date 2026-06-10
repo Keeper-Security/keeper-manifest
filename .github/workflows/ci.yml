@@ -41,7 +41,7 @@ jobs:
       - run: pip install ruff pyyaml
       - run: ruff check .
       - run: ruff format --check .
-      - name: Assert no capability doc drift
+      - name: Assert no capability or dispatch drift
         run: python scripts/coverage/capability_audit.py --fail-on-drift
 
   typecheck:
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11", "3.12", "3.13"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -83,6 +83,21 @@ jobs:
           # scripts/smoke/smoke.py in a separate, credential-bearing
           # workflow (not in public CI).
           KEEPER_MANIFEST_CI: "1"
+
+  webui-security:
+    name: webui security smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - run: pip install -e ".[dev]" -e "keeper-manifest-webui[test]"
+      - run: >
+          python -m pytest -q keeper-manifest-webui/tests/test_server.py
+          -k "run_refuses_non_loopback_without_insecure_bind or run_requires_token_for_non_loopback"
 
   examples-validate:
     name: examples-validate
@@ -230,6 +245,8 @@ jobs:
       - run: pip install build twine
       - run: python -m build
         working-directory: ${{ matrix.dist.dir }}
+      - run: python scripts/coverage/release_artifact_audit.py dist/*
+        if: matrix.dist.dir == '.'
       - run: twine check dist/*
         working-directory: ${{ matrix.dist.dir }}
       - uses: actions/upload-artifact@v4

@@ -13,7 +13,7 @@ This folder packages JSON Schema contracts for Keeper Manifest manifest families
 | `pam-environment/` | Canonical PAM family schema directory. |
 | `keeper-vault/`, `keeper-vault-sharing/` | Vault and sharing family schemas. |
 | `msp-environment/` | MSP managed-company manifest schema. |
-| `keeper-*`, `ai-*`, `workflow*`, `rotation-policy/` | Packaged family schema directories. |
+| `keeper-*`, `ai-*`, `workflow*`, `rotation-policy/` | Packaged family schema directories (including `keeper-email/`). |
 | `_meta/x-keeper-live-proof.schema.json` | Shared live-proof metadata extension schema. |
 | `CONVENTIONS.md` | Schema authoring and metadata conventions. |
 | `__init__.py` | Package marker for importlib resources. |

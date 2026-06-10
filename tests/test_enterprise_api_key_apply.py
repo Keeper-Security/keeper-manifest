@@ -18,6 +18,7 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.manifest import load_declarative_manifest_string
 from keeper_manifest.core.models_enterprise_api_key import EnterpriseApiKeyManifestV1
 from keeper_manifest.core.schema import validate_manifest
+from keeper_manifest.providers._commander_handlers.enterprise_api_key import EnterpriseApiKeyHandler
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 _SCHEMA_PATH = (
@@ -243,6 +244,26 @@ def test_enterprise_api_key_discover_normalises_json_rows(
             "roles": "SIEM:1",
         }
     ]
+
+
+def test_enterprise_api_key_handler_discover_normalises_json_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeList:
+        def execute(self, params: object, **kwargs: Any) -> str:
+            assert params == "PARAMS"
+            assert kwargs == {"format": "json"}
+            return '{"tokens": [[777, 999, "SIEM API", "Active", "issued", "expires", "SIEM:1"]]}'
+
+    module = types.ModuleType("keepercommander.commands.enterprise_api_keys")
+    module.ApiKeyListCommand = FakeList
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise_api_keys", module)
+    handler = EnterpriseApiKeyHandler(
+        get_keeper_params=lambda: "PARAMS",
+        with_keeper_session_refresh=lambda fn: fn(),
+    )
+
+    assert handler.discover_enterprise_api_keys()[0]["name"] == "SIEM API"
 
 
 def test_enterprise_api_key_discover_aliases_match_diff_by_name(

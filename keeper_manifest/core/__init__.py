@@ -97,6 +97,11 @@ from keeper_manifest.core.models import (
     SharedFolderBlock,
     SharedFoldersBlock,
 )
+from keeper_manifest.core.models_apply_envelope import (
+    APPLY_ENVELOPE_FAMILY,
+    ApplyEnvelopeManifestV1,
+    load_apply_envelope_manifest,
+)
 
 try:
     from keeper_manifest.core.models_integrations_identity import (
@@ -210,6 +215,34 @@ except ImportError:
         """Stub: shelved."""
 
     SaaSRotationBinding = SaaSRotationConfig = load_saas_rotation_manifest = None  # type: ignore[assignment,misc]
+try:
+    from keeper_manifest.core.models_secrets_sync import (
+        SECRETS_SYNC_FAMILY,
+        SecretsSyncConfig,
+        SecretsSyncManifestV1,
+        load_secrets_sync_manifest,
+    )
+except ImportError:
+    SECRETS_SYNC_FAMILY = "keeper-secrets-sync.v1"  # type: ignore[assignment]
+
+    class SecretsSyncManifestV1:  # type: ignore[no-redef]
+        """Stub: shelved."""
+
+    SecretsSyncConfig = load_secrets_sync_manifest = None  # type: ignore[assignment,misc]
+try:
+    from keeper_manifest.core.models_email import (
+        EMAIL_FAMILY,
+        OutboundEmailConfig,
+        OutboundEmailManifestV1,
+        load_email_manifest,
+    )
+except ImportError:
+    EMAIL_FAMILY = "keeper-email.v1"  # type: ignore[assignment]
+
+    class OutboundEmailManifestV1:  # type: ignore[no-redef]
+        """Stub: shelved."""
+
+    OutboundEmailConfig = load_email_manifest = None  # type: ignore[assignment,misc]
 try:
     from keeper_manifest.core.models_siem import (
         SIEM_FAMILY,
@@ -418,7 +451,9 @@ __all__ = [
     "Project",
     "SharedFolderBlock",
     "SharedFoldersBlock",
+    "ApplyEnvelopeManifestV1",
     "MSP_FAMILY",
+    "APPLY_ENVELOPE_FAMILY",
     "IDENTITY_FAMILY",
     "PAM_EXTENDED_FAMILY",
     "TERRAFORM_FAMILY",
@@ -428,6 +463,8 @@ __all__ = [
     "PRIVILEGED_ACCESS_FAMILY",
     "TUNNEL_FAMILY",
     "SAAS_ROTATION_FAMILY",
+    "SECRETS_SYNC_FAMILY",
+    "EMAIL_FAMILY",
     "POLICY_FAMILY",
     "MspManifestV1",
     "IdentityDomain",
@@ -463,6 +500,10 @@ __all__ = [
     "SaaSRotationBinding",
     "SaaSRotationConfig",
     "SaaSRotationManifestV1",
+    "SecretsSyncConfig",
+    "SecretsSyncManifestV1",
+    "OutboundEmailConfig",
+    "OutboundEmailManifestV1",
     "PolicyManifestV1",
     "PqcAlgorithm",
     "PqcComplianceFramework",
@@ -492,10 +533,13 @@ __all__ = [
     "load_privileged_access_manifest",
     "load_tunnel_manifest",
     "load_saas_rotation_manifest",
+    "load_secrets_sync_manifest",
+    "load_email_manifest",
     "load_policy_manifest",
     "load_pqc_manifest",
     "load_spiffe_manifest",
     "load_msp_manifest",
+    "load_apply_envelope_manifest",
     "load_manifest",
     "load_and_merge_manifests",
     "load_declarative_manifest",

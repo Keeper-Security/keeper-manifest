@@ -13,7 +13,7 @@ This roadmap describes the progression from pre-release polish to GA and beyond.
 | Area | What shipped |
 |------|-------------|
 | Core lifecycle | `validate → plan → apply → diff → import → export` with stable exit codes (0–5) |
-| 55 manifest families | 20 Commander-backed apply, 15 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap (validate/mock-plan) |
+| 58 manifest families | 20 Commander-backed apply, 18 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap (validate/mock-plan) |
 | Security hardening | 6 findings resolved (1 CRITICAL, 3 HIGH, 2 MEDIUM); full red/blue team reports |
 | Developer tooling | `init`, `fmt`, `lint`, `run --`, `hooks install`, `ci-check`, `generate-workflow` |
 | Secret lifecycle | `staleness-report`, `orphan-detect`, `audit-refs`, `rotation-coverage`, `env`, `history` |
@@ -22,7 +22,7 @@ This roadmap describes the progression from pre-release polish to GA and beyond.
 | Container integration | `generate-compose`, `generate-k8s-externalsecret` |
 | Sibling distributions | MCP server, WebUI (with Migrate/Timeline tabs), drift-watch daemon |
 | Ecosystem adapters | Kubernetes ESO/Flux/ArgoCD generators, Terraform shim; Crossplane and Pulumi ship as preview under `preview/` |
-| Test coverage | 4,412 non-live tests passing with 80.14% line coverage; Ruff, Ruff format, and mypy green; live lab PAM smoke 7/7 |
+| Test coverage | 4,610 non-live tests passing; Ruff, Ruff format, and mypy green |
 
 **Commander dependency:** `keepercommander>=18.0,<19`
 
@@ -97,7 +97,7 @@ Criteria for GA:
 | Tier | v0.1.0 | v0.2.0 target | v1.0.0 target |
 |------|--------|---------------|---------------|
 | Commander-backed apply | 20 | 22–24 | 35+ |
-| Partial (field limits) | 15 | 12–14 | 5 |
+| Partial (field limits) | 18 | 12–14 | 5 |
 | Upstream-gap | 16 | 12–14 | <5 |
 
 The upstream-gap count decreases as Commander ships writers. Each closure is a ~2h wave of work on this repo once the Commander API is available.

@@ -24,5 +24,12 @@ python3 scripts/coverage/capability_audit.py --fail-on-drift
 ```
 
 The audit parses canonical schema registry paths, deprecated schema aliases, YAML
-example `schema:` fields, and capability docs summary counts. It is the
-schema-aware replacement for filename-only example checks.
+example `schema:` fields, capability docs summary counts, and dispatch coverage
+for every registered family. It is the schema-aware replacement for
+filename-only example checks.
+
+To inspect only the dispatch matrix:
+
+```bash
+python3 scripts/coverage/capability_audit.py --dispatch-coverage
+```

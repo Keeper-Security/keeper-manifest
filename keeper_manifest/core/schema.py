@@ -35,6 +35,7 @@ EPM_FAMILY = "keeper-epm.v1"
 TERRAFORM_FAMILY = "keeper-terraform.v1"
 K8S_ESO_FAMILY = "keeper-k8s-eso.v1"
 SIEM_FAMILY = "keeper-siem.v1"
+EMAIL_FAMILY = "keeper-email.v1"
 NHI_FAMILY = "nhi-agent.v1"  # private: NHI governance
 JIT_ACCESS_FAMILY = "jit-access.v1"  # private/preview: JIT / ephemeral access policies
 PIPELINE_EPHEMERAL_FAMILY = "pipeline-ephemeral-environment.v1"  # private: CI ephemeral PAM envs
@@ -75,6 +76,7 @@ WORKFLOW_FAMILY = "keeper-workflow.v1"
 PRIVILEGED_ACCESS_FAMILY = "keeper-privileged-access.v1"
 TUNNEL_FAMILY = "keeper-tunnel.v1"
 SAAS_ROTATION_FAMILY = "keeper-saas-rotation.v1"
+SECRETS_SYNC_FAMILY = "keeper-secrets-sync.v1"  # wired: Universal Secrets Sync (Commander 18.0.5+)
 ROTATION_POLICY_FAMILY = "rotation-policy.v1"
 COMPLIANCE_BUNDLE_FAMILY = "compliance-bundle.v1"
 EVIDENCE_STREAM_FAMILY = "continuous-evidence-stream.v1"
@@ -87,6 +89,7 @@ SCIM_FAMILY = "keeper-scim.v1"  # private: enterprise SCIM provisioning manifest
 KEEPER_POLICY_FAMILY = "keeper-policy.v1"  # private/preview: enterprise role policies
 MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY = "msp-target-admin-bootstrap.v1"
 KEEPER_MANIFEST_SPEC_FAMILY = "keeper-manifest-spec.v1"
+APPLY_ENVELOPE_FAMILY = "keeper-manifest-apply-envelope.v1"
 PAM_SCHEMA_FILENAME = "pam-environment/pam-environment.v1.schema.json"
 
 # Preview / private mirror only — see scripts/publish.sh OPERATOR_EXCLUDES.
@@ -162,10 +165,14 @@ SCHEMA_RESOURCE_BY_FAMILY: dict[str, str] = {
     "keeper-vault.v1": "keeper-vault/keeper-vault.v1.schema.json",
     K8S_ESO_FAMILY: "keeper-k8s-eso/keeper-k8s-eso.v1.schema.json",
     SIEM_FAMILY: "keeper-siem/keeper-siem.v1.schema.json",
+    EMAIL_FAMILY: "keeper-email/keeper-email.v1.schema.json",
     TERRAFORM_FAMILY: "keeper-terraform/keeper-terraform.v1.schema.json",
     "msp-environment.v1": "msp-environment/msp-environment.v1.schema.json",
     MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY: (
         "msp-target-admin-bootstrap/msp-target-admin-bootstrap.v1.schema.json"
+    ),
+    APPLY_ENVELOPE_FAMILY: (
+        "keeper-manifest-apply-envelope/keeper-manifest-apply-envelope.v1.schema.json"
     ),
     NHI_FAMILY: "nhi-agent/nhi-agent.v1.schema.json",
     AI_AGENT_FAMILY: "ai-agent/ai-agent.v1.schema.json",
@@ -176,6 +183,7 @@ SCHEMA_RESOURCE_BY_FAMILY: dict[str, str] = {
     PRIVILEGED_ACCESS_FAMILY: ("keeper-privileged-access/keeper-privileged-access.v1.schema.json"),
     TUNNEL_FAMILY: "keeper-tunnel/keeper-tunnel.v1.schema.json",
     SAAS_ROTATION_FAMILY: "keeper-saas-rotation/keeper-saas-rotation.v1.schema.json",
+    SECRETS_SYNC_FAMILY: "keeper-secrets-sync/keeper-secrets-sync.v1.schema.json",
     JIT_ACCESS_FAMILY: "jit-access/jit-access.v1.schema.json",
     PIPELINE_EPHEMERAL_FAMILY: (
         "pipeline-ephemeral-environment/pipeline-ephemeral-environment.v1.schema.json"

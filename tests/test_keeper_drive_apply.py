@@ -68,7 +68,7 @@ def _install_keeper_drive_module(
     keepercommander.__path__ = []  # type: ignore[attr-defined]
     api = types.ModuleType("keepercommander.api")
     api.sync_down = sync_down or (lambda *_args, **_kwargs: None)
-    drive = types.ModuleType("keepercommander.keeper_drive")
+    drive = types.ModuleType("keepercommander.nested_share_folder")
     drive.create_folder_v3 = create_folder
     drive.create_record_v3 = create_record
     if share_record is not None:
@@ -76,24 +76,24 @@ def _install_keeper_drive_module(
     if update_record_share is not None:
         drive.update_record_share_v3 = update_record_share
     if resolve_record is not None:
-        drive.resolve_kd_record_uid = resolve_record
+        drive.resolve_nested_share_record_uid = resolve_record
     if resolve_folder is not None:
-        drive.resolve_kd_folder_uid = resolve_folder
+        drive.resolve_nested_share_folder_uid = resolve_folder
     if get_record_accesses is not None:
         drive.get_record_accesses_v3 = get_record_accesses
     keepercommander.api = api  # type: ignore[attr-defined]
-    keepercommander.keeper_drive = drive  # type: ignore[attr-defined]
+    keepercommander.nested_share_folder = drive  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander", keepercommander)
     monkeypatch.setitem(sys.modules, "keepercommander.api", api)
-    monkeypatch.setitem(sys.modules, "keepercommander.keeper_drive", drive)
+    monkeypatch.setitem(sys.modules, "keepercommander.nested_share_folder", drive)
 
 
 def test_keeper_drive_missing_commander_module_raises_capability_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setitem(sys.modules, "keepercommander.keeper_drive", None)
+    monkeypatch.setitem(sys.modules, "keepercommander.nested_share_folder", None)
 
-    with pytest.raises(CapabilityError, match="keepercommander.keeper_drive"):
+    with pytest.raises(CapabilityError, match="keepercommander.nested_share_folder"):
         _Provider().apply_keeper_drive_m_plan(_plan(), dry_run=True)
 
 

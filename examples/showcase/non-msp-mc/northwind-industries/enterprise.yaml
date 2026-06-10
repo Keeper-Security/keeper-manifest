@@ -1,0 +1,44 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Northwind Industries · ENTERPRISE STRUCTURE
+# =============================================================================
+# "You don't need to be an MSP to benefit." Northwind is a direct Keeper
+# enterprise customer — no MSP parent. Every manifest here is applied under the
+# customer's OWN enterprise-admin auth.
+#
+# FAMILY: keeper-enterprise.v1 — Commander-backed (LIVE-capable).
+# FOOTGUN: apply with --plan-ignore-fields enforcements.
+# SANITIZED: @example.com emails.
+# =============================================================================
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: node.northwind.root
+    name: "Northwind Industries"
+  - uid_ref: node.northwind.it
+    name: "IT & Security"
+    parent_uid_ref: keeper-enterprise:nodes:node.northwind.root
+  - uid_ref: node.northwind.plant
+    name: "Plant Operations"
+    parent_uid_ref: keeper-enterprise:nodes:node.northwind.root
+
+users:
+  - uid_ref: user.northwind.itadmin
+    email: it-admin@northwind.example.com
+    name: "Northwind IT Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.northwind.it
+    role_uid_refs:
+      - keeper-enterprise:roles:role.northwind.security-admin
+
+roles:
+  - uid_ref: role.northwind.security-admin
+    name: "Northwind Security Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.northwind.it
+    user_uid_refs:
+      - keeper-enterprise:users:user.northwind.itadmin
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.northwind.root
+    privileges:
+      - manage_nodes
+      - manage_roles
+      - manage_pam
+    visible_below: true

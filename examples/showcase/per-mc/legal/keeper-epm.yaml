@@ -1,0 +1,39 @@
+# =============================================================================
+# SHOWCASE · Legal (Hartwell & Crane) · KEEPER EPM
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-epm.v1 .............. PARTIAL (live with caveats — endpoint privilege
+#                               manager surface partially wired; see epm-policy.v1
+#                               (Commander-backed) for the policy-only path).
+#
+# AUTH CONTEXT: MC-admin auth (Hartwell). Elevation watchlists + approval policy
+#   for legal-workstation admin tooling.
+#
+# SANITIZED: @example.com approver; application patterns illustrative.
+# =============================================================================
+schema: keeper-epm.v1
+watchlists:
+  - uid_ref: wl.hartwell.legal-tools
+    name: Trusted legal admin tools
+    description: Signed DMS + e-discovery utilities for legal workstations
+    policy_type: allowlist
+    entries: ["C:\\Program Files\\iManage\\*.exe", "/Applications/Relativity.app"]
+
+policies:
+  - uid_ref: pol.hartwell.paralegal-elevate
+    name: Paralegal elevation
+    elevation_type: approval
+    target_users: ["paralegal-lead@hartwell-crane.example.com"]
+    target_groups: ["paralegals"]
+    application_patterns: ["keeper://epm/apps/legal-tools/*"]
+
+approvers:
+  - uid_ref: apr.hartwell.it
+    name: Legal IT approvers
+    email: legal-it@hartwell-crane.example.com
+    scope_uid_refs: [pol.hartwell.paralegal-elevate]
+
+audit_config:
+  retention_days: 365
+  alert_on_denied: true
+  export_format: json

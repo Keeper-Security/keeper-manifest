@@ -76,6 +76,13 @@ def _emit_error(message: str, exit_code: int = 1) -> None:
     sys.exit(exit_code)
 
 
+def _query_string(query: dict[str, Any], key: str, default: str) -> str:
+    value = query.get(key, default)
+    if not isinstance(value, str):
+        raise ResourceLimitError(f"Terraform bridge query field {key!r} must be a string")
+    return value
+
+
 def main() -> None:
     """Run ``keeper-manifest plan --json`` for Terraform's external data source.
 
@@ -85,11 +92,10 @@ def main() -> None:
     """
     try:
         query = _read_query()
+        manifest_path = _query_string(query, "manifest_path", "")
+        provider = _query_string(query, "provider", "commander")
     except (json.JSONDecodeError, ResourceLimitError) as exc:
         _emit_error(str(exc))
-
-    manifest_path = query.get("manifest_path", "")
-    provider = query.get("provider", "commander")
 
     # Credentials must arrive via environment, not query payload (avoids Terraform state leakage)
     env = os.environ.copy()

@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+from keeper_manifest.cli.apply_envelope import parse_context_overrides
 from keeper_manifest.cli.main import *  # noqa: F403
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
@@ -72,6 +73,15 @@ def _make_provider(*args: Any, **kwargs: Any) -> Any:
     ),
 )
 @click.option(
+    "--context",
+    "context_overrides",
+    multiple=True,
+    help=(
+        "Context override for apply-envelope manifests. "
+        "Format: --context msp=/path/to/config.json or --context vault=ksm:<record-uid>."
+    ),
+)
+@click.option(
     "--notify-webhook",
     "notify_webhook",
     default=None,
@@ -100,6 +110,7 @@ def plan(
     output_format: str | None,
     provider_override: str | None,
     state_from: Path | None,
+    context_overrides: tuple[str, ...],
     notify_webhook: str | None,
     dry_run: bool,
 ) -> None:
@@ -107,6 +118,7 @@ def plan(
 
     Exits 0 when the plan is clean, 2 when changes are present, 4 when conflicts exist.
     """
+    ctx.ensure_object(dict)
     try:
         manifest_path, _manifest_workdir, _temp_path = _prepare_manifest_source(
             ctx,
@@ -119,6 +131,7 @@ def plan(
     except ManifestError as exc:
         click.echo(f"manifest error: {exc}", err=True)
         sys.exit(EXIT_GENERIC)
+    ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     for warning_path in include_paths or (manifest_path,):
         _warn_credential_leakage(warning_path, quiet=bool(as_json or output_format))
     ctx.obj["_explain_plan"] = explain
@@ -139,6 +152,15 @@ def plan(
 @click.argument("manifest_path", type=click.Path(exists=True, path_type=Path))
 @click.option("--allow-delete", is_flag=True)
 @click.option(
+    "--context",
+    "context_overrides",
+    multiple=True,
+    help=(
+        "Context override for apply-envelope manifests. "
+        "Format: --context msp=/path/to/config.json or --context vault=ksm:<record-uid>."
+    ),
+)
+@click.option(
     "--state-from",
     "state_from",
     type=click.Path(path_type=Path),
@@ -150,9 +172,15 @@ def plan(
 )
 @click.pass_context
 def diff(
-    ctx: click.Context, manifest_path: Path, allow_delete: bool, state_from: Path | None
+    ctx: click.Context,
+    manifest_path: Path,
+    allow_delete: bool,
+    context_overrides: tuple[str, ...],
+    state_from: Path | None,
 ) -> None:
     """Show a full field-level diff (secrets redacted)."""
+    ctx.ensure_object(dict)
+    ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     _dispatch_diff(ctx, manifest_path, allow_delete, state_from)
 
 

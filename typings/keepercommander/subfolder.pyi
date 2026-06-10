@@ -1,0 +1,3 @@
+from typing import Any
+
+def get_folder_uids(params: Any, path: str) -> list[str]: ...

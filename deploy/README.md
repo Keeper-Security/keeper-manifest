@@ -1,6 +1,6 @@
 # Keeper Manifest Deployment Package
 
-Lockstep: Keeper Manifest <—> keepercommander 18.0.0 (this package).
+Lockstep: Keeper Manifest <—> keepercommander 18.0.7 (this package).
 
 ## Quick install (host)
 
@@ -29,6 +29,6 @@ captures the full transitive dep set under which the test suite passes.
 
 1. `pip install -U keepercommander` in scratch venv
 2. Run `pytest -q` — fix any breakage
-3. Bump `pyproject.toml` Commander upper bound
+3. Bump the `keepercommander==...` dependency in `pyproject.toml`
 4. `pip freeze > deploy/requirements-pinned.txt`
 5. Tag Keeper Manifest release matching new Commander minor

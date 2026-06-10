@@ -11,7 +11,7 @@
     "test_environment": "lab",
     "since_pin": "89047920a0df857e01fb59adcb0bfb9fa6db70bf",
     "last_verified": "2026-05-17",
-    "notes": "KSM applications are wired via Commander KSM commands, but the ownership marker is not yet persisted for ApplicationRecord, so re-plan still shows CREATE. A clean NOOP re-smoke is pending, so the family remains partial-live rather than live-proven."
+    "notes": "KSM applications are wired via Commander KSM commands, but the ownership marker is not yet persisted for ApplicationRecord, so re-plan still shows CREATE. A clean NOOP re-smoke is pending, so the family remains partial-live rather than live-proven; live apply/re-plan re-smoke is still pending."
   },
   "type": "object",
   "required": [

@@ -17,16 +17,16 @@ from keeper_manifest.providers.rest_provider_base import (
     plan_has_mutations,
 )
 
-_BLOCKS = ("automator_rules", "audit_alerts", "api_keys", "event_routes")
+_BLOCKS = ("automation_rules", "audit_alerts", "api_keys", "event_routes")
 _RESOURCE_TO_BLOCK = {
-    "events_automator_rule": "automator_rules",
+    "events_automation_rule": "automation_rules",
     "events_audit_alert": "audit_alerts",
     "events_api_key": "api_keys",
     "events_event_route": "event_routes",
 }
 _NEXT_ACTION = (
     "Keeper needs to ship or document event-routing configuration REST verbs "
-    "(audit alerts, API keys, automator rules, and routes); until then set "
+    "(audit alerts, API keys, event automation rules, and routes); until then set "
     "KEEPER_MANIFEST_KEEPER_EVENTS_ENDPOINT_BASE or the read/write endpoint overrides for "
     "a lab-proven API"
 )

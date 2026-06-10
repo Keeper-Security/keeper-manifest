@@ -1,0 +1,63 @@
+# =============================================================================
+# SHOWCASE · Legal (Veritas Compliance Group) · DORA PROFILE
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   dora-profile.v1 ............ PARTIAL (live with caveats — evidence rendered
+#                               from local reports; not a regulatory submission).
+#
+# AUTH CONTEXT: MC-admin auth (Veritas). DORA ICT-risk profile for a financial
+#   advisory client engagement.
+#
+# SANITIZED: LEI/entity illustrative; keeper_resources logical refs.
+# =============================================================================
+schema: dora-profile.v1
+name: veritas-client-dora-ict-profile
+version: "1"
+manager: keeper-manifest-showcase
+
+entity_name: "Veritas Client — Acme Bank S.A."
+lei_code: "213800EXAMPLE0000001"
+reviewed_by: "Veritas GRC Office"
+review_date: "2026-06-01"
+
+reporting:
+  output_dir: "dora-evidence/veritas/"
+  include_session_logs: true
+  include_rotation_history: true
+  audit_period_days: 365
+
+controls:
+  - article: art-9
+    paragraph: "4"
+    control_description: >
+      ICT risk management — privileged access via automated PAM with session
+      recording and MFA enforcement.
+    status: satisfied
+    keeper_resources:
+      - gw.healthcare-01
+      - cfg.veritas.grc
+    evidence_types:
+      - session_recording
+      - mfa_enforcement
+      - pam_configuration_snapshot
+
+  - article: art-9
+    paragraph: "4.a"
+    control_description: >
+      Password policies — privileged credentials rotated on schedule.
+    status: satisfied
+    keeper_resources:
+      - rotation.standard-90d
+    evidence_types:
+      - rotation_log
+
+  - article: art-28
+    paragraph: null
+    control_description: >
+      Third-party ICT risk — KSM-governed integrations with rotation evidence.
+    status: satisfied
+    keeper_resources:
+      - res.veritas.vendor-api-key
+    evidence_types:
+      - rotation_log
+      - compliance_report

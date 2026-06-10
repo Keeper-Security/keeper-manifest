@@ -73,7 +73,7 @@ Captured from the `chore/initial-drop` release snapshot. Run `git log` for exact
 
 | Metric | Value |
 |--------|-------|
-| Tests | **4,409 non-live tests passing** |
+| Tests | **4,441 non-live tests passing** |
 | Live tests | Opt-in lab PAM smoke: **7/7** scenarios (create/verify/NOOP re-plan/destroy) |
 | Manifest families | **55** registered (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list) — 20 Commander-backed apply, 15 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap |
 | CLI commands | **28** |

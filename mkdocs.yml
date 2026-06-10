@@ -81,6 +81,10 @@ nav:
       - PAM parity program: capabilities/PAM_PARITY_PROGRAM.md
       - Gap analysis: capabilities/GAP_ANALYSIS.md
       - Upstream blockers: capabilities/UPSTREAM_BLOCKERS.md
+      - Upstream blockers and workarounds: capabilities/UPSTREAM_BLOCKERS_AND_WORKAROUNDS.md
+      - KM direct vs upstream: capabilities/KM_DIRECT_VS_UPSTREAM_PLAN.md
+      - Apply envelope findings: capabilities/APPLY_ENVELOPE_FINDINGS.md
+      - Universal Secrets Sync findings: capabilities/UNIVERSAL_SECRETS_SYNC_FINDINGS.md
       - Live test results: capabilities/LIVE_TEST_RESULTS.md
       - Roadmap: capabilities/ROADMAP.md
 
@@ -105,10 +109,13 @@ nav:
       - NHI / AI agent design: families/NHI_AI_AGENT_DESIGN.md
       - Personal / shared report: families/PERSONAL_SHARED_REPORT.md
       - Drift watch: families/DRIFT_WATCH.md
+      - Multi-context apply envelope: families/MULTI_CONTEXT_APPLY_ENVELOPE.md
       - keeper-manifest run broker: families/KEEPER_MANIFEST_RUN.md
 
   - Use cases:
       - Overview: use-cases/README.md
+      - MSP showcase walkthrough: use-cases/SHOWCASE.md
+      - Showcase manifests (examples/showcase): https://github.com/Keeper-Security/keeper-manifest/tree/main/examples/showcase
       - PAM administrator: use-cases/pam-administrator.md
       - MSP administrator: use-cases/msp-administrator.md
       - Vault records admin: use-cases/vault-records-admin.md
@@ -120,6 +127,7 @@ nav:
 
   - Integrations:
       - Integration roadmap: integrations/INTEGRATION_ROADMAP.md
+      - Which tool when: integrations/WHICH_TOOL_WHEN.md
       - Terraform: integrations/TERRAFORM_INTEGRATION.md
       - Kubernetes operator design: integrations/K8S_OPERATOR_DESIGN.md
       - Kubernetes ESO: integrations/K8S_ESO_INTEGRATION.md
@@ -223,6 +231,7 @@ nav:
       - ADR-0005 Suspect markers: adr/ADR-0005-fail-closed-suspect-markers.md
       - ADR-0006 Per-agent MCP tokens: adr/ADR-0006-per-agent-mcp-tokens.md
       - ADR-0007 Audit log chain: adr/ADR-0007-audit-log-sha256-chain.md
+      - ADR-0008 Service Mode transport seam: adr/ADR-0008-service-mode-transport-seam.md
       - v2 roadmap decisions: adr/v2-roadmap-decisions.md
       - JIT support boundary: adr/jit-support-boundary.md
       - Gateway create projects design: adr/gateway-create-projects-design.md
@@ -237,6 +246,7 @@ nav:
           - Overview: live-proof/README.md
           - Lab proof 2026-06-03: live-proof/2026-06-03-lab-live-proof.md
           - MSP proof 2026-06-03: live-proof/2026-06-03-msp-live-proof.md
+          - MSP showcase proof 2026-06-05: live-proof/2026-06-05-msp-showcase-live-proof.md
 
   - Contributing:
       - Documentation style guide: STYLE.md

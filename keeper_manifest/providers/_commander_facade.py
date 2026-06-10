@@ -1,0 +1,102 @@
+"""Typed lazy import facade for Commander SDK touchpoints."""
+
+from __future__ import annotations
+
+import sys
+from types import ModuleType
+from typing import Any, Protocol, cast
+
+from keeper_manifest.core.errors import CapabilityError
+
+_INSTALL_COMMANDER = "pip install 'keepercommander>=18.0.0,<19'"
+
+
+class CommanderCommand(Protocol):
+    def execute(self, params: Any, **kwargs: Any) -> Any: ...
+
+
+def commander_module(module_name: str) -> ModuleType:
+    try:
+        __import__(module_name)
+        module = sys.modules[module_name]
+    except ImportError as exc:
+        raise CapabilityError(
+            reason=f"{module_name} unavailable: {type(exc).__name__}: {exc}",
+            next_action=_INSTALL_COMMANDER,
+        ) from exc
+    if not isinstance(module, ModuleType):
+        raise CapabilityError(
+            reason=f"{module_name} unavailable: import returned {type(module).__name__}",
+            next_action=_INSTALL_COMMANDER,
+        )
+    return module
+
+
+def commander_attr(module_name: str, attr_name: str) -> Any:
+    module = commander_module(module_name)
+    try:
+        return getattr(module, attr_name)
+    except AttributeError as exc:
+        raise CapabilityError(
+            reason=f"{module_name}.{attr_name} is unavailable",
+            next_action="upgrade keepercommander to a version that provides this command",
+        ) from exc
+
+
+def keeper_api_module() -> ModuleType:
+    return commander_module("keepercommander.api")
+
+
+def keeper_vault_module() -> ModuleType:
+    return commander_module("keepercommander.vault")
+
+
+def keeper_params_class() -> type[Any]:
+    return cast("type[Any]", commander_attr("keepercommander.params", "KeeperParams"))
+
+
+def record_add_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.recordv3", "RecordAddCommand"),
+    )
+
+
+def record_edit_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.recordv3", "RecordEditCommand"),
+    )
+
+
+def record_remove_command_class() -> type[CommanderCommand]:
+    try:
+        return cast(
+            "type[CommanderCommand]",
+            commander_attr("keepercommander.commands.base", "RecordRemoveCommand"),
+        )
+    except CapabilityError:
+        return cast(
+            "type[CommanderCommand]",
+            commander_attr("keepercommander.commands.record", "RecordRemoveCommand"),
+        )
+
+
+def ksm_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]", commander_attr("keepercommander.commands.ksm", "KSMCommand")
+    )
+
+
+def pam_project_import_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.pam_import.edit", "PAMProjectImportCommand"),
+    )
+
+
+def pam_project_extend_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.pam_import.extend", "PAMProjectExtendCommand"),
+    )

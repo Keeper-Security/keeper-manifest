@@ -60,6 +60,7 @@ from keeper_manifest.core.models_cspm import CspmRemediationManifestV1
 from keeper_manifest.core.models_db_access import DbAccessPolicyManifestV1
 from keeper_manifest.core.models_device_approval import DeviceApprovalManifestV1
 from keeper_manifest.core.models_dora import DoraProfileManifestV1
+from keeper_manifest.core.models_email import EMAIL_FAMILY, OutboundEmailManifestV1
 from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
 from keeper_manifest.core.models_enterprise_api_key import (
     ENTERPRISE_API_KEY_FAMILY,
@@ -97,6 +98,7 @@ from keeper_manifest.core.models_rotation import RotationPolicyManifestV1
 from keeper_manifest.core.models_saas_rotation import SaaSRotationManifestV1
 from keeper_manifest.core.models_scim import ScimManifestV1
 from keeper_manifest.core.models_secret_scanner import SecretScannerBridgeManifestV1
+from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
 from keeper_manifest.core.models_siem import SiemManifestV1
 from keeper_manifest.core.models_slack_gate import SlackApprovalGateManifestV1
 from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
@@ -179,6 +181,8 @@ class PlanLoadBundle:
     mcp_allowlist: McpAllowlistManifest | None
     workflow: WorkflowManifestV1 | None
     saas_rotation: SaaSRotationManifestV1 | None
+    secrets_sync: SecretsSyncManifestV1 | None
+    email: OutboundEmailManifestV1 | None
     epm_policy: EpmPolicyManifestV1 | None
     manifest_name: str
     order: list[str]
@@ -193,6 +197,8 @@ class PlanLoadBundle:
     live_rotation_policies: dict[str, Any]
     live_policies: dict[str, Any]
     live_saas_rotation: dict[str, Any]
+    live_secrets_sync: dict[str, Any]
+    live_email_configs: dict[str, Any]
     live_scim_endpoints: dict[str, Any]
     live_tunnel_configs: dict[str, Any]
     live_connection_profiles: dict[str, Any]
@@ -390,6 +396,7 @@ def _load_plan_context(
     scim = enterprise = enterprise_api_key = privileged_access = nhi = None
     ai_agent = agentic_skill_policy = agent_memory_policy = mcp_allowlist = None
     workflow = saas_rotation = ai_act = ai_policy = ai_token = cmmc = None
+    secrets_sync = email = None
     dora = pqc = itsm_gate = slack_gate = mcp_binding = spiffe = None
     workflow_gate = trust_chain = connection_profile_m = db_access = None
     gateway_ha = tunnel_m = pipeline_env = cloud_jit = compliance_m = None
@@ -449,6 +456,10 @@ def _load_plan_context(
             workflow = workflow_manifest
         case SaaSRotationManifestV1() as saas_rotation_manifest:
             saas_rotation = saas_rotation_manifest
+        case SecretsSyncManifestV1() as secrets_sync_manifest:
+            secrets_sync = secrets_sync_manifest
+        case OutboundEmailManifestV1() as email_manifest:
+            email = email_manifest
         case AiActProfileManifestV1() as ai_act_manifest:
             ai_act = ai_act_manifest
         case AiPolicyManifestV1() as ai_policy_manifest:
@@ -535,6 +546,10 @@ def _load_plan_context(
         manifest_name = "keeper-workflow"
     elif saas_rotation is not None:
         manifest_name = "keeper-saas-rotation"
+    elif secrets_sync is not None:
+        manifest_name = "keeper-secrets-sync"
+    elif email is not None:
+        manifest_name = email.name or EMAIL_FAMILY
     elif epm_policy is not None:
         manifest_name = EPM_POLICY_FAMILY
     elif ai_act is not None:
@@ -693,6 +708,8 @@ def _load_plan_context(
                 for c in (list(saas_rotation.rotations) + list(saas_rotation.bindings))
                 if c.uid_ref
             ]
+        elif secrets_sync is not None:
+            order = [c.uid_ref for c in secrets_sync.sync_configs if c.uid_ref]
         elif ai_act is not None:
             order = []
         elif ai_policy is not None:
@@ -785,6 +802,8 @@ def _load_plan_context(
         ai_agent=ai_agent,
         workflow=workflow,
         saas_rotation=saas_rotation,
+        secrets_sync=secrets_sync,
+        email=email,
         ai_act=ai_act,
         ai_policy=ai_policy,
         ai_token=ai_token,
@@ -824,6 +843,8 @@ def _load_plan_context(
     live_rotation_policies: dict[str, Any] = {}
     live_policies: dict[str, Any] = {}
     live_saas_rotation: dict[str, Any] = {}
+    live_secrets_sync: dict[str, Any] = {}
+    live_email_configs: dict[str, Any] = {}
     live_scim_endpoints: dict[str, Any] = {}
     live_tunnel_configs: dict[str, Any] = {}
     live_connection_profiles: dict[str, Any] = {}
@@ -1007,6 +1028,18 @@ def _load_plan_context(
             "discover_saas_rotation",
             saas_rotation,
         )
+    elif secrets_sync is not None:
+        live_secrets_sync = _discover_optional_plan_state(
+            provider,
+            "discover_secrets_sync",
+            secrets_sync,
+        )
+    elif email is not None:
+        live_email_configs = _discover_optional_plan_state(
+            provider,
+            "discover_email_configs",
+            email,
+        )
     elif scim is not None:
         live_scim_endpoints = _discover_optional_plan_state(
             provider,
@@ -1056,6 +1089,8 @@ def _load_plan_context(
         and jit is None
         and scim is None
         and saas_rotation is None
+        and secrets_sync is None
+        and email is None
         and tunnel_m is None
         and epm is None
         and epm_policy is None
@@ -1097,6 +1132,8 @@ def _load_plan_context(
         mcp_allowlist=mcp_allowlist,
         workflow=workflow,
         saas_rotation=saas_rotation,
+        secrets_sync=secrets_sync,
+        email=email,
         epm_policy=epm_policy,
         ai_act=ai_act,
         ai_policy=ai_policy,
@@ -1138,6 +1175,8 @@ def _load_plan_context(
         live_rotation_policies=live_rotation_policies,
         live_policies=live_policies,
         live_saas_rotation=live_saas_rotation,
+        live_secrets_sync=live_secrets_sync,
+        live_email_configs=live_email_configs,
         live_scim_endpoints=live_scim_endpoints,
         live_tunnel_configs=live_tunnel_configs,
         live_connection_profiles=live_connection_profiles,
@@ -1198,6 +1237,8 @@ def _make_provider(
     ai_agent: AiAgentManifest | None = None,
     workflow: WorkflowManifestV1 | None = None,
     saas_rotation: SaaSRotationManifestV1 | None = None,
+    secrets_sync: SecretsSyncManifestV1 | None = None,
+    email: OutboundEmailManifestV1 | None = None,
     ai_act: AiActProfileManifestV1 | None = None,
     ai_policy: AiPolicyManifestV1 | None = None,
     ai_token: AiTokenManifestV1 | None = None,
@@ -1246,6 +1287,10 @@ def _make_provider(
         manifest_name = "keeper-workflow"
     elif saas_rotation is not None:
         manifest_name = "keeper-saas-rotation"
+    elif secrets_sync is not None:
+        manifest_name = "keeper-secrets-sync"
+    elif email is not None:
+        manifest_name = email.name or EMAIL_FAMILY
     elif policy is not None:
         manifest_name = policy.name
     else:
@@ -1290,6 +1335,8 @@ def _make_provider(
             ("ai_agent", ai_agent, True),
             ("workflow", workflow, True),
             ("saas_rotation", saas_rotation, True),
+            ("secrets_sync", secrets_sync, True),
+            ("email", email, True),
             ("device_approval", device_approval, True),
             ("automator", automator, True),
             ("gateway_ha", gateway_ha, True),

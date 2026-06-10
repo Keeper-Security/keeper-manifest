@@ -1,0 +1,20 @@
+# =============================================================================
+# SHOWCASE · Retail (Prism) · AUTOMATOR
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-automator.v1 ......... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Prism). Registers a Keeper Automator endpoint for
+#   unattended device approval (node_id 0 = enterprise root).
+#
+# SANITIZED: automator URL is an example.com placeholder.
+# =============================================================================
+schema: keeper-automator.v1
+automators:
+  - uid_ref: automator.prism.device-approval
+    name: prism-device-approval-automator
+    node_id: 0
+    url: https://automator.prism.example.com/keeper
+    enabled: true
+    skills:
+      - device

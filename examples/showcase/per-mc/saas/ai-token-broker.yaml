@@ -1,0 +1,49 @@
+# =============================================================================
+# SHOWCASE · SaaS (Aurea) · AI TOKEN BROKER
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   ai-token.v1 ................ REST/env-only (NOT a Commander apply path).
+#                               Consumed by `keeper-manifest run` to mint a
+#                               process-scoped credential and exec a child.
+#
+# KNOWN GAP: the broker cannot mint truly scoped KSM credentials yet (public KSM
+#   scoped-client API unavailable) — it is FAIL-CLOSED by default. Explicit
+#   passthrough requires KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1.
+#
+# Smoke the broker without executing the wrapped command:
+#   keeper-manifest run --identity aurea-snowflake-etl \
+#     --manifest examples/showcase/per-mc/saas/ai-token-broker.yaml --dry-run -- true
+#
+# SANITIZED: resources point at logical vault uid_refs (mirror records).
+# =============================================================================
+schema: ai-token.v1
+name: aurea-ai-token-broker
+version: "1"
+manager: keeper-manifest-showcase
+
+tokens:
+  - name: aurea-snowflake-etl
+    description: "Short-lived read scope for the Snowflake ETL service record"
+    agent_uid_ref: nhi.aurea-etl-broker
+    ttl_seconds: 300
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 60
+    resources:
+      - uid_ref: rec.aurea.snowflake-etl-creds
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false
+
+  - name: aurea-openai-key
+    description: "Short-lived read scope for the OpenAI API key record"
+    agent_uid_ref: nhi.aurea-ai-broker
+    ttl_seconds: 300
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 30
+    resources:
+      - uid_ref: rec.aurea.openai-api-key
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false

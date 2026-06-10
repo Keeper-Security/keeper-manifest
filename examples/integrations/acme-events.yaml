@@ -4,7 +4,7 @@ schema: keeper-integrations-events.v1
 name: acme-enterprise-events
 manager: keeper-manifest
 
-automator_rules:
+automation_rules:
   - uid_ref: ev.auto.share-alert
     name: Webhook on privileged share
     trigger: share

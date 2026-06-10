@@ -43,6 +43,8 @@ _PLAN_STATE_ATTRS: dict[str, str] = {
     "workflow_gate": "live_workflow_gates",
     "siem": "live_siem_alerts",
     "saas_rotation": "live_saas_rotation",
+    "secrets_sync": "live_secrets_sync",
+    "email": "live_email_configs",
     "tunnel_m": "live_tunnel_configs",
     "connection_profile_m": "live_connection_profiles",
     "gateway_ha": "live_gateway_ha",

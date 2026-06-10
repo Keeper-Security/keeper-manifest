@@ -16,9 +16,9 @@ from keeper_manifest.core.diff_helpers import (
 )
 from keeper_manifest.core.models_integrations_events import EventsManifestV1
 
-_BLOCK_ORDER = ("automator_rules", "audit_alerts", "api_keys", "event_routes")
+_BLOCK_ORDER = ("automation_rules", "audit_alerts", "api_keys", "event_routes")
 _RESOURCE_BY_BLOCK = {
-    "automator_rules": "events_automator_rule",
+    "automation_rules": "events_automation_rule",
     "audit_alerts": "events_audit_alert",
     "api_keys": "events_api_key",
     "event_routes": "events_event_route",
@@ -210,7 +210,7 @@ def _normalise_payload(block: str, payload: dict[str, Any]) -> dict[str, Any]:
         out["event_types"] = _event_types_from_readback(out["events"])
     if "roles" not in out and "integration" in out:
         out["roles"] = _roles_from_readback(out["integration"])
-    if block == "automator_rules":
+    if block == "automation_rules":
         out.setdefault("filter_tags", [])
     if block == "audit_alerts":
         out.setdefault("severity", "medium")

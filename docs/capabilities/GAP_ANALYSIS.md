@@ -12,7 +12,7 @@ Reviewed against the current Keeper Manifest provider code, packaged schemas, an
 
 Automated drift check: `python3 scripts/coverage/capability_audit.py --fail-on-drift`.
 
-Latest audit result: **clean**. The audit reports **55** canonical families, **20** Commander-backed rows, **15** partial Commander rows, **2** REST/env rows, **2** external CLI rows, and **16** upstream gaps. These counts match `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` and `CAPABILITY_STATUS.md`; any mismatch is a release-blocking documentation defect. History of the count changes is in the dated deltas below.
+Latest audit result: **clean**. The audit reports **58** canonical families, **20** Commander-backed rows, **18** partial Commander rows, **2** REST/env rows, **2** external CLI rows, and **16** upstream gaps. These counts match `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` and `CAPABILITY_STATUS.md`; any mismatch is a release-blocking documentation defect. Multi-context apply envelope proof is mock/plan only; live Commander evidence is pending. History of the count changes is in the dated deltas below.
 
 2026-06-03 delta: `epm-policy.v1` promoted from partial → **Commander-backed** after Phase G live proof on a PEDM-enabled lab tenant. The live smoke added a disabled monitor/audit policy, verified it via `PedmPolicyListCommand`, deleted it, and verified absence. `keeper-epm.v1` remains partial until wrapper-level live proof is captured. Phase G also added sanitized lab and MSP proof summaries under `docs/live-proof/`, including KSM helper lifecycle/usage proof, workflow create/readback/delete proof, enterprise online validate with 20 objects, MSP `msp-environment.v1` create/verify/surgical-teardown proof, and an MSP target-admin plan-level row. The managed-company `--allow-delete` whole-state delete footgun is now fixed: omitted live managed companies are deletion candidates only when their live `manager` marker matches the manifest manager.
 
@@ -25,7 +25,7 @@ Latest audit result: **clean**. The audit reports **55** canonical families, **2
 | Class | Count | Contract |
 |---|---:|---|
 | **Commander-backed** | 20 | `apply(commander)` has a concrete Keeper Commander write path. |
-| **Partial Commander apply** | 15 | A write path exists for the named slice; unsupported fields fail closed with `CapabilityError`. (`epm-policy.v1` promoted to Commander-backed 2026-06-03; `keeper-epm.v1` wrapper proof remains partial.) |
+| **Partial Commander apply** | 18 | A write path exists for the named slice; unsupported fields fail closed with `CapabilityError`. (`epm-policy.v1` promoted to Commander-backed 2026-06-03; `keeper-epm.v1` wrapper proof remains partial; `keeper-secrets-sync.v1` USS wired and capability-guarded, live readback gated on Commander 18.0.5+ in the e2e venv.) |
 | **REST / env provider** | 2 | Delivery uses endpoint-configured providers, not Commander. |
 | **External CLI shim** | 2 | Delivery shells to `kubectl` or `terraform`. |
 | **Upstream gap** | 16 | Mock plan/apply and schema validation work; live ownership waits on Commander or product APIs. |
@@ -60,14 +60,15 @@ Latest audit result: **clean**. The audit reports **55** canonical families, **2
 | Family | Works today | Boundary | Arrival path |
 |---|---|---|---|
 | `pam-connection-profile.v1` | `PAMConnectionEditCommand` applies protocol, port, recording, launch/admin user fields; target-record `pamSettings.connection` readback covers protocol/port. | No delete verb; no standalone profile list/export; DAG-only/admin/launch readback remains partial. | Promote after Commander exposes list/delete semantics or a stable project export slice. |
-| `keeper-drive.v1` | Folders create via `keeper_drive.create_folder_v3`; empty file records create via `create_record_v3`; share/permission apply is wired through `share_record_v3` / `update_record_share_v3`. | Upload materialization, deterministic folder placement after create, and stable live folder/file listing are absent. T13-01 live re-plan still emitted CREATE because Commander did not resolve the manifest-scoped Drive rows. | Promote when Commander exposes stable Drive list/readback APIs and a usable folder-key cache for file placement. |
+| `keeper-drive.v1` | Folders create via `nested_share_folder.create_folder_v3`; empty file records create via `create_record_v3`; share/permission apply is wired through `share_record_v3` / `update_record_share_v3`. | Upload materialization, deterministic folder placement after create, and stable live folder/file listing are absent. T13-01 live re-plan still emitted CREATE because Commander did not resolve the manifest-scoped Drive rows. | Promote when Commander exposes stable Drive list/readback APIs and a usable folder-key cache for file placement. |
+| `keeper-email.v1` | `email-config create/list/delete` wired via Commander email commands; secrets resolved from vault record refs. | `email-config list` prints JSON to stdout, so readback is best-effort and depends on stdout parsing. | Promote after live proof and a stable list/readback contract. |
 | `keeper-epm.v1` | PEDM policy add/edit/delete commands are wired through the wrapper manifest. | Requires a PEDM-enabled tenant; wrapper-level live proof is pending. | Promote after wrapper smoke on a PEDM-enabled tenant. |
 | `keeper-privileged-access.v1` | PAM access user provision/deprovision, group membership commands, and partial readback are wired. | Empty privileged-group create has no Commander verb; standalone user readback depends on Commander `PAMAccessUserListCommand` availability. | Promote after live PAM tenant proof. |
 | `keeper-pam-extended.v1` | Discovery rules add/update/remove work through `PAMGatewayActionDiscoverRule*Command`. | Named rotation schedules, gateway configs, and service mappings are not covered. | Promote discovery-rule subset after live proof; schedules wait for a named-schedule API. |
 | `jit-access.v1` | JIT settings and the PAM workflow workaround are modeled. | Native request/approve/revoke policy ownership and `rotation_on_release` wait on Vendor PAM lifecycle APIs. | Vendor PAM v0.2.0 milestone. |
 | `gateway-ha.v1` | `max_instances` applies through `PAMSetMaxInstancesCommand`. | HA topology, health policy, failover, membership, and delete have no Commander verb. | No release window published; recheck every Commander release branch. |
 | `keeper-integrations-events.v1` | Audit-alert routes and API keys apply; readback covers alerts and keys. | Automator rules remain declaration-only. | Promote each sub-row as its Commander verb lands. |
-| `keeper-integrations-identity.v1` | Domains, SCIM, API keys, and Automator rows apply. | SSO providers and outbound email remain declaration-only. | Promote each sub-row as its Commander verb lands. |
+| `keeper-integrations-identity.v1` | Domains, SCIM, API keys, Automator rows, and SSO providers (SAML + metadata upload + `sso_idp_entity_id`) apply. | OIDC SSO, `default_role_uid_ref`, and outbound email remain declaration-only. | Promote each sub-row as its Commander verb lands. |
 | `compliance-bundle.v1` | Evidence files generate from Commander reports. | Tenant compliance policy and attestation vault records have no writer. | Promote attestation when Commander exposes an attestation-record writer. |
 | `continuous-evidence-stream.v1` | Dry-run emits scheduled export work. | Commander has no scheduler or streaming evidence API. | External scheduler remains the production path until a Keeper streaming API ships. |
 | `cmmc-profile.v1` | Dry-run emits mapping-report work. | Commander has no CMMC policy writer. | Promote when Keeper exposes compliance-profile policy apply. |
@@ -107,13 +108,17 @@ All rows below are **Roadmap**, not Supported. Validate and mock-plan work; live
 | `spiffe-binding.v1` | SPIFFE policy enforcement API. | Keeper exposes SPIFFE/SVID policy binding enforcement; local `spiffe-verify` remains the interim path. |
 | `pqc-policy.v1` | Tenant PQC policy verb. | Commander exposes a tenant PQC policy writer/readback command. |
 
+## Resolved cross-surface gaps
+
+| Surface | Resolution | Notes |
+|---|---|---|
+| Mixed-auth apply | `keeper-manifest-apply-envelope.v1` sequences MSP + vault contexts with explicit `--context` overrides. | Mock/plan/apply wired; service provider unsupported. |
+
 ## Cross-surface Gaps
 
 | Surface | Current behavior | Missing primitive |
 |---|---|---|
-| Mixed-auth apply | One manifest document and one active auth context per `apply`; `target_mc` frames supported single-family Commander operations only. | Multi-family manifest envelope plus safe Commander session multiplexing / credential broker handoff. |
 | `lock.unlock: workflow_approval` | Parsed and fails closed before provider calls. | Commander/workflow approval receipt hook that can issue, verify, consume, and audit an approval at plan/apply time. |
-| Cedar policy engine | `validate_policy(..., engine=CEDAR)` returns `evaluated=false`; OPA is the only evaluator. | Supported Cedar parser/evaluator or CLI contract plus entity/schema mapping for Keeper Manifest resources. |
 | `keeper-agent-kit.v1` | Keeper SAK governance writer. | Marketplace / `npx` skill tooling remains the delivery lane. |
 | `pipeline-ephemeral-environment.v1` | Single pipeline environment lifecycle primitive. | Compose KSM token, PAM resource, tunnel, rotation, and workflow today. |
 | `itsm-approval-gate.v1` | ITSM approval gate API. | External ServiceNow/Jira bridge remains the delivery lane. |
@@ -128,10 +133,11 @@ All rows below are **Roadmap**, not Supported. Validate and mock-plan work; live
 | Surface | Resolution | Follow-up |
 |---|---|---|
 | MSP managed-company `--allow-delete` | RESOLVED 2026-06-03: delete candidates are now ownership-marker-gated. A live managed-company row is planned as DELETE only when its `manager` field matches the manifest manager; unmarked or foreign-managed rows are never deletion candidates, even under `--allow-delete`. | Commander exposes no persisted per-MC Keeper Manifest ownership marker today, so live manifest-driven managed-company deletion is effectively disabled against real tenants on the safe side. Live MSP managed-company removal remains an explicit surgical `msp-remove` operation until Commander exposes a durable marker/readback surface. |
+| Cedar policy engine | Local `cedar authorize` evaluator now runs when the CLI is present; missing binary returns `evaluated=false` with a clear error. | Extend entity mapping as Cedar policy usage expands; keep pace with Cedar CLI contract changes. |
 
 ## Next Promotion Order
 
 1. **Live-proof partial rows:** `gateway-ha.v1` max_instances, `keeper-privileged-access.v1`, `keeper-epm.v1`.
 2. **Readback closure:** `pam-connection-profile.v1`, `rotation-policy.v1`, `keeper-saas-rotation.v1`, `keeper-siem.v1`.
-3. **Integration sub-row completion:** `automator_rules`, `sso_providers`, `outbound_email`, SIEM recipient readback.
+3. **Integration sub-row completion:** `automation_rules`, `outbound_email`, `sso_providers` OIDC/default-role support, SIEM recipient readback.
 4. **Upstream watch:** every Commander release for NHI/AI lifecycle surfaces; Vendor PAM v0.2.0 for native JIT/cloud-JIT.

@@ -1,6 +1,6 @@
 """Mixin — keeper-drive.v1 resource family for CommanderCliProvider.
 
-Wires folder and file (record) creation to the ``keepercommander.keeper_drive``
+Wires folder and file (record) creation to the ``keepercommander.nested_share_folder``
 helpers: ``create_folder_v3`` and ``create_record_v3``.
 
 Scope limitations (documented in capability matrix):
@@ -66,7 +66,7 @@ class _KeeperDriveMixin:
         *,
         dry_run: bool = False,
     ) -> list[ApplyOutcome]:
-        """Apply a keeper-drive.v1 plan using Commander ``keeper_drive`` helpers.
+        """Apply a keeper-drive.v1 plan using Commander nested share folder helpers.
 
         Creates folders in topological order (parents before children) using
         ``create_folder_v3``, creates file records using ``create_record_v3``,
@@ -76,12 +76,12 @@ class _KeeperDriveMixin:
         Returns one :class:`ApplyOutcome` per change row.
         """
         try:
-            import keepercommander.keeper_drive as _kd  # noqa: PLC0415
+            import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
             from keepercommander import api as _commander_api  # noqa: PLC0415
         except ImportError as exc:
             raise CapabilityError(
-                reason="keeper-drive.v1 apply requires keepercommander.keeper_drive",
-                next_action="upgrade keepercommander to a version that provides keeper_drive helpers",
+                reason="keeper-drive.v1 apply requires keepercommander.nested_share_folder",
+                next_action="upgrade keepercommander to a version that provides nested_share_folder helpers",
             ) from exc
 
         params = self._get_keeper_params()  # type: ignore[attr-defined]
@@ -153,7 +153,7 @@ class _KeeperDriveMixin:
                     raise CapabilityError(
                         reason=(
                             f"keeper-drive.v1 share apply requires "
-                            f"keepercommander.keeper_drive.{command_name}"
+                            f"keepercommander.nested_share_folder.{command_name}"
                         ),
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -418,12 +418,12 @@ class _KeeperDriveMixin:
         Missing rows are omitted, causing the diff to keep CREATE rows.
         """
         try:
-            import keepercommander.keeper_drive as _kd  # noqa: PLC0415
+            import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
             from keepercommander import api as _api  # noqa: PLC0415
         except ImportError as exc:
             raise CapabilityError(
-                reason="keeper-drive.v1 discover requires keepercommander Keeper Drive helpers",
-                next_action="upgrade keepercommander to a version that provides keeper_drive helpers",
+                reason="keeper-drive.v1 discover requires keepercommander nested share folder helpers",
+                next_action="upgrade keepercommander to a version that provides nested_share_folder helpers",
             ) from exc
 
         params = self._get_keeper_params()  # type: ignore[attr-defined]
@@ -556,7 +556,9 @@ def _namespaced_ref(kind: str, uid_ref: str) -> str:
 
 
 def _resolve_keeper_drive_record_uid(kd_module: Any, params: Any, *identifiers: str) -> str | None:
-    resolver = getattr(kd_module, "resolve_kd_record_uid", None)
+    resolver = getattr(kd_module, "resolve_nested_share_record_uid", None)
+    if not callable(resolver):
+        resolver = getattr(kd_module, "resolve_kd_record_uid", None)
     if not callable(resolver):
         return None
     for identifier in _identifier_candidates(*identifiers):
@@ -567,7 +569,9 @@ def _resolve_keeper_drive_record_uid(kd_module: Any, params: Any, *identifiers: 
 
 
 def _resolve_keeper_drive_folder_uid(kd_module: Any, params: Any, *identifiers: str) -> str | None:
-    resolver = getattr(kd_module, "resolve_kd_folder_uid", None)
+    resolver = getattr(kd_module, "resolve_nested_share_folder_uid", None)
+    if not callable(resolver):
+        resolver = getattr(kd_module, "resolve_kd_folder_uid", None)
     if not callable(resolver):
         resolver = getattr(kd_module, "resolve_folder_identifier", None)
     if not callable(resolver):

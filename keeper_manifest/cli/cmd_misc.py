@@ -113,7 +113,7 @@ def orient() -> None:
     prov.add_column("Use")
     prov.add_row("mock", "Offline / CI (in-memory)")
     prov.add_row("commander", "Live tenant (keepercommander session)")
-    prov.add_row("service", "Future HTTP integration stub")
+    prov.add_row("service", "HTTP client to Commander Service Mode daemon (single api-key)")
     console.print(prov)
     console.print()
     console.print("Full agent runbook: docs/AGENT_RUNBOOK.md")

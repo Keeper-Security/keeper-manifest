@@ -1,0 +1,26 @@
+# =============================================================================
+# SHOWCASE · Retail (Prism) · PAM TUNNELS
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-tunnel.v1 ............ Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Prism). Declares the TCP tunnels used to reach
+#   the catalog DB + Redis cache through the PAM gateway.
+# =============================================================================
+schema: keeper-tunnel.v1
+
+tunnels:
+  - uid_ref: tun.prism.catalog-db
+    name: prism-catalog-postgres-tunnel
+    protocol: tcp
+    enabled: true
+
+  - uid_ref: tun.prism.redis
+    name: prism-redis-cache-tunnel
+    protocol: tcp
+    enabled: true
+
+  - uid_ref: tun.prism.staging-debug
+    name: prism-staging-debug-tunnel
+    protocol: tcp
+    enabled: false

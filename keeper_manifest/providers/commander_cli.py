@@ -1900,6 +1900,7 @@ from keeper_manifest.providers._commander.workflow import (  # noqa: F401, E402
 from keeper_manifest.providers._commander_mixins import (  # noqa: E402
     _AutomatorMixin,
     _ComplianceMixin,
+    _EmailConfigMixin,
     _EnterpriseApiKeyMixin,
     _EnterpriseMixin,
     _GatewayHaMixin,
@@ -1932,6 +1933,7 @@ class CommanderCliProvider(
     _EnterpriseApiKeyMixin,
     _GatewayHaMixin,
     _IntegrationsMixin,
+    _EmailConfigMixin,
     _RotationMixin,
     _SiemMixin,
     _WorkflowEpmMixin,

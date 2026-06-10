@@ -1,0 +1,80 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian Trust Partners) · ENTERPRISE STRUCTURE
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-enterprise.v1 ......... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth for Meridian Trust Partners (bootstrapped via
+#   ../../bootstrap/fintech-meridian.yaml). NOT MSP-parent auth.
+#
+# FOOTGUN (enterprise enforcements drift): role `enforcements` are normalized
+#   server-side, so a clean re-plan can show phantom diffs. Apply with:
+#     keeper-manifest apply --provider commander --plan-ignore-fields enforcements <file>
+#   (Phase F also matches users by email secondary key — see enterprise_diff.py.)
+#
+# SANITIZED: @example.com user emails; nodes/roles/teams illustrative.
+# =============================================================================
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: node.meridian.root
+    name: "Meridian Trust Partners"
+
+  - uid_ref: node.meridian.security
+    name: Security
+    parent_uid_ref: keeper-enterprise:nodes:node.meridian.root
+
+  - uid_ref: node.meridian.advisory
+    name: Advisory Desk
+    parent_uid_ref: keeper-enterprise:nodes:node.meridian.root
+
+users:
+  - uid_ref: user.meridian.ciso
+    email: ciso@meridian-trust.example.com
+    name: "Meridian CISO"
+    node_uid_ref: keeper-enterprise:nodes:node.meridian.security
+    job_title: Chief Information Security Officer
+    role_uid_refs:
+      - keeper-enterprise:roles:role.meridian.security-admin
+
+  - uid_ref: user.meridian.pamop
+    email: pam-operator@meridian-trust.example.com
+    name: "Meridian PAM Operator"
+    node_uid_ref: keeper-enterprise:nodes:node.meridian.advisory
+    job_title: Privileged Access Operator
+    role_uid_refs:
+      - keeper-enterprise:roles:role.meridian.pam-operator
+
+roles:
+  - uid_ref: role.meridian.security-admin
+    name: "Meridian Security Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.meridian.security
+    user_uid_refs:
+      - keeper-enterprise:users:user.meridian.ciso
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.meridian.security
+    privileges:
+      - manage_nodes
+      - manage_roles
+    visible_below: true
+
+  - uid_ref: role.meridian.pam-operator
+    name: "Meridian PAM Operator"
+    node_uid_ref: keeper-enterprise:nodes:node.meridian.advisory
+    user_uid_refs:
+      - keeper-enterprise:users:user.meridian.pamop
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.meridian.advisory
+    privileges:
+      - manage_pam
+
+teams:
+  - uid_ref: team.meridian.security
+    name: "Meridian Security"
+    node_uid_ref: keeper-enterprise:nodes:node.meridian.security
+    user_uid_refs:
+      - keeper-enterprise:users:user.meridian.ciso
+    role_uid_refs:
+      - keeper-enterprise:roles:role.meridian.security-admin
+    restrict_edit: false
+    restrict_share: true

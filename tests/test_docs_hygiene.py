@@ -29,6 +29,15 @@ PUBLIC_LEAK_PATTERNS = [
     "REL-5121",
     "REL-AI-001",
 ]
+PAM_ALIGNMENT_FAMILIES = {
+    "pam-environment.v1",
+    "keeper-privileged-access.v1",
+    "keeper-pam-extended.v1",
+    "keeper-tunnel.v1",
+    "pam-connection-profile.v1",
+    "db-access-policy.v1",
+    "gateway-ha.v1",
+}
 
 
 def _public_docs() -> list[Path]:
@@ -144,6 +153,36 @@ def test_public_repo_avoids_personal_and_review_leak_markers() -> None:
                 if marker in text:
                     failures.append(f"{path}: contains {marker!r}")
     assert failures == []
+
+
+def test_alignment_matrix_maps_pam_rows_to_pam_not_kcm() -> None:
+    matrix = Path("keeper-alignment/capability-matrix.md").read_text(encoding="utf-8")
+    failures: list[str] = []
+    for line in matrix.splitlines():
+        if not line.startswith("| `"):
+            continue
+        columns = [part.strip() for part in line.strip("|").split("|")]
+        family = columns[0].strip("`")
+        if family in PAM_ALIGNMENT_FAMILIES and "keeper-connection-manager" in line.lower():
+            failures.append(line)
+
+    assert failures == []
+
+
+def test_preview_surfaces_are_marked_reference_not_production() -> None:
+    required = [
+        Path("kubernetes/README.md"),
+        Path("preview/crossplane/README.md"),
+        Path("preview/pulumi/README.md"),
+    ]
+
+    missing = [
+        str(path)
+        for path in required
+        if "reference implementation - not production"
+        not in path.read_text(encoding="utf-8").lower()
+    ]
+    assert missing == []
 
 
 def test_cli_reference_matches_visible_top_level_commands() -> None:

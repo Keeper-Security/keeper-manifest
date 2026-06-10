@@ -130,7 +130,7 @@ The five-minute walkthrough lives at [`Quick start`](start/QUICK_START.md). A co
 
 | Area | Status | What ships |
 |------|--------|------------|
-| Manifest families | Mixed | 55 registered family identifiers (55 with packaged schemas) across PAM, vault, MSP, KSM, NHI, AI governance, compliance, and integration bridges. The current contract is 20 Supported Commander-backed families, 15 Preview partial Commander families, 2 REST/env providers, 2 external CLI shims, and 16 upstream gaps. [`Capability status`](capabilities/CAPABILITY_STATUS.md) owns the exact per-family claim. |
+| Manifest families | Mixed | 58 registered family identifiers (58 with packaged schemas) across PAM, vault, MSP, KSM, NHI, AI governance, compliance, and integration bridges. The current contract is 20 Supported Commander-backed families, 18 Preview partial Commander families, 2 REST/env providers, 2 external CLI shims, and 16 upstream gaps. [`Capability status`](capabilities/CAPABILITY_STATUS.md) owns the exact per-family claim. |
 | Surface coverage | Supported / Preview mix | PAM, vault, MSP, and KSM in one CLI and one mental model. Per-family limits live in [`Capability status`](capabilities/CAPABILITY_STATUS.md). |
 | Providers | Supported | `mock` for offline CI, `commander` for live tenants. Same code path. |
 | CLI loop | Status follows family | `validate` then `plan` then `apply`. `plan` is the delta. `apply` converges Supported/Preview state and raises `CapabilityError` for Gap rows. |

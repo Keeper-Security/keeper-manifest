@@ -28,6 +28,7 @@ from keeper_manifest.core.models_compliance import ComplianceBundleManifestV1
 from keeper_manifest.core.models_dora import DoraProfileManifestV1
 from keeper_manifest.core.models_evidence_stream import ContinuousEvidenceStreamManifestV1
 from keeper_manifest.core.planner import build_plan
+from keeper_manifest.providers._commander_handlers.compliance import ComplianceHandler
 from keeper_manifest.providers._commander_mixins.compliance import _ComplianceMixin
 from keeper_manifest.providers.mock import MockProvider
 
@@ -115,6 +116,27 @@ def test_commander_apply_compliance_dry_run_plans_report_without_running_it(
     outcomes = provider.apply_compliance_m_plan(_plan_for(manifest), dry_run=True)
 
     assert provider.calls == []
+    assert outcomes[0].action == "would_generate"
+    assert outcomes[0].details["command"] == [
+        "security-audit",
+        "report",
+        "--format",
+        "json",
+        "--sanitize-uids",
+    ]
+
+
+def test_compliance_handler_dry_run_plans_report_without_running_it(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    manifest = _compliance_manifest(tmp_path)
+    handler = ComplianceHandler(
+        run_cmd=lambda args: calls.append(args) or "[]",
+        apply_manifest_path=str(tmp_path / "manifest.yaml"),
+    )
+
+    outcomes = handler.apply_compliance_m_plan(_plan_for(manifest), dry_run=True)
+
+    assert calls == []
     assert outcomes[0].action == "would_generate"
     assert outcomes[0].details["command"] == [
         "security-audit",

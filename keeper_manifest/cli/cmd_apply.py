@@ -7,7 +7,9 @@ import importlib
 from typing import Any
 
 from keeper_manifest.cli._provider_warnings import warn_if_mock_provider_skips_discovery
+from keeper_manifest.cli.apply_envelope import parse_context_overrides
 from keeper_manifest.cli.main import *  # noqa: F403
+from keeper_manifest.core.models_apply_envelope import ApplyEnvelopeManifestV1
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
 _enforce_plaintext_credentials_allowed = cli_main._enforce_plaintext_credentials_allowed
@@ -72,6 +74,15 @@ def _exit_from_plan(*args: Any, **kwargs: Any) -> Any:
     ),
 )
 @click.option(
+    "--context",
+    "context_overrides",
+    multiple=True,
+    help=(
+        "Context override for apply-envelope manifests. "
+        "Format: --context msp=/path/to/config.json or --context vault=ksm:<record-uid>."
+    ),
+)
+@click.option(
     "--ack-sealed",
     "ack_sealed",
     is_flag=True,
@@ -93,9 +104,12 @@ def apply(
     allow_plaintext_credentials: bool,
     provider_override: str | None,
     state_from: Path | None,
+    context_overrides: tuple[str, ...],
     ack_sealed: bool,
 ) -> None:
     """Apply a manifest via the selected provider."""
+    ctx.ensure_object(dict)
+    ctx.obj["_apply_envelope_context_overrides"] = parse_context_overrides(context_overrides)
     try:
         manifest_path, manifest_workdir, _merged_temp = _prepare_manifest_source(
             ctx,
@@ -109,6 +123,33 @@ def apply(
     except ManifestError as exc:
         click.echo(f"manifest error: {exc}", err=True)
         sys.exit(EXIT_GENERIC)
+    # ── apply-envelope short-circuit before standard apply ───────────────────
+    from keeper_manifest.core.manifest import load_declarative_manifest as _ldm
+
+    try:
+        _typed_early = _ldm(manifest_path)
+    except Exception:
+        _typed_early = None
+    if isinstance(_typed_early, ApplyEnvelopeManifestV1):
+        _apply_opts = cli_main.ApplyOptions(
+            allow_delete=allow_delete,
+            auto_approve=auto_approve,
+            dry_run=dry_run,
+            allow_plaintext_credentials=allow_plaintext_credentials,
+            ack_sealed=ack_sealed,
+            folder_uid=ctx.obj.get("folder_uid"),
+            confirm=None,
+            context_overrides=ctx.obj.get("_apply_envelope_context_overrides"),
+        )
+        cli_main._apply_envelope_manifest(
+            ctx,
+            manifest_path,
+            envelope=_typed_early,
+            options=_apply_opts,
+            state_from=state_from,
+        )
+        sys.exit(EXIT_OK)
+    # ─────────────────────────────────────────────────────────────────────────
     try:
         is_sealed = _enforce_plaintext_credentials_allowed(
             manifest_path,

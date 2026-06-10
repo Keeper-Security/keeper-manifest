@@ -38,8 +38,8 @@ class _EventsModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", str_strip_whitespace=True)
 
 
-class EventsAutomatorRule(_EventsModel):
-    """One Automator event rule row."""
+class EventsAutomationRule(_EventsModel):
+    """One event automation rule row."""
 
     uid_ref: UidRef
     name: NonEmptyString
@@ -102,12 +102,12 @@ class EventsManifestV1(_EventsModel):
     )
     name: NonEmptyString
     manager: NonEmptyString | None = None
-    automator_rules: list[EventsAutomatorRule] = Field(default_factory=list)
+    automation_rules: list[EventsAutomationRule] = Field(default_factory=list)
     audit_alerts: list[EventsAuditAlert] = Field(default_factory=list)
     api_keys: list[EventsApiKey] = Field(default_factory=list)
     event_routes: list[IntegrationEventRouteV1] = Field(default_factory=list)
 
-    @field_validator("automator_rules", "audit_alerts", "api_keys", "event_routes")
+    @field_validator("automation_rules", "audit_alerts", "api_keys", "event_routes")
     @classmethod
     def _collections_non_null(cls, value: list[Any]) -> list[Any]:
         return value
@@ -127,7 +127,7 @@ class EventsManifestV1(_EventsModel):
     def iter_uid_refs(self) -> list[tuple[str, str]]:
         """Return ``(uid_ref, kind)`` for all event objects."""
         refs: list[tuple[str, str]] = []
-        refs.extend((row.uid_ref, "events_automator_rule") for row in self.automator_rules)
+        refs.extend((row.uid_ref, "events_automation_rule") for row in self.automation_rules)
         refs.extend((row.uid_ref, "events_audit_alert") for row in self.audit_alerts)
         refs.extend((row.uid_ref, "events_api_key") for row in self.api_keys)
         refs.extend((row.uid_ref, "events_event_route") for row in self.event_routes)
@@ -165,7 +165,7 @@ __all__ = [
     "EVENTS_FAMILY",
     "EventsApiKey",
     "EventsAuditAlert",
-    "EventsAutomatorRule",
+    "EventsAutomationRule",
     "EventsEventRoute",
     "EventsManifestV1",
     "IntegrationEventRouteV1",

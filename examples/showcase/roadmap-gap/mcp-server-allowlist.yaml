@@ -1,0 +1,51 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · mcp-server-allowlist.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: MCP server allowlist for agents.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet — the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/mcp-server-allowlist.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+# Declarative MCP server allowlist — Keeper Manifest
+# Addresses OWASP MCP Tool Poisoning + CVE-2025-6514
+schema: mcp-server-allowlist.v1
+name: acme-mcp-allowlist
+
+servers:
+  - uid_ref: mcp.keeper-secrets
+    name: Keeper Secrets MCP Server
+    server_uri: "npx @keeper-security/mcp-secrets"
+    transport: stdio
+    version_constraint: ">=1.0.0"
+    approved_by: platform-sec-team
+    approved_at: "2026-05-01"
+    allowed_agents:
+      - nhi.codex-cicd
+      - nhi.claude-code-dev
+    allowed_tools:
+      - get_secret
+      - list_secrets
+    risk_level: low
+    tags:
+      vendor: keeper-security
+      reviewed: "true"
+
+  - uid_ref: mcp.github-tools
+    name: GitHub MCP Server
+    server_uri: "npx @github/mcp-server"
+    transport: stdio
+    sha256_pin: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    version_constraint: ">=2.1.0"
+    approved_by: security-team
+    approved_at: "2026-04-15"
+    allowed_agents:
+      - nhi.copilot-enterprise
+    risk_level: medium
+    tags:
+      cve_watch: "CVE-2025-6514"

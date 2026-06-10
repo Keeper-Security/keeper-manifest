@@ -22,8 +22,9 @@ Declarative `apply` through **Keeper Commander 18.x**. Latest upstream check: Co
 | MCP server — 14 stdio JSON-RPC tools | ✅ | — | `apply` is intentionally unavailable through MCP; validate/plan/dry-run/KSM bus only |
 | Locked manifests · credential tiers (Tier 0/1/2) | ✅ | — | `lock.mode=enforce` → exit 5 before any Commander call |
 | `pam-connection-profile.v1` — SSH/RDP/DB profiles | ⚡ Preview | `PAMConnectionEditCommand` | Apply live-proven; manifest-scoped protocol/port readback; DELETE absent |
-| `keeper-drive.v1` — folders + file records | ⚡ Preview | `keeper_drive.create_folder_v3`; `create_record_v3`; `share_record_v3` | Folder CREATE live-proven; empty file-record CREATE live-proven with root fallback; share/permission apply wired; stable readback waits on Commander Drive list APIs |
+| `keeper-drive.v1` — folders + file records | ⚡ Preview | `nested_share_folder.create_folder_v3`; `create_record_v3`; `share_record_v3` | Folder CREATE live-proven; empty file-record CREATE live-proven with root fallback; share/permission apply wired; stable readback waits on Commander Drive list APIs |
 | `keeper-manifest-spec.v1` — manifests in Vault | ⚡ Preview | `RecordAddCommand` / `RecordEditCommand` / `RecordRemoveCommand`; KeeperParams cache | Vault-backed create/update/list/delete plus plan/diff over the scoped cache are wired; mock plan/diff supports `--state-from` for offline delta tests. Custom record type registration remains operator work |
+| `keeper-manifest-apply-envelope.v1` — multi-context apply | ⚡ Preview | — | Envelope wrapper sequences MSP then vault contexts; Commander usage requires explicit `--context` overrides; service provider not supported |
 | `epm-policy.v1` — EPM/PEDM policy | ✅ | `PedmPolicyAddCommand / PedmPolicyDeleteCommand` | 2026-06-03 live add, list-verify, delete, and absent-verify passed on a PEDM-enabled tenant |
 | `keeper-epm.v1` — EPM/PEDM posture wrapper | ⚡ Preview | `PedmPolicyAddCommand / PedmPolicyDeleteCommand` | Provider wiring exists, but wrapper-level live proof remains pending |
 | `keeper-privileged-access.v1` | ⚡ Preview | `PAMAccessUserProvisionCommand / PAMAccessGroupAddUserCommand / PAMAccessGroupListCommand` | Apply wired; partial readback verified; requires Commander 18.0.0+ PAM tenant |
@@ -32,8 +33,10 @@ Declarative `apply` through **Keeper Commander 18.x**. Latest upstream check: Co
 | `agent-memory-policy.v1` · `agentic-skill-policy.v1` · `mcp-server-allowlist.v1` | 🔵 Roadmap | — | Validates and mock-applies; Commander/Keeper policy-engine hooks are the recheck trigger |
 | `keeper-k8s-eso.v1` · `keeper-terraform.v1` | 🔶 CLI-shim | `kubectl` / `terraform` | External CLI delivery; `apply(mock)` is in-memory |
 | `keeper-siem.v1` | ⚡ Preview | `audit-alert add/edit/delete` + recipients | Commander audit-alert wiring and `discover_siem_alerts` readback are in place; `alerts[]` apply live; `sinks[]` / `routes[]` are declaration-only catalogue rows |
+| `keeper-secrets-sync.v1` | ⚡ Preview | `pam universal-sync-config` / `pam universal-sync-run` | Universal Secrets Sync config lifecycle is wired for supported connectors; unsupported connector-specific fields fail closed with `CapabilityError` |
+| `keeper-email.v1` | ⚡ Preview | `email-config create/list/delete` | Outbound email configs via Commander email-config; secrets resolved from vault refs |
 | `ai-token.v1` · `keeper-ai-policy.v1` | 🔶 REST-only | REST / env endpoints | Endpoint-driven providers; CLI `--provider commander` routes to REST/env providers; mock plan/apply work normally |
-| `keeper-integrations-events.v1` · `keeper-integrations-identity.v1` | ⚡ Preview | `audit-alert` / `scim` / `domain` / `enterprise-api-key` / `automator` | Commander wiring partial; declaration-only rows remain |
+| `keeper-integrations-events.v1` · `keeper-integrations-identity.v1` | ⚡ Preview | `audit-alert` / `scim` / `domain` / `enterprise-api-key` / `automator` / `sso-cloud` | Commander wiring partial; `sso_providers` wired (SAML + metadata upload only); outbound_email remains declaration-only |
 | `nhi-agent.v1` · `ai-agent.v1` | 🔵 Roadmap | — | Recheck when Keeper/Commander ships NHI and AI Agent lifecycle writers/readback; Commander 18.0.3 has reporting primitives only |
 | `cloud-jit.v1` | 🔵 Roadmap | PAM workflow workaround | Recheck when Vendor PAM exposes cloud-JIT policy create/update/delete/readback; PAM workflow verbs cover temporary access today |
 | `gateway-ha.v1` | ⚡ Preview | `pam gateway set-max-instances` | `max_instances` applies; discover fails closed because Commander does not return configured max_instances; topology, health policy, failover, and membership remain upstream gaps |
@@ -50,7 +53,7 @@ Support-count automation uses only canonical paths from `SCHEMA_RESOURCE_BY_FAMI
 
 **Support posture is code-derived.** A **Supported** or **Preview** claim requires provider dispatch plus a concrete apply method. A **Commander-backed** claim additionally requires a named Commander verb or module import. A **Gap** claim names the missing product or Commander surface and stays mock-only until that surface ships.
 
-**Latest verification:** 2026-06-03. Result: 55 canonical families, 55 packaged canonical schemas, 20 Commander-backed rows, 15 partial rows, 2 REST/env rows, 2 CLI-shim rows, and 16 upstream gaps. The Phase G non-live gate passed with 4,441 tests, and live evidence now includes the 8-test lab/enterprise/workflow capture plus MSP `msp-environment.v1` create/verify/surgical-teardown proof and an MSP target-admin plan-level row. Verification reads `SCHEMA_RESOURCE_BY_FAMILY`, this file, `KEEPER_MANIFEST_CAPABILITY_MATRIX.md`, and `GAP_ANALYSIS.md`; drift fails the check.
+**Latest verification:** 2026-06-10. Result: 58 canonical families, 58 packaged canonical schemas, 20 Commander-backed rows, 18 partial rows, 2 REST/env rows, 2 CLI-shim rows, and 16 upstream gaps. The non-live gate passed with 4,610 tests. Multi-context apply wiring remains offline-only for now; Commander proof remains pending. Verification reads `SCHEMA_RESOURCE_BY_FAMILY`, this file, `KEEPER_MANIFEST_CAPABILITY_MATRIX.md`, and `GAP_ANALYSIS.md`; drift fails the check.
 
 **Discover/readback reconciliation:** Families with explicit discover posture name their bounded readback path. Real Commander readbacks are wired for `keeper-policy.v1` (`discover_policies`), `keeper-saas-rotation.v1` (`discover_saas_rotation`), `keeper-scim.v1` (`discover_scim_endpoints`), `rotation-policy.v1` (`discover_rotation_policies`), and `epm-policy.v1` list verification through PEDM policy listing. Declaration-only rows stay **upstream-gap** and return empty state or `CapabilityError` by design until the named Commander/product API ships. Compliance/governance declaration families keep **Preview** or **upstream-gap** status according to their apply path; declaration readback alone never promotes a family.
 
@@ -74,7 +77,7 @@ All slices here work with `--provider commander`. Row notes call out readback ga
 
 - **KSM apps** (`keeper-ksm.v1`): app create/delete helper path, one-time token generation, app share readback, config output, and `ksm-usage` reporting passed live on 2026-06-03. Declarative ApplicationRecord marker readback remains partial, so clean app re-plan is a documented limitation, not a blocker for the supported KSM app/share/client slice.
 
-- **Rotation** (`rotation-policy.v1`): rotation blocks via `PAMCreateRecordRotationCommand` (17.2.7+). `discover_rotation_policies` reads record-scoped rotation info for manifest targets; full tenant export remains an upstream gap.
+- **Rotation** (`rotation-policy.v1`): rotation blocks via `PAMCreateRecordRotationCommand` (17.2.7+). `discover_rotation_policies` reads record-scoped rotation info for manifest targets; `discover_rotation_schedules` enumerates named schedules through the router helper. Full tenant export remains an upstream gap.
 
 - **Workflows** (`keeper-workflow.v1`): workflow settings via `pam workflow create/update` (17.2.14+/18.0.0). Manifest-scoped readback uses `WorkflowReadCommand`; 2026-06-03 lab proof covered create, readback, and delete on a PAM config UID.
 
@@ -131,6 +134,8 @@ Wired and verified offline in v0.1.0; live-tenant proof or Commander verb comple
 
 - **Drive folders** (`keeper-drive.v1`): folder CREATE live-proven; empty file-record CREATE live-proven with explicit root fallback when Commander cannot expose the Drive folder key after create. Share/permission apply is wired through `share_record_v3` / `update_record_share_v3`; live re-plan still emits CREATE because Commander readback cannot resolve the manifest-scoped Drive folder/file rows.
 
+- **Outbound email configs** (`keeper-email.v1`): `email-config create/list/delete` is wired; secrets are resolved from vault record refs; list output is stdout-only so readback is best-effort.
+
 - **Gateway HA limits** (`gateway-ha.v1`): `max_instances` applies through `PAMSetMaxInstancesCommand` / `pam gateway set-max-instances`. Discover/readback raises `CapabilityError`: `pam gateway list --format json` exposes gateway identity and online instance status, not the configured `max_instances` value. Full HA topology, health policy, failover, and cluster membership have no Commander verb in 18.0.0; the mixin raises `CapabilityError` for those fields.
 
 - **Inline rotation settings**: nested `resources[].users[].rotation_settings` is live-proven for generated PAM users. Broader colocated resource-level rotation hints remain preview-gated with `KEEPER_MANIFEST_PREVIEW=1` until their readback surface is complete.
@@ -150,8 +155,8 @@ Wired and verified offline in v0.1.0; live-tenant proof or Commander verb comple
   - `keeper-ai-policy.v1` → set `KEEPER_MANIFEST_KEEPER_AI_POLICY_ENDPOINT_BASE` (AI session-policy REST endpoint; no Commander verb)
 
 - **Integration manifests**:
-  - `keeper-integrations-events.v1` maps `event_routes` / `audit_alerts` to `audit-alert add/edit/remove` + `audit-alert recipient add`, and `api_keys` to Enterprise Public API key generate/revoke. `automator_rules` remain declaration-only.
-  - `keeper-integrations-identity.v1` maps `domains` to `domain reserve`, `scim` to `scim create/edit/delete`, `api_keys` to Enterprise Public API key generate/revoke, and `automators` to `automator create/edit/delete`. `sso_providers` and `outbound_email` remain declaration-only.
+  - `keeper-integrations-events.v1` maps `event_routes` / `audit_alerts` to `audit-alert add/edit/remove` + `audit-alert recipient add`, and `api_keys` to Enterprise Public API key generate/revoke. `automation_rules` remain declaration-only.
+  - `keeper-integrations-identity.v1` maps `domains` to `domain reserve`, `scim` to `scim create/edit/delete`, `api_keys` to Enterprise Public API key generate/revoke, `automators` to `automator create/edit/delete`, and `sso_providers` to `sso-cloud` (SAML only; uploads IdP metadata and sets `sso_idp_entity_id`; `default_role_uid_ref` remains a declaration-only hint). `outbound_email` remains declaration-only.
 
 ## Upstream gaps
 
@@ -184,7 +189,7 @@ Native lifecycle ownership follows the named upstream surfaces; documented worka
 - **SFTP, port-forward, non-RBI copy/paste, RBI URL post-create** — Commander 18.0.3 lacks `pam connection edit` argv for these subtrees.
 - **Mixed auth context** — manifests mixing MSP-admin PAM config ops with non-admin vault record writes require two separate apply runs with different auth contexts. `target_mc` can frame a supported single-family Commander operation inside one MSP session, but Keeper Manifest does not have a multi-family, multi-user apply envelope or safe Commander session-multiplexing primitive.
 - **Workflow approval locks** — `lock.unlock: workflow_approval` is parsed and fails closed, but does not unlock applies yet because no Commander/workflow runtime hook exists to issue and consume approval receipts at plan time. Use `gitops` or `env_flag` unlock modes.
-- **Cedar policy engine** — roadmap only. The OPA bridge evaluates Rego; Cedar returns `evaluated=false` and is not treated as a pass.
+- **Cedar policy engine** — local evaluator now calls `cedar authorize` when the CLI is available; missing binary returns `evaluated=false` and is not treated as a pass.
 - **`--provider` default** is `mock` in v0.1.0.
 - Live writes require `--provider commander`.
 
@@ -192,4 +197,4 @@ The full upstream-gap register is maintained in [`GAP_ANALYSIS.md`](./GAP_ANALYS
 
 ---
 
-Capability status is maintained against the repository verification gate on every commit. Per-family staging details: [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./KEEPER_MANIFEST_CAPABILITY_MATRIX.md). Persona walkthroughs: [`../use-cases/`](../use-cases/). **55** schema families registered as of v0.1.0.
+Capability status is maintained against the repository verification gate on every commit. Per-family staging details: [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./KEEPER_MANIFEST_CAPABILITY_MATRIX.md). Persona walkthroughs: [`../use-cases/`](../use-cases/). **58** schema families registered as of v0.1.0.

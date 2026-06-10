@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import types
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from keeper_manifest.core.integrations_events_diff import compute_events_diff
 from keeper_manifest.core.integrations_identity_diff import compute_identity_diff
 from keeper_manifest.core.models_integrations_events import (
     EVENTS_FAMILY,
+    EventsAutomationRule,
     EventsManifestV1,
     IntegrationEventRouteV1,
     load_events_manifest,
@@ -64,6 +66,29 @@ def test_events_manifest_load_accepts_event_routes() -> None:
 
     assert isinstance(loaded, EventsManifestV1)
     assert loaded.event_routes[0].webhook_url == "https://sentinel.example.com/hook"
+
+
+def test_events_manifest_uses_automation_rules_name() -> None:
+    loaded = load_events_manifest(
+        {
+            "schema": EVENTS_FAMILY,
+            "name": "acme-events",
+            "automation_rules": [
+                {
+                    "uid_ref": "rule.route_login",
+                    "name": "Login route",
+                    "trigger": "login",
+                    "action": "webhook",
+                    "endpoint_uid_ref": "route.splunk",
+                }
+            ],
+        }
+    )
+
+    assert isinstance(loaded.automation_rules[0], EventsAutomationRule)
+    assert loaded.iter_uid_refs()[0] == ("rule.route_login", "events_automation_rule")
+    changes = compute_events_diff(loaded, {})
+    assert changes[0].resource_type == "events_automation_rule"
 
 
 def test_commander_apply_events_route_calls_audit_alert(
@@ -447,6 +472,147 @@ def test_commander_apply_identity_calls_domain_scim_and_api_key(
     assert [outcome.action for outcome in outcomes] == ["create", "create", "create"]
 
 
+def test_commander_apply_identity_sso_provider_create_sets_and_uploads_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeSsoCreate:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            calls.append(("create", {"params": params, **kwargs}))
+
+    class FakeSsoSet:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            calls.append(("set", {"params": params, **kwargs}))
+
+    class FakeSsoUpload:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            calls.append(("upload", {"params": params, **kwargs}))
+
+    class FakeSsoDelete:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            raise AssertionError(f"unexpected delete: {params!r} {kwargs!r}")
+
+    class FakeSsoMixin:
+        def find_sso_service(self, _params: object, _target: str) -> dict[str, Any]:
+            return {"sso_service_provider_id": 999}
+
+    class FakeParams:
+        def __init__(self) -> None:
+            self.enterprise = {
+                "nodes": [{"node_id": 12345, "parent_id": 0, "data": {"displayname": "Root"}}]
+            }
+
+    sp_module = types.ModuleType("keepercommander.commands.sso_cloud.sp_commands")
+    sp_module.SsoCloudCreateCommand = FakeSsoCreate
+    sp_module.SsoCloudDeleteCommand = FakeSsoDelete
+    config_module = types.ModuleType("keepercommander.commands.sso_cloud.config_commands")
+    config_module.SsoCloudSetCommand = FakeSsoSet
+    metadata_module = types.ModuleType("keepercommander.commands.sso_cloud.metadata_commands")
+    metadata_module.SsoCloudUploadMetadataCommand = FakeSsoUpload
+    mixin_module = types.ModuleType("keepercommander.commands.sso_cloud.mixin")
+    mixin_module.SsoCloudMixin = FakeSsoMixin
+    api_module = types.ModuleType("keepercommander.api")
+    api_module.query_enterprise = lambda *_args, **_kwargs: None
+
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.sso_cloud.sp_commands", sp_module)
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.sso_cloud.config_commands", config_module
+    )
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.sso_cloud.metadata_commands", metadata_module
+    )
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.sso_cloud.mixin", mixin_module)
+    monkeypatch.setitem(sys.modules, "keepercommander.api", api_module)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.integrations._ensure_keepercommander_version_for_apply",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.integrations._ensure_enterprise_loaded",
+        lambda _provider: None,
+    )
+
+    provider = _provider(monkeypatch)
+    params = FakeParams()
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+
+    metadata_path = tmp_path / "idp.xml"
+    metadata_path.write_text("<xml/>", encoding="utf-8")
+
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="id.sso.acme",
+                resource_type="identity_sso_provider",
+                title="Acme SSO",
+                after={
+                    "name": "Acme SSO",
+                    "entity_id": "https://idp.example/saml",
+                    "metadata_url": str(metadata_path),
+                    "type": "saml",
+                },
+            )
+        ],
+        ["id.sso.acme"],
+    )
+
+    outcomes = provider.apply_identity_plan(plan, dry_run=False)
+
+    assert calls == [
+        (
+            "create",
+            {
+                "params": params,
+                "name": "Acme SSO",
+                "node": "12345",
+                "idp_type": "generic",
+                "format": "json",
+            },
+        ),
+        (
+            "set",
+            {
+                "params": params,
+                "target": "999",
+                "setting": ["sso_idp_entity_id=https://idp.example/saml"],
+            },
+        ),
+        ("upload", {"params": params, "target": "999", "file": str(metadata_path)}),
+    ]
+    assert [outcome.action for outcome in outcomes] == ["create"]
+
+
+def test_commander_apply_identity_sso_provider_rejects_oidc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = _provider(monkeypatch)
+    plan = build_plan(
+        "acme-identity",
+        [
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="id.sso.oidc",
+                resource_type="identity_sso_provider",
+                title="OIDC SSO",
+                after={
+                    "name": "OIDC SSO",
+                    "entity_id": "https://idp.example/oidc",
+                    "metadata_url": "/tmp/metadata.xml",
+                    "type": "oidc",
+                },
+            )
+        ],
+        ["id.sso.oidc"],
+    )
+
+    with pytest.raises(CapabilityError, match="only supports SAML"):
+        provider.apply_identity_plan(plan, dry_run=True)
+
+
 def test_commander_apply_identity_dry_run_domain_scim_automator_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -605,12 +771,57 @@ def test_discover_identity_configuration_returns_scim_endpoints(
             assert kwargs == {"format": "json"}
             return "[]"
 
+    class FakeSsoList:
+        def execute(self, params: object, **kwargs: Any) -> str:
+            assert params == "PARAMS"
+            assert kwargs == {"format": "json"}
+            return """
+            [
+              {
+                "sp_id": 99,
+                "name": "Acme SSO",
+                "node_id": 1,
+                "node_name": "Root",
+                "active": true,
+                "is_cloud": true
+              }
+            ]
+            """
+
+    class FakeSetting:
+        def __init__(self, name: str, value: str) -> None:
+            self.settingName = name
+            self.value = value
+
+    class FakeConfig:
+        protocol = "SAML2"
+        ssoCloudSettingValue = [
+            FakeSetting("sso_idp_entity_id", "https://idp.example/saml"),
+            FakeSetting("sso_idp_metadata_filename", "idp.xml"),
+        ]
+
+    class FakeSsoMixin:
+        def get_selected_configuration(self, _params: object, _sp_id: int) -> FakeConfig:
+            return FakeConfig()
+
     scim_module = types.ModuleType("keepercommander.commands.scim")
     scim_module.ScimListCommand = FakeScimList
     monkeypatch.setitem(sys.modules, "keepercommander.commands.scim", scim_module)
     api_key_module = types.ModuleType("keepercommander.commands.enterprise_api_keys")
     api_key_module.ApiKeyListCommand = FakeApiKeyList
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise_api_keys", api_key_module)
+    sso_sp_module = types.ModuleType("keepercommander.commands.sso_cloud.sp_commands")
+    sso_sp_module.SsoCloudListCommand = FakeSsoList
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.sso_cloud.sp_commands", sso_sp_module
+    )
+    sso_mixin_module = types.ModuleType("keepercommander.commands.sso_cloud.mixin")
+    sso_mixin_module.SsoCloudMixin = FakeSsoMixin
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.sso_cloud.mixin", sso_mixin_module)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.integrations._ensure_enterprise_loaded",
+        lambda _provider: None,
+    )
 
     provider = _provider(monkeypatch)
     result = provider.discover_identity_configuration({})
@@ -626,6 +837,16 @@ def test_discover_identity_configuration_returns_scim_endpoints(
             "scim_id": "456",
             "status": "active",
             "uid_ref": "456",
+        }
+    }
+    assert result["sso_providers"] == {
+        "99": {
+            "entity_id": "https://idp.example/saml",
+            "keeper_uid": "99",
+            "metadata_url": "idp.xml",
+            "name": "Acme SSO",
+            "type": "saml",
+            "uid_ref": "Acme SSO",
         }
     }
 

@@ -1,0 +1,66 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · agentic-skill-policy.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: AI agent skill/tool allowlisting.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet — the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/agentic-skill-policy.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: agentic-skill-policy.v1
+name: acme-skill-policy
+
+skills:
+  - uid_ref: skill.keeper-secrets
+    name: Keeper Secrets Skill
+    skill_id: "@keeper-security/secrets"
+    platform: cursor
+    version_constraint: ">=1.0.0"
+    approved_by: security-team
+    approved_at: "2026-05-02"
+    risk_level: low
+    audit_log_enabled: true
+    tags:
+      vendor: keeper-security
+
+  - uid_ref: skill.web-search
+    name: Web Search
+    skill_id: cursor.web-search
+    platform: cursor
+    risk_level: medium
+    requires_human_approval: false
+    denied_operations:
+      - submit_form
+      - authenticate
+
+  - uid_ref: skill.computer-use
+    name: Claude Computer Use
+    skill_id: claude.computer-use
+    platform: claude
+    risk_level: high
+    requires_human_approval: true
+    tags:
+      owasp_ast10: monitored
+
+role_policies:
+  - uid_ref: role.dev
+    role_name: dev
+    allowed_skill_refs:
+      - skill.keeper-secrets
+      - skill.web-search
+    deny_unlisted: true
+    max_concurrent_skills: 3
+    session_timeout_minutes: 60
+
+  - uid_ref: role.security-review
+    role_name: security-review
+    allowed_skill_refs:
+      - skill.keeper-secrets
+      - skill.computer-use
+    deny_unlisted: true
+    session_timeout_minutes: 30

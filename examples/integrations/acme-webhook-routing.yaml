@@ -3,7 +3,7 @@ schema: keeper-integrations-events.v1
 name: acme-webhook-routing
 manager: keeper-manifest
 
-automator_rules:
+automation_rules:
   - uid_ref: events.rule.acme.privileged-share
     name: Privileged share webhook
     trigger: share

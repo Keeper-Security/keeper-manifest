@@ -7,7 +7,7 @@
     "status": "partial",
     "evidence": "tests/test_integrations_apply.py",
     "since_pin": "0000000000000000000000000000000000000000",
-    "notes": "event_routes and audit_alerts apply through Commander audit-alert add/edit/delete + recipient add. api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand. automator_rules remain declaration-only."
+    "notes": "event_routes and audit_alerts apply through Commander audit-alert add/edit/delete + recipient add. api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand. automation_rules remain declaration-only."
   },
   "x-keeper-planned": {
     "target_release": "Commander 18.x",
@@ -33,10 +33,10 @@
       "type": "string",
       "minLength": 1
     },
-    "automator_rules": {
+    "automation_rules": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/automator_rule"
+        "$ref": "#/$defs/automation_rule"
       },
       "default": []
     },
@@ -113,7 +113,7 @@
         }
       }
     },
-    "automator_rule": {
+    "automation_rule": {
       "type": "object",
       "required": [
         "uid_ref",

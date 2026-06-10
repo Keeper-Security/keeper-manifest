@@ -1,0 +1,38 @@
+# =============================================================================
+# SHOWCASE · Healthcare (PacificCare) · SIEM ALERTS
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-siem.v1 .............. Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (PacificCare). Routes audit events to a SIEM
+#   webhook + security email for HIPAA monitoring.
+#
+# SANITIZED: webhook endpoints are example.com placeholders — replace with your
+#   own SIEM/Slack URLs (never commit a real signing secret in the path).
+# =============================================================================
+schema: keeper-siem.v1
+name: pacificcare-siem-alerts
+alerts:
+  - uid_ref: alert.pacificcare.failed-logins
+    name: "Failed Login Alert"
+    frequency: "5:minute"
+    audit_events: [login_fail, login_ip_block]
+    active: true
+    recipients:
+      - type: webhook
+        endpoint: https://siem.pacificcare.example.com/keeper/events
+        http_body: '{"source": "keeper", "alert": "{{alert_name}}", "count": "{{event_count}}"}'
+        cert_errors: enforce
+
+  - uid_ref: alert.pacificcare.phi-access
+    name: "PHI Record Access Monitor"
+    frequency: "1:event"
+    audit_events: [record_view, admin_login, role_change, user_created]
+    active: true
+    recipients:
+      - type: webhook
+        endpoint: https://siem.pacificcare.example.com/keeper/phi
+        http_body: '{"alert": "{{alert_name}}", "user": "{{username}}"}'
+        cert_errors: enforce
+      - type: email
+        endpoint: security-ops@pacificcare.example.com

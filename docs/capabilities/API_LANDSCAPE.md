@@ -2,7 +2,7 @@
 
 **Date:** 2026-05-17  
 **Scope:** keeper-manifest integration surfaces, upstream-gap resolution matrix, and
-enhancement opportunities beyond the current 55-family scope.
+enhancement opportunities beyond the current 58-family scope.
 
 ---
 

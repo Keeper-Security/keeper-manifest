@@ -48,10 +48,11 @@ def test_validate_minimal_keeper_vault() -> None:
 
 def test_packaged_families_include_core_set() -> None:
     keys = set(packaged_schema_families())
-    assert len(keys) == 55
+    assert len(keys) == 58
     assert PAM_FAMILY in keys
     assert "keeper-vault.v1" in keys
     assert "msp-target-admin-bootstrap.v1" in keys
+    assert "keeper-manifest-apply-envelope.v1" in keys
 
 
 def test_load_schema_for_family_roundtrip() -> None:
@@ -102,7 +103,7 @@ def test_registered_families_have_valid_live_proof_metadata() -> None:
             messages = "; ".join(error.message for error in errors[:3])
             failures.append(f"{family}: {messages}")
 
-    assert len(packaged_schema_families()) == 55
+    assert len(packaged_schema_families()) == 58
     assert not failures
 
 

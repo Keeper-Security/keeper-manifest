@@ -94,6 +94,15 @@ _APPLY_REQUIRED_CAPABILITIES: dict[str, tuple[str, str]] = {
         "use `--provider mock` for offline simulation or "
         "`KEEPER_MANIFEST_PREVIEW=1` with commander 18.0.0+",
     ),
+    "secrets_sync": (
+        "keeper-secrets-sync.v1",
+        "use `--provider mock` for offline simulation; live apply needs "
+        "commander 18.0.5+ (pam universal-sync-config)",
+    ),
+    "email": (
+        "keeper-email.v1",
+        "use `--provider commander` with email-config create/list/delete support",
+    ),
     "siem": (
         "keeper-siem.v1",
         "use `--provider commander` for audit-alert apply or "

@@ -14,7 +14,7 @@
     "test_environment": "lab",
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
     "last_verified": "2026-05-17",
-    "notes": "Record sharing is wired via the Commander vault API and verified with a live plan round-trip."
+    "notes": "Record sharing is wired via the Commander vault API and verified with a live plan round-trip. Live plan round-trip verified against lab."
   },
   "type": "object",
   "required": ["schema"],

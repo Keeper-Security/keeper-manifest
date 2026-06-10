@@ -1,0 +1,25 @@
+# Example: keeper-email.v1 outbound email configs (Commander email-config).
+schema: keeper-email.v1
+name: acme-outbound-email
+version: "1"
+manager: keeper-manifest
+
+# Secrets are vault record refs (keeper-vault:records:UID), resolved at apply.
+configs:
+  - uid_ref: email.smtp-primary
+    name: "Acme SMTP"
+    provider: smtp
+    from_address: noreply@acme.example.com
+    from_name: "Acme Notifications"
+    smtp_host: smtp.acme.example.com
+    smtp_port: 587
+    smtp_username: mailer
+    smtp_use_tls: true
+    secret_ref: keeper-vault:records:SMTP_PASSWORD_UID
+  - uid_ref: email.ses-bulk
+    name: "Acme SES"
+    provider: ses
+    from_address: bulk@acme.example.com
+    aws_region: us-east-1
+    aws_access_key: AKIAEXAMPLE
+    secret_ref: keeper-vault:records:SES_SECRET_UID

@@ -22,7 +22,7 @@ def _make_provider(*args: Any, **kwargs: Any) -> Any:
     return cli_main._make_provider(*args, **kwargs)
 
 
-def CommanderCliProvider(*args: Any, **kwargs: Any) -> Any:
+def CommanderCliProvider(*args: Any, **kwargs: Any) -> Any:  # type: ignore[no-redef]
     return cli_main.CommanderCliProvider(*args, **kwargs)
 
 

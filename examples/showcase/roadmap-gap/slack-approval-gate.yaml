@@ -1,0 +1,49 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · slack-approval-gate.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: Slack approval gate.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet — the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/slack-approval-gate.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: slack-approval-gate.v1
+name: acme-prod-approval-gates
+version: "1"
+manager: keeper-manifest
+
+slack_workspace_id: T00EXAMPLEWS01
+default_gate: prod-default
+
+gates:
+  - name: prod-default
+    channel: C00EXAMPLE01
+    mode: any_approver
+    timeout_minutes: 30
+    on_timeout: block
+    require_reason: true
+    approvers:
+      - slack_user_id: U00USER01
+      - slack_group_id: S00GROUP01
+
+  - name: break-glass
+    channel: C00EXAMPLE02
+    mode: all_approvers
+    timeout_minutes: 10
+    on_timeout: block
+    message_template: ":rotating_light: *BREAK-GLASS apply* — `{manifest_name}` needs *all* approvers."
+    approvers:
+      - slack_user_id: U00USER02
+      - slack_user_id: U00USER03
+
+  - name: low-risk-auto
+    channel: C00EXAMPLE03
+    mode: any_approver
+    timeout_minutes: 60
+    on_timeout: auto_approve
+    require_explicit_approval_opt_in: true

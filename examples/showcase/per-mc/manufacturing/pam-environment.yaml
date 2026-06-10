@@ -1,0 +1,88 @@
+# =============================================================================
+# SHOWCASE · Manufacturing (Tethys Controls) · PAM ENVIRONMENT (OT/SCADA)
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   pam-environment.v1 ........... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Tethys). Targets GW-OT-01 (../../shared/01-gateways.yaml).
+#   Zero standing privilege OT environment (pair with privileged-access.yaml).
+#
+# FOOTGUN (BUG-22 nested pamUser): admin credential nested under a resource may
+#   need a post-apply re-bind on Commander.
+#
+# SANITIZED: REPLACE_ME passwords; RFC-5737 hosts (192.0.2.0/24).
+# =============================================================================
+schema: pam-environment.v1
+version: "1"
+name: tethys-ot-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.tethys.pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.ot-01
+    name: "GW-OT-01"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.tethys.ot
+    environment: local
+    title: "Tethys — OT/ICS PAM Configuration"
+    gateway_uid_ref: gw.ot-01
+    options:
+      connections: "on"
+      rotation: "off"
+      tunneling: "on"
+      text_session_recording: "on"
+      graphical_session_recording: "on"
+    network_id: tethys-ot-net
+    network_cidr: 192.0.2.0/24
+
+resources:
+  - uid_ref: res.tethys.historian-01
+    type: pamMachine
+    title: "tethys-scada-historian-01"
+    pam_configuration_uid_ref: cfg.tethys.ot
+    shared_folder: resources
+    host: 192.0.2.30
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.tethys.historian-admin
+    users:
+      - uid_ref: pamuser.tethys.historian-admin
+        type: pamUser
+        title: "tethys-historian-admin"
+        login: scada_ops
+        password: "REPLACE_ME"
+
+  - uid_ref: res.tethys.scada-web
+    type: pamRemoteBrowser
+    title: "Tethys — SCADA HMI (RBI)"
+    url: "https://192.0.2.31/"
+    pam_configuration_uid_ref: cfg.tethys.ot
+    shared_folder: resources
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: http
+        allow_url_manipulation: false
+        allowed_url_patterns: "*"
+        allowed_resource_url_patterns: "*"

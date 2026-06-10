@@ -45,14 +45,14 @@ Keeper Manifest is an **additive layer** on top of Keeper. It does not fork the 
 
 ## Maturity at a glance (0.1.0)
 
-Of the 55 registered manifest families:
+Of the 58 registered manifest families:
 
-- **Commander-backed apply:** 19 families have concrete Keeper Commander write paths.
-- **Partial Commander apply:** 16 families have a write path for a named slice while unsupported fields fail closed with `CapabilityError`.
+- **Commander-backed apply:** 20 families have concrete Keeper Commander write paths.
+- **Partial Commander apply:** 18 families have a write path for a named slice while unsupported fields fail closed with `CapabilityError`.
 - **Non-Commander delivery:** 2 REST/env provider families and 2 external CLI shim families route outside Commander.
 - **Upstream gaps:** 16 families ship Pydantic models + JSON Schema for offline `validate`; `plan` / `apply` raise `CapabilityError` with `upstream-gap` until the corresponding Commander or product surface lands.
 
-Authoritative per-family status: [`docs/CAPABILITY_STATUS.md`](../docs/capabilities/CAPABILITY_STATUS.md). Test surface at 0.1.0: 2,724 passing pytest tests (2,895 collected; 106 deselected as live-only; 69 skipped on optional dependencies).
+Authoritative per-family status: [`docs/CAPABILITY_STATUS.md`](../docs/capabilities/CAPABILITY_STATUS.md). Current non-live gate snapshot (2026-06-10): 4,610 passing tests, 37 skipped, 202 deselected.
 
 ## Where to read next
 

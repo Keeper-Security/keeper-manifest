@@ -1,13 +1,13 @@
 # Coverage Gap Analysis
 
-Measured on 2026-06-03.
+Measured on 2026-06-10.
 
 ```bash
 python3 -m pytest -q --cov=keeper_manifest --cov-report=term -k 'not live'
 ```
 
 Result: **80.14% line coverage** (`39,646` statements, `7,872` misses).
-The non-live coverage run reported **4,412 passed, 37 skipped, 198 deselected**.
+The latest non-live gate run reported **4,610 passed, 37 skipped, 202 deselected**.
 The CI floor is **80%**, rounded down from the measured total.
 
 ## T28 Delta

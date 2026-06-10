@@ -4,8 +4,10 @@ Automate FedRAMP High, SOC2, and ISO27001 evidence collection from Keeper.
 
 ## Why
 
-Keeper received FedRAMP High authorization (Feb 2026). `keeper-manifest bundle` turns
-that authorization into customer-ready evidence packages, automatically.
+Keeper compliance status changes over time. Verify the current Keeper-published
+authorization details in Keeper's trust materials before naming a FedRAMP level
+or date in customer evidence. `keeper-manifest bundle` turns approved control
+families into customer-ready evidence packages.
 
 ## Quick start
 

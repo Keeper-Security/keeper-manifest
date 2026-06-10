@@ -17,6 +17,7 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.models_tunnel import TunnelManifestV1
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers import MockProvider
+from keeper_manifest.providers._commander_handlers.tunnel import TunnelHandler
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 cli_main = importlib.import_module("keeper_manifest.cli.main")
@@ -140,6 +141,25 @@ def test_discover_tunnel_configs_parses_list_json(monkeypatch: pytest.MonkeyPatc
             "protocol": "ssh",
             "enabled": True,
         }
+    }
+
+
+def test_tunnel_handler_discover_parses_list_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakePAMTunnelListCommand:
+        def execute(self, params: Any, **kwargs: Any) -> str:
+            assert params == "PARAMS"
+            assert kwargs == {"format": "json"}
+            return json.dumps({"tunnels": [{"record_uid": "REC_UID", "name": "SSH Admin"}]})
+
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.tunnel_and_connections",
+        types.SimpleNamespace(PAMTunnelListCommand=FakePAMTunnelListCommand),
+    )
+    handler = TunnelHandler(get_keeper_params=lambda: "PARAMS")
+
+    assert handler.discover_tunnel_configs(object()) == {
+        "REC_UID": {"record_uid": "REC_UID", "name": "SSH Admin"}
     }
 
 

@@ -1,0 +1,46 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian) · COMPLIANCE BUNDLE
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   compliance-bundle.v1 ......... PARTIAL (live with caveats — report verbs run
+#                                  against the local tenant; evidence files are
+#                                  rendered, not signed). Render with:
+#                                    keeper-manifest bundle <file>
+#
+# AUTH CONTEXT: MC-admin auth (Meridian). Frameworks chosen for a wealth-mgmt RIA.
+#
+# SANITIZED: scope manifest_paths are repo-relative; output_dir is local.
+# =============================================================================
+schema: compliance-bundle.v1
+name: meridian-soc2-sec
+version: "1"
+manager: keeper-manifest-showcase
+frameworks:
+  - soc2-type2
+
+scope:
+  manifest_paths:
+    - examples/showcase/per-mc/fintech/pam-environment.yaml
+    - examples/showcase/per-mc/fintech/rotation.yaml
+  node: null
+
+output_dir: compliance-evidence/meridian-soc2/
+
+controls:
+  - control_id: CC6.1
+    description: "Logical access controls — privileged accounts declared + managed"
+    report: compliance-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: cc61-logical-access.json
+
+  - control_id: CC6.6
+    description: "Remote access — PAM gateway configuration documented"
+    report: security-audit-report
+    report_args: ["--sanitize-uids", "--quiet"]
+    evidence_file: cc66-remote-access.json
+
+  - control_id: CC7.2
+    description: "Authenticator management — password rotation compliance"
+    report: password-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: cc72-password-rotation.json

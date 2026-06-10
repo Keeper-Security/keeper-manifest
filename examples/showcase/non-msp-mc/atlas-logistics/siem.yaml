@@ -1,0 +1,22 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Atlas Logistics · SIEM ALERTS
+# =============================================================================
+# FAMILY: keeper-siem.v1 — Commander-backed (LIVE-capable).
+# AUTH CONTEXT: Atlas's own enterprise-admin auth.
+# SANITIZED: webhook endpoint is an example.com placeholder.
+# =============================================================================
+schema: keeper-siem.v1
+name: atlas-siem-alerts
+alerts:
+  - uid_ref: alert.atlas.admin-actions
+    name: "Admin Action Monitor"
+    frequency: "1:event"
+    audit_events: [admin_login, role_change, user_created, user_deleted]
+    active: true
+    recipients:
+      - type: webhook
+        endpoint: https://siem.atlas-logistics.example.com/keeper/events
+        http_body: '{"source": "keeper", "alert": "{{alert_name}}", "user": "{{username}}"}'
+        cert_errors: enforce
+      - type: email
+        endpoint: security-ops@atlas-logistics.example.com

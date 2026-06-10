@@ -64,6 +64,15 @@ from keeper_manifest.core.models_keeper_manifest_spec import (
     compute_keeper_manifest_spec_diff,
 )
 from keeper_manifest.core.planner import Plan, build_plan
+from keeper_manifest.providers._commander_facade import (
+    commander_attr,
+    commander_module,
+    keeper_api_module,
+    keeper_vault_module,
+    record_add_command_class,
+    record_edit_command_class,
+    record_remove_command_class,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -576,8 +585,8 @@ class CommanderSpecBackend:
 
     def _ensure_commander(self) -> None:
         try:
-            import keepercommander  # noqa: F401 — import probe
-        except ImportError as exc:
+            commander_module("keepercommander")
+        except CapabilityError as exc:
             raise CapabilityError(
                 reason=(
                     f"cannot apply keeper-manifest-spec.v1: keepercommander unavailable: {exc}"
@@ -621,8 +630,8 @@ class CommanderSpecBackend:
         params = self._params()
 
         def resolve_once() -> str | None:
-            from keepercommander import api  # noqa: PLC0415
-            from keepercommander.subfolder import get_folder_uids  # noqa: PLC0415
+            api = keeper_api_module()
+            get_folder_uids = commander_attr("keepercommander.subfolder", "get_folder_uids")
 
             api.sync_down(params)
             uids = sorted(uid for uid in get_folder_uids(params, path) if uid)
@@ -677,8 +686,7 @@ class CommanderSpecBackend:
         record_cache = getattr(params, "record_cache", None)
         cached = record_cache.get(keeper_uid) if isinstance(record_cache, Mapping) else None
         try:
-            from keepercommander import vault  # noqa: PLC0415
-
+            vault = keeper_vault_module()
             loaded = vault.KeeperRecord.load(params, keeper_uid)
             if loaded is not None:
                 return loaded
@@ -694,14 +702,13 @@ class CommanderSpecBackend:
         self._ensure_commander()
         folder_uid = self._ensure_folder()
         record_data = _commander_record_data(payload)
-        from keepercommander.commands.recordv3 import RecordAddCommand  # noqa: PLC0415
+        RecordAddCommand = record_add_command_class()
 
         params = self._params()
         # Ensure the folder cache is fully populated before trying to write.
         # After in-process login the cache can be sparse; sync_down fixes it.
         try:
-            import keepercommander.api as _kapi  # noqa: PLC0415
-
+            _kapi = keeper_api_module()
             _kapi.sync_down(params)
         except Exception:  # noqa: BLE001
             pass
@@ -735,7 +742,7 @@ class CommanderSpecBackend:
         self._ensure_commander()
         self._ensure_folder()
         record_data = _commander_record_data(payload)
-        from keepercommander.commands.recordv3 import RecordEditCommand  # noqa: PLC0415
+        RecordEditCommand = record_edit_command_class()
 
         params = self._params()
         try:
@@ -769,8 +776,8 @@ class CommanderSpecBackend:
         self._ensure_folder()
         params = self._params()
         try:
-            from keepercommander.commands.record import RecordRemoveCommand  # noqa: PLC0415
-        except ImportError as exc:
+            RecordRemoveCommand = record_remove_command_class()
+        except CapabilityError as exc:
             raise CapabilityError(
                 reason="keeper-manifest-spec record-remove command is unavailable",
                 next_action="upgrade keepercommander or delete the spec record manually",

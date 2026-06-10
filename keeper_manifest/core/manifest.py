@@ -44,6 +44,10 @@ from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.errors import ManifestError, SchemaError, UnsupportedFamilyError
 from keeper_manifest.core.models import Manifest
+from keeper_manifest.core.models_apply_envelope import (
+    APPLY_ENVELOPE_FAMILY,
+    load_apply_envelope_manifest,
+)
 from keeper_manifest.core.redact import redact
 
 try:
@@ -134,6 +138,14 @@ try:
 except ImportError:
     SAAS_ROTATION_FAMILY = "keeper-saas-rotation.v1"
 try:
+    from keeper_manifest.core.models_secrets_sync import SECRETS_SYNC_FAMILY
+except ImportError:
+    SECRETS_SYNC_FAMILY = "keeper-secrets-sync.v1"
+try:
+    from keeper_manifest.core.models_email import EMAIL_FAMILY
+except ImportError:
+    EMAIL_FAMILY = "keeper-email.v1"
+try:
     from keeper_manifest.core.models_siem import SIEM_FAMILY
 except ImportError:
     SIEM_FAMILY = "keeper-siem.v1"
@@ -200,6 +212,7 @@ if TYPE_CHECKING:
     from keeper_manifest.core.models_agent_memory_policy import AgentMemoryPolicyManifest
     from keeper_manifest.core.models_agentic_skill_policy import AgenticSkillPolicyManifest
     from keeper_manifest.core.models_ai_agent import AiAgentManifest
+    from keeper_manifest.core.models_email import OutboundEmailManifestV1
     from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
     from keeper_manifest.core.models_epm import EpmManifestV1
     from keeper_manifest.core.models_integrations_events import EventsManifestV1
@@ -213,6 +226,7 @@ if TYPE_CHECKING:
     from keeper_manifest.core.models_privileged_access import PrivilegedAccessManifestV1
     from keeper_manifest.core.models_saas_rotation import SaaSRotationManifestV1
     from keeper_manifest.core.models_scim import ScimManifestV1
+    from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
     from keeper_manifest.core.models_siem import SiemManifestV1
     from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
     from keeper_manifest.core.models_terraform import TerraformIntegrationManifestV1
@@ -291,6 +305,8 @@ def load_declarative_manifest(
     | PrivilegedAccessManifestV1
     | TunnelManifestV1
     | SaaSRotationManifestV1
+    | SecretsSyncManifestV1
+    | OutboundEmailManifestV1
     | ScimManifestV1
     | Any
 ):
@@ -358,6 +374,8 @@ def load_declarative_manifest_document(
     | PrivilegedAccessManifestV1
     | TunnelManifestV1
     | SaaSRotationManifestV1
+    | SecretsSyncManifestV1
+    | OutboundEmailManifestV1
     | ScimManifestV1
     | Any
 ):
@@ -426,6 +444,8 @@ def load_declarative_manifest_string(
     | PrivilegedAccessManifestV1
     | TunnelManifestV1
     | SaaSRotationManifestV1
+    | SecretsSyncManifestV1
+    | OutboundEmailManifestV1
     | ScimManifestV1
     | Any
 ):
@@ -469,6 +489,10 @@ def load_declarative_manifest_string(
     except ImportError:
         load_siem_manifest = None  # type: ignore[assignment]
     try:
+        from keeper_manifest.core.models_email import load_email_manifest
+    except ImportError:
+        load_email_manifest = None  # type: ignore[assignment]
+    try:
         from keeper_manifest.core.models_terraform import load_terraform_manifest
     except ImportError:
         load_terraform_manifest = None  # type: ignore[assignment]
@@ -501,6 +525,8 @@ def load_declarative_manifest_string(
         return load_vault_sharing_manifest(document)
     if family == MSP_FAMILY:
         return load_msp_manifest(document)
+    if family == APPLY_ENVELOPE_FAMILY:
+        return load_apply_envelope_manifest(document)
     if family == KSM_FAMILY:
         return load_ksm_manifest(document)
     if family == IDENTITY_FAMILY and load_identity_manifest is not None:
@@ -517,6 +543,8 @@ def load_declarative_manifest_string(
         return load_k8s_eso_manifest(document)
     if family == SIEM_FAMILY and load_siem_manifest is not None:
         return load_siem_manifest(document)
+    if family == EMAIL_FAMILY and load_email_manifest is not None:
+        return load_email_manifest(document)
     if family == NHI_FAMILY and load_nhi_manifest is not None:
         return load_nhi_manifest(document)
     if family == AI_AGENT_FAMILY and load_ai_agent_manifest is not None:
@@ -874,6 +902,16 @@ def load_declarative_manifest_string(
                 reason=f"typed validation failed: {exc}",
                 next_action="fix the reported fields",
             ) from exc
+    if family == "keeper-secrets-sync.v1":
+        from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
+
+        try:
+            return SecretsSyncManifestV1.model_validate(document)
+        except (ValueError, TypeError) as exc:
+            raise SchemaError(
+                reason=f"typed validation failed: {exc}",
+                next_action="fix the reported fields",
+            ) from exc
     if family == "msp-target-admin-bootstrap.v1":
         from keeper_manifest.core.models_msp_target_admin_bootstrap import (
             load_msp_target_admin_bootstrap_manifest,
@@ -910,7 +948,7 @@ def load_declarative_manifest_string(
             f"{AI_AGENT_FAMILY}, {MCP_ALLOWLIST_FAMILY}, {AGENTIC_SKILL_POLICY_FAMILY}, "
             f"{AGENT_MEMORY_POLICY_FAMILY}, {KEEPER_POLICY_FAMILY}, "
             f"{ROTATION_POLICY_FAMILY}, {EPM_POLICY_FAMILY}, "
-            f"{WORKFLOW_FAMILY}, {SAAS_ROTATION_FAMILY}, "
+            f"{WORKFLOW_FAMILY}, {SAAS_ROTATION_FAMILY}, {SECRETS_SYNC_FAMILY}, "
             f"{JIT_ACCESS_FAMILY}, {SCIM_FAMILY}, "
             f"{PRIVILEGED_ACCESS_FAMILY}, and packaged Commander 18.0.0 families only "
             f"(document declares {family!r})"

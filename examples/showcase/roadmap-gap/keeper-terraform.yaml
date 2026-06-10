@@ -1,0 +1,28 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · keeper-terraform.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: CLI-shim (mock only)
+# PURPOSE: Terraform resource mapping emitter.
+#
+# STATUS: CLI-shim (mock only)
+# Renders/emits artifacts via a CLI shim; mock provider only — there is
+# no live Commander apply. validate + mock plan ONLY. ROADMAP for apply.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/keeper-terraform.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+# ACME Terraform gallery: Keeper Manifest to Terraform resource mapping.
+schema: keeper-terraform.v1
+
+resource_mappings:
+  - keeper_manifest_family: pam-environment.v1
+    tf_resource_type: keeper_pam_environment
+    direction: keeper_manifest_source
+
+  - keeper_manifest_family: keeper-vault.v1
+    tf_resource_type: keeper_record
+    direction: bidirectional
+
+  - keeper_manifest_family: keeper-ksm.v1
+    tf_resource_type: keeper_secrets_manager_application
+    direction: keeper_manifest_source

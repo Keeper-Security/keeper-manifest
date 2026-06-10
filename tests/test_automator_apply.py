@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from keeper_manifest.core.automator_diff import (
 )
 from keeper_manifest.core.models_automator import AutomatorEntry, AutomatorManifestV1
 from keeper_manifest.core.schema import validate_manifest
+from keeper_manifest.providers._commander_handlers.automator import AutomatorHandler
 from keeper_manifest.providers.mock import MockProvider
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -225,6 +227,33 @@ def test_normalise_row_camel_case_fields() -> None:
     assert normalised["automator_id"] == "42"
     assert normalised["node_id"] == 100
     assert "device" in normalised["skills"]
+
+
+def test_automator_handler_discover_normalises_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeList:
+        def execute(self, params: object, **kwargs: Any) -> dict[str, Any]:
+            assert params == "PARAMS"
+            assert kwargs == {"format": "json"}
+            return {
+                "automators": [
+                    {
+                        "automatorId": 42,
+                        "nodeId": 100,
+                        "name": "My Auto",
+                        "automatorSkills": [{"skillType": "device_approval"}],
+                    }
+                ]
+            }
+
+    module = types.ModuleType("keepercommander.commands.automator")
+    module.AutomatorListCommand = FakeList
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.automator", module)
+    handler = AutomatorHandler(
+        get_keeper_params=lambda: "PARAMS",
+        with_keeper_session_refresh=lambda fn: fn(),
+    )
+
+    assert handler.discover_automators()[0]["automator_id"] == "42"
 
 
 # ---------------------------------------------------------------------------

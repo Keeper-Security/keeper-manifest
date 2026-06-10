@@ -33,6 +33,14 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord, Provider
 from keeper_manifest.core.normalize import to_pam_import_json
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander_facade import (
+    keeper_api_module,
+    keeper_params_class,
+    keeper_vault_module,
+    pam_project_extend_command_class,
+    pam_project_import_command_class,
+    record_remove_command_class,
+)
 from keeper_manifest.providers.commander_cli import (
     _detect_unsupported_capabilities,
     _rotation_apply_is_enabled,
@@ -153,12 +161,15 @@ class _CommanderSdkAdapter:
         if self._params is not None:
             return self._params
         try:
-            from keepercommander import api  # noqa: PLC0415
-            from keepercommander.params import KeeperParams  # noqa: PLC0415
-        except ImportError as exc:
+            api = keeper_api_module()
+            KeeperParams = keeper_params_class()
+        except CapabilityError as exc:
             raise CapabilityError(
-                reason=f"keepercommander SDK unavailable: {type(exc).__name__}: {exc}",
-                next_action="install keepercommander>=18.0.0,<19 before enabling KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE",
+                reason=f"keepercommander SDK unavailable: {exc.reason}",
+                next_action=(
+                    "install keepercommander>=18.0.0,<19 before enabling "
+                    "KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE"
+                ),
             ) from exc
 
         params = (
@@ -179,7 +190,7 @@ class _CommanderSdkAdapter:
 
     def _sync_down(self, *, record_types: bool = False) -> Any:
         params = self._params_or_login()
-        from keepercommander import api  # noqa: PLC0415
+        api = keeper_api_module()
 
         try:
             api.sync_down(params, record_types=record_types)
@@ -203,22 +214,14 @@ class _CommanderSdkAdapter:
                 json.dump(payload, handle, indent=2)
                 temp_path = Path(handle.name)
             if has_existing:
-                from keepercommander.commands.pam_import.extend import (  # noqa: PLC0415
-                    PAMProjectExtendCommand,
-                )
-
-                result = PAMProjectExtendCommand().execute(
+                result = pam_project_extend_command_class()().execute(
                     params,
                     config=_first_pam_config_name(payload),
                     file_name=str(temp_path),
                     dry_run=dry_run,
                 )
             else:
-                from keepercommander.commands.pam_import.edit import (  # noqa: PLC0415
-                    PAMProjectImportCommand,
-                )
-
-                result = PAMProjectImportCommand().execute(
+                result = pam_project_import_command_class()().execute(
                     params,
                     project_name=plan.manifest_name,
                     file_name=str(temp_path),
@@ -237,17 +240,12 @@ class _CommanderSdkAdapter:
     def _delete_record(self, keeper_uid: str) -> None:
         params = self._params_or_login()
         try:
-            from keepercommander.commands.base import RecordRemoveCommand  # noqa: PLC0415
-        except ImportError:
-            try:
-                from keepercommander.commands.record import (  # type: ignore[no-redef] # noqa: PLC0415
-                    RecordRemoveCommand,
-                )
-            except ImportError as exc:
-                raise CapabilityError(
-                    reason="Commander SDK record delete command is unavailable",
-                    next_action="upgrade keepercommander or use CommanderServiceProvider for deletes",
-                ) from exc
+            RecordRemoveCommand = record_remove_command_class()
+        except CapabilityError as exc:
+            raise CapabilityError(
+                reason="Commander SDK record delete command is unavailable",
+                next_action="upgrade keepercommander or use CommanderServiceProvider for deletes",
+            ) from exc
         RecordRemoveCommand().execute(params, record=keeper_uid, force=True)
 
 
@@ -260,8 +258,7 @@ def _record_cache(params: Any) -> list[tuple[str, Any]]:
 
 def _row_from_cached_record(params: Any, uid: str, cached: Any) -> dict[str, Any]:
     try:
-        from keepercommander import vault  # noqa: PLC0415
-
+        vault = keeper_vault_module()
         record = vault.KeeperRecord.load(params, uid)
     except Exception:  # noqa: BLE001 - intentional broad catch: SDK record load fallback to cache
         record = cached

@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import importlib
 import json
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.error import URLError
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
@@ -24,6 +29,10 @@ _SCIM_MODULE = "keepercommander.commands.scim"
 _DOMAIN_MODULE = "keepercommander.commands.domain_management.domain_commands"
 _AUTOMATOR_MODULE = "keepercommander.commands.automator"
 _API_KEYS_MODULE = "keepercommander.commands.enterprise_api_keys"
+_SSO_CLOUD_SP_MODULE = "keepercommander.commands.sso_cloud.sp_commands"
+_SSO_CLOUD_CONFIG_MODULE = "keepercommander.commands.sso_cloud.config_commands"
+_SSO_CLOUD_METADATA_MODULE = "keepercommander.commands.sso_cloud.metadata_commands"
+_SSO_CLOUD_MIXIN_MODULE = "keepercommander.commands.sso_cloud.mixin"
 
 
 class _IntegrationsMixin:
@@ -110,6 +119,14 @@ class _IntegrationsMixin:
                 "integration",
             ),
         )
+        _ensure_enterprise_loaded(self)
+        sso_rows = _discover_command_rows(
+            self,
+            module_name=_SSO_CLOUD_SP_MODULE,
+            command_name="SsoCloudListCommand",
+            kwargs={"format": "json"},
+            headers=("sp_id", "name", "node_id", "node_name", "active", "is_cloud"),
+        )
         desired = _manifest_rows(manifest_source)
         return {
             "scim_endpoints": _index_rows(
@@ -122,6 +139,16 @@ class _IntegrationsMixin:
                     for row in api_key_rows
                 ),
                 key_fields=("token_id", "keeper_uid", "name", "uid_ref"),
+            ),
+            "sso_providers": _index_rows(
+                (
+                    _normalise_sso_provider_row(
+                        self, row, desired=desired.get("sso_providers") or []
+                    )
+                    for row in sso_rows
+                    if _sso_row_is_cloud(row)
+                ),
+                key_fields=("keeper_uid", "uid_ref", "name"),
             ),
         }
 
@@ -166,6 +193,9 @@ class _IntegrationsMixin:
                 continue
             if change.resource_type == "identity_automator":
                 outcomes.append(self._apply_identity_automator(change, dry_run=dry_run))
+                continue
+            if change.resource_type == "identity_sso_provider":
+                outcomes.append(self._apply_identity_sso_provider(change, dry_run=dry_run))
                 continue
             outcomes.append(
                 _noop(change, dry_run=dry_run, reason="identity object is declaration-only")
@@ -452,6 +482,117 @@ class _IntegrationsMixin:
         )
         return _applied(change, "update", target, kwargs)
 
+    def _apply_identity_sso_provider(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+        payload = _payload_for(change)
+        name = str(payload.get("name") or change.uid_ref or change.title)
+        target = _sso_target(change, payload)
+        provider_type = str(payload.get("type") or "saml").strip().lower()
+        if provider_type != "saml":
+            raise CapabilityError(
+                reason=f"keeper-integrations-identity.v1 sso_providers only supports SAML today (got {provider_type})",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="use type: saml or keep oidc rows declaration-only until Commander adds OIDC support",
+            )
+        if payload.get("default_role_uid_ref"):
+            raise CapabilityError(
+                reason="keeper-integrations-identity.v1 sso_providers default_role_uid_ref is not supported",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="remove default_role_uid_ref (Commander SSO Cloud has no default-role setting)",
+            )
+        if change.kind is ChangeKind.DELETE:
+            kwargs = {"target": target, "force": True}
+            if dry_run:
+                return _would(change, "sso_cloud_delete", kwargs)
+            _run_command(
+                self,
+                module_name=_SSO_CLOUD_SP_MODULE,
+                command_name="SsoCloudDeleteCommand",
+                kwargs=kwargs,
+                change=change,
+                failure_label="keeper-integrations-identity.v1 sso-cloud delete",
+                next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+            )
+            return _applied(change, "delete", target, kwargs)
+
+        settings = _sso_settings_from_payload(payload)
+        metadata_url = _string_or_none(payload.get("metadata_url"))
+
+        if change.kind is ChangeKind.CREATE:
+            node = _sso_create_node(self, payload)
+            create_kwargs = {
+                "name": name,
+                "node": node,
+                "idp_type": _sso_idp_type(payload),
+                "format": "json",
+            }
+            if dry_run:
+                return ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid="",
+                    action="would_apply",
+                    details={
+                        "dry_run": True,
+                        "would": "sso_cloud_create",
+                        "kwargs": create_kwargs,
+                        "settings": list(settings),
+                        "metadata_url": metadata_url,
+                    },
+                )
+            _run_command(
+                self,
+                module_name=_SSO_CLOUD_SP_MODULE,
+                command_name="SsoCloudCreateCommand",
+                kwargs=create_kwargs,
+                change=change,
+                failure_label="keeper-integrations-identity.v1 sso-cloud create",
+                next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+            )
+            keeper_uid = _sso_refresh_and_resolve(self, name)
+            target = keeper_uid or name
+            if settings:
+                _run_command(
+                    self,
+                    module_name=_SSO_CLOUD_CONFIG_MODULE,
+                    command_name="SsoCloudSetCommand",
+                    kwargs={"target": target, "setting": list(settings)},
+                    change=change,
+                    failure_label="keeper-integrations-identity.v1 sso-cloud set",
+                    next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+                )
+            if metadata_url:
+                _upload_sso_metadata(self, change, target=target, metadata_url=metadata_url)
+            return _applied(change, "create", target, create_kwargs)
+
+        if dry_run:
+            return ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or "",
+                action="would_apply",
+                details={
+                    "dry_run": True,
+                    "would": "sso_cloud_update",
+                    "target": target,
+                    "settings": list(settings),
+                    "metadata_url": metadata_url,
+                },
+            )
+
+        if settings:
+            _run_command(
+                self,
+                module_name=_SSO_CLOUD_CONFIG_MODULE,
+                command_name="SsoCloudSetCommand",
+                kwargs={"target": target, "setting": list(settings)},
+                change=change,
+                failure_label="keeper-integrations-identity.v1 sso-cloud set",
+                next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+            )
+        if metadata_url:
+            _upload_sso_metadata(self, change, target=target, metadata_url=metadata_url)
+        return _applied(change, "update", target, {"target": target, "settings": list(settings)})
+
     def _apply_integration_api_key(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         api_change = _api_key_change(change)
         if change.kind is ChangeKind.CREATE:
@@ -554,6 +695,231 @@ def _automator_edit_kwargs(*, target: str, payload: Mapping[str, Any]) -> dict[s
         "url": payload.get("url"),
         "skill": list(payload.get("skills") or []),
     }
+
+
+def _ensure_enterprise_loaded(provider: Any) -> None:
+    try:
+        from keepercommander import api as _api  # noqa: PLC0415
+    except ImportError as exc:
+        raise CapabilityError(
+            reason="keeper-integrations-identity.v1 sso-cloud requires keepercommander enterprise API",
+            next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+        ) from exc
+
+    def _run() -> Any:
+        return _api.query_enterprise(provider._get_keeper_params(), force=True)
+
+    provider._with_keeper_session_refresh(_run)
+
+
+def _sso_row_is_cloud(row: Mapping[str, Any]) -> bool:
+    flag = row.get("is_cloud")
+    if flag in (None, ""):
+        return True
+    return _boolish(flag)
+
+
+def _normalise_sso_provider_row(
+    provider: Any,
+    row: Mapping[str, Any],
+    *,
+    desired: list[dict[str, Any]],
+) -> dict[str, Any]:
+    name = str(row.get("name") or "")
+    desired_row = _find_desired_by_name(desired, name)
+    out = dict(desired_row or {})
+    out["name"] = name or str(out.get("name") or out.get("uid_ref") or "")
+    sp_id = _first_present(row, "sp_id", "sso_service_provider_id", "keeper_uid")
+    if sp_id not in (None, ""):
+        out["keeper_uid"] = str(sp_id)
+    out.setdefault("uid_ref", str(out.get("uid_ref") or name or sp_id or ""))
+
+    config = _sso_get_configuration(provider, sp_id, name)
+    if config is not None:
+        settings = _sso_settings_map(config)
+        protocol = getattr(config, "protocol", None)
+        out["type"] = _sso_protocol_to_type(protocol)
+        entity_id = _string_or_none(_sso_setting_value(settings, "sso_idp_entity_id"))
+        if entity_id is not None:
+            out["entity_id"] = entity_id
+        metadata_name = _string_or_none(_sso_setting_value(settings, "sso_idp_metadata_filename"))
+        if metadata_name is not None:
+            out["metadata_url"] = metadata_name
+    return out
+
+
+def _sso_get_configuration(provider: Any, sp_id: Any, name: str) -> Any | None:
+    if sp_id in (None, ""):
+        return None
+    try:
+        module = importlib.import_module(_SSO_CLOUD_MIXIN_MODULE)
+        mixin = module.SsoCloudMixin()
+    except (ImportError, AttributeError) as exc:
+        raise CapabilityError(
+            reason="keeper-integrations-identity.v1 sso-cloud readback requires keepercommander sso-cloud",
+            next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+        ) from exc
+
+    def _run() -> Any:
+        return mixin.get_selected_configuration(provider._get_keeper_params(), int(sp_id))
+
+    try:
+        return provider._with_keeper_session_refresh(_run)
+    except Exception as exc:
+        raise CapabilityError(
+            reason=(
+                "keeper-integrations-identity.v1 sso-cloud readback failed: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+            next_action=f"verify sso-cloud access for {name or sp_id}",
+        ) from exc
+
+
+def _sso_settings_map(config: Any) -> dict[str, Any]:
+    settings: dict[str, Any] = {}
+    for setting in getattr(config, "ssoCloudSettingValue", []):
+        name = getattr(setting, "settingName", None)
+        if name:
+            settings[str(name)] = setting
+    return settings
+
+
+def _sso_setting_value(settings: Mapping[str, Any], key: str) -> str | None:
+    setting = settings.get(key)
+    if setting is None:
+        return None
+    value = getattr(setting, "value", None)
+    return None if value in (None, "") else str(value)
+
+
+def _sso_protocol_to_type(protocol: Any) -> str:
+    text = str(protocol or "").strip().lower()
+    if "oidc" in text:
+        return "oidc"
+    return "saml"
+
+
+def _sso_target(change: Change, payload: Mapping[str, Any]) -> str:
+    for value in (
+        change.keeper_uid,
+        payload.get("keeper_uid"),
+        payload.get("uid_ref"),
+        payload.get("name"),
+        change.uid_ref,
+        change.title,
+    ):
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def _sso_settings_from_payload(payload: Mapping[str, Any]) -> list[str]:
+    settings: list[str] = []
+    entity_id = _string_or_none(payload.get("entity_id"))
+    if entity_id is not None:
+        settings.append(f"sso_idp_entity_id={entity_id}")
+    return settings
+
+
+def _sso_idp_type(payload: Mapping[str, Any]) -> str:
+    raw = str(payload.get("idp_type") or "generic").strip().lower()
+    return raw or "generic"
+
+
+def _sso_create_node(provider: Any, payload: Mapping[str, Any]) -> str:
+    node = payload.get("node_id") or payload.get("node")
+    if node not in (None, ""):
+        return str(node)
+
+    _ensure_enterprise_loaded(provider)
+    params = provider._get_keeper_params()
+    nodes = getattr(params, "enterprise", {}).get("nodes", [])
+    for entry in nodes:
+        try:
+            if int(entry.get("parent_id", 0)) <= 0:
+                return str(entry.get("node_id"))
+        except (TypeError, ValueError):
+            continue
+    raise CapabilityError(
+        reason="keeper-integrations-identity.v1 sso_providers could not resolve an enterprise root node",
+        next_action="set sso_providers[].node_id or ensure enterprise data is available",
+    )
+
+
+def _sso_refresh_and_resolve(provider: Any, name: str) -> str:
+    _ensure_enterprise_loaded(provider)
+    try:
+        module = importlib.import_module(_SSO_CLOUD_MIXIN_MODULE)
+        mixin = module.SsoCloudMixin()
+    except (ImportError, AttributeError) as exc:
+        raise CapabilityError(
+            reason="keeper-integrations-identity.v1 sso-cloud lookup requires keepercommander sso-cloud",
+            next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+        ) from exc
+
+    def _run() -> Any:
+        return mixin.find_sso_service(provider._get_keeper_params(), name)
+
+    svc = provider._with_keeper_session_refresh(_run)
+    sp_id = svc.get("sso_service_provider_id") if isinstance(svc, Mapping) else None
+    return "" if sp_id in (None, "") else str(sp_id)
+
+
+def _upload_sso_metadata(
+    provider: Any,
+    change: Change,
+    *,
+    target: str,
+    metadata_url: str,
+) -> None:
+    path, cleanup = _resolve_sso_metadata_path(change, metadata_url)
+    try:
+        _run_command(
+            provider,
+            module_name=_SSO_CLOUD_METADATA_MODULE,
+            command_name="SsoCloudUploadMetadataCommand",
+            kwargs={"target": target, "file": str(path)},
+            change=change,
+            failure_label="keeper-integrations-identity.v1 sso-cloud upload",
+            next_action="verify the metadata URL or file path is reachable",
+        )
+    finally:
+        if cleanup:
+            path.unlink(missing_ok=True)
+
+
+def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path, bool]:
+    parsed = urlparse(metadata_url)
+    if parsed.scheme in {"http", "https"}:
+        try:
+            request = Request(metadata_url, headers={"User-Agent": "keeper-manifest"})
+            with urlopen(request, timeout=20) as response:
+                data = response.read()
+        except (URLError, OSError, ValueError) as exc:
+            raise CapabilityError(
+                reason=(
+                    "keeper-integrations-identity.v1 sso-cloud metadata download failed: "
+                    f"{type(exc).__name__}: {exc}"
+                ),
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="use a reachable https:// metadata_url or a local file path",
+            ) from exc
+        handle = tempfile.NamedTemporaryFile(delete=False, suffix=".xml")
+        handle.write(data)
+        handle.flush()
+        handle.close()
+        return Path(handle.name), True
+
+    path = Path(metadata_url).expanduser()
+    if not path.is_file():
+        raise CapabilityError(
+            reason=f"keeper-integrations-identity.v1 sso-cloud metadata file not found: {metadata_url}",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="set metadata_url to an existing file path or https:// URL",
+        )
+    return path, False
 
 
 def _api_key_change(change: Change) -> Change:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import types
@@ -79,3 +80,50 @@ def test_main_passes_timeout_and_parses_bounded_stdout(
     result = json.loads(output.getvalue())
     assert result["create"] == "1"
     assert result["manifest_name"] == "m"
+
+
+def test_main_rejects_non_string_query_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = b'{"manifest_path":["m.yaml"],"provider":"mock"}'
+    monkeypatch.setattr(sys, "stdin", _stdin_from_bytes(payload))
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+
+    with pytest.raises(SystemExit) as exc:
+        keeper_manifest_tf_bridge.main()
+
+    assert exc.value.code == 1
+    result = json.loads(output.getvalue())
+    assert result["exit_code"] == "1"
+    assert "manifest_path" in result["json_parse_error"]
+
+
+def test_bridge_script_treats_keeper_manifest_exit_2_as_informational(tmp_path: Path) -> None:
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_keeper = fake_bin / "keeper-manifest"
+    fake_keeper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "json.dump({'summary': {'create': 1, 'update': 0, 'delete': 0, "
+        "'conflict': 0, 'noop': 0}, 'manifest_name': 'tf-smoke'}, sys.stdout)\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    fake_keeper.chmod(0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        input=json.dumps({"manifest_path": "manifest.yaml", "provider": "mock"}),
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["exit_code"] == "2"
+    assert payload["create"] == "1"
+    assert payload["manifest_name"] == "tf-smoke"

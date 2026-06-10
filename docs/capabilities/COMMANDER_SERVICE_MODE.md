@@ -71,6 +71,13 @@ Service Mode submits Commander commands over HTTP. It does not add new Commander
 write or readback capability. Unsupported manifest keys remain plan conflicts
 through the same detector used by `CommanderCliProvider`.
 
+**Single api-key, no per-MC/persona scoping (known gap).** Service Mode
+authenticates with one api-key bound to one Commander session and is PAM-focused;
+it is a transport, not a multi-tenant control plane. Per-MC or per-persona
+credential scoping is **not** available today — the roadmap direction is an MCP
+front-door, not the Service Mode daemon. For MSP fan-out, re-auth per MC with the
+`commander` provider rather than expecting Service Mode to scope by managed company.
+
 Phase F1 coverage is mocked-transport only: request shaping, async polling,
 JSON response parsing, 429 retry handling, non-zero command result mapping, and
 Keeper UID extraction from service result payloads are unit-tested without a

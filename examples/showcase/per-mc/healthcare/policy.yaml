@@ -1,0 +1,53 @@
+# =============================================================================
+# SHOWCASE · Healthcare (PacificCare) · ENTERPRISE POLICY
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-policy.v1 ............. Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (PacificCare). Password / sharing / 2FA posture
+#   for HIPAA-regulated roles. role_uid_ref points at roles declared by SCIM.
+#
+# SANITIZED: no real role UIDs; logical uid_refs only.
+# =============================================================================
+schema: keeper-policy.v1
+name: pacificcare-policy
+manager: keeper-manifest-showcase
+
+password_policies:
+  - uid_ref: policy.pacificcare.password.ehr
+    name: "PacificCare EHR admin password posture"
+    description: "Strong passwords + 90-day max age for EHR administrators."
+    role_uid_ref: keeper-scim:roles:role.pacificcare.ehr-admin
+    min_length: 16
+    min_digits: 1
+    min_uppercase: 1
+    min_lowercase: 1
+    min_special: 1
+    max_age_days: 90
+    reuse_restrict_days: 365
+    mask_passwords_while_editing: true
+
+sharing_policies:
+  - uid_ref: policy.pacificcare.sharing.phi
+    name: "PHI sharing guardrails"
+    description: "Block external sharing + export for clinical roles."
+    role_uid_ref: keeper-scim:roles:role.pacificcare.clinician
+    restrict_enterprise_outgoing: true
+    restrict_file_upload: false
+    restrict_export: true
+    restrict_link_sharing: true
+    restrict_record_share_attachments: true
+
+two_factor_policies:
+  - uid_ref: policy.pacificcare.2fa.ehr
+    name: "EHR admin 2FA"
+    description: "Phishing-resistant 2FA for EHR administrators."
+    role_uid_ref: keeper-scim:roles:role.pacificcare.ehr-admin
+    require_two_factor: true
+    duration_web: login
+    duration_mobile: 12_hours
+    duration_desktop: 12_hours
+    restrict_text: true
+    restrict_google: false
+    restrict_security_keys: false
+    require_security_key_pin: true

@@ -100,6 +100,12 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_saas import (
 from keeper_manifest.providers._commander_mixins.workflow_epm_saas import (
     discover_saas_rotation as _saas_discover_rotation,
 )
+from keeper_manifest.providers._commander_mixins.workflow_epm_uss import (
+    apply_secrets_sync_plan as _uss_apply_secrets_sync_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_uss import (
+    discover_secrets_sync as _uss_discover_secrets_sync,
+)
 from keeper_manifest.providers._commander_mixins.workflow_epm_workflow import (
     _workflow_gate_manifest_rows,
     _workflow_gate_record_uid,
@@ -874,6 +880,10 @@ class _WorkflowEpmMixin:
         """Apply ``keeper-saas-rotation.v1`` rows through Commander ``pam action saas``."""
         return _saas_apply_rotation_plan(self, plan, dry_run=dry_run)
 
+    def apply_secrets_sync_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``keeper-secrets-sync.v1`` rows through Commander ``pam universal-sync-config``."""
+        return _uss_apply_secrets_sync_plan(self, plan, dry_run=dry_run)
+
     def discover_epm_policy(self, manifest_source: Any) -> dict[str, Any]:
         """Alias: delegate to discover_epm_policies for epm-policy.v1."""
         return self.discover_epm_policies(manifest_source)
@@ -1194,3 +1204,7 @@ class _WorkflowEpmMixin:
         declared in the manifest.  Aggregates across all declared gateways.
         """
         return _saas_discover_rotation(self, manifest_source)
+
+    def discover_secrets_sync(self, manifest_source: Any) -> dict[str, Any]:
+        """Return live Universal Secrets Sync configs keyed by network record UID."""
+        return _uss_discover_secrets_sync(self, manifest_source)

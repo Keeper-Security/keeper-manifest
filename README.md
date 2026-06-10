@@ -14,6 +14,8 @@
 
 Keeper Manifest turns Keeper tenant state into Git-reviewable YAML: validate, plan, and apply supported slices across PAM, vault, MSP, enterprise, and selected KSM, identity, and evidence workflows. Preview and Gap families are labelled in [Capability Status](./docs/capabilities/CAPABILITY_STATUS.md).
 
+**Support snapshot:** 20 live-supported / 22 preview-or-transport-specific / 16 upstream-gap families (58 total).
+
 ## Why this exists
 
 Identity teams often rely on standards such as SCIM. Platform engineers often rely on Terraform. Teams running workloads often rely on Kubernetes. Privileged access and secrets management still span admin consoles, ad hoc scripts, and one-off commands. Day-to-day changes need the same reviewable, repeatable, handoff-friendly workflow as infrastructure.
@@ -198,7 +200,7 @@ flowchart TB
   Preview -.->|proof-driven promotion| Coming
 ```
 
-**55** YAML manifest families are registered (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). **20** have Commander-backed `apply` paths; **15** are partial with explicit field or readback limits; **2** route through REST/env providers; **2** delegate to external CLI shims; **16** validate and mock-plan while waiting on upstream Commander or product APIs. **[Capability Status](./docs/capabilities/CAPABILITY_STATUS.md)** is the support contract; **[Capability Tour](./docs/capabilities/TOUR.md)** is the guided narrative.
+**58** YAML manifest families are registered (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). **20** have Commander-backed `apply` paths; **18** are partial with explicit field or readback limits; **2** route through REST/env providers; **2** delegate to external CLI shims; **16** validate and mock-plan while waiting on upstream Commander or product APIs. **[Capability Status](./docs/capabilities/CAPABILITY_STATUS.md)** is the support contract; **[Capability Tour](./docs/capabilities/TOUR.md)** is the guided narrative.
 
 ## Family delivery status
 
@@ -207,14 +209,14 @@ flowchart TB
 | Status | What it means | Families |
 |---|---|---|
 | **Commander-backed apply** | Concrete `apply(commander)` write path exists. Capability Status marks public Supported/Preview posture and readback limits per row. | `pam-environment.v1`, `keeper-vault.v1`, `keeper-vault-sharing.v1`, `keeper-ksm.v1`, `msp-environment.v1`, `msp-target-admin-bootstrap.v1`, `keeper-enterprise.v1`, `keeper-enterprise-api-key.v1`, `keeper-scim.v1`, `keeper-policy.v1`, `rotation-policy.v1`, `keeper-workflow.v1`, `keeper-saas-rotation.v1`, `workflow-gate.v1`, `keeper-siem.v1`, `keeper-tunnel.v1`, `device-approval.v1`, `keeper-automator.v1`, `keeper-manifest-spec.v1`, `epm-policy.v1` |
-| **Preview (partial Commander)** | Write path exists for the named slice; unsupported fields fail closed with `CapabilityError`. | `pam-connection-profile.v1`, `keeper-drive.v1`, `keeper-epm.v1`, `keeper-privileged-access.v1`, `keeper-pam-extended.v1`, `jit-access.v1`, `gateway-ha.v1`, `keeper-integrations-events.v1`, `keeper-integrations-identity.v1`, `compliance-bundle.v1`, `continuous-evidence-stream.v1`, `cmmc-profile.v1`, `dora-profile.v1`, `cspm-remediation.v1`, `secret-scanner-bridge.v1` |
+| **Preview (partial Commander)** | Write path exists for the named slice; unsupported fields fail closed with `CapabilityError`. | `pam-connection-profile.v1`, `keeper-drive.v1`, `keeper-epm.v1`, `keeper-privileged-access.v1`, `keeper-pam-extended.v1`, `jit-access.v1`, `gateway-ha.v1`, `keeper-integrations-events.v1`, `keeper-integrations-identity.v1`, `keeper-secrets-sync.v1`, `keeper-email.v1`, `keeper-manifest-apply-envelope.v1`, `compliance-bundle.v1`, `continuous-evidence-stream.v1`, `cmmc-profile.v1`, `dora-profile.v1`, `cspm-remediation.v1`, `secret-scanner-bridge.v1` |
 | **Supported (REST/env)** | Delivery uses endpoint-configured providers, not Commander. | `ai-token.v1`, `keeper-ai-policy.v1` |
 | **Supported (CLI shim)** | Delivery delegates to the owning CLI surface. | `keeper-k8s-eso.v1`, `keeper-terraform.v1` |
 | **Gap (upstream-blocked)** | Schema validation and mock planning work; live ownership waits on a named Commander or product API. | `nhi-agent.v1`, `ai-agent.v1`, `cloud-jit.v1`, `db-access-policy.v1`, `agent-memory-policy.v1`, `agentic-skill-policy.v1`, `mcp-server-allowlist.v1`, `mcp-secrets-binding.v1`, `ai-act-profile.v1`, `ai-agent-trust-chain.v1`, `keeper-agent-kit.v1`, `pipeline-ephemeral-environment.v1`, `itsm-approval-gate.v1`, `slack-approval-gate.v1`, `spiffe-binding.v1`, `pqc-policy.v1` |
 
-**Verification discipline:** this table is code-derived. A Commander-backed row requires `_APPLY_DISPATCH`, a provider `apply_*_plan` method, and a named Commander command or module helper. A partial row requires the same apply path plus a fail-closed `CapabilityError` boundary for unsupported fields. `python3 scripts/coverage/capability_audit.py --fail-on-drift` verifies the 55-family count (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list) and delivery-class totals.
+**Verification discipline:** this table is code-derived. A Commander-backed row requires `_APPLY_DISPATCH`, a provider `apply_*_plan` method, and a named Commander command or module helper. A partial row requires the same apply path plus a fail-closed `CapabilityError` boundary for unsupported fields. `python3 scripts/coverage/capability_audit.py --fail-on-drift` verifies the 58-family count (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list) and delivery-class totals.
 
-**Current verification snapshot (2026-06-03):** `SCHEMA_RESOURCE_BY_FAMILY` registers **55** families (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The automated non-live gate is green with **4,441 passing tests**. Strict MkDocs, Ruff, Ruff format, and mypy are green. Live evidence includes Phase G lab/MSP proof plus the **7/7** PAM smoke.
+**Current verification snapshot (2026-06-10):** `SCHEMA_RESOURCE_BY_FAMILY` registers **58** families (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The automated non-live gate is green with **4,610 passing tests**. Strict MkDocs, Ruff, Ruff format, and mypy are green.
 
 ## Examples — pick the persona that fits you
 

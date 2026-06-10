@@ -1,0 +1,38 @@
+# =============================================================================
+# SHOWCASE · Retail (Prism) · SAAS ROTATION
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-saas-rotation.v1 ..... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Prism). Rotates AWS IAM CI keys + Stripe API key
+#   on schedule, bound to vault mirror records.
+#
+# SANITIZED: gateway + record uid_refs are logical; account names illustrative.
+# =============================================================================
+schema: keeper-saas-rotation.v1
+
+rotations:
+  - uid_ref: prism-aws-iam-keys
+    name: prism-aws-iam-access-key-rotation
+    provider: aws
+    gateway_uid_ref: gw.saas-01
+    schedule: "0 4 * * 0"
+    enabled: true
+
+  - uid_ref: prism-stripe-key
+    name: prism-stripe-api-key-rotation
+    provider: stripe
+    gateway_uid_ref: gw.saas-01
+    schedule: "0 5 1 * *"
+    enabled: true
+
+bindings:
+  - uid_ref: bind-prism-aws-ci
+    rotation_uid_ref: keeper-saas-rotation:rotations:prism-aws-iam-keys
+    record_uid_ref: keeper-vault:records:rec.prism.aws-ci-iam
+    account: ci-deployer
+
+  - uid_ref: bind-prism-stripe
+    rotation_uid_ref: keeper-saas-rotation:rotations:prism-stripe-key
+    record_uid_ref: keeper-vault:records:rec.prism.stripe-webhook-secret
+    account: prism-payments

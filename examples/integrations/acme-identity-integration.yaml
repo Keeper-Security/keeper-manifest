@@ -38,4 +38,3 @@ sso_providers:
     type: saml
     entity_id: https://sso.acme.example.com/saml/metadata
     metadata_url: https://sso.acme.example.com/metadata.xml
-    default_role_uid_ref: keeper-enterprise:roles:ent.role.standard-user

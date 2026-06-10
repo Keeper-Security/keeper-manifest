@@ -1,0 +1,41 @@
+# =============================================================================
+# PERSONA · PAM ADMINISTRATOR
+# =============================================================================
+# WHO: owns gateways, PAM configs, and reusable connection profiles.
+# AUTH CONTEXT: MC-ADMIN auth (or infra account that owns the gateway).
+# FAMILY: pam-connection-profile.v1 — PARTIAL (live with caveats).
+# SLICE: standard connection profiles reused across MC PAM stacks.
+# SANITIZED: launch_credentials logical ref; proxy host *.example.invalid.
+# =============================================================================
+schema: pam-connection-profile.v1
+name: persona-pam-administrator
+version: "1"
+manager: keeper-manifest-showcase
+
+profiles:
+  - name: linux-ssh-standard
+    description: "Standard Linux SSH — high recording, 1h timeout"
+    protocol: ssh
+    launch_credentials: pamUser.persona-launch-creds
+    recording_quality: high
+    session_timeout_minutes: 60
+    idle_timeout_minutes: 15
+    max_concurrent_sessions: 10
+    ssh:
+      port: 22
+      host_key_checking: true
+      compression: true
+      keepalive_interval: 30
+
+  - name: windows-rdp-secure
+    description: "Secure Windows RDP — 1080p, no drive redirect"
+    protocol: rdp
+    recording_quality: high
+    session_timeout_minutes: 120
+    idle_timeout_minutes: 30
+    rdp:
+      port: 3389
+      color_depth: 24
+      width: 1920
+      height: 1080
+      enable_drive_redirection: false

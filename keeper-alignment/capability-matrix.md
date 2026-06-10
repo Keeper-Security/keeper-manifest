@@ -8,41 +8,51 @@ For each Keeper Manifest capability this matrix records:
 
 Per-family maturity is canonical in [`docs/CAPABILITY_STATUS.md`](../docs/capabilities/CAPABILITY_STATUS.md). For overlap deep-dives see [`overlap-and-orthogonal.md`](./overlap-and-orthogonal.md); for gap-by-gap detail see [`where-keeper-manifest-enhances-keeper.md`](./where-keeper-manifest-enhances-keeper.md).
 
-## Manifest families (55 registered — see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list)
+**Support snapshot:** 20 live-supported / 22 preview-or-transport-specific / 16 upstream-gap families.
 
-`SCHEMA_RESOURCE_BY_FAMILY` in [`keeper_manifest/core/schema.py`](../keeper_manifest/core/schema.py) lists **55** families as of 2026-05-19. Posture-style readouts are `keeper-manifest report` verbs (for example `security-audit-report`, `password-report`), not additional manifest `schema:` registrations. Binding semantics: [`docs/CAPABILITY_STATUS.md`](../docs/capabilities/CAPABILITY_STATUS.md), [`docs/COMMANDER.md`](../docs/capabilities/COMMANDER.md).
+## Manifest families (58 registered — see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list)
+
+`SCHEMA_RESOURCE_BY_FAMILY` in [`keeper_manifest/core/schema.py`](../keeper_manifest/core/schema.py) lists **58** families as of 2026-06-10. Posture-style readouts are `keeper-manifest report` verbs (for example `security-audit-report`, `password-report`), not additional manifest `schema:` registrations. Binding semantics: [`docs/CAPABILITY_STATUS.md`](../docs/capabilities/CAPABILITY_STATUS.md), [`docs/COMMANDER.md`](../docs/capabilities/COMMANDER.md).
 
 | Keeper Manifest family | Status | Commander/KSM hook | Keeper-native equivalent | Verdict |
 |---|---|---|---|---|
-| `pam-environment.v1` | live | `pam config edit/add`, `pam resource edit`, `pam gateway edit` | [Keeper Connection Manager](https://www.keepersecurity.com/integrations/keeper-connection-manager-3/) | extends |
+| `pam-environment.v1` | live | `pam config edit/add`, `pam resource edit`, `pam gateway edit` | Keeper Privileged Access Manager / Gateway | extends |
 | `keeper-vault-sharing.v1` | live | `share-record` (grant/revoke), `share-folder` (add/remove) | Vault sharing (Commander + product) | overlap |
 | `keeper-ksm.v1` | live | `KSMCommand.add_new_v5_app`, `update_app`, `remove_v5_app`, `ksm_app_share_add/update`, `secrets-manager token add` | [Secrets Management](https://www.keepersecurity.com/integrations.html) (KSM SDK languages on catalog) | extends |
 | `keeper-vault.v1` | mock+commander | `RecordAddCommand`, `mv`, `rmdir -f`, `share-record`, `share-folder`, `get … --format json` | Vault product core | overlap |
 | `msp-environment.v1` | mock+commander | `MSPAddCommand`, `MSPUpdateCommand`, `MSPRemoveCommand` | Managed-company operations (Commander) | extends |
+| `msp-target-admin-bootstrap.v1` | mock+commander | target-company enterprise user bootstrap commands | MSP managed-company administration | extends |
 | `keeper-enterprise.v1` | mock+commander | stub / `CapabilityError` — `EnterpriseTeamCommand`, enterprise team/user/role management (planned) | [SCIM](https://www.keepersecurity.com/integrations/scim/), IdP / directory tiles | extends |
+| `keeper-enterprise-api-key.v1` | live | Enterprise Public API key generate/revoke | Enterprise Public API service accounts | extends |
 | `keeper-policy.v1` | live (non-audit) | `enterprise-role --enforcement` (Commander 18.0.0+); audit rows raise `CapabilityError → upstream-gap` | IGA / role-enforcement tiles | extends |
 | `keeper-scim.v1` | mock+commander, push-only | `ScimPushCommand` | [SCIM](https://www.keepersecurity.com/integrations/scim/) | extends |
+| `keeper-automator.v1` | mock+commander | Automator create/edit/delete/list commands | Keeper Automator endpoints | overlap |
 | `rotation-policy.v1` | mock+commander | `PAMCreateRecordRotationCommand` (`pam rotation edit`) | Cloud/directory rotation tiles (e.g. [AWS](https://www.keepersecurity.com/integrations/aws/)) | extends |
+| `device-approval.v1` | mock+commander | device approval policy apply path | Device approval policy | extends |
 | `jit-access.v1` | mock+commander | none (`pam jit *` absent) | none | gap-filled |
 | `keeper-workflow.v1` | live | `pam workflow create / update / delete` | [Jira Workflow](https://www.keepersecurity.com/integrations/jira-workflow/) | orthogonal |
 | `keeper-saas-rotation.v1` | live | `pam saas config / set / update` | SaaS password rotation category on [catalog](https://www.keepersecurity.com/integrations.html) | extends |
-| `keeper-privileged-access.v1` | mock+commander | ops-first: `pam tunnel` / `pam access`; declarative path `CapabilityError` | [Keeper Connection Manager](https://www.keepersecurity.com/integrations/keeper-connection-manager-3/) | orthogonal |
+| `keeper-privileged-access.v1` | mock+commander | ops-first: `pam tunnel` / `pam access`; declarative path `CapabilityError` | Keeper Privileged Access Manager / Gateway | orthogonal |
 | `ai-agent.v1` | preview | `CapabilityError` — NHI PAM identity API not GA | AI / MCP tiles on catalog (agent read path; no NHI declarative parity) | gap-filled |
 | `nhi-agent.v1` | preview | `CapabilityError` — NHI PAM identity API not GA | none | gap-filled |
 | `agent-memory-policy.v1` | mock+schema | `CapabilityError → upstream-gap`; OWASP A3 memory isolation | none | gap-filled |
 | `agentic-skill-policy.v1` | mock+schema | `CapabilityError → upstream-gap`; OWASP AST10 skill allowlist | none | gap-filled |
 | `mcp-server-allowlist.v1` | mock+schema | `CapabilityError → upstream-gap`; CVE-2025-6514 MCP tool poisoning allowlist | MCP / AI on catalog | gap-filled |
-| `keeper-pam-extended.v1` | schema-only | `CapabilityError → upstream-gap` | [Keeper Connection Manager](https://www.keepersecurity.com/integrations/keeper-connection-manager-3/) | extends |
+| `keeper-pam-extended.v1` | schema-only | `CapabilityError → upstream-gap` | Keeper Privileged Access Manager / Gateway | extends |
 | `keeper-epm.v1` | schema-only | `CapabilityError → upstream-gap` | IGA tiles e.g. [SailPoint](https://www.keepersecurity.com/integrations/sailpoint/) | extends |
 | `epm-policy.v1` | schema-only | `CapabilityError → upstream-gap` | IGA / EPM posture | extends |
 | `keeper-integrations-events.v1` | schema-only | `CapabilityError → upstream-gap` | SIEM category on [catalog](https://www.keepersecurity.com/integrations.html) | extends |
 | `keeper-integrations-identity.v1` | schema-only | `CapabilityError → upstream-gap` | [SCIM](https://www.keepersecurity.com/integrations/scim/) and SSO/IdP tiles | extends |
+| `keeper-email.v1` | mock+commander | email-config create/delete; list readback is partial | Email delivery configuration | extends |
 | `keeper-k8s-eso.v1` | schema-only | `CapabilityError → upstream-gap` (typed YAML render) | [Kubernetes External Secrets Operator](https://www.keepersecurity.com/integrations/kubernetes-external-secrets-operator/) | orthogonal |
 | `keeper-terraform.v1` | schema-only | `CapabilityError → upstream-gap` | [Terraform](https://www.keepersecurity.com/integrations/terraform/) | orthogonal |
 | `keeper-siem.v1` | schema-only | `CapabilityError → upstream-gap` | SIEM category on catalog | extends |
-| `keeper-tunnel.v1` | schema-only | `CapabilityError → upstream-gap` | [Keeper Connection Manager](https://www.keepersecurity.com/integrations/keeper-connection-manager-3/) | extends |
+| `keeper-tunnel.v1` | schema-only | `CapabilityError → upstream-gap` | Keeper Privileged Access Manager / Gateway | extends |
 | `keeper-drive.v1` | schema-only, preview | `CapabilityError → upstream-gap` | none | gap-filled |
 | `keeper-agent-kit.v1` | schema-only | `CapabilityError → upstream-gap` | MCP / AI agents on catalog | extends |
+| `keeper-manifest-apply-envelope.v1` | mock+commander | multi-context apply wrapper dispatch | Manifest orchestration envelope | extends |
+| `keeper-manifest-spec.v1` | mock+commander | store manifests as Vault records | Vault product core | extends |
+| `keeper-secrets-sync.v1` | mock+commander | Universal Secrets Sync configuration commands | Universal Secrets Sync | extends |
 | `keeper-ai-policy.v1` | schema-only | `CapabilityError → upstream-gap` | none | gap-filled |
 | `ai-act-profile.v1` | schema-only | `CapabilityError → upstream-gap` | none | gap-filled |
 | `ai-token.v1` | schema-only | `CapabilityError → upstream-gap` | none | gap-filled |
@@ -50,12 +60,12 @@ Per-family maturity is canonical in [`docs/CAPABILITY_STATUS.md`](../docs/capabi
 | `cloud-jit.v1` | schema-only | `CapabilityError → upstream-gap` | none | gap-filled |
 | `cmmc-profile.v1` | schema-only | `CapabilityError → upstream-gap` | Compliance / monitoring (catalog) | extends |
 | `compliance-bundle.v1` | schema-only | `CapabilityError → upstream-gap` | Commander reporting + compliance posture | extends |
-| `pam-connection-profile.v1` | schema-only | `CapabilityError → upstream-gap` | [Keeper Connection Manager](https://www.keepersecurity.com/integrations/keeper-connection-manager-3/) | extends |
+| `pam-connection-profile.v1` | schema-only | `CapabilityError → upstream-gap` | Keeper Privileged Access Manager / Gateway | extends |
 | `cspm-remediation.v1` | schema-only | `CapabilityError → upstream-gap` | [Wiz](https://www.keepersecurity.com/integrations/wiz/) | extends |
-| `db-access-policy.v1` | schema-only | `CapabilityError → upstream-gap` | [Keeper Connection Manager](https://www.keepersecurity.com/integrations/keeper-connection-manager-3/) | extends |
+| `db-access-policy.v1` | schema-only | `CapabilityError → upstream-gap` | Keeper Privileged Access Manager / Gateway | extends |
 | `dora-profile.v1` | schema-only | `CapabilityError → upstream-gap` | none | gap-filled |
 | `continuous-evidence-stream.v1` | schema-only | `CapabilityError → upstream-gap` | SIEM category on catalog | extends |
-| `gateway-ha.v1` | schema-only | `CapabilityError → upstream-gap` | [Keeper Connection Manager](https://www.keepersecurity.com/integrations/keeper-connection-manager-3/) | extends |
+| `gateway-ha.v1` | schema-only | `CapabilityError → upstream-gap` | Keeper Privileged Access Manager / Gateway | extends |
 | `itsm-approval-gate.v1` | schema-only | `CapabilityError → upstream-gap` | [Jira ITSM](https://www.keepersecurity.com/integrations/jira-itsm/), [ServiceNow](https://www.keepersecurity.com/integrations/servicenow/) | orthogonal |
 | `mcp-secrets-binding.v1` | schema-only | `CapabilityError → upstream-gap` | MCP / AI on catalog | extends |
 | `pipeline-ephemeral-environment.v1` | schema-only | `CapabilityError → upstream-gap` | DevOps CI tiles on catalog | extends |
@@ -121,14 +131,14 @@ Module map: PAM env / legacy bundle in [`manifest.py`](../keeper_manifest/core/m
 
 ## Roll-up by verdict
 
-Counts aggregate all rows across the four tables (50 manifest-family alignment rows in the table below + 7 integrations + 7 top-level dirs + 24 CLI rows = **88** rows; `SCHEMA_RESOURCE_BY_FAMILY` has one additional registration — `msp-target-admin-bootstrap.v1` — catalogued in [`docs/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) but not duplicated in this Keeper-native alignment grid yet). Rows are not deduplicated by Keeper backend — one native tile (e.g. KCM) may justify several Keeper Manifest verdicts.
+Counts aggregate all rows across the four tables (58 manifest-family alignment rows plus integration, top-level directory, and CLI rows = **94** rows). The manifest-family total is audited against `SCHEMA_RESOURCE_BY_FAMILY` by `scripts/coverage/capability_audit.py --fail-on-drift`. Rows are not deduplicated by Keeper backend; one native capability can justify several Keeper Manifest verdicts.
 
 | Verdict | Count | Examples |
 |---|---|---|
-| `extends` | 37 | `pam-environment.v1`, `keeper-ksm.v1`, `rotation-policy.v1`, `keeper-policy.v1`, `cspm_bridge`, `keeper-manifest plan`, `keeper-manifest apply` |
-| `overlap` | 5 | `keeper-vault.v1`, `keeper-vault-sharing.v1`, `keeper-manifest report password-report`, `compliance-report`, `security-audit-report` |
+| `extends` | 44 | `pam-environment.v1`, `keeper-ksm.v1`, `rotation-policy.v1`, `keeper-policy.v1`, `cspm_bridge`, `keeper-manifest plan`, `keeper-manifest apply` |
+| `overlap` | 6 | `keeper-vault.v1`, `keeper-vault-sharing.v1`, `keeper-automator.v1`, `keeper-manifest report password-report`, `compliance-report`, `security-audit-report` |
 | `orthogonal` | 12 | `keeper-workflow.v1`, `keeper-k8s-eso.v1`, `keeper-terraform.v1`, `slack_gate`, `kubernetes/`, `terraform/` |
-| `gap-filled` | 33 | `jit-access.v1`, `nhi-agent.v1`, `keeper-drive.v1`, `agent-memory-policy.v1`, `agentic-skill-policy.v1`, `mcp-server-allowlist.v1`, `keeper-manifest export`, `keeper-manifest discover`, `keeper-manifest mcp serve`, `preview/pulumi/`, `keeper-manifest report personal-shared-candidates` |
+| `gap-filled` | 32 | `jit-access.v1`, `nhi-agent.v1`, `keeper-drive.v1`, `agent-memory-policy.v1`, `agentic-skill-policy.v1`, `mcp-server-allowlist.v1`, `keeper-manifest export`, `keeper-manifest discover`, `keeper-manifest mcp serve`, `preview/pulumi/`, `keeper-manifest report personal-shared-candidates` |
 
 ## How to read the Status column
 

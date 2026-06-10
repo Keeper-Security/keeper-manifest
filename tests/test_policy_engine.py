@@ -14,15 +14,58 @@ def test_unknown_engine_returns_error() -> None:
     assert result.error is not None
 
 
-def test_cedar_stub_returns_milestone_note() -> None:
-    result = validate_policy({}, "policy.cedar", engine=PolicyEngine.CEDAR)
-    # Cedar is a future milestone — stub must signal "not evaluated", not "passed"
+def test_cedar_missing_binary_returns_error(tmp_path) -> None:
+    from unittest.mock import patch
+
+    policy = tmp_path / "policy.cedar"
+    policy.write_text("permit(principal, action, resource);")
+
+    with patch("subprocess.run", side_effect=FileNotFoundError("cedar not found")):
+        result = validate_policy({}, str(policy), engine=PolicyEngine.CEDAR)
+
     assert result.engine == PolicyEngine.CEDAR
-    assert "milestone" in (result.error or "").lower()
-    # evaluated=False distinguishes "skipped" from a genuine policy pass
     assert result.evaluated is False
     assert result.passed is False
-    assert "cedar not integrated" in (result.error or "").lower()
+    assert "cedar not found" in (result.error or "").lower()
+
+
+def test_cedar_allow_response_passes(monkeypatch, tmp_path) -> None:
+    from unittest.mock import MagicMock
+
+    mock_result = MagicMock()
+    mock_result.returncode = 0
+    mock_result.stderr = ""
+    mock_result.stdout = '{"decision": "ALLOW"}'
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: mock_result)
+
+    policy = tmp_path / "policy.cedar"
+    policy.write_text("permit(principal, action, resource);")
+
+    result = validate_policy({}, str(policy), engine=PolicyEngine.CEDAR)
+
+    assert result.passed is True
+    assert result.evaluated is True
+    assert result.engine == PolicyEngine.CEDAR
+
+
+def test_cedar_deny_response_returns_violation(monkeypatch, tmp_path) -> None:
+    from unittest.mock import MagicMock
+
+    mock_result = MagicMock()
+    mock_result.returncode = 0
+    mock_result.stderr = ""
+    mock_result.stdout = "DENY"
+    monkeypatch.setattr("keeper_manifest.policy.engine.subprocess.run", lambda *a, **k: mock_result)
+
+    policy = tmp_path / "policy.cedar"
+    policy.write_text("permit(principal, action, resource);")
+
+    result = validate_policy({}, str(policy), engine=PolicyEngine.CEDAR)
+
+    assert result.passed is False
+    assert result.evaluated is True
+    assert result.engine == PolicyEngine.CEDAR
+    assert result.violations and "denied" in result.violations[0].message.lower()
 
 
 def test_opa_missing_binary_returns_error() -> None:
