@@ -121,8 +121,8 @@ class _VaultMixin:
                 )
             ),
             vault_apply_shared_folder_permissions_update=(
-                lambda keeper_uid, permissions: (
-                    self._vault_apply_shared_folder_permissions_update(keeper_uid, permissions)
+                lambda keeper_uid, permissions: self._vault_apply_shared_folder_permissions_update(
+                    keeper_uid, permissions
                 )
             ),
             vault_apply_keeper_fill_create=(

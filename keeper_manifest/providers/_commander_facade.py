@@ -112,6 +112,27 @@ def pam_project_extend_command_class() -> type[CommanderCommand]:
     )
 
 
+def pam_gateway_list_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.discoveryrotation", "PAMGatewayListCommand"),
+    )
+
+
+def tunnel_get_keeper_tokens() -> Any:
+    return commander_attr(
+        "keepercommander.commands.tunnel.port_forward.tunnel_helpers",
+        "get_keeper_tokens",
+    )
+
+
+def tunnel_dag_class() -> type[Any]:
+    return cast(
+        "type[Any]",
+        commander_attr("keepercommander.commands.tunnel.port_forward.TunnelGraph", "TunnelDAG"),
+    )
+
+
 def pam_action_saas_set_command_class() -> type[CommanderCommand]:
     return cast(
         "type[CommanderCommand]",
@@ -123,4 +144,53 @@ def pam_action_saas_remove_command_class() -> type[CommanderCommand]:
     return cast(
         "type[CommanderCommand]",
         commander_attr("keepercommander.commands.pam_saas.remove", "PAMActionSaasRemoveCommand"),
+    )
+
+
+def enterprise_node_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.enterprise", "EnterpriseNodeCommand"),
+    )
+
+
+def enterprise_role_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.enterprise", "EnterpriseRoleCommand"),
+    )
+
+
+def enterprise_team_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.enterprise", "EnterpriseTeamCommand"),
+    )
+
+
+def enterprise_user_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.enterprise", "EnterpriseUserCommand"),
+    )
+
+
+def scim_push_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.scim", "ScimPushCommand"),
+    )
+
+
+def scim_list_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.scim", "ScimListCommand"),
+    )
+
+
+def share_record_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.register", "ShareRecordCommand"),
     )

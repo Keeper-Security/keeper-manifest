@@ -1430,9 +1430,7 @@ class KsmHandler:
             # as a best-effort ownership proxy (Commander add_new_v5_app has no owner= param).
             owner_ref = str(change.after.get("owner_user_uid_ref") or "").strip()
             if owner_ref:
-                outcomes.append(
-                    self.apply_ksm_app_owner_share(app_uid, owner_ref, dry_run=dry_run)
-                )
+                outcomes.append(self.apply_ksm_app_owner_share(app_uid, owner_ref, dry_run=dry_run))
         return outcomes
 
     def adopt_managed_companies(

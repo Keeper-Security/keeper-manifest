@@ -110,7 +110,9 @@ class CapabilityError(ManifestError):
             if min_version:
                 next_action = f"upgrade Keeper Commander to >= {min_version} and retry"
             elif command:
-                next_action = f"verify Commander login and that `{command}` is supported, then retry"
+                next_action = (
+                    f"verify Commander login and that `{command}` is supported, then retry"
+                )
             else:
                 next_action = "verify Commander login and capability support, then retry"
         return cls(
