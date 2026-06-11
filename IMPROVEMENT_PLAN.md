@@ -18,6 +18,27 @@ One bug found and fixed during stabilization: `keeper-manifest audit explain` em
 
 Execution claims spot-verified against the tree: `MANIFEST.in` with author-only pruning ✓ · Commander pin `18.0.7` aligned in `pyproject.toml` + `deploy/requirements-pinned.txt` ✓ · zero leftovers of `EventsAutomatorRule`/`automator_rules` ✓ · zero KCM references in `keeper-alignment/capability-matrix.md` ✓ · `cli/main.py` 482 lines, `providers/mock.py` 169 lines, `providers/_commander_facade.py` present ✓ · `typings/keepercommander` stubs ✓ · CI matrix includes 3.14 ✓ · `docs/integrations/WHICH_TOOL_WHEN.md`, `docs/adr/ADR-0008-service-mode-transport-seam.md`, `docs/capabilities/KM_DIRECT_VS_UPSTREAM_PLAN.md` all present and in the mkdocs nav ✓.
 
+## Re-review — 2026-06-11 (post P2-stream, verified)
+
+Independent review after the continuation session completed the P2 stream. Gates re-run on the **full root pytest config** (core + sibling suites): ruff check+format ✓ · mypy 421 files ✓ · pytest **4,808 passed, 0 failed** · capability audit ✓ · mkdocs strict ✓.
+
+Two regressions found and fixed (commit f39d3da) — both invisible to the narrower `pytest tests/ -k "not live"` selector the continuation session gated with:
+
+1. **SharingHandler seam bypass (real bug).** Handler-internal ACL dispatch called `_sharing_resolve_ref` / grantee / record-share methods on the handler itself, bypassing provider-level overrides — breaking the conversion contract that monkeypatches and subclass overrides on `CommanderCliProvider` must stay effective. Six provider-routed seams added, mirroring the vault/ksm pattern.
+2. **gateway_ha t8 test** updated for the intentional `from_command` context enrichment (`command` + `family` keys alongside historical `kwargs`).
+
+Post-handover work otherwise verified sound: all class-based mixins handler-shaped (transport deliberately kept — it owns session plumbing), 262 error sites enriched, outcome_helpers consistent across 18 handler files, `core/domains/` scaffold cycle-free with no eager import cost, no dead code, claims in this file match the tree.
+
+### Fresh recommendations (ranked)
+
+1. **Pin the gate definition (process, HIGH).** The 4,614-vs-4,808 selector drift hid two failures. Make the canonical local gate identical to CI: full root pytest config, ruff check **and** format, mypy, capability audit, mkdocs strict. Encode it in one committed script (e.g. `scripts/local_gates/run_all.sh`) and reference it from CONTRIBUTING; retire ad-hoc selectors.
+2. **Finish #16: physical file moves (HIGH, last big structural item).** Move the 105 flat `core/models_*.py` / `*_diff.py` files into `core/domains/<domain>/` with import shims at the old paths (412 test modules import them). Mechanical; do it as one reviewed wave with a shim-completeness check (import every old path in a test).
+3. **Seam-bypass audit for the remaining handlers (MED).** The sharing bug generalizes: grep each handler for `self._X(` where the wrapper also defines `_X` — candidates exist in `automator.py` (`_run_command`, 6 sites) and `msp_target_admin_bootstrap.py` (2 sites). Suite is green today (no test overrides those provider methods), but route them through provider seams opportunistically before someone's subclass override silently no-ops.
+4. **Add a conversion-contract test (MED).** A parametrized test that, per handler family, overrides the provider-level seam methods and asserts the handler path honors them — would have caught the sharing bug at conversion time and guards future handlers.
+5. **CommanderCliProvider slimming (LOW).** Still 2,013 lines / 19 mixin bases. With logic now in handlers, much of it is wiring; a follow-up can move construction into a small registry and shrink the class — low urgency, the size is no longer hiding logic.
+6. **Hygiene batch (LOW).** Rename `*_mixin_*` test names to `*_handler_*`; document the `_unavailable` stub in `VaultHandler.for_marker_writes`; move the two remaining non-handler keepercommander touchpoints (`rest_provider_base.py`, `_commander_pace.py`) onto the facade; add a CI import-isolation check for the 14 domain packages.
+7. **Upstream follow-through (unchanged from "Now").** File the three Commander Service-Mode issues (worker JSON path, `whoami` 500, first-token policy matching) and re-run the recorded Rocky smoke when a fixed Commander ships.
+
 ## Open work — what remains
 
 ### Now
