@@ -559,9 +559,11 @@ class RotationHandler:
             pam_pb2 = importlib.import_module("keepercommander.proto.pam_pb2")
             km_utils = importlib.import_module("keepercommander.utils")
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="rotation-policy.v1",
                 reason=f"Commander rotation schedule listing is unavailable: {exc}",
                 next_action="upgrade keepercommander or use --provider mock for offline planning",
+                exc=exc,
             ) from exc
 
         try:
@@ -569,9 +571,11 @@ class RotationHandler:
             request = pam_pb2.PAMGenericUidsRequest()
             response = router_helper.router_get_rotation_schedules(params, request)
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="rotation-policy.v1",
                 reason=(f"Commander rotation schedule listing failed: {type(exc).__name__}: {exc}"),
                 next_action="run keeper login and verify the PAM router is reachable",
+                exc=exc,
             ) from exc
 
         schedules = list(getattr(response, "schedules", []) or []) if response else []
@@ -607,9 +611,12 @@ class RotationHandler:
             mod = importlib.import_module("keepercommander.commands.discoveryrotation")
             cmd = mod.PAMRouterGetRotationInfo()
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="rotation-policy.v1",
+                command="PAMRouterGetRotationInfo",
                 reason=f"Commander rotation policy discovery is unavailable: {exc}",
                 next_action="upgrade keepercommander or use --provider mock for offline planning",
+                exc=exc,
             ) from exc
 
         manifest_dict: dict[str, Any] = {}
@@ -626,9 +633,11 @@ class RotationHandler:
             params = self._get_keeper_params()
             cache_stash = _sync_down_with_rotation_cache_stash(params)
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="rotation-policy.v1",
                 reason=f"Commander session unavailable for rotation policy discovery: {type(exc).__name__}: {exc}",
                 next_action="run keeper login or provide a valid Commander/KSM login helper",
+                exc=exc,
             ) from exc
 
         result: dict[str, Any] = {}

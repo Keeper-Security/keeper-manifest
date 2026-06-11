@@ -177,7 +177,9 @@ class MspHandler:
                     _MSP_THREAD_LOCAL.in_mc_context = old_in_mc
 
             if in_mc_context:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="msp-environment.v1",
+                    command="SwitchToMcCommand",
                     reason=(
                         f"Commander session is already switched to managed company "
                         f"current_mc_id={active_mc_id_str!r}; nested switch-to-mc "
@@ -194,9 +196,12 @@ class MspHandler:
                     SwitchToMspCommand().execute(msp_params)
                 except Exception as restore_exc:
                     self._invalidate_keeper_params()
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMspCommand",
                         reason=f"Failed to clear active MC context before switching: {restore_exc}",
                         next_action="Re-authenticate or restart session",
+                        exc=restore_exc,
                     ) from restore_exc
 
             # ``Commander/keepercommander/commands/msp.py:SwitchToMcCommand.execute``
@@ -231,7 +236,9 @@ class MspHandler:
                 SwitchToMcCommand().execute(msp_params, mc=str(mc))
                 active_mc_id = getattr(_msp_mod, "current_mc_id", None)
                 if active_mc_id is None:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
                         reason=(
                             "Commander SwitchToMcCommand returned without setting current_mc_id; "
                             f"managed-company {mc!r} did not load"
@@ -244,7 +251,9 @@ class MspHandler:
                 mc_params_dict = getattr(_msp_mod, "mc_params_dict", None) or {}
                 mc_params = mc_params_dict.get(active_mc_id)
                 if mc_params is None:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
                         reason=(
                             "Commander mc_params_dict is missing the just-switched managed "
                             f"company id={active_mc_id!r}; cannot run MC-scoped fn"
@@ -271,9 +280,12 @@ class MspHandler:
                             "invalidated cached Keeper params"
                         )
                     else:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="msp-environment.v1",
+                            command="SwitchToMspCommand",
                             reason=f"Failed to restore MSP context after MC operation: {restore_exc}",
                             next_action="Re-authenticate or restart session",
+                            exc=restore_exc,
                         ) from restore_exc
             return result
 
@@ -281,7 +293,8 @@ class MspHandler:
         """Apply ``msp-environment.v1`` managed-company changes via Commander msp-add/update/remove."""
         changes = _msp_plan_changes(plan)
         if not changes:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="msp-environment.v1",
                 reason=_MSP_APPLY_UNSUPPORTED_REASON,
                 next_action=(
                     "apply an msp-environment.v1 manifest that contains at least one "
