@@ -71,6 +71,56 @@ class CollisionError(ManifestError):
 class CapabilityError(ManifestError):
     """Missing role enforcement, license, KSM app, or environment support."""
 
+    @classmethod
+    def from_command(
+        cls,
+        *,
+        family: str | None = None,
+        action: str | None = None,
+        command: str | None = None,
+        exc: BaseException | None = None,
+        reason: str | None = None,
+        next_action: str | None = None,
+        min_version: str | None = None,
+        uid_ref: str | None = None,
+        context: dict[str, Any] | None = None,
+    ) -> CapabilityError:
+        """Standardized factory for Commander-command capability failures.
+
+        Carries the failing family, action, Commander command, and minimum
+        Commander version in ``context`` so every raise site surfaces the same
+        operator-facing remediation shape (IMPROVEMENT_PLAN P2 #15).
+        """
+        if reason is None:
+            label = action or (command or "Commander command")
+            if exc is not None:
+                reason = f"{label} failed: {type(exc).__name__}: {exc}"
+            else:
+                reason = f"{label} failed"
+        merged: dict[str, Any] = dict(context or {})
+        if family and "family" not in merged:
+            merged["family"] = family
+        if action and "action" not in merged:
+            merged["action"] = action
+        if command and "command" not in merged:
+            merged["command"] = command
+        if min_version and "min_commander_version" not in merged:
+            merged["min_commander_version"] = min_version
+        if next_action is None:
+            if min_version:
+                next_action = f"upgrade Keeper Commander to >= {min_version} and retry"
+            elif command:
+                next_action = f"verify Commander login and that `{command}` is supported, then retry"
+            else:
+                next_action = "verify Commander login and capability support, then retry"
+        return cls(
+            reason=reason,
+            uid_ref=uid_ref,
+            resource_type=family,
+            next_action=next_action,
+            context=merged,
+        )
+
 
 class UnsupportedFamilyError(ManifestError):
     """Schema-valid manifest family has no typed planner/apply surface yet."""

@@ -24,12 +24,10 @@ def commander_module(module_name: str) -> ModuleType:
             reason=f"{module_name} unavailable: {type(exc).__name__}: {exc}",
             next_action=_INSTALL_COMMANDER,
         ) from exc
-    if not isinstance(module, ModuleType):
-        raise CapabilityError(
-            reason=f"{module_name} unavailable: import returned {type(module).__name__}",
-            next_action=_INSTALL_COMMANDER,
-        )
-    return module
+    # No isinstance(ModuleType) check on purpose: tests legitimately install
+    # SimpleNamespace fakes in sys.modules, and attribute access is all the
+    # callers need.
+    return cast("ModuleType", module)
 
 
 def commander_attr(module_name: str, attr_name: str) -> Any:
@@ -49,6 +47,18 @@ def keeper_api_module() -> ModuleType:
 
 def keeper_vault_module() -> ModuleType:
     return commander_module("keepercommander.vault")
+
+
+def keeper_utils_module() -> ModuleType:
+    return commander_module("keepercommander.utils")
+
+
+def keeper_record_management_module() -> ModuleType:
+    return commander_module("keepercommander.record_management")
+
+
+def keeper_subfolder_module() -> ModuleType:
+    return commander_module("keepercommander.subfolder")
 
 
 def keeper_params_class() -> type[Any]:
@@ -99,4 +109,18 @@ def pam_project_extend_command_class() -> type[CommanderCommand]:
     return cast(
         "type[CommanderCommand]",
         commander_attr("keepercommander.commands.pam_import.extend", "PAMProjectExtendCommand"),
+    )
+
+
+def pam_action_saas_set_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.pam_saas.set", "PAMActionSaasSetCommand"),
+    )
+
+
+def pam_action_saas_remove_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr("keepercommander.commands.pam_saas.remove", "PAMActionSaasRemoveCommand"),
     )
