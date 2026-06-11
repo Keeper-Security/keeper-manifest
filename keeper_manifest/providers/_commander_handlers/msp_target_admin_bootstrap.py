@@ -54,7 +54,10 @@ def _import_create_enterprise_user_command() -> type:
             CreateEnterpriseUserCommand,
         )
     except (ImportError, AttributeError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="msp-target-admin-bootstrap.v1",
+            command="CreateEnterpriseUserCommand",
+            exc=exc,
             reason=(
                 f"Commander CreateEnterpriseUserCommand is unavailable: {type(exc).__name__}: {exc}"
             ),
@@ -112,7 +115,10 @@ def _import_enterprise_user_command() -> type:
     try:
         from keepercommander.commands.enterprise import EnterpriseUserCommand
     except (ImportError, AttributeError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="msp-target-admin-bootstrap.v1",
+            command="EnterpriseUserCommand",
+            exc=exc,
             reason=(f"Commander EnterpriseUserCommand is unavailable: {type(exc).__name__}: {exc}"),
             resource_type=RESOURCE_TYPE,
             next_action=(
@@ -202,7 +208,9 @@ def _read_msp_device_identity(msp_params: Any) -> tuple[str, str]:
     device_token = str(device_token).strip()
     device_private_key = str(device_private_key).strip()
     if not device_token:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="msp-target-admin-bootstrap.v1",
+            command="CreateEnterpriseUserCommand",
             reason=(
                 "MSP admin session has no approved device_token; "
                 "CreateEnterpriseUserCommand cannot provision the MC admin"
@@ -214,7 +222,9 @@ def _read_msp_device_identity(msp_params: Any) -> tuple[str, str]:
             ),
         )
     if not device_private_key:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="msp-target-admin-bootstrap.v1",
+            command="CreateEnterpriseUserCommand",
             reason=(
                 "MSP admin session is missing device_private_key; "
                 "the Commander config must include the approved device's private key"

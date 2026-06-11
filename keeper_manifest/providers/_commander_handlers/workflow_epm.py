@@ -172,7 +172,9 @@ def _read_workflow_records(
             WorkflowReadCommand,
         )
     except ImportError as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            command="WorkflowReadCommand",
+            exc=exc,
             reason=f"Commander WorkflowReadCommand is unavailable: {exc}",
             resource_type=resource_type,
             next_action=_UPGRADE_KEEPERCOMMANDER,
@@ -210,7 +212,9 @@ def _read_workflow_records(
             try:
                 parsed = json.loads(raw)
             except json.JSONDecodeError as exc:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    command="WorkflowReadCommand",
+                    exc=exc,
                     reason=f"Commander WorkflowReadCommand returned non-JSON output: {exc.msg}",
                     resource_type=resource_type,
                     next_action=(
@@ -220,7 +224,8 @@ def _read_workflow_records(
                     context={"record_uid": record_uid, "stdout": raw[:500]},
                 ) from exc
             if not isinstance(parsed, dict):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    command="WorkflowReadCommand",
                     reason="Commander WorkflowReadCommand returned non-object JSON",
                     resource_type=resource_type,
                     next_action="upgrade keepercommander to 18.0.0+",
@@ -234,7 +239,9 @@ def _read_workflow_records(
     except CapabilityError:
         raise
     except Exception as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            command="WorkflowReadCommand",
+            exc=exc,
             reason=f"{failure_label} discovery failed: {type(exc).__name__}: {exc}",
             resource_type=resource_type,
             next_action=_UPGRADE_KEEPERCOMMANDER,
