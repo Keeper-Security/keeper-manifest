@@ -7,6 +7,7 @@ from keeper_manifest.providers._commander_handlers.keeper_drive import KeeperDri
 from keeper_manifest.providers._commander_handlers.msp import MspHandler
 from keeper_manifest.providers._commander_handlers.rotation import RotationHandler
 from keeper_manifest.providers._commander_handlers.sharing import SharingHandler
+from keeper_manifest.providers._commander_handlers.workflow_epm import WorkflowEpmHandler
 
 __all__ = [
     "IntegrationsHandler",
@@ -14,4 +15,5 @@ __all__ = [
     "MspHandler",
     "RotationHandler",
     "SharingHandler",
+    "WorkflowEpmHandler",
 ]
