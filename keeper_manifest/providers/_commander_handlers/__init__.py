@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from keeper_manifest.providers._commander_handlers.integrations import IntegrationsHandler
 from keeper_manifest.providers._commander_handlers.keeper_drive import KeeperDriveHandler
 from keeper_manifest.providers._commander_handlers.msp import MspHandler
 from keeper_manifest.providers._commander_handlers.rotation import RotationHandler
 from keeper_manifest.providers._commander_handlers.sharing import SharingHandler
 
-__all__ = ["KeeperDriveHandler", "MspHandler", "RotationHandler", "SharingHandler"]
+__all__ = [
+    "IntegrationsHandler",
+    "KeeperDriveHandler",
+    "MspHandler",
+    "RotationHandler",
+    "SharingHandler",
+]
