@@ -21,6 +21,7 @@ from typing import Any
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.msp import (
     _msp_add_command_kwargs,
@@ -313,11 +314,11 @@ class MspHandler:
 
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
+                    conflict_outcome(
+                        change,
                         details={"reason": change.reason or ""},
+                        keeper_uid=change.keeper_uid or "",
+                        uid_ref=change.uid_ref or name,
                     )
                 )
                 continue
@@ -327,11 +328,11 @@ class MspHandler:
                 if change.reason is not None:
                     details["reason"] = change.reason
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
+                    noop_outcome(
+                        change,
+                        details,
                         keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details=details,
+                        uid_ref=change.uid_ref or name,
                     )
                 )
                 continue
@@ -363,11 +364,12 @@ class MspHandler:
                 kwargs = _msp_add_command_kwargs(change)
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
+                        outcome(
+                            change,
+                            "create",
+                            {"dry_run": True, "kwargs": kwargs},
                             keeper_uid="",
-                            action="create",
-                            details={"dry_run": True, "kwargs": kwargs},
+                            uid_ref=change.uid_ref or name,
                         )
                     )
                     continue
@@ -425,11 +427,12 @@ class MspHandler:
                         ),
                     )
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
+                    outcome(
+                        change,
+                        "create",
+                        {"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
                         keeper_uid=str(mc_id),
-                        action="create",
-                        details={"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
+                        uid_ref=change.uid_ref or name,
                     )
                 )
 
@@ -444,11 +447,12 @@ class MspHandler:
                 mc_id = _msp_target_mc(change, existing)
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
+                        outcome(
+                            change,
+                            "update",
+                            {"dry_run": True, "kwargs": kwargs},
                             keeper_uid=mc_id,
-                            action="update",
-                            details={"dry_run": True, "kwargs": kwargs},
+                            uid_ref=change.uid_ref or name,
                         )
                     )
                     continue
@@ -496,11 +500,12 @@ class MspHandler:
                     ) from exc
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
+                    outcome(
+                        change,
+                        "update",
+                        {"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
                         keeper_uid=mc_id,
-                        action="update",
-                        details={"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
+                        uid_ref=change.uid_ref or name,
                     )
                 )
 
@@ -517,11 +522,12 @@ class MspHandler:
                 mc_id = str(kwargs["mc"])
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
+                        outcome(
+                            change,
+                            "delete",
+                            {"dry_run": True, "kwargs": kwargs},
                             keeper_uid=mc_id,
-                            action="delete",
-                            details={"dry_run": True, "kwargs": kwargs},
+                            uid_ref=change.uid_ref or name,
                         )
                     )
                     continue
@@ -566,11 +572,12 @@ class MspHandler:
                     ) from exc
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
+                    outcome(
+                        change,
+                        "delete",
+                        {"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
                         keeper_uid=mc_id,
-                        action="delete",
-                        details={"dry_run": False, "mc_enterprise_id": mc_id, "kwargs": kwargs},
+                        uid_ref=change.uid_ref or name,
                     )
                 )
         return outcomes

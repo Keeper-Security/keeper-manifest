@@ -23,6 +23,11 @@ from urllib.request import Request, urlopen
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
@@ -549,17 +554,17 @@ class IntegrationsHandler:
                 "format": "json",
             }
             if dry_run:
-                return ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid="",
-                    action="would_apply",
-                    details={
+                return outcome(
+                    change,
+                    "would_apply",
+                    {
                         "dry_run": True,
                         "would": "sso_cloud_create",
                         "kwargs": create_kwargs,
                         "settings": list(settings),
                         "metadata_url": metadata_url,
                     },
+                    keeper_uid="",
                 )
             self._run_command(
                 module_name=_SSO_CLOUD_SP_MODULE,
@@ -585,11 +590,10 @@ class IntegrationsHandler:
             return _applied(change, "create", target, create_kwargs)
 
         if dry_run:
-            return ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid or "",
-                action="would_apply",
-                details={
+            return outcome(
+                change,
+                "would_apply",
+                {
                     "dry_run": True,
                     "would": "sso_cloud_update",
                     "target": target,
@@ -798,22 +802,12 @@ def _plan_changes(plan: Plan) -> list[Change]:
 
 def _basic_outcome(change: Change, *, dry_run: bool) -> ApplyOutcome | None:
     if change.kind is ChangeKind.CONFLICT:
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "",
-            keeper_uid=change.keeper_uid or "",
-            action="conflict",
-            details={"reason": change.reason or "blocked"},
-        )
+        return reason_conflict_outcome(change, default_reason="blocked")
     if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
         details: dict[str, Any] = {"dry_run": dry_run, "skipped": change.kind.value}
         if change.reason:
             details["reason"] = change.reason
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "",
-            keeper_uid=change.keeper_uid or "",
-            action="noop",
-            details=details,
-        )
+        return outcome(change, "noop", details)
     return None
 
 
@@ -1288,32 +1282,26 @@ def _result_id(result: Any, key: str) -> str:
 
 
 def _would(change: Change, would: str, kwargs: Mapping[str, Any]) -> ApplyOutcome:
-    return ApplyOutcome(
-        uid_ref=change.uid_ref or "",
-        keeper_uid=change.keeper_uid or "",
-        action="would_apply",
-        details={"dry_run": True, "would": would, "kwargs": dict(kwargs)},
+    return outcome(
+        change,
+        "would_apply",
+        {"dry_run": True, "would": would, "kwargs": dict(kwargs)},
     )
 
 
 def _applied(
     change: Change, action: str, keeper_uid: str, kwargs: Mapping[str, Any]
 ) -> ApplyOutcome:
-    return ApplyOutcome(
-        uid_ref=change.uid_ref or "",
+    return outcome(
+        change,
+        action,
+        {"dry_run": False, "kwargs": dict(kwargs)},
         keeper_uid=keeper_uid,
-        action=action,
-        details={"dry_run": False, "kwargs": dict(kwargs)},
     )
 
 
 def _noop(change: Change, *, dry_run: bool, reason: str) -> ApplyOutcome:
-    return ApplyOutcome(
-        uid_ref=change.uid_ref or "",
-        keeper_uid=change.keeper_uid or "",
-        action="noop",
-        details={"dry_run": dry_run, "reason": reason},
-    )
+    return noop_outcome(change, {"dry_run": dry_run, "reason": reason})
 
 
 def _run_command(

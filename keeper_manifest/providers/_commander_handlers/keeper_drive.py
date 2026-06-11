@@ -15,6 +15,7 @@ from typing import Any
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
 
 # ---------------------------------------------------------------------------
@@ -324,22 +325,19 @@ class KeeperDriveHandler:
 
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="conflict",
+                    conflict_outcome(
+                        change,
                         details={"reason": change.reason or "conflict"},
+                        keeper_uid="",
                     )
                 )
                 continue
 
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"skipped": change.kind.value},
+                    noop_outcome(
+                        change,
+                        {"skipped": change.kind.value},
                     )
                 )
                 continue
@@ -353,11 +351,10 @@ class KeeperDriveHandler:
 
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=file_uid or "",
-                            action="create" if change.kind is ChangeKind.CREATE else "update",
-                            details={
+                        outcome(
+                            change,
+                            "create" if change.kind is ChangeKind.CREATE else "update",
+                            {
                                 "family": _KEEPER_DRIVE_FAMILY,
                                 "file_uid": file_uid,
                                 "grantee": grantee,
@@ -365,6 +362,7 @@ class KeeperDriveHandler:
                                 "role": role_name,
                                 "dry_run": True,
                             },
+                            keeper_uid=file_uid or "",
                         )
                     )
                     continue
@@ -426,11 +424,10 @@ class KeeperDriveHandler:
                     )
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=file_uid,
-                        action="create" if change.kind is ChangeKind.CREATE else "update",
-                        details={
+                    outcome(
+                        change,
+                        "create" if change.kind is ChangeKind.CREATE else "update",
+                        {
                             "family": _KEEPER_DRIVE_FAMILY,
                             "file_uid": file_uid,
                             "grantee": grantee,
@@ -438,6 +435,7 @@ class KeeperDriveHandler:
                             "role": role_name,
                             "result": _share_result_summary(result),
                         },
+                        keeper_uid=file_uid,
                     )
                 )
                 continue
@@ -456,16 +454,16 @@ class KeeperDriveHandler:
 
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create",
-                            details={
+                        outcome(
+                            change,
+                            "create",
+                            {
                                 "family": _KEEPER_DRIVE_FAMILY,
                                 "folder_name": folder_name,
                                 "parent_uid": parent_uid,
                                 "dry_run": True,
                             },
+                            keeper_uid="",
                         )
                     )
                     continue
@@ -505,15 +503,15 @@ class KeeperDriveHandler:
                 )
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=new_uid,
-                        action="create",
-                        details={
+                    outcome(
+                        change,
+                        "create",
+                        {
                             "family": _KEEPER_DRIVE_FAMILY,
                             "folder_name": folder_name,
                             "parent_uid": parent_uid or "",
                         },
+                        keeper_uid=new_uid,
                     )
                 )
                 continue
@@ -530,16 +528,16 @@ class KeeperDriveHandler:
 
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create",
-                            details={
+                        outcome(
+                            change,
+                            "create",
+                            {
                                 "family": _KEEPER_DRIVE_FAMILY,
                                 "file_name": file_name,
                                 "folder_uid": folder_uid,
                                 "dry_run": True,
                             },
+                            keeper_uid="",
                         )
                     )
                     continue
@@ -600,11 +598,10 @@ class KeeperDriveHandler:
                 _remember_created_uid(uid_to_keeper_uid, _FILE_TYPE, change.uid_ref, new_uid)
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=new_uid,
-                        action="create",
-                        details={
+                    outcome(
+                        change,
+                        "create",
+                        {
                             "family": _KEEPER_DRIVE_FAMILY,
                             "file_name": file_name,
                             "folder_uid": folder_uid or "",
@@ -621,16 +618,16 @@ class KeeperDriveHandler:
                                 else {}
                             ),
                         },
+                        keeper_uid=new_uid,
                     )
                 )
                 continue
 
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
+                noop_outcome(
+                    change,
+                    {"skipped_resource_type": rt},
                     keeper_uid="",
-                    action="noop",
-                    details={"skipped_resource_type": rt},
                 )
             )
 

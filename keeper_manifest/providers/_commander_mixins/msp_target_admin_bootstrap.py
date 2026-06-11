@@ -61,6 +61,7 @@ class _MspTargetAdminBootstrapMixin:
         effective exactly as with the historical in-mixin implementation.
         """
         import keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap as _self_module  # noqa: PLC0415
+
         return MspTargetAdminBootstrapHandler(
             get_keeper_params=lambda: self._get_keeper_params(),
             with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
@@ -69,12 +70,18 @@ class _MspTargetAdminBootstrapMixin:
                     target_mc, dry_run=dry_run
                 )
             ),
-            import_create_enterprise_user_command=lambda: _self_module._import_create_enterprise_user_command(),
+            import_create_enterprise_user_command=lambda: (
+                _self_module._import_create_enterprise_user_command()
+            ),
             import_commander_api=lambda: _self_module._import_commander_api(),
             import_commander_vault=lambda: _self_module._import_commander_vault(),
-            import_commander_record_management=lambda: _self_module._import_commander_record_management(),
+            import_commander_record_management=lambda: (
+                _self_module._import_commander_record_management()
+            ),
             import_pyotp=lambda: _self_module._import_pyotp(),
-            import_authenticate_as_bootstrapped_user=lambda: _self_module._import_authenticate_as_bootstrapped_user(),
+            import_authenticate_as_bootstrapped_user=lambda: (
+                _self_module._import_authenticate_as_bootstrapped_user()
+            ),
             import_enterprise_user_command=lambda: _self_module._import_enterprise_user_command(),
         )
 

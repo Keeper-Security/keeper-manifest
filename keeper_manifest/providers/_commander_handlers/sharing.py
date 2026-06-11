@@ -18,6 +18,7 @@ from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
+from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_cli_helpers import _load_json
 from keeper_manifest.providers._commander_pace import (
@@ -169,32 +170,32 @@ class SharingHandler:
             ):
                 LOGGER.info("apply checkpoint: skipping sharing uid_ref=%s", ck_uid)
                 outcomes.append(
-                    ApplyOutcome(
+                    outcome(
+                        change,
+                        change.kind.value,
+                        {"checkpoint_skipped": True},
                         uid_ref=ck_uid,
-                        keeper_uid=change.keeper_uid or "",
-                        action=change.kind.value,
-                        details={"checkpoint_skipped": True},
                     )
                 )
                 continue
             if change.kind is ChangeKind.CREATE:
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
+                        outcome(
+                            change,
+                            "create",
+                            {"dry_run": True},
                             keeper_uid="",
-                            action="create",
-                            details={"dry_run": True},
                         )
                     )
                     continue
                 keeper_uid = self._sharing_apply_create_or_update(change)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
+                    outcome(
+                        change,
+                        "create",
+                        {"marker_sidecar_written": True},
                         keeper_uid=keeper_uid,
-                        action="create",
-                        details={"marker_sidecar_written": True},
                     )
                 )
                 if checkpoint and ck_uid:
@@ -202,21 +203,20 @@ class SharingHandler:
             elif change.kind is ChangeKind.UPDATE:
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid or "",
-                            action="update",
-                            details={"dry_run": True},
+                        outcome(
+                            change,
+                            "update",
+                            {"dry_run": True},
                         )
                     )
                     continue
                 keeper_uid = self._sharing_apply_create_or_update(change)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
+                    outcome(
+                        change,
+                        "update",
+                        {"marker_sidecar_written": True},
                         keeper_uid=keeper_uid,
-                        action="update",
-                        details={"marker_sidecar_written": True},
                     )
                 )
                 if checkpoint and ck_uid:
@@ -227,31 +227,29 @@ class SharingHandler:
             if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
                 LOGGER.info("apply checkpoint: skipping sharing delete uid_ref=%s", ck_uid)
                 outcomes.append(
-                    ApplyOutcome(
+                    outcome(
+                        change,
+                        "delete",
+                        {"checkpoint_skipped": True},
                         uid_ref=ck_uid,
-                        keeper_uid=change.keeper_uid or "",
-                        action="delete",
-                        details={"checkpoint_skipped": True},
                     )
                 )
                 continue
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="delete",
-                        details={"dry_run": True},
+                    outcome(
+                        change,
+                        "delete",
+                        {"dry_run": True},
                     )
                 )
                 continue
             self._sharing_apply_delete(change)
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="delete",
-                    details={"removed": True},
+                outcome(
+                    change,
+                    "delete",
+                    {"removed": True},
                 )
             )
             if checkpoint and ck_uid:
@@ -259,19 +257,16 @@ class SharingHandler:
 
         for change in plan.conflicts:
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="conflict",
+                conflict_outcome(
+                    change,
                     details={"reason": change.reason or ""},
                 )
             )
         for change in plan.noops:
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
+                noop_outcome(
+                    change,
+                    {},
                 )
             )
         return outcomes

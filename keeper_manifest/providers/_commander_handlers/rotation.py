@@ -16,6 +16,7 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.pam_extended import (
     _PAM_EXTENDED_ROTATION_SCHEDULE,
@@ -176,11 +177,11 @@ class RotationHandler:
 
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or record_uid_ref,
-                        keeper_uid=change.keeper_uid or record_uid_ref,
-                        action="conflict",
+                    conflict_outcome(
+                        change,
                         details={"reason": change.reason or ""},
+                        keeper_uid=change.keeper_uid or record_uid_ref,
+                        uid_ref=change.uid_ref or record_uid_ref,
                     )
                 )
                 continue
@@ -190,11 +191,11 @@ class RotationHandler:
                 if change.reason is not None:
                     details["reason"] = change.reason
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or record_uid_ref,
+                    noop_outcome(
+                        change,
+                        details,
                         keeper_uid=change.keeper_uid or record_uid_ref,
-                        action="noop",
-                        details=details,
+                        uid_ref=change.uid_ref or record_uid_ref,
                     )
                 )
                 continue
@@ -202,11 +203,12 @@ class RotationHandler:
             kwargs = _rotation_command_kwargs(change)
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or record_uid_ref,
+                    outcome(
+                        change,
+                        "update",
+                        {"dry_run": True, "kwargs": kwargs},
                         keeper_uid=change.keeper_uid or record_uid_ref,
-                        action="update",
-                        details={"dry_run": True, "kwargs": kwargs},
+                        uid_ref=change.uid_ref or record_uid_ref,
                     )
                 )
                 continue
@@ -266,11 +268,12 @@ class RotationHandler:
                 ) from exc
 
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or record_uid_ref,
+                outcome(
+                    change,
+                    "update",
+                    {"dry_run": False, "kwargs": kwargs},
                     keeper_uid=record_uid_ref,
-                    action="update",
-                    details={"dry_run": False, "kwargs": kwargs},
+                    uid_ref=change.uid_ref or record_uid_ref,
                 )
             )
         return outcomes
@@ -332,11 +335,11 @@ class RotationHandler:
             name = _pam_extended_change_name(change)
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
+                    conflict_outcome(
+                        change,
                         details={"reason": change.reason or ""},
+                        keeper_uid=change.keeper_uid or "",
+                        uid_ref=change.uid_ref or name,
                     )
                 )
                 continue
@@ -345,11 +348,11 @@ class RotationHandler:
                 if change.reason is not None:
                     details["reason"] = change.reason
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
+                    noop_outcome(
+                        change,
+                        details,
                         keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details=details,
+                        uid_ref=change.uid_ref or name,
                     )
                 )
                 continue
@@ -372,11 +375,10 @@ class RotationHandler:
             module_name, class_name, kwargs, argv = _pam_extended_command_spec(change)
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action=change.kind.value,
-                        details={
+                    outcome(
+                        change,
+                        change.kind.value,
+                        {
                             "dry_run": True,
                             "kwargs": {
                                 k: v
@@ -385,6 +387,8 @@ class RotationHandler:
                             },
                             "commander_argv": argv,
                         },
+                        keeper_uid=change.keeper_uid or "",
+                        uid_ref=change.uid_ref or name,
                     )
                 )
                 continue
@@ -399,17 +403,18 @@ class RotationHandler:
                 change=change,
             )
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or name,
-                    keeper_uid=change.keeper_uid or "",
-                    action=change.kind.value,
-                    details={
+                outcome(
+                    change,
+                    change.kind.value,
+                    {
                         "dry_run": False,
                         "kwargs": {
                             k: v for k, v in kwargs.items() if k != "statement" or len(str(v)) < 200
                         },
                         "commander_argv": argv,
                     },
+                    keeper_uid=change.keeper_uid or "",
+                    uid_ref=change.uid_ref or name,
                 )
             )
         return outcomes
