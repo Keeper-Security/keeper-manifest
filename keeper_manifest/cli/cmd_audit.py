@@ -34,7 +34,11 @@ def _short(value: str, *, length: int = 12) -> str:
 
 
 def _print_chain(console: Console, result: AuditExplainResult) -> None:
-    table = Table(title=f"audit.log SHA256 chain: {result.path}")
+    # Print the resolved path on its own un-wrapped line: a Rich table title is
+    # cropped to table width, which can swallow the run-dir resolution detail
+    # (e.g. records_export/) on long temp paths.
+    console.print(f"audit.log: {result.path}", soft_wrap=True)
+    table = Table(title="audit.log SHA256 chain")
     table.add_column("Line", justify="right")
     table.add_column("Status")
     table.add_column("Operation")
