@@ -55,6 +55,9 @@ VaultAddLoginRecord = Callable[[dict[str, Any]], str]
 WriteMarker = Callable[[str, dict[str, Any]], bool]
 BatchCommandsScope = Callable[[], Any]
 EnsureCommanderVersion = Callable[[], None]
+ResolveRefRoute = Callable[..., str]
+GranteeRoute = Callable[..., None]
+RecordShareRoute = Callable[..., None]
 
 
 class SharingHandler:
@@ -80,6 +83,12 @@ class SharingHandler:
         write_marker: WriteMarker,
         batch_commands_scope: BatchCommandsScope,
         ensure_keepercommander_version_for_apply: EnsureCommanderVersion,
+        resolve_ref_route: ResolveRefRoute | None = None,
+        resolve_record_ref_route: ResolveRefRoute | None = None,
+        share_folder_to_grantee_route: GranteeRoute | None = None,
+        revoke_folder_grantee_route: GranteeRoute | None = None,
+        share_record_to_shared_folder_route: RecordShareRoute | None = None,
+        set_shared_folder_default_record_share_route: RecordShareRoute | None = None,
     ) -> None:
         self._run_cmd = run_cmd
         self._get_folder_uid = get_folder_uid
@@ -92,8 +101,58 @@ class SharingHandler:
         self._write_marker = write_marker
         self._batch_commands_scope = batch_commands_scope
         self._ensure_keepercommander_version_for_apply = ensure_keepercommander_version_for_apply
+        # Provider-routed seams: internal cross-method dispatch goes back
+        # through the provider (when wired) so class/instance monkeypatches
+        # on CommanderCliProvider stay effective — same contract as the
+        # historical mixin's dynamic ``self`` dispatch.
+        self._resolve_ref_route = resolve_ref_route
+        self._resolve_record_ref_route = resolve_record_ref_route
+        self._share_folder_to_grantee_route = share_folder_to_grantee_route
+        self._revoke_folder_grantee_route = revoke_folder_grantee_route
+        self._share_record_to_shared_folder_route = share_record_to_shared_folder_route
+        self._set_shared_folder_default_record_share_route = (
+            set_shared_folder_default_record_share_route
+        )
         # Cache for sidecar records — reset around each top-level apply call
         self._sharing_sidecars_cache: list[LiveRecord] | None = None
+
+    # ------------------------------------------------------------------
+    # Provider-routed dispatch helpers (fall back to local implementations)
+    # ------------------------------------------------------------------
+
+    def _route_resolve_ref(self, ref: str, *, expected_resource_type: str) -> str:
+        if self._resolve_ref_route is not None:
+            return self._resolve_ref_route(ref, expected_resource_type=expected_resource_type)
+        return self._sharing_resolve_ref(ref, expected_resource_type=expected_resource_type)
+
+    def _route_resolve_record_ref(self, ref: str) -> str:
+        if self._resolve_record_ref_route is not None:
+            return self._resolve_record_ref_route(ref)
+        return self._sharing_resolve_record_ref(ref)
+
+    def _route_share_folder_to_grantee(self, **kwargs: Any) -> None:
+        if self._share_folder_to_grantee_route is not None:
+            self._share_folder_to_grantee_route(**kwargs)
+            return
+        self._share_folder_to_grantee(**kwargs)
+
+    def _route_revoke_folder_grantee(self, **kwargs: Any) -> None:
+        if self._revoke_folder_grantee_route is not None:
+            self._revoke_folder_grantee_route(**kwargs)
+            return
+        self._revoke_folder_grantee(**kwargs)
+
+    def _route_share_record_to_shared_folder(self, **kwargs: Any) -> None:
+        if self._share_record_to_shared_folder_route is not None:
+            self._share_record_to_shared_folder_route(**kwargs)
+            return
+        self._share_record_to_shared_folder(**kwargs)
+
+    def _route_set_shared_folder_default_record_share(self, **kwargs: Any) -> None:
+        if self._set_shared_folder_default_record_share_route is not None:
+            self._set_shared_folder_default_record_share_route(**kwargs)
+            return
+        self._set_shared_folder_default_record_share(**kwargs)
 
     # ------------------------------------------------------------------
     # Top-level apply entry-point
@@ -406,14 +465,14 @@ class SharingHandler:
                     resource_type=change.resource_type,
                     next_action="use a grantee row or a default grantee/record row",
                 )
-        sf_uid = self._sharing_resolve_ref(
+        sf_uid = self._route_resolve_ref(
             _require_payload_str(payload, "shared_folder_uid_ref", change),
             expected_resource_type="sharing_shared_folder",
         )
         payload["shared_folder_uid"] = sf_uid
         if kind == "grantee":
             grantee_kind, identifier = _sharing_grantee(payload)
-            self._share_folder_to_grantee(
+            self._route_share_folder_to_grantee(
                 shared_folder_uid=sf_uid,
                 grantee_kind=grantee_kind,
                 identifier=identifier,
@@ -423,9 +482,9 @@ class SharingHandler:
             return
         if kind == "record":
             record_uid_ref = _require_payload_str(payload, "record_uid_ref", change)
-            record_uid = self._sharing_resolve_record_ref(record_uid_ref)
+            record_uid = self._route_resolve_record_ref(record_uid_ref)
             permissions = payload.get("permissions") or {}
-            self._share_record_to_shared_folder(
+            self._route_share_record_to_shared_folder(
                 shared_folder_uid=sf_uid,
                 record_uid=record_uid,
                 can_edit=bool(permissions.get("can_edit", False)),
@@ -435,7 +494,7 @@ class SharingHandler:
         if kind == "default":
             target = str(payload.get("target") or "")  # already validated above
             if target == "grantee":
-                self._share_folder_to_grantee(
+                self._route_share_folder_to_grantee(
                     shared_folder_uid=sf_uid,
                     grantee_kind="default",
                     manage_records=_payload_bool(payload, "manage_records", False),
@@ -443,7 +502,7 @@ class SharingHandler:
                 )
                 return
             if target == "record":
-                self._set_shared_folder_default_record_share(
+                self._route_set_shared_folder_default_record_share(
                     shared_folder_uid=sf_uid,
                     can_edit=_payload_bool(payload, "can_edit", False),
                     can_share=_payload_bool(payload, "can_share", False),
@@ -461,7 +520,7 @@ class SharingHandler:
     def _sharing_revoke_share_folder_acl(self, payload: dict[str, Any], *, change: Change) -> None:
         sf_uid = str(payload.get("shared_folder_uid") or "")
         if not sf_uid and payload.get("shared_folder_uid_ref"):
-            sf_uid = self._sharing_resolve_ref(
+            sf_uid = self._route_resolve_ref(
                 str(payload["shared_folder_uid_ref"]),
                 expected_resource_type="sharing_shared_folder",
             )
@@ -471,7 +530,7 @@ class SharingHandler:
         if kind == "grantee":
             grantee_kind, identifier = _sharing_grantee(payload)
             try:
-                self._revoke_folder_grantee(
+                self._route_revoke_folder_grantee(
                     shared_folder_uid=sf_uid,
                     grantee_kind=grantee_kind,
                     identifier=identifier,
@@ -481,13 +540,13 @@ class SharingHandler:
                     raise
         elif kind == "default":
             try:
-                self._revoke_folder_grantee(shared_folder_uid=sf_uid, grantee_kind="default")
+                self._route_revoke_folder_grantee(shared_folder_uid=sf_uid, grantee_kind="default")
             except CapabilityError as exc:
                 if not _sharing_missing_folder_error(exc):
                     raise
 
     def _sharing_apply_record_share(self, payload: dict[str, Any], *, change: Change) -> None:
-        record_uid = self._sharing_resolve_record_ref(
+        record_uid = self._route_resolve_record_ref(
             _require_payload_str(payload, "record_uid_ref", change)
         )
         user_email = _require_payload_str(payload, "user_email", change)
@@ -507,7 +566,7 @@ class SharingHandler:
     def _sharing_revoke_record_share(self, payload: dict[str, Any], *, change: Change) -> None:
         record_uid = str(payload.get("record_uid") or "")
         if not record_uid and payload.get("record_uid_ref"):
-            record_uid = self._sharing_resolve_record_ref(str(payload["record_uid_ref"]))
+            record_uid = self._route_resolve_record_ref(str(payload["record_uid_ref"]))
         user_email = str(payload.get("user_email") or "")
         if record_uid and user_email:
             self._revoke_record_share_from_user(record_uid=record_uid, user_email=user_email)

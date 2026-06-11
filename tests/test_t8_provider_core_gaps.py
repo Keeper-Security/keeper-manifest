@@ -115,7 +115,13 @@ def test_gateway_ha_noop_skip_live_success_and_failure_paths(
             _RawPlan("edge-ha", [_gateway_change(ChangeKind.UPDATE)], []),
             dry_run=False,
         )
-    assert exc_info.value.context == {"kwargs": {"gateway": "edge-gateway", "max_instances": 2}}
+    # from_command (P2 #15) enriches context with the failing family/command
+    # alongside the historical kwargs payload.
+    assert exc_info.value.context == {
+        "kwargs": {"gateway": "edge-gateway", "max_instances": 2},
+        "command": "pam gateway set-max-instances",
+        "family": "gateway-ha.v1",
+    }
 
 
 def test_gateway_ha_validation_edges(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -99,6 +99,23 @@ class _SharingMixin:
             ensure_keepercommander_version_for_apply=(
                 lambda: _ensure_keepercommander_version_for_apply()
             ),
+            # Provider-routed seams: handler-internal cross-method dispatch
+            # comes back through these provider methods so class/instance
+            # monkeypatches stay effective (tests patch them on the provider).
+            resolve_ref_route=(
+                lambda ref, *, expected_resource_type: self._sharing_resolve_ref(
+                    ref, expected_resource_type=expected_resource_type
+                )
+            ),
+            resolve_record_ref_route=lambda ref: self._sharing_resolve_record_ref(ref),
+            share_folder_to_grantee_route=lambda **kw: self._share_folder_to_grantee(**kw),
+            revoke_folder_grantee_route=lambda **kw: self._revoke_folder_grantee(**kw),
+            share_record_to_shared_folder_route=(
+                lambda **kw: self._share_record_to_shared_folder(**kw)
+            ),
+            set_shared_folder_default_record_share_route=(
+                lambda **kw: self._set_shared_folder_default_record_share(**kw)
+            ),
         )
 
     # ------------------------------------------------------------------
