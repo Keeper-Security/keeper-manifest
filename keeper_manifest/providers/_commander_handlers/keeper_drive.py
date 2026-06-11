@@ -54,7 +54,9 @@ def _permission_to_commander_role(kd_module: Any, permission: str) -> tuple[str,
     key = (permission or "read").strip().lower()
     role_name = _PERMISSION_ROLE_NAMES.get(key)
     if role_name is None:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="resolve_role_name",
             reason=f"keeper-drive.v1 unsupported share permission: {permission}",
             next_action="use one of: read, write, owner",
         )
@@ -212,7 +214,9 @@ def _record_accesses_by_uid(
         return {}
     getter = getattr(kd_module, "get_record_accesses_v3", None)
     if not callable(getter):
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="get_record_accesses_v3",
             reason="keeper-drive.v1 share readback requires get_record_accesses_v3",
             next_action="upgrade keepercommander to a version with Keeper Drive access helpers",
         )
@@ -250,7 +254,9 @@ def _sync_after_folder_create(
     try:
         commander_api.sync_down(params)
     except Exception as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="sync_down",
             reason=(
                 f"keeper-drive.v1 sync after folder create failed: {type(exc).__name__}: {exc}"
             ),
@@ -306,7 +312,9 @@ class KeeperDriveHandler:
             import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
             from keepercommander import api as _commander_api  # noqa: PLC0415
         except ImportError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nested_share_folder",
                 reason="keeper-drive.v1 apply requires keepercommander.nested_share_folder",
                 next_action="upgrade keepercommander to a version that provides nested_share_folder helpers",
             ) from exc
@@ -374,7 +382,9 @@ class KeeperDriveHandler:
                 )
                 command = getattr(_kd, command_name, None)
                 if not callable(command):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command=command_name,
                         reason=(
                             f"keeper-drive.v1 share apply requires "
                             f"keepercommander.nested_share_folder.{command_name}"
@@ -386,14 +396,18 @@ class KeeperDriveHandler:
                 if file_uid is None:
                     file_uid = _resolve_keeper_drive_record_uid(_kd, params, file_ref)
                 if not file_uid:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command="resolve_nested_share_record_uid",
                         reason=f"keeper-drive.v1 share target could not be resolved: {file_ref}",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
                         next_action="create the file record first or use a file uid_ref resolvable by Commander",
                     )
                 if not grantee:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command="share_record_v3",
                         reason="keeper-drive.v1 share row missing grantee",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -408,7 +422,9 @@ class KeeperDriveHandler:
                         access_role_type=role_type,
                     )
                 except Exception as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command=command_name,
                         reason=(f"keeper-drive.v1 share apply failed: {type(exc).__name__}: {exc}"),
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -416,7 +432,9 @@ class KeeperDriveHandler:
                     ) from exc
 
                 if not _share_result_success(result):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command=command_name,
                         reason=f"keeper-drive.v1 share apply failed: {_share_result_message(result)}",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -475,7 +493,9 @@ class KeeperDriveHandler:
                         parent_uid=parent_uid,
                     )
                 except Exception as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command="create_folder_v3",
                         reason=f"keeper-drive.v1 folder create failed: {type(exc).__name__}: {exc}",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -560,7 +580,9 @@ class KeeperDriveHandler:
                                 folder_uid=None,
                             )
                         except Exception as retry_exc:
-                            raise CapabilityError(
+                            raise CapabilityError.from_command(
+                                family=_KEEPER_DRIVE_FAMILY,
+                                command="create_record_v3",
                                 reason=(
                                     "keeper-drive.v1 file record create failed after "
                                     f"root fallback: {type(retry_exc).__name__}: {retry_exc}"
@@ -572,7 +594,9 @@ class KeeperDriveHandler:
                         requested_folder_uid = folder_uid
                         folder_uid = None
                     else:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="create_record_v3",
                             reason=(
                                 f"keeper-drive.v1 file record create failed: "
                                 f"{type(exc).__name__}: {exc}"
@@ -644,7 +668,9 @@ class KeeperDriveHandler:
             import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
             from keepercommander import api as _api  # noqa: PLC0415
         except ImportError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nested_share_folder",
                 reason="keeper-drive.v1 discover requires keepercommander nested share folder helpers",
                 next_action="upgrade keepercommander to a version that provides nested_share_folder helpers",
             ) from exc
@@ -653,7 +679,9 @@ class KeeperDriveHandler:
         try:
             _api.sync_down(params)
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="sync_down",
                 reason=f"keeper-drive.v1 discover sync failed: {type(exc).__name__}: {exc}",
                 next_action="verify Commander session before keeper-drive.v1 plan",
             ) from exc

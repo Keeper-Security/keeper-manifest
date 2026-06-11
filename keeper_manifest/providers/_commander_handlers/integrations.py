@@ -414,7 +414,9 @@ class IntegrationsHandler:
         if change.kind is ChangeKind.CREATE:
             node = payload.get("node_id")
             if node in (None, ""):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="ScimCreateCommand",
                     reason="keeper-integrations-identity.v1 SCIM create requires scim[].node_id",
                     uid_ref=change.uid_ref or "",
                     resource_type=change.resource_type,
@@ -515,14 +517,18 @@ class IntegrationsHandler:
         target = _sso_target(change, payload)
         provider_type = str(payload.get("type") or "saml").strip().lower()
         if provider_type != "saml":
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudCreateCommand",
                 reason=f"keeper-integrations-identity.v1 sso_providers only supports SAML today (got {provider_type})",
                 uid_ref=change.uid_ref or "",
                 resource_type=change.resource_type,
                 next_action="use type: saml or keep oidc rows declaration-only until Commander adds OIDC support",
             )
         if payload.get("default_role_uid_ref"):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudCreateCommand",
                 reason="keeper-integrations-identity.v1 sso_providers default_role_uid_ref is not supported",
                 uid_ref=change.uid_ref or "",
                 resource_type=change.resource_type,
@@ -621,7 +627,8 @@ class IntegrationsHandler:
             return self._apply_enterprise_api_key_create(api_change, dry_run)
         if change.kind is ChangeKind.DELETE:
             return self._apply_enterprise_api_key_delete(api_change, dry_run)
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="integrations-events.v1",
             reason="integration API keys are immutable; revoke and create a replacement",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
@@ -669,7 +676,9 @@ class IntegrationsHandler:
             module = importlib.import_module(_SSO_CLOUD_MIXIN_MODULE)
             mixin = module.SsoCloudMixin()
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudMixin",
                 reason="keeper-integrations-identity.v1 sso-cloud readback requires keepercommander sso-cloud",
                 next_action="upgrade keepercommander to a version that ships sso-cloud commands",
             ) from exc
@@ -680,7 +689,9 @@ class IntegrationsHandler:
         try:
             return self._with_keeper_session_refresh(_run)
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudMixin.get_selected_configuration",
                 reason=(
                     "keeper-integrations-identity.v1 sso-cloud readback failed: "
                     f"{type(exc).__name__}: {exc}"
@@ -702,7 +713,9 @@ class IntegrationsHandler:
                     return str(entry.get("node_id"))
             except (TypeError, ValueError):
                 continue
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="integrations-identity.v1",
+            command="SsoCloudCreateCommand",
             reason="keeper-integrations-identity.v1 sso_providers could not resolve an enterprise root node",
             next_action="set sso_providers[].node_id or ensure enterprise data is available",
         )
@@ -713,7 +726,9 @@ class IntegrationsHandler:
             module = importlib.import_module(_SSO_CLOUD_MIXIN_MODULE)
             mixin = module.SsoCloudMixin()
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudMixin",
                 reason="keeper-integrations-identity.v1 sso-cloud lookup requires keepercommander sso-cloud",
                 next_action="upgrade keepercommander to a version that ships sso-cloud commands",
             ) from exc
@@ -857,7 +872,9 @@ def _scim_target(change: Change) -> str:
     ):
         if value not in (None, ""):
             return str(value)
-    raise CapabilityError(
+    raise CapabilityError.from_command(
+        family="integrations-identity.v1",
+        command="ScimDeleteCommand",
         reason="keeper-integrations-identity.v1 SCIM update/delete requires scim_id or keeper_uid",
         uid_ref=change.uid_ref or "",
         resource_type=change.resource_type,
@@ -940,7 +957,9 @@ def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path,
             with urlopen(request, timeout=20) as response:
                 data = response.read()
         except (URLError, OSError, ValueError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudUploadMetadataCommand",
                 reason=(
                     "keeper-integrations-identity.v1 sso-cloud metadata download failed: "
                     f"{type(exc).__name__}: {exc}"
@@ -957,7 +976,9 @@ def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path,
 
     path = Path(metadata_url).expanduser()
     if not path.is_file():
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="integrations-identity.v1",
+            command="SsoCloudUploadMetadataCommand",
             reason=f"keeper-integrations-identity.v1 sso-cloud metadata file not found: {metadata_url}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
@@ -1319,7 +1340,8 @@ def _run_command(
         module = importlib.import_module(module_name)
         command_cls = getattr(module, command_name)
     except (ImportError, AttributeError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            command=command_name,
             reason=f"{failure_label} requires Commander {module_name}.{command_name}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
@@ -1336,7 +1358,8 @@ def _run_command(
     except CapabilityError:
         raise
     except Exception as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            command=command_name,
             reason=f"{failure_label} failed: {type(exc).__name__}: {exc}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
@@ -1361,7 +1384,8 @@ def _discover_command_rows(
         module = importlib.import_module(module_name)
         command_cls = getattr(module, command_name)
     except (ImportError, AttributeError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            command=command_name,
             reason=f"Commander discovery command {module_name}.{command_name} is unavailable: {exc}",
             next_action="upgrade keepercommander or use a provider with discovery support",
         ) from exc
@@ -1374,7 +1398,8 @@ def _discover_command_rows(
     except CapabilityError:
         raise
     except Exception as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            command=command_name,
             reason=f"Commander discovery command {module_name}.{command_name} failed: {type(exc).__name__}: {exc}",
             next_action="verify Commander login, permissions, and command support",
         ) from exc

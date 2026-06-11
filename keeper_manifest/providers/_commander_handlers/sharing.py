@@ -140,7 +140,8 @@ class SharingHandler:
 
         if not folder_uid:
             if not record_share_only:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
                     reason=(
                         "keeper-vault-sharing apply requires a project folder uid "
                         "for sidecar metadata (any user folder works)"
@@ -318,7 +319,8 @@ class SharingHandler:
             )
             payload["keeper_uid"] = keeper_uid
         else:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
                 reason=f"unsupported keeper-vault-sharing resource type {resource_type!r}",
                 uid_ref=change.uid_ref,
                 resource_type=resource_type,
@@ -341,7 +343,8 @@ class SharingHandler:
             if path_or_uid:
                 self._delete_folder(path_or_uid=path_or_uid)
         else:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
                 reason=f"unsupported keeper-vault-sharing delete type {change.resource_type!r}",
                 uid_ref=change.uid_ref,
                 resource_type=change.resource_type,
@@ -384,7 +387,9 @@ class SharingHandler:
         # shared-folder ref so that unknown-target errors surface immediately
         # rather than being masked by a missing-sidecar CapabilityError.
         if kind not in ("grantee", "record", "default"):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                command="share-folder",
                 reason=f"unsupported share_folder ACL row kind/target: {kind}/{payload.get('target')}",
                 uid_ref=change.uid_ref,
                 resource_type=change.resource_type,
@@ -393,7 +398,9 @@ class SharingHandler:
         if kind == "default":
             target = _require_payload_str(payload, "target", change)
             if target not in ("grantee", "record"):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
+                    command="share-folder",
                     reason=f"unsupported share_folder ACL row kind/target: {kind}/{target}",
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
@@ -442,7 +449,9 @@ class SharingHandler:
                     can_share=_payload_bool(payload, "can_share", False),
                 )
                 return
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault-sharing.v1",
+            command="share-folder",
             reason=f"unsupported share_folder ACL row kind/target: {kind}/{payload.get('target')}",
             uid_ref=change.uid_ref,
             resource_type=change.resource_type,
@@ -764,7 +773,9 @@ class SharingHandler:
         payload = self._run_cmd(["get", shared_folder_uid, "--format", "json"])
         item = _load_json(payload, command="get --format json")
         if not isinstance(item, dict):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                command="get",
                 reason="Commander returned non-object JSON from `get --format json`",
                 next_action=(
                     "upgrade Commander to >= 18.0 or check that the shared-folder UID is correct"
@@ -878,7 +889,8 @@ class SharingHandler:
         uid_ref = _sharing_uid_ref_from_ref(ref)
         sidecar = self._sharing_sidecar_for(uid_ref, expected_resource_type)
         if sidecar is None:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
                 reason=f"could not resolve {ref} from sharing marker sidecars",
                 uid_ref=uid_ref,
                 resource_type=expected_resource_type,
@@ -892,7 +904,8 @@ class SharingHandler:
             marker = record.marker or {}
             if marker.get("uid_ref") == uid_ref and marker.get("resource_type") == "login":
                 return record.keeper_uid
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault-sharing.v1",
             reason=f"could not resolve record ref {ref} from scoped marker records",
             uid_ref=uid_ref,
             resource_type="sharing_record_share",
@@ -918,7 +931,8 @@ def _sharing_delete_order(changes: list[Change]) -> list[Change]:
 def _require_payload_str(payload: Mapping[str, Any], key: str, change: Change) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault-sharing.v1",
             reason=f"{change.resource_type} {change.uid_ref or change.title} missing {key}",
             uid_ref=change.uid_ref,
             resource_type=change.resource_type,
@@ -946,7 +960,9 @@ def _sharing_grantee(
         return "user", str(payload["user_email"])
     if payload.get("team_uid_ref"):
         return "team", str(payload["team_uid_ref"])
-    raise CapabilityError(
+    raise CapabilityError.from_command(
+        family="keeper-vault-sharing.v1",
+        command="share-folder",
         reason="share_folder grantee row is missing a user_email or team_uid_ref",
         next_action="add grantee.user_email or grantee.team_uid_ref and retry",
     )
