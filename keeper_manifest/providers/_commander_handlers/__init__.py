@@ -2,4 +2,7 @@
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from keeper_manifest.providers._commander_handlers.msp import MspHandler
+from keeper_manifest.providers._commander_handlers.rotation import RotationHandler
+
+__all__ = ["MspHandler", "RotationHandler"]
