@@ -83,6 +83,8 @@ class CapabilityError(ManifestError):
         next_action: str | None = None,
         min_version: str | None = None,
         uid_ref: str | None = None,
+        resource_type: str | None = None,
+        live_identifier: str | None = None,
         context: dict[str, Any] | None = None,
     ) -> CapabilityError:
         """Standardized factory for Commander-command capability failures.
@@ -90,6 +92,12 @@ class CapabilityError(ManifestError):
         Carries the failing family, action, Commander command, and minimum
         Commander version in ``context`` so every raise site surfaces the same
         operator-facing remediation shape (IMPROVEMENT_PLAN P2 #15).
+
+        ``resource_type`` defaults to ``family`` when omitted so the factory
+        is a drop-in replacement for ``CapabilityError(resource_type=..., ...)``
+        at apply-loop raise sites.  Pass ``resource_type`` explicitly when the
+        change's resource_type is more specific than the family string.
+        ``live_identifier`` is forwarded as-is.
         """
         if reason is None:
             label = action or (command or "Commander command")
@@ -118,7 +126,8 @@ class CapabilityError(ManifestError):
         return cls(
             reason=reason,
             uid_ref=uid_ref,
-            resource_type=family,
+            resource_type=resource_type if resource_type is not None else family,
+            live_identifier=live_identifier,
             next_action=next_action,
             context=merged,
         )

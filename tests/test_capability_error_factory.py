@@ -48,3 +48,28 @@ def test_from_command_redaction_still_applies() -> None:
         reason="password=SuperSecretValue123456",
     )
     assert "SuperSecretValue123456" not in err.reason
+
+
+def test_from_command_resource_type_overrides_family() -> None:
+    """Explicit resource_type takes priority over family for resource_type field."""
+    err = CapabilityError.from_command(
+        family="rotation-policy.v1",
+        resource_type="rotation_policy",
+        command="PAMCreateRecordRotationCommand",
+    )
+    assert err.resource_type == "rotation_policy"
+    assert err.context["family"] == "rotation-policy.v1"
+
+
+def test_from_command_resource_type_defaults_to_family() -> None:
+    """resource_type falls back to family when omitted (existing behaviour preserved)."""
+    err = CapabilityError.from_command(family="keeper-vault.v1")
+    assert err.resource_type == "keeper-vault.v1"
+
+
+def test_from_command_live_identifier_forwarded() -> None:
+    err = CapabilityError.from_command(
+        family="keeper-vault.v1",
+        live_identifier="rec-abc123",
+    )
+    assert err.live_identifier == "rec-abc123"
