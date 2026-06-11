@@ -19,13 +19,13 @@ from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.outcome_helpers import (
-    conflict_outcome as _conflict_outcome,
-)
-from keeper_manifest.core.outcome_helpers import (
     noop_outcome as _noop_outcome,
 )
 from keeper_manifest.core.outcome_helpers import (
     outcome as _outcome,
+)
+from keeper_manifest.core.outcome_helpers import (
+    reason_conflict_outcome as _reason_conflict_outcome,
 )
 from keeper_manifest.core.outcome_helpers import (
     skipped_kind_outcome as _skipped_kind_outcome,
@@ -743,14 +743,7 @@ class WorkflowEpmHandler:
 
         for change in plan_changes:
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(_reason_conflict_outcome(change))
                 continue
 
             if change.resource_type == "workflow_approver":
@@ -762,11 +755,9 @@ class WorkflowEpmHandler:
                 record_uid = workflow_uid_by_ref.get(parent_ref, "")
                 if not record_uid:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid or "",
-                            action="noop",
-                            details={
+                        _noop_outcome(
+                            change,
+                            {
                                 "reason": (
                                     "workflow_approver: parent workflow_config keeper_uid "
                                     "not resolved; apply the workflow_config first"
@@ -780,35 +771,23 @@ class WorkflowEpmHandler:
                 emails = [email] if email else []
                 if not emails:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid or "",
-                            action="noop",
-                            details={"reason": "workflow_approver: no email on approver"},
-                        )
+                        _noop_outcome(change, {"reason": "workflow_approver: no email on approver"})
                     )
                     continue
 
                 if change.kind not in (ChangeKind.CREATE, ChangeKind.DELETE):
-                    outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid or "",
-                            action="noop",
-                            details={"dry_run": dry_run, "skipped": change.kind.value},
-                        )
-                    )
+                    outcomes.append(_skipped_kind_outcome(change, dry_run))
                     continue
 
                 kwargs = {"record": record_uid, "user": emails}
                 action = "create" if change.kind is ChangeKind.CREATE else "delete"
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
+                        _outcome(
+                            change,
+                            "would_apply",
+                            {"dry_run": True, "would": action, "kwargs": kwargs},
                             keeper_uid=record_uid,
-                            action="would_apply",
-                            details={"dry_run": True, "would": action, "kwargs": kwargs},
                         )
                     )
                     continue
@@ -844,12 +823,7 @@ class WorkflowEpmHandler:
                         ),
                     )
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=email,
-                        action=action,
-                        details={"dry_run": False, "kwargs": kwargs},
-                    )
+                    _outcome(change, action, {"dry_run": False, "kwargs": kwargs}, keeper_uid=email)
                 )
                 continue
 
@@ -857,14 +831,7 @@ class WorkflowEpmHandler:
                 details: dict[str, Any] = {"dry_run": dry_run, "skipped": change.resource_type}
                 if change.reason is not None:
                     details["reason"] = change.reason
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details=details,
-                    )
-                )
+                outcomes.append(_noop_outcome(change, details))
                 continue
 
             if change.kind is ChangeKind.CREATE:
@@ -904,11 +871,11 @@ class WorkflowEpmHandler:
                     command_result,
                 )
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
+                    _outcome(
+                        change,
+                        "create",
+                        {"dry_run": False, "kwargs": kwargs},
                         keeper_uid=str(kwargs["record"]),
-                        action="create",
-                        details={"dry_run": False, "kwargs": kwargs},
                     )
                 )
                 outcomes.extend(
@@ -956,11 +923,11 @@ class WorkflowEpmHandler:
                     next_action=_UPGRADE_KEEPERCOMMANDER,
                 )
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
+                    _outcome(
+                        change,
+                        "update",
+                        {"dry_run": False, "kwargs": kwargs},
                         keeper_uid=str(kwargs["record"]),
-                        action="update",
-                        details={"dry_run": False, "kwargs": kwargs},
                     )
                 )
                 outcomes.extend(
@@ -995,23 +962,16 @@ class WorkflowEpmHandler:
                     next_action=_UPGRADE_KEEPERCOMMANDER,
                 )
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
+                    _outcome(
+                        change,
+                        "delete",
+                        {"dry_run": False, "kwargs": kwargs},
                         keeper_uid=str(kwargs["record"]),
-                        action="delete",
-                        details={"dry_run": False, "kwargs": kwargs},
                     )
                 )
                 continue
 
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
-                    details={"dry_run": dry_run, "skipped": change.kind.value},
-                )
-            )
+            outcomes.append(_skipped_kind_outcome(change, dry_run))
         return outcomes
 
     def apply_workflow_gate_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
@@ -1041,7 +1001,7 @@ class WorkflowEpmHandler:
         outcomes: list[ApplyOutcome] = []
         for change in _plan_changes(plan):
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(_conflict_outcome(change))
+                outcomes.append(_reason_conflict_outcome(change))
                 continue
 
             if change.resource_type == AUDIT_POLICY:

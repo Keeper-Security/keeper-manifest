@@ -10,6 +10,12 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+    skipped_kind_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
@@ -85,24 +91,10 @@ class AutomatorHandler:
         outcomes: list[ApplyOutcome] = []
         for change in changes:
             if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.kind.value},
-                    )
-                )
+                outcomes.append(skipped_kind_outcome(change, dry_run))
                 continue
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
             if change.kind is ChangeKind.CREATE:
                 outcomes.append(self.apply_automator_create(change, dry_run=dry_run))
@@ -114,12 +106,7 @@ class AutomatorHandler:
                 outcomes.append(self.apply_automator_delete(change, dry_run=dry_run))
                 continue
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
-                    details={"skipped": change.kind.value, "dry_run": dry_run},
-                )
+                noop_outcome(change, {"skipped": change.kind.value, "dry_run": dry_run})
             )
         return outcomes
 
@@ -136,12 +123,7 @@ class AutomatorHandler:
         skills = list(payload.get("skills") or [])
         enabled = bool(payload.get("enabled", True))
         if dry_run:
-            return ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid="",
-                action="create",
-                details={"dry_run": True, "name": name, "node_id": node_id},
-            )
+            return outcome(change, "create", {"dry_run": True, "name": name, "node_id": node_id})
         self._ensure_keepercommander_version_for_apply()
         self._run_command(
             command_name="AutomatorCreateCommand",
@@ -168,12 +150,7 @@ class AutomatorHandler:
                 change=change,
                 failure_label="keeper-automator.v1 disable after create",
             )
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "",
-            keeper_uid="",
-            action="create",
-            details={"name": name, "node_id": node_id},
-        )
+        return outcome(change, "create", {"name": name, "node_id": node_id})
 
     def apply_automator_update(
         self,
@@ -189,11 +166,8 @@ class AutomatorHandler:
         enabled_desired = bool(payload.get("enabled", True))
         enabled_live = bool((change.before or {}).get("enabled", True))
         if dry_run:
-            return ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=keeper_uid,
-                action="update",
-                details={"dry_run": True, "target": target},
+            return outcome(
+                change, "update", {"dry_run": True, "target": target}, keeper_uid=keeper_uid
             )
         self._ensure_keepercommander_version_for_apply()
         edit_kwargs: dict[str, Any] = {"target": target}
@@ -216,12 +190,7 @@ class AutomatorHandler:
                 change=change,
                 failure_label=f"keeper-automator.v1 {action}",
             )
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "",
-            keeper_uid=keeper_uid,
-            action="update",
-            details={"target": target},
-        )
+        return outcome(change, "update", {"target": target}, keeper_uid=keeper_uid)
 
     def apply_automator_delete(
         self,
@@ -232,11 +201,8 @@ class AutomatorHandler:
         keeper_uid = str(change.keeper_uid or "")
         target = keeper_uid or str((change.before or {}).get("name") or change.uid_ref or "")
         if dry_run:
-            return ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=keeper_uid,
-                action="delete",
-                details={"dry_run": True, "target": target},
+            return outcome(
+                change, "delete", {"dry_run": True, "target": target}, keeper_uid=keeper_uid
             )
         self._ensure_keepercommander_version_for_apply()
         self._run_command(
@@ -245,12 +211,7 @@ class AutomatorHandler:
             change=change,
             failure_label="keeper-automator.v1 delete",
         )
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "",
-            keeper_uid=keeper_uid,
-            action="delete",
-            details={"target": target},
-        )
+        return outcome(change, "delete", {"target": target}, keeper_uid=keeper_uid)
 
     def _run_command(
         self,

@@ -28,6 +28,11 @@ from keeper_manifest.core.metadata import (
     encode_marker,
     serialize_marker,
 )
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.vault_models import (
     commander_vault_record_type,
@@ -311,24 +316,12 @@ class VaultHandler:
             ):
                 LOGGER.info("apply checkpoint: skipping vault uid_ref=%s", ck_uid)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=ck_uid,
-                        keeper_uid=change.keeper_uid or "",
-                        action=change.kind.value,
-                        details={"checkpoint_skipped": True},
-                    )
+                    outcome(change, change.kind.value, {"checkpoint_skipped": True}, uid_ref=ck_uid)
                 )
                 continue
             if change.kind is ChangeKind.CREATE:
                 if dry_run:
-                    outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create",
-                            details={"dry_run": True},
-                        )
-                    )
+                    outcomes.append(outcome(change, "create", {"dry_run": True}))
                     continue
                 if change.resource_type == "record_type":
                     self._vault_apply_record_type_reject()
@@ -340,11 +333,11 @@ class VaultHandler:
                         after_members=change.after.get("members") if change.after else None,
                     )
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
+                        outcome(
+                            change,
+                            "create",
+                            {"marker_written": False, **membership},
                             keeper_uid=keeper_uid,
-                            action="create",
-                            details={"marker_written": False, **membership},
                         )
                     )
                     if checkpoint and ck_uid:
@@ -353,12 +346,7 @@ class VaultHandler:
                 if _is_keeper_fill_change(change):
                     keeper_uid = self._vault_apply_keeper_fill_create(change.after or {})
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=keeper_uid,
-                            action="create",
-                            details={"marker_written": False},
-                        )
+                        outcome(change, "create", {"marker_written": False}, keeper_uid=keeper_uid)
                     )
                     if checkpoint and ck_uid:
                         checkpoint.mark_applied(ck_uid, "create")
@@ -372,12 +360,7 @@ class VaultHandler:
                 )
                 self._write_marker(keeper_uid, marker)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=keeper_uid,
-                        action="create",
-                        details={"marker_written": True},
-                    )
+                    outcome(change, "create", {"marker_written": True}, keeper_uid=keeper_uid)
                 )
                 if checkpoint and ck_uid:
                     checkpoint.mark_applied(ck_uid, "create")
@@ -385,22 +368,16 @@ class VaultHandler:
                 keeper_uid = change.keeper_uid or ""
                 if not keeper_uid:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="update",
-                            details={"skipped": True, "reason": "no keeper_uid on update change"},
+                        outcome(
+                            change,
+                            "update",
+                            {"skipped": True, "reason": "no keeper_uid on update change"},
                         )
                     )
                     continue
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=keeper_uid,
-                            action="update",
-                            details={"dry_run": True},
-                        )
+                        outcome(change, "update", {"dry_run": True}, keeper_uid=keeper_uid)
                     )
                     continue
                 if change.resource_type == "record_type":
@@ -421,16 +398,16 @@ class VaultHandler:
                     if patch.get("title") not in (None, ""):
                         self._run_cmd(["rndir", "-n", str(patch["title"]), keeper_uid])
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=keeper_uid,
-                            action="update",
-                            details={
+                        outcome(
+                            change,
+                            "update",
+                            {
                                 "marker_written": False,
                                 "record_updated": bool(patch),
                                 **membership,
                                 "default_permissions_updated": default_permissions_updated,
                             },
+                            keeper_uid=keeper_uid,
                         )
                     )
                     if checkpoint and ck_uid:
@@ -439,11 +416,11 @@ class VaultHandler:
                 if _is_keeper_fill_change(change):
                     self._vault_apply_keeper_fill_update(keeper_uid, patch)
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
+                        outcome(
+                            change,
+                            "update",
+                            {"marker_written": False, "record_updated": bool(patch)},
                             keeper_uid=keeper_uid,
-                            action="update",
-                            details={"marker_written": False, "record_updated": bool(patch)},
                         )
                     )
                     if checkpoint and ck_uid:
@@ -459,11 +436,11 @@ class VaultHandler:
                 )
                 self._write_marker(keeper_uid, marker)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
+                    outcome(
+                        change,
+                        "update",
+                        {"marker_written": True, "record_updated": bool(patch)},
                         keeper_uid=keeper_uid,
-                        action="update",
-                        details={"marker_written": True, "record_updated": bool(patch)},
                     )
                 )
                 if checkpoint and ck_uid:
@@ -474,21 +451,15 @@ class VaultHandler:
             if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
                 LOGGER.info("apply checkpoint: skipping vault delete uid_ref=%s", ck_uid)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=ck_uid,
-                        keeper_uid=change.keeper_uid or "",
-                        action="delete",
-                        details={"checkpoint_skipped": True},
-                    )
+                    outcome(change, "delete", {"checkpoint_skipped": True}, uid_ref=ck_uid)
                 )
                 continue
             if not change.keeper_uid:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="delete",
-                        details={
+                    outcome(
+                        change,
+                        "delete",
+                        {
                             "skipped": True,
                             "reason": "no keeper_uid on delete change",
                             "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
@@ -507,19 +478,19 @@ class VaultHandler:
                     )
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid,
-                            action="delete",
-                            details={
+                        outcome(
+                            change,
+                            "delete",
+                            {
                                 "dry_run": True,
                                 "keeper_uid": change.keeper_uid,
                                 "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
                             },
+                            keeper_uid=change.keeper_uid,
                         )
                     )
                     continue
-                outcome = ApplyOutcome(
+                del_outcome = ApplyOutcome(
                     uid_ref=change.uid_ref or "",
                     keeper_uid=change.keeper_uid,
                     action="delete",
@@ -529,27 +500,27 @@ class VaultHandler:
                         "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
                     },
                 )
-                outcomes.append(outcome)
+                outcomes.append(del_outcome)
                 self._delete_folder(path_or_uid=change.keeper_uid)
-                outcome.details["removed"] = True
+                del_outcome.details["removed"] = True
                 if checkpoint and ck_uid:
                     checkpoint.mark_applied(ck_uid, "delete")
                 continue
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid,
-                        action="delete",
-                        details={
+                    outcome(
+                        change,
+                        "delete",
+                        {
                             "dry_run": True,
                             "keeper_uid": change.keeper_uid,
                             "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
                         },
+                        keeper_uid=change.keeper_uid,
                     )
                 )
                 continue
-            outcome = ApplyOutcome(
+            del_outcome = ApplyOutcome(
                 uid_ref=change.uid_ref or "",
                 keeper_uid=change.keeper_uid,
                 action="delete",
@@ -559,32 +530,19 @@ class VaultHandler:
                     "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
                 },
             )
-            outcomes.append(outcome)
+            outcomes.append(del_outcome)
             try:
                 self._run_cmd(["rm", "--force", change.keeper_uid])
             except CapabilityError:
                 raise
-            outcome.details["removed"] = True
+            del_outcome.details["removed"] = True
             if checkpoint and ck_uid:
                 checkpoint.mark_applied(ck_uid, "delete")
 
         for change in plan.conflicts:
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="conflict",
-                    details={"reason": change.reason or ""},
-                )
-            )
+            outcomes.append(reason_conflict_outcome(change))
         for change in plan.noops:
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
-                )
-            )
+            outcomes.append(noop_outcome(change, {}))
         return outcomes
 
     def vault_guard_shared_folder_membership_removals(self, plan: Plan) -> None:

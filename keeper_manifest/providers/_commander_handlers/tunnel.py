@@ -10,6 +10,12 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+    skipped_kind_outcome,
+)
 from keeper_manifest.core.planner import Plan
 
 _TUNNEL_MODULE = "keepercommander.commands.tunnel_and_connections"
@@ -41,36 +47,17 @@ class TunnelHandler:
 
         for change in _plan_changes(plan):
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
 
             if change.resource_type not in _TUNNEL_RESOURCE_TYPES:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"skipped_resource_type": change.resource_type},
-                    )
+                    noop_outcome(change, {"skipped_resource_type": change.resource_type})
                 )
                 continue
 
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.kind.value},
-                    )
-                )
+                outcomes.append(skipped_kind_outcome(change, dry_run))
                 continue
 
             payload = _change_payload(change)
@@ -79,11 +66,12 @@ class TunnelHandler:
 
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
+                    outcome(
+                        change,
+                        action,
+                        {"dry_run": True},
                         uid_ref=change.uid_ref or record_uid,
                         keeper_uid=record_uid,
-                        action=action,
-                        details={"dry_run": True},
                     )
                 )
                 continue
@@ -122,11 +110,12 @@ class TunnelHandler:
                 ) from exc
 
             outcomes.append(
-                ApplyOutcome(
+                outcome(
+                    change,
+                    action,
+                    {"command": detail_command, "record": record_uid, "kwargs": kwargs},
                     uid_ref=change.uid_ref or record_uid,
                     keeper_uid=record_uid,
-                    action=action,
-                    details={"command": detail_command, "record": record_uid, "kwargs": kwargs},
                 )
             )
 

@@ -10,6 +10,7 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import reason_conflict_outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.email_config import apply_email_config_changes
 from keeper_manifest.providers._commander_mixins._shared import (
@@ -67,15 +68,7 @@ class EmailConfigHandler:
         outcomes: list[ApplyOutcome] = []
         conflicts = [change for change in changes if change.kind is ChangeKind.CONFLICT]
         if conflicts:
-            outcomes.extend(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="conflict",
-                    details={"reason": change.reason or "blocked"},
-                )
-                for change in conflicts
-            )
+            outcomes.extend(reason_conflict_outcome(change) for change in conflicts)
         change_set = [change for change in changes if change.kind is not ChangeKind.CONFLICT]
 
         try:

@@ -9,6 +9,11 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import (
+    outcome,
+    reason_conflict_outcome,
+    skipped_kind_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
@@ -87,25 +92,11 @@ class GatewayHaHandler:
         outcomes: list[ApplyOutcome] = []
         for change in _plan_changes(plan):
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
 
             if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.kind.value},
-                    )
-                )
+                outcomes.append(skipped_kind_outcome(change, dry_run))
                 continue
 
             if change.kind is ChangeKind.DELETE:
@@ -136,15 +127,15 @@ class GatewayHaHandler:
 
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or gateway,
-                        keeper_uid=change.keeper_uid or "",
-                        action=change.kind.value,
-                        details={
+                    outcome(
+                        change,
+                        change.kind.value,
+                        {
                             "dry_run": True,
                             "command": _COMMAND,
                             "commander_argv": commander_argv,
                         },
+                        uid_ref=change.uid_ref or gateway,
                     )
                 )
                 continue
@@ -175,11 +166,11 @@ class GatewayHaHandler:
                 ) from exc
 
             outcomes.append(
-                ApplyOutcome(
+                outcome(
+                    change,
+                    change.kind.value,
+                    {"dry_run": False, "command": _COMMAND, "kwargs": kwargs},
                     uid_ref=change.uid_ref or gateway,
-                    keeper_uid=change.keeper_uid or "",
-                    action=change.kind.value,
-                    details={"dry_run": False, "command": _COMMAND, "kwargs": kwargs},
                 )
             )
 

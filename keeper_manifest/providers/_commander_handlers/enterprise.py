@@ -22,6 +22,12 @@ from keeper_manifest.core.governance import (
     governance_transfer_from_change,
 )
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+    skipped_kind_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_facade import (
     enterprise_node_command_class,
@@ -291,14 +297,7 @@ class EnterpriseHandler:
         outcomes: list[ApplyOutcome] = []
         for change in plan.changes:
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
                 continue
@@ -310,11 +309,12 @@ class EnterpriseHandler:
                 source = after.get("source", "record")
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
+                        outcome(
+                            change,
+                            "update",
+                            {"dry_run": True, "push_type": push_type, "source": source},
                             uid_ref=uid_key,
                             keeper_uid=str(after.get("node_id") or ""),
-                            action="update",
-                            details={"dry_run": True, "push_type": push_type, "source": source},
                         )
                     )
                     continue
@@ -421,11 +421,12 @@ class EnterpriseHandler:
                         ),
                     ) from exc
                 outcomes.append(
-                    ApplyOutcome(
+                    outcome(
+                        change,
+                        "update",
+                        {"push_type": push_type, "source": source},
                         uid_ref=uid_key,
                         keeper_uid=str(node_id),
-                        action="update",
-                        details={"push_type": push_type, "source": source},
                     )
                 )
                 continue
@@ -440,11 +441,10 @@ class EnterpriseHandler:
                     parent_ref = ""
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind == ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "node_name": node_name},
+                        outcome(
+                            change,
+                            "create" if change.kind == ChangeKind.CREATE else "update",
+                            {"dry_run": True, "node_name": node_name},
                         )
                     )
                     continue
@@ -526,11 +526,8 @@ class EnterpriseHandler:
                         next_action="verify Commander enterprise admin permissions, then retry",
                     ) from exc
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create",
-                        details={"node_name": node_name, "commander": "enterprise-node"},
+                    outcome(
+                        change, "create", {"node_name": node_name, "commander": "enterprise-node"}
                     )
                 )
                 continue
@@ -539,11 +536,10 @@ class EnterpriseHandler:
                 team_name = str(payload_after.get("name") or change.uid_ref or change.title or "")
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind == ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "team_name": team_name},
+                        outcome(
+                            change,
+                            "create" if change.kind == ChangeKind.CREATE else "update",
+                            {"dry_run": True, "team_name": team_name},
                         )
                     )
                     continue
@@ -622,11 +618,10 @@ class EnterpriseHandler:
                         next_action="verify Commander enterprise admin permissions, then retry",
                     ) from exc
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create" if _is_scim_team_create else "update",
-                        details={"team_name": team_name, "commander": "enterprise-team"},
+                    outcome(
+                        change,
+                        "create" if _is_scim_team_create else "update",
+                        {"team_name": team_name, "commander": "enterprise-team"},
                     )
                 )
                 continue
@@ -636,11 +631,10 @@ class EnterpriseHandler:
                 node_ref = str(payload_after.get("node_uid_ref") or "")
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind == ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "role_name": role_name},
+                        outcome(
+                            change,
+                            "create" if change.kind == ChangeKind.CREATE else "update",
+                            {"dry_run": True, "role_name": role_name},
                         )
                     )
                     continue
@@ -745,11 +739,10 @@ class EnterpriseHandler:
                         self._apply_role_enforcements(role_name, _enf_flags)
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create" if _is_scim_role_create else "update",
-                        details={"role_name": role_name, "commander": "enterprise-role"},
+                    outcome(
+                        change,
+                        "create" if _is_scim_role_create else "update",
+                        {"role_name": role_name, "commander": "enterprise-role"},
                     )
                 )
                 continue
@@ -760,11 +753,10 @@ class EnterpriseHandler:
                 team_refs = list(payload_after.get("team_uid_refs") or [])
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind == ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "email": email},
+                        outcome(
+                            change,
+                            "create" if change.kind == ChangeKind.CREATE else "update",
+                            {"dry_run": True, "email": email},
                         )
                     )
                     continue
@@ -845,22 +837,16 @@ class EnterpriseHandler:
                         next_action="verify Commander enterprise admin permissions, then retry",
                     ) from exc
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create",
-                        details={"email": email, "commander": "enterprise-user"},
-                    )
+                    outcome(change, "create", {"email": email, "commander": "enterprise-user"})
                 )
                 continue
 
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create" if change.kind == ChangeKind.CREATE else "update",
-                        details={"dry_run": True},
+                    outcome(
+                        change,
+                        "create" if change.kind == ChangeKind.CREATE else "update",
+                        {"dry_run": True},
                     )
                 )
                 continue
@@ -933,25 +919,11 @@ class EnterpriseHandler:
         outcomes: list[ApplyOutcome] = []
         for change in plan.ordered():
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
 
             if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.kind.value},
-                    )
-                )
+                outcomes.append(skipped_kind_outcome(change, dry_run))
                 continue
 
             rt = change.resource_type
@@ -961,11 +933,10 @@ class EnterpriseHandler:
                 team_name = str(payload_after.get("name") or change.uid_ref or change.title or "")
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind is ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "team_name": team_name},
+                        outcome(
+                            change,
+                            "create" if change.kind is ChangeKind.CREATE else "update",
+                            {"dry_run": True, "team_name": team_name},
                         )
                     )
                     continue
@@ -1047,11 +1018,10 @@ class EnterpriseHandler:
                     ) from exc
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create" if _is_team_create else "update",
-                        details={"team_name": team_name},
+                    outcome(
+                        change,
+                        "create" if _is_team_create else "update",
+                        {"team_name": team_name},
                     )
                 )
                 continue
@@ -1075,11 +1045,10 @@ class EnterpriseHandler:
                 )
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind is ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "email": email},
+                        outcome(
+                            change,
+                            "create" if change.kind is ChangeKind.CREATE else "update",
+                            {"dry_run": True, "email": email},
                         )
                     )
                     continue
@@ -1162,12 +1131,7 @@ class EnterpriseHandler:
                             ),
                         ) from exc
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create",
-                            details={"email": email, "commander": "enterprise-user"},
-                        )
+                        outcome(change, "create", {"email": email, "commander": "enterprise-user"})
                     )
                     continue
 
@@ -1235,12 +1199,7 @@ class EnterpriseHandler:
                         ),
                     ) from exc
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="update",
-                        details={"email": email, "commander": "enterprise-user"},
-                    )
+                    outcome(change, "update", {"email": email, "commander": "enterprise-user"})
                 )
                 continue
 
@@ -1255,15 +1214,10 @@ class EnterpriseHandler:
                 )
                 if _is_external_role:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid or "",
-                            action="adopt",
-                            details={
-                                "dry_run": dry_run,
-                                "external": True,
-                                "resource_type": rt,
-                            },
+                        outcome(
+                            change,
+                            "adopt",
+                            {"dry_run": dry_run, "external": True, "resource_type": rt},
                         )
                     )
                     continue
@@ -1277,11 +1231,10 @@ class EnterpriseHandler:
                 )
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind is ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "role_name": role_name},
+                        outcome(
+                            change,
+                            "create" if change.kind is ChangeKind.CREATE else "update",
+                            {"dry_run": True, "role_name": role_name},
                         )
                     )
                     continue
@@ -1414,11 +1367,10 @@ class EnterpriseHandler:
                             ) from exc
 
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create" if _is_role_create else "update",
-                        details={"role_name": role_name},
+                    outcome(
+                        change,
+                        "create" if _is_role_create else "update",
+                        {"role_name": role_name},
                     )
                 )
                 continue
@@ -1433,15 +1385,10 @@ class EnterpriseHandler:
                 )
                 if _is_external_node:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid or "",
-                            action="adopt",
-                            details={
-                                "dry_run": dry_run,
-                                "external": True,
-                                "resource_type": rt,
-                            },
+                        outcome(
+                            change,
+                            "adopt",
+                            {"dry_run": dry_run, "external": True, "resource_type": rt},
                         )
                     )
                     continue
@@ -1451,11 +1398,10 @@ class EnterpriseHandler:
                 )
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="create" if change.kind is ChangeKind.CREATE else "update",
-                            details={"dry_run": True, "node_name": node_name},
+                        outcome(
+                            change,
+                            "create" if change.kind is ChangeKind.CREATE else "update",
+                            {"dry_run": True, "node_name": node_name},
                         )
                     )
                     continue
@@ -1517,26 +1463,12 @@ class EnterpriseHandler:
                         uid_ref=change.uid_ref or "",
                         next_action="verify Commander enterprise admin permissions, then retry",
                     ) from exc
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="create",
-                        details={"node_name": node_name},
-                    )
-                )
+                outcomes.append(outcome(change, "create", {"node_name": node_name}))
                 continue
 
             if rt in {"enterprise_enforcement", "enterprise_alias"}:
                 if dry_run:
-                    outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=change.keeper_uid or "",
-                            action="noop",
-                            details={"dry_run": True, "resource_type": rt},
-                        )
-                    )
+                    outcomes.append(noop_outcome(change, {"dry_run": True, "resource_type": rt}))
                     continue
                 raise CapabilityError.from_command(
                     family="keeper-enterprise.v1",
@@ -1561,15 +1493,7 @@ class EnterpriseHandler:
                     ),
                 )
 
-            details: dict[str, Any] = {"dry_run": dry_run, "skipped": rt}
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
-                    details=details,
-                )
-            )
+            outcomes.append(noop_outcome(change, {"dry_run": dry_run, "skipped": rt}))
 
         return outcomes
 
@@ -1593,34 +1517,15 @@ class EnterpriseHandler:
         outcomes: list[ApplyOutcome] = []
         for change in _all_plan_changes(plan):
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
             if change.resource_type != GOVERNANCE_TRANSFER_RESOURCE:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.resource_type},
-                    )
+                    noop_outcome(change, {"dry_run": dry_run, "skipped": change.resource_type})
                 )
                 continue
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.kind.value},
-                    )
-                )
+                outcomes.append(skipped_kind_outcome(change, dry_run))
                 continue
 
             transfer = governance_transfer_from_change(change)
@@ -1639,11 +1544,10 @@ class EnterpriseHandler:
                 )
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or transfer.uid_ref or "",
-                        keeper_uid=transfer.object_uid,
-                        action="update",
-                        details={
+                    outcome(
+                        change,
+                        "update",
+                        {
                             "dry_run": True,
                             "command": [
                                 "share-record",
@@ -1654,6 +1558,8 @@ class EnterpriseHandler:
                                 transfer.object_uid,
                             ],
                         },
+                        uid_ref=change.uid_ref or transfer.uid_ref or "",
+                        keeper_uid=transfer.object_uid,
                     )
                 )
                 continue
@@ -1715,11 +1621,12 @@ class EnterpriseHandler:
                 ) from exc
 
             outcomes.append(
-                ApplyOutcome(
+                outcome(
+                    change,
+                    "update",
+                    {"dry_run": False, "target_user": transfer.target_user},
                     uid_ref=change.uid_ref or transfer.uid_ref or "",
                     keeper_uid=transfer.object_uid,
-                    action="update",
-                    details={"dry_run": False, "target_user": transfer.target_user},
                 )
             )
         return outcomes
@@ -1842,47 +1749,26 @@ class EnterpriseHandler:
 
         outcomes: list[ApplyOutcome] = []
         for change in plan.ordered():
-            uid = change.uid_ref or ""
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=uid,
-                        keeper_uid="",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
             if change.kind is ChangeKind.NOOP:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=uid,
-                        keeper_uid="",
-                        action="noop",
-                        details={"reason": change.reason or "already approved"},
-                    )
+                    noop_outcome(change, {"reason": change.reason or "already approved"})
                 )
                 continue
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=uid,
-                        keeper_uid="",
-                        action="noop",
-                        details={"skipped": change.kind.value},
-                    )
-                )
+                outcomes.append(noop_outcome(change, {"skipped": change.kind.value}))
                 continue
 
             email = (change.after or {}).get("email", "")
             device_id_raw = (change.after or {}).get("device_id")
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=uid,
-                        keeper_uid="",
-                        action="create",
-                        details={"dry_run": True, "email": email, "family": "device-approval.v1"},
+                    outcome(
+                        change,
+                        "create",
+                        {"dry_run": True, "email": email, "family": "device-approval.v1"},
                     )
                 )
                 continue
@@ -1890,11 +1776,10 @@ class EnterpriseHandler:
                 params = self._get_keeper_params()
                 approve_user_devices(params, email, device_id=device_id_raw)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=uid,
-                        keeper_uid="",
-                        action="create",
-                        details={"approved": True, "email": email, "family": "device-approval.v1"},
+                    outcome(
+                        change,
+                        "create",
+                        {"approved": True, "email": email, "family": "device-approval.v1"},
                     )
                 )
             except CapabilityError:

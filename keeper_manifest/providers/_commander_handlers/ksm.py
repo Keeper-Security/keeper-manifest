@@ -17,6 +17,11 @@ from keeper_manifest.core.metadata import (
     decode_marker,
     encode_marker,
 )
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.ksm import (
     _ksm_app_record_uid,
@@ -756,11 +761,8 @@ class KsmHandler:
 
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
-                        details={"reason": change.reason or ""},
+                    reason_conflict_outcome(
+                        change, default_reason="", keeper_uid=change.keeper_uid or ""
                     )
                 )
                 continue
@@ -790,11 +792,10 @@ class KsmHandler:
                     editable = _ksm_change_bool(change, "editable")
                     if dry_run:
                         outcomes.append(
-                            ApplyOutcome(
-                                uid_ref=change.uid_ref or name,
-                                keeper_uid=change.keeper_uid or "",
-                                action="update",
-                                details={
+                            outcome(
+                                change,
+                                "update",
+                                {
                                     "dry_run": True,
                                     "app_uid": app_uid,
                                     "secret_uid": secret_uid,
@@ -816,16 +817,16 @@ class KsmHandler:
                         )
                     self.ksm_app_share_update(app_uid, [secret_uid], editable)
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or f"{app_uid}|{secret_uid}",
-                            action="update",
-                            details={
+                        outcome(
+                            change,
+                            "update",
+                            {
                                 "dry_run": False,
                                 "app_uid": app_uid,
                                 "secret_uid": secret_uid,
                                 "editable": editable,
                             },
+                            keeper_uid=change.keeper_uid or f"{app_uid}|{secret_uid}",
                         )
                     )
                     continue
@@ -836,15 +837,10 @@ class KsmHandler:
                     app_uid, secret_uid = _ksm_share_keeper_uids(change)
                     if dry_run:
                         outcomes.append(
-                            ApplyOutcome(
-                                uid_ref=change.uid_ref or name,
-                                keeper_uid=change.keeper_uid or "",
-                                action="delete",
-                                details={
-                                    "dry_run": True,
-                                    "app_uid": app_uid,
-                                    "secret_uid": secret_uid,
-                                },
+                            outcome(
+                                change,
+                                "delete",
+                                {"dry_run": True, "app_uid": app_uid, "secret_uid": secret_uid},
                             )
                         )
                         continue
@@ -861,16 +857,16 @@ class KsmHandler:
                         )
                     self.ksm_app_share_remove(app_uid, [secret_uid])
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or f"{app_uid}|{secret_uid}",
-                            action="delete",
-                            details={
+                        outcome(
+                            change,
+                            "delete",
+                            {
                                 "dry_run": False,
                                 "app_uid": app_uid,
                                 "secret_uid": secret_uid,
                                 "removed": True,
                             },
+                            keeper_uid=change.keeper_uid or f"{app_uid}|{secret_uid}",
                         )
                     )
                     continue
@@ -882,11 +878,10 @@ class KsmHandler:
                     client_ids = _ksm_client_identifiers(change)
                     if dry_run:
                         outcomes.append(
-                            ApplyOutcome(
-                                uid_ref=change.uid_ref or name,
-                                keeper_uid=change.keeper_uid or "",
-                                action="delete",
-                                details={
+                            outcome(
+                                change,
+                                "delete",
+                                {
                                     "dry_run": True,
                                     "app_uid": app_uid,
                                     "client_identifiers": client_ids,
@@ -907,16 +902,16 @@ class KsmHandler:
                         )
                     self.ksm_client_remove(app_uid, client_ids, force=True)
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or f"{app_uid}|{client_ids[0]}",
-                            action="delete",
-                            details={
+                        outcome(
+                            change,
+                            "delete",
+                            {
                                 "dry_run": False,
                                 "app_uid": app_uid,
                                 "client_identifiers": client_ids,
                                 "removed": True,
                             },
+                            keeper_uid=change.keeper_uid or f"{app_uid}|{client_ids[0]}",
                         )
                     )
                     continue
@@ -927,31 +922,20 @@ class KsmHandler:
                     app_uid_or_name = change.keeper_uid or name
                     if dry_run:
                         outcomes.append(
-                            ApplyOutcome(
-                                uid_ref=change.uid_ref or name,
-                                keeper_uid=change.keeper_uid or "",
-                                action="delete",
-                                details={
-                                    "dry_run": True,
-                                    "purge": False,
-                                    "force": True,
-                                },
+                            outcome(
+                                change,
+                                "delete",
+                                {"dry_run": True, "purge": False, "force": True},
                             )
                         )
                         continue
                     self.ksm_app_remove(app_uid_or_name, purge=False, force=True)
                     self._set_app_rows_cache(None)
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or "",
-                            action="delete",
-                            details={
-                                "dry_run": False,
-                                "purge": False,
-                                "force": True,
-                                "removed": True,
-                            },
+                        outcome(
+                            change,
+                            "delete",
+                            {"dry_run": False, "purge": False, "force": True, "removed": True},
                         )
                     )
                     continue
@@ -984,14 +968,10 @@ class KsmHandler:
                         ) from exc
                     if dry_run:
                         outcomes.append(
-                            ApplyOutcome(
-                                uid_ref=change.uid_ref or name,
-                                keeper_uid=change.keeper_uid or "",
-                                action="update",
-                                details={
-                                    "dry_run": True,
-                                    "new_name": new_name,
-                                },
+                            outcome(
+                                change,
+                                "update",
+                                {"dry_run": True, "new_name": new_name},
                             )
                         )
                         continue
@@ -1029,14 +1009,10 @@ class KsmHandler:
                         ) from exc
                     self._set_app_rows_cache(None)
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or "",
-                            action="update",
-                            details={
-                                "dry_run": False,
-                                "new_name": new_name,
-                            },
+                        outcome(
+                            change,
+                            "update",
+                            {"dry_run": False, "new_name": new_name},
                         )
                     )
                     continue
@@ -1064,11 +1040,10 @@ class KsmHandler:
                     command = self.ksm_client_edit_argv(change, app_uid, client_id)
                     if dry_run:
                         outcomes.append(
-                            ApplyOutcome(
-                                uid_ref=change.uid_ref or name,
-                                keeper_uid=change.keeper_uid or "",
-                                action="update",
-                                details={
+                            outcome(
+                                change,
+                                "update",
+                                {
                                     "dry_run": True,
                                     "app_uid": app_uid,
                                     "client_identifier": client_id,
@@ -1079,16 +1054,16 @@ class KsmHandler:
                         continue
                     self.ksm_client_edit(command)
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or f"{app_uid}|{client_id}",
-                            action="update",
-                            details={
+                        outcome(
+                            change,
+                            "update",
+                            {
                                 "dry_run": False,
                                 "app_uid": app_uid,
                                 "client_identifier": client_id,
                                 "command": command,
                             },
+                            keeper_uid=change.keeper_uid or f"{app_uid}|{client_id}",
                         )
                     )
                     continue
@@ -1105,14 +1080,7 @@ class KsmHandler:
                             "offline KSM lifecycle simulation"
                         ),
                     )
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details=details,
-                    )
-                )
+                outcomes.append(noop_outcome(change, details))
                 continue
 
             if (
@@ -1128,11 +1096,10 @@ class KsmHandler:
                 add_kwargs = ksm_client_add_kwargs(change.after)
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or "",
-                            action="create",
-                            details={
+                        outcome(
+                            change,
+                            "create",
+                            {
                                 "dry_run": True,
                                 "app_uid": app_uid,
                                 "count": add_kwargs["count"],
@@ -1155,15 +1122,15 @@ class KsmHandler:
                     )
                 tokens = self.ksm_client_add(app_uid, **add_kwargs)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or app_uid,
-                        action="create",
-                        details={
+                    outcome(
+                        change,
+                        "create",
+                        {
                             "dry_run": False,
                             "app_uid": app_uid,
                             **ksm_client_token_summary(tokens),
                         },
+                        keeper_uid=change.keeper_uid or app_uid,
                     )
                 )
                 continue
@@ -1213,11 +1180,10 @@ class KsmHandler:
                 editable = _ksm_change_bool(change, "editable")
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or "",
-                            action="create",
-                            details={
+                        outcome(
+                            change,
+                            "create",
+                            {
                                 "dry_run": True,
                                 "app_uid": app_uid,
                                 "secret_uid": secret_uid,
@@ -1239,16 +1205,16 @@ class KsmHandler:
                     )
                 self.ksm_app_share_add(app_uid, [secret_uid], editable)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=f"{app_uid}|{secret_uid}",
-                        action="create",
-                        details={
+                    outcome(
+                        change,
+                        "create",
+                        {
                             "dry_run": False,
                             "app_uid": app_uid,
                             "secret_uid": secret_uid,
                             "editable": editable,
                         },
+                        keeper_uid=f"{app_uid}|{secret_uid}",
                     )
                 )
                 continue
@@ -1260,11 +1226,9 @@ class KsmHandler:
                 # generate the file manually from the one-time token printed by
                 # `keeper secrets-manager client add`.
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="skip",
-                        details={
+                    noop_outcome(
+                        change,
+                        {
                             "reason": (
                                 "ksm_config_output is not supported by CommanderCliProvider; "
                                 "run `keeper secrets-manager client add --app <app> "
@@ -1291,12 +1255,7 @@ class KsmHandler:
 
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid="",
-                        action="create",
-                        details={"dry_run": True, "marker_written": False},
-                    )
+                    outcome(change, "create", {"dry_run": True, "marker_written": False})
                 )
                 continue
 
@@ -1455,11 +1414,11 @@ class KsmHandler:
             marker_written = self._write_marker(app_uid, marker)
             self._set_app_rows_cache(None)
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or name,
+                outcome(
+                    change,
+                    "create",
+                    {"dry_run": False, "marker_written": bool(marker_written)},
                     keeper_uid=app_uid,
-                    action="create",
-                    details={"dry_run": False, "marker_written": bool(marker_written)},
                 )
             )
             # Y₃.3 gap-D partial-live wire: post-create owner share.
@@ -1516,12 +1475,7 @@ class KsmHandler:
             )
         argv = ["secrets-manager", "token", "add", app_uid]
         if dry_run:
-            return ApplyOutcome(
-                uid_ref=change.uid_ref or name,
-                keeper_uid="",
-                action="create",
-                details={"dry_run": True, "command": argv},
-            )
+            return outcome(change, "create", {"dry_run": True, "command": argv})
         self._throttle_otat_request_rate()
         token_output = self._run_cmd(argv)
         # Y₁.4 gap-B: capture OTAT URL from verb output.
@@ -1534,11 +1488,10 @@ class KsmHandler:
         stashed_uid = (
             "otat-" + hashlib.sha256(otat_url.encode()).hexdigest()[:16] if otat_url else ""
         )
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or name,
-            keeper_uid=stashed_uid,  # empty string if OTAT URL not parseable from output
-            action="create",
-            details={
+        return outcome(
+            change,
+            "create",
+            {
                 "dry_run": False,
                 "command": argv,
                 "token_created": True,
@@ -1547,6 +1500,7 @@ class KsmHandler:
                 # without URL exposure. Operator can match via Commander KSM token list.
                 "stashed_uid": stashed_uid,
             },
+            keeper_uid=stashed_uid,
         )
 
     def create_ksm_app(self, app_name: str) -> str:

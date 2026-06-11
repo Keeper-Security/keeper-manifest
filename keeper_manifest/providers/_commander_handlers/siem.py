@@ -10,6 +10,10 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    reason_conflict_outcome,
+)
 from keeper_manifest.core.planner import Plan
 
 _AUDIT_ALERTS_MODULE = "keepercommander.commands.audit_alerts"
@@ -42,25 +46,16 @@ class SiemHandler:
 
         for change in _plan_changes(plan):
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
             if change.resource_type == "siem_sink":
                 outcomes.extend(self.apply_siem_sink(mod, params, change, dry_run=dry_run))
                 continue
             if change.resource_type == "siem_route":
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="noop",
-                        details={
+                    noop_outcome(
+                        change,
+                        {
                             "reason": (
                                 "declaration-only; keeper-siem.v1 route fan-out has no "
                                 "Commander verb (use alerts[] or webhook sinks)"
@@ -172,11 +167,9 @@ class SiemHandler:
         sink_type = str(payload.get("type") or "").strip().lower()
         if sink_type != "webhook":
             return [
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid="",
-                    action="noop",
-                    details={
+                noop_outcome(
+                    change,
+                    {
                         "reason": (
                             f"declaration-only; '{sink_type or 'unknown'}' sink type has no "
                             "Commander push verb (only webhook sinks apply via audit-alert)"
@@ -194,15 +187,7 @@ class SiemHandler:
             if dry_run:
                 return [_siem_dry_run_outcome(alert_change)]
             return [self.delete_siem_alert(mod, params, alert_change)]
-        details: dict[str, Any] = {"reason": change.reason or "no drift"}
-        return [
-            ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid or "",
-                action="noop",
-                details=details,
-            )
-        ]
+        return [noop_outcome(change, {"reason": change.reason or "no drift"})]
 
     def discover_siem_alerts(self, manifest_source: Any) -> dict[str, Any]:
         """Return live audit alerts keyed by alert name."""

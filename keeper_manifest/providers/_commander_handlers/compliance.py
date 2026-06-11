@@ -15,7 +15,7 @@ from keeper_manifest.core.outcome_helpers import (
     kind_noop_outcome as _noop_outcome,
 )
 from keeper_manifest.core.outcome_helpers import (
-    reason_conflict_outcome as _conflict_outcome,
+    reason_conflict_outcome as _reason_conflict_outcome,
 )
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact
@@ -67,7 +67,7 @@ class ComplianceHandler:
         outcomes: list[ApplyOutcome] = []
         for change in changes:
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(_conflict_outcome(change))
+                outcomes.append(_reason_conflict_outcome(change))
                 continue
             if change.resource_type == "compliance_evidence_export":
                 outcomes.append(self.apply_compliance_evidence_export(change, dry_run=dry_run))
@@ -112,7 +112,7 @@ class ComplianceHandler:
         outcomes: list[ApplyOutcome] = []
         for change in _plan_changes(plan):
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(_conflict_outcome(change))
+                outcomes.append(_reason_conflict_outcome(change))
                 continue
             if change.resource_type == "evidence_export_schedule":
                 outcomes.append(
@@ -403,7 +403,7 @@ def _apply_mapping_report_plan(
     outcomes: list[ApplyOutcome] = []
     for change in _plan_changes(plan):
         if change.kind is ChangeKind.CONFLICT:
-            outcomes.append(_conflict_outcome(change))
+            outcomes.append(_reason_conflict_outcome(change))
             continue
         outcomes.append(
             ApplyOutcome(

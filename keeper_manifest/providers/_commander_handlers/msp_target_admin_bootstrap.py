@@ -22,6 +22,7 @@ from keeper_manifest.core.models_msp_target_admin_bootstrap import (
 )
 from keeper_manifest.core.msp_target_admin_bootstrap_diff import RESOURCE_TYPE
 from keeper_manifest.core.outcome_helpers import (
+    outcome,
     resource_conflict_outcome,
     resource_noop_outcome,
 )
@@ -396,17 +397,17 @@ class MspTargetAdminBootstrapHandler:
 
     def _unsupported_change_outcome(self, *, uid_ref: str, change: Any) -> ApplyOutcome:
         """Build the guard outcome for non-CREATE changes in a bootstrap-only family."""
-        return ApplyOutcome(
-            uid_ref=uid_ref,
-            keeper_uid=change.keeper_uid or "",
-            action=change.kind.value,
-            details={
+        return outcome(
+            change,
+            change.kind.value,
+            {
                 "reason": (
                     "msp-target-admin-bootstrap.v1 is bootstrap-only; "
                     f"refusing to apply {change.kind.value!r} change"
                 ),
                 "resource_type": RESOURCE_TYPE,
             },
+            uid_ref=uid_ref,
         )
 
     def _row_for_create_change(

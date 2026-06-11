@@ -9,6 +9,12 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+    skipped_kind_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
@@ -83,24 +89,10 @@ class EnterpriseApiKeyHandler:
         outcomes: list[ApplyOutcome] = []
         for change in changes:
             if change.kind is ChangeKind.CONFLICT:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="conflict",
-                        details={"reason": change.reason or "blocked"},
-                    )
-                )
+                outcomes.append(reason_conflict_outcome(change))
                 continue
             if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or "",
-                        action="noop",
-                        details={"dry_run": dry_run, "skipped": change.kind.value},
-                    )
-                )
+                outcomes.append(skipped_kind_outcome(change, dry_run))
                 continue
             if change.kind is ChangeKind.UPDATE:
                 raise CapabilityError.from_command(
@@ -117,12 +109,7 @@ class EnterpriseApiKeyHandler:
                 outcomes.append(self.apply_enterprise_api_key_delete(change, dry_run=dry_run))
                 continue
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
-                    details={"skipped": change.kind.value, "dry_run": dry_run},
-                )
+                noop_outcome(change, {"skipped": change.kind.value, "dry_run": dry_run})
             )
         return outcomes
 
@@ -137,16 +124,10 @@ class EnterpriseApiKeyHandler:
         roles = _commander_roles(payload.get("roles"))
         expires = str(payload.get("expires") or "never")
         if dry_run:
-            return ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid="",
-                action="create",
-                details={
-                    "dry_run": True,
-                    "name": name,
-                    "roles": roles,
-                    "expires": expires,
-                },
+            return outcome(
+                change,
+                "create",
+                {"dry_run": True, "name": name, "roles": roles, "expires": expires},
             )
 
         try:
@@ -200,12 +181,7 @@ class EnterpriseApiKeyHandler:
         }
         if token_id:
             details["token_id"] = token_id
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "",
-            keeper_uid=token_id,
-            action="create",
-            details=details,
-        )
+        return outcome(change, "create", details, keeper_uid=token_id)
 
     def apply_enterprise_api_key_delete(
         self,
@@ -215,11 +191,11 @@ class EnterpriseApiKeyHandler:
     ) -> ApplyOutcome:
         token_id = _delete_token_id(change)
         if dry_run:
-            return ApplyOutcome(
-                uid_ref=change.uid_ref or "",
+            return outcome(
+                change,
+                "delete",
+                {"dry_run": True, "token_id": token_id, "force": True},
                 keeper_uid=str(token_id),
-                action="delete",
-                details={"dry_run": True, "token_id": token_id, "force": True},
             )
 
         try:
@@ -261,11 +237,8 @@ class EnterpriseApiKeyHandler:
                 exc=exc,
             ) from exc
 
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "",
-            keeper_uid=str(token_id),
-            action="delete",
-            details={"token_id": token_id, "force": True},
+        return outcome(
+            change, "delete", {"token_id": token_id, "force": True}, keeper_uid=str(token_id)
         )
 
 

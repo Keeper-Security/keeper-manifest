@@ -22,6 +22,11 @@ from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError, CollisionError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
+from keeper_manifest.core.outcome_helpers import (
+    noop_outcome,
+    outcome,
+    reason_conflict_outcome,
+)
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.vault_models import (
     VAULT_SUPPORTED_RECORD_TYPES,
@@ -795,12 +800,7 @@ class PamCoreHandler:
             if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
                 LOGGER.info("apply checkpoint: skipping gateway uid_ref=%s", ck_uid)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=ck_uid,
-                        keeper_uid=change.keeper_uid or "",
-                        action=change.kind.value,
-                        details={"checkpoint_skipped": True},
-                    )
+                    outcome(change, change.kind.value, {"checkpoint_skipped": True}, uid_ref=ck_uid)
                 )
                 continue
             if change.kind is ChangeKind.CREATE:
@@ -816,11 +816,10 @@ class PamCoreHandler:
                     )
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid="",
-                            action="create",
-                            details={
+                        outcome(
+                            change,
+                            "create",
+                            {
                                 "dry_run": True,
                                 "commander_argv": [
                                     "pam",
@@ -859,11 +858,10 @@ class PamCoreHandler:
                 )
                 self._invalidate_pam_gateway_rows_cache()
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="create",
-                        details={
+                    outcome(
+                        change,
+                        "create",
+                        {
                             "dry_run": False,
                             "manager_marker": "not-applicable",
                             "one_time_token_returned": True,
@@ -887,23 +885,11 @@ class PamCoreHandler:
                     if node_id:
                         argv += ["--node-id", str(node_id)]
                     details["commander_argv"] = argv
-                    outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or "",
-                            action="update",
-                            details=details,
-                        )
-                    )
+                    outcomes.append(outcome(change, "update", details))
                     continue
                 if not new_name and not node_id:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or "",
-                            action="noop",
-                            details={"reason": "no gateway edit fields changed"},
-                        )
+                        noop_outcome(change, {"reason": "no gateway edit fields changed"})
                     )
                     continue
                 self._pam_gateway_edit(
@@ -911,14 +897,7 @@ class PamCoreHandler:
                     name=str(new_name) if new_name else None,
                     node_id=str(node_id) if node_id else None,
                 )
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="update",
-                        details={"dry_run": False},
-                    )
-                )
+                outcomes.append(outcome(change, "update", {"dry_run": False}))
                 if checkpoint and ck_uid:
                     checkpoint.mark_applied(ck_uid, "update")
                 continue
@@ -927,11 +906,10 @@ class PamCoreHandler:
                 gateway = change.keeper_uid or name
                 if dry_run:
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or name,
-                            keeper_uid=change.keeper_uid or "",
-                            action="delete",
-                            details={
+                        outcome(
+                            change,
+                            "delete",
+                            {
                                 "dry_run": True,
                                 "commander_argv": [
                                     "pam",
@@ -945,25 +923,13 @@ class PamCoreHandler:
                     )
                     continue
                 self._pam_gateway_remove(gateway)
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or name,
-                        keeper_uid=change.keeper_uid or "",
-                        action="delete",
-                        details={"dry_run": False, "removed": True},
-                    )
-                )
+                outcomes.append(outcome(change, "delete", {"dry_run": False, "removed": True}))
                 if checkpoint and ck_uid:
                     checkpoint.mark_applied(ck_uid, "delete")
                 continue
 
             outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or name,
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
-                    details={"reason": change.reason or "non-actionable gateway row"},
-                )
+                noop_outcome(change, {"reason": change.reason or "non-actionable gateway row"})
             )
         return outcomes
 
@@ -1283,9 +1249,9 @@ class PamCoreHandler:
                 if created_reference_config:
                     synthetic_config = None
                 for change in pam_creates_updates:
-                    keeper_uid = ""
+                    _keeper_uid = ""
                     if synthetic_config and change.resource_type == "pam_configuration":
-                        keeper_uid = synthetic_config["config_uid"]
+                        _keeper_uid = synthetic_config["config_uid"]
                     details: dict[str, Any] = {"dry_run": dry_run}
                     if dry_run:
                         preview_argvs = _preview_post_import_tuning_argvs(
@@ -1309,11 +1275,11 @@ class PamCoreHandler:
                                     "<tunnel-record-uid> --keeper-db-proxy on"
                                 )
                     outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid=keeper_uid or change.keeper_uid or "",
-                            action=change.kind.value,
-                            details=details,
+                        outcome(
+                            change,
+                            change.kind.value,
+                            details,
+                            keeper_uid=_keeper_uid or change.keeper_uid or "",
                         )
                     )
             finally:
@@ -1338,10 +1304,10 @@ class PamCoreHandler:
                 # future drift into a loud failure rather than a silent
                 # mis-association of markers to changes.
                 pam_outcomes = outcomes[-len(pam_creates_updates) :]
-                for change, outcome in zip(pam_creates_updates, pam_outcomes, strict=True):
+                for change, _apc_outcome in zip(pam_creates_updates, pam_outcomes, strict=True):
                     try:
                         if synthetic_config and change.resource_type == "pam_configuration":
-                            outcome.details.update(
+                            _apc_outcome.details.update(
                                 {
                                     "marker_written": True,
                                     "keeper_uid": synthetic_config["config_uid"],
@@ -1375,7 +1341,7 @@ class PamCoreHandler:
                                 context={"live_identifiers": [live.keeper_uid for live in matches]},
                             )
                         if not matches:
-                            outcome.details.update(
+                            _apc_outcome.details.update(
                                 {
                                     "marker_written": False,
                                     "reason": "record not found after apply",
@@ -1401,25 +1367,25 @@ class PamCoreHandler:
                             last_applied_at=now,
                         )
                         self._write_marker(live.keeper_uid, marker)
-                        outcome.details.update(
+                        _apc_outcome.details.update(
                             {
                                 "marker_written": True,
                                 "keeper_uid": live.keeper_uid,
                             }
                         )
                         if post_import_argvs:
-                            outcome.details["post_import_tuning_argvs"] = post_import_argvs
-                            outcome.details["post_import_tuning_executed"] = True
+                            _apc_outcome.details["post_import_tuning_argvs"] = post_import_argvs
+                            _apc_outcome.details["post_import_tuning_executed"] = True
                         drift = _field_drift(change.after or {}, live.payload)
                         if drift:
-                            outcome.details["field_drift"] = drift
+                            _apc_outcome.details["field_drift"] = drift
                         else:
-                            outcome.details["verified"] = True
+                            _apc_outcome.details["verified"] = True
                     except CapabilityError as exc:
-                        outcome.details["apply_failed"] = True
-                        outcome.details["apply_failure_reason"] = exc.reason
+                        _apc_outcome.details["apply_failed"] = True
+                        _apc_outcome.details["apply_failure_reason"] = exc.reason
                         if exc.next_action:
-                            outcome.details["apply_failure_next_action"] = exc.next_action
+                            _apc_outcome.details["apply_failure_next_action"] = exc.next_action
                         raise CapabilityError.from_command(
                             family="pam-environment.v1",
                             exc=exc,
@@ -1492,21 +1458,15 @@ class PamCoreHandler:
             if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
                 LOGGER.info("apply checkpoint: skipping delete uid_ref=%s", ck_uid)
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=ck_uid,
-                        keeper_uid=change.keeper_uid or "",
-                        action="delete",
-                        details={"checkpoint_skipped": True},
-                    )
+                    outcome(change, "delete", {"checkpoint_skipped": True}, uid_ref=ck_uid)
                 )
                 continue
             if not change.keeper_uid:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="delete",
-                        details={
+                    outcome(
+                        change,
+                        "delete",
+                        {
                             "skipped": True,
                             "reason": "no keeper_uid on delete change",
                             "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
@@ -1517,20 +1477,20 @@ class PamCoreHandler:
 
             if dry_run:
                 outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid,
-                        action="delete",
-                        details={
+                    outcome(
+                        change,
+                        "delete",
+                        {
                             "dry_run": True,
                             "keeper_uid": change.keeper_uid,
                             "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
                         },
+                        keeper_uid=change.keeper_uid,
                     )
                 )
                 continue
 
-            outcome = ApplyOutcome(
+            del_outcome = ApplyOutcome(
                 uid_ref=change.uid_ref or "",
                 keeper_uid=change.keeper_uid,
                 action="delete",
@@ -1540,33 +1500,20 @@ class PamCoreHandler:
                     "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
                 },
             )
-            outcomes.append(outcome)
+            outcomes.append(del_outcome)
             try:
                 self._run_cmd(["rm", "--force", change.keeper_uid])
             except CapabilityError:
                 raise
-            outcome.details["removed"] = True
+            del_outcome.details["removed"] = True
             if checkpoint and ck_uid:
                 checkpoint.mark_applied(ck_uid, "delete")
 
         # ── FALLTHROUGH ────────────────────────────────────────────────
         for change in plan.conflicts:
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="conflict",
-                    details={"reason": change.reason or ""},
-                )
-            )
+            outcomes.append(reason_conflict_outcome(change))
         for change in plan.noops:
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
-                    action="noop",
-                )
-            )
+            outcomes.append(noop_outcome(change, {}))
         if checkpoint:
             checkpoint.clear()
         return outcomes

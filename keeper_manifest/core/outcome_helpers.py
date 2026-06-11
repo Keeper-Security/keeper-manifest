@@ -70,12 +70,16 @@ def reason_conflict_outcome(
     change: Change,
     *,
     default_reason: str = "blocked",
-    keeper_uid: str = "",
+    keeper_uid: str | None = None,
 ) -> ApplyOutcome:
-    """Build a conflict outcome whose details expose the planner reason."""
+    """Build a conflict outcome whose details expose the planner reason.
+
+    ``keeper_uid`` defaults to ``change.keeper_uid`` when not supplied,
+    matching the behaviour of the other helpers in this module.
+    """
     return ApplyOutcome(
         uid_ref=change.uid_ref or "",
-        keeper_uid=keeper_uid,
+        keeper_uid=keeper_uid if keeper_uid is not None else (change.keeper_uid or ""),
         action="conflict",
         details={"reason": change.reason or default_reason},
     )
