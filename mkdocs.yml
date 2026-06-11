@@ -247,6 +247,7 @@ nav:
           - Lab proof 2026-06-03: live-proof/2026-06-03-lab-live-proof.md
           - MSP proof 2026-06-03: live-proof/2026-06-03-msp-live-proof.md
           - MSP showcase proof 2026-06-05: live-proof/2026-06-05-msp-showcase-live-proof.md
+          - Service Mode transport smoke 2026-06-11: live-proof/2026-06-11-service-mode-transport-smoke.md
 
   - Contributing:
       - Documentation style guide: STYLE.md
