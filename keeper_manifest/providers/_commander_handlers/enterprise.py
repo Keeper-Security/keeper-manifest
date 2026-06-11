@@ -149,7 +149,10 @@ def _ensure_enterprise_snapshot_for_role_enforcement(
     try:
         _api_role_enforcement_qe = keeper_api_module()
     except CapabilityError as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-enterprise.v1",
+            command="enterprise-role",
+            exc=exc,
             reason=f"role enforcement apply requires keepercommander API: {exc}",
             uid_ref=uid_ref,
             resource_type=resource_type,
@@ -158,7 +161,10 @@ def _ensure_enterprise_snapshot_for_role_enforcement(
     try:
         _api_role_enforcement_qe.query_enterprise(params)
     except Exception as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-enterprise.v1",
+            command="enterprise-role",
+            exc=exc,
             reason=(
                 "role enforcement apply requires Commander enterprise snapshot: "
                 f"query_enterprise failed: {type(exc).__name__}: {exc}"
@@ -168,7 +174,9 @@ def _ensure_enterprise_snapshot_for_role_enforcement(
             next_action=("ensure the Commander login is an enterprise administrator and retry"),
         ) from exc
     if not isinstance(getattr(params, "enterprise", None), dict):
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-enterprise.v1",
+            command="enterprise-role",
             reason=(
                 "role enforcement apply requires Commander enterprise snapshot "
                 "(params.enterprise unset after api.query_enterprise)"
@@ -312,7 +320,9 @@ class EnterpriseHandler:
                     continue
                 node_id = after.get("node_id")
                 if not node_id:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="scim push",
                         reason=(
                             "keeper-scim.v1 apply: node_id required on scim_push plan row — "
                             "set endpoints[].node_id (see scim list / scim create --node)"
@@ -326,7 +336,9 @@ class EnterpriseHandler:
                 creds_record_uid = after.get("creds_record_uid")
                 if source == "google":
                     if not creds_record_uid:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-scim.v1",
+                            command="scim push",
                             reason=(
                                 "keeper-scim.v1 apply: source=google requires creds_record_uid — "
                                 "bind endpoints[].creds_record_uid to the vault record that holds "
@@ -342,7 +354,9 @@ class EnterpriseHandler:
                         )
                 elif source == "ad":
                     if not creds_record_uid:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-scim.v1",
+                            command="scim push",
                             reason=(
                                 "keeper-scim.v1 apply: source=ad requires creds_record_uid — "
                                 "bind endpoints[].creds_record_uid to the vault record that holds "
@@ -435,7 +449,9 @@ class EnterpriseHandler:
                     )
                     continue
                 if change.kind is not ChangeKind.CREATE:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-node",
                         reason="keeper-scim.v1 node update is not wired to Commander yet",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -447,7 +463,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_node_command_cls = enterprise_node_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-node",
+                        exc=exc,
                         reason=(
                             "keeper-scim.v1 node create requires Commander EnterpriseNodeCommand"
                         ),
@@ -475,7 +494,9 @@ class EnterpriseHandler:
                     _api_scim_node_qe.query_enterprise(_params)
                     _ent_snapshot = getattr(_params, "enterprise", None)
                     if not isinstance(_ent_snapshot, dict):
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-scim.v1",
+                            command="enterprise-node",
                             reason=(
                                 "keeper-scim.v1 node create requires Commander enterprise snapshot "
                                 "(params.enterprise unset after api.query_enterprise)"
@@ -529,7 +550,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_team_command_cls = enterprise_team_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-team",
+                        exc=exc,
                         reason=(
                             "keeper-scim.v1 team apply requires Commander EnterpriseTeamCommand"
                         ),
@@ -624,7 +648,9 @@ class EnterpriseHandler:
                     bool(payload_after.get(k))
                     for k in ("enforce_2fa", "restrict_vault_ip", "disable_offline_mode")
                 ):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-role",
                         reason=(
                             "keeper-scim.v1 role apply does not wire enforcement flags "
                             "(enforce_2fa / restrict_vault_ip / disable_offline_mode) to "
@@ -640,7 +666,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_role_command_cls = enterprise_role_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-role",
+                        exc=exc,
                         reason=(
                             "keeper-scim.v1 role apply requires Commander EnterpriseRoleCommand"
                         ),
@@ -740,7 +769,9 @@ class EnterpriseHandler:
                     )
                     continue
                 if role_refs or team_refs:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-user",
                         reason=(
                             "keeper-scim.v1 user apply does not wire role_uid_refs / team_uid_refs "
                             "to Commander EnterpriseUserCommand on live apply "
@@ -756,7 +787,9 @@ class EnterpriseHandler:
                 display_name = payload_after.get("display_name")
                 node_hint = str(payload_after.get("node_uid_ref") or "")
                 if change.kind is not ChangeKind.CREATE:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-user",
                         reason="keeper-scim.v1 user update is not wired to Commander yet",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -767,7 +800,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_user_command_cls = enterprise_user_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-scim.v1",
+                        command="enterprise-user",
+                        exc=exc,
                         reason=(
                             "keeper-scim.v1 user invite requires Commander EnterpriseUserCommand"
                         ),
@@ -828,7 +864,8 @@ class EnterpriseHandler:
                     )
                 )
                 continue
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
                 reason=(
                     f"keeper-scim.v1 apply: unsupported resource_type {change.resource_type!r} "
                     "for CommanderCliProvider.apply_scim_plan"
@@ -935,7 +972,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_team_command_cls = enterprise_team_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="enterprise-team",
+                        exc=exc,
                         reason=(
                             "keeper-enterprise.v1 team apply requires Commander "
                             "EnterpriseTeamCommand"
@@ -1046,7 +1086,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_user_command_cls = enterprise_user_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="enterprise-user",
+                        exc=exc,
                         reason=(
                             "keeper-enterprise.v1 user apply requires Commander "
                             "EnterpriseUserCommand"
@@ -1064,7 +1107,9 @@ class EnterpriseHandler:
                     role_refs = list(payload_after.get("role_uid_refs") or [])
                     team_refs = list(payload_after.get("team_uid_refs") or [])
                     if role_refs or team_refs:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-enterprise.v1",
+                            command="enterprise-user",
                             reason=(
                                 "keeper-enterprise.v1 user CREATE cannot atomically attach "
                                 "role_uid_refs / team_uid_refs (Commander invite path is single-"
@@ -1243,7 +1288,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_role_command_cls = enterprise_role_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="enterprise-role",
+                        exc=exc,
                         reason=(
                             "keeper-enterprise.v1 role apply requires Commander "
                             "EnterpriseRoleCommand"
@@ -1412,7 +1460,9 @@ class EnterpriseHandler:
                     )
                     continue
                 if change.kind is not ChangeKind.CREATE:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="enterprise-node",
                         reason="keeper-enterprise.v1 node update is not wired to Commander yet",
                         uid_ref=change.uid_ref or "",
                         resource_type=rt,
@@ -1424,7 +1474,10 @@ class EnterpriseHandler:
                 try:
                     enterprise_node_command_cls = enterprise_node_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="enterprise-node",
+                        exc=exc,
                         reason=(
                             "keeper-enterprise.v1 node create requires Commander "
                             "EnterpriseNodeCommand"
@@ -1485,7 +1538,8 @@ class EnterpriseHandler:
                         )
                     )
                     continue
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-enterprise.v1",
                     reason=f"keeper-enterprise.v1 {rt} apply is not wired to Commander yet",
                     uid_ref=change.uid_ref or "",
                     resource_type=rt,
@@ -1496,7 +1550,8 @@ class EnterpriseHandler:
                 )
 
             if rt in _ENTERPRISE_CONFIG_RESOURCE_TYPES:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-enterprise.v1",
                     reason=_ENTERPRISE_CONFIG_UNSUPPORTED_REASON,
                     uid_ref=change.uid_ref or "",
                     resource_type=rt,
@@ -1520,7 +1575,8 @@ class EnterpriseHandler:
 
     def discover_governance_transfer(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
         """Commander readback for governance_transfer not yet available."""
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-enterprise.v1",
             reason="governance-transfer discover is upstream-gap - no Commander governance-transfer readback API",
             resource_type="keeper-enterprise.v1",
             next_action="manually transfer or review governance ownership until Commander exposes a readback API",
@@ -1569,7 +1625,9 @@ class EnterpriseHandler:
 
             transfer = governance_transfer_from_change(change)
             if transfer.object_type != "record":
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-enterprise.v1",
+                    command="share-record --action owner",
                     reason=_GOVERNANCE_FOLDER_TRANSFER_UNSUPPORTED_REASON,
                     uid_ref=change.uid_ref or transfer.uid_ref or "",
                     resource_type=change.resource_type,
@@ -1603,7 +1661,10 @@ class EnterpriseHandler:
             try:
                 share_record_command_cls = share_record_command_class()
             except CapabilityError as exc:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-enterprise.v1",
+                    command="share-record --action owner",
+                    exc=exc,
                     reason=f"Commander ShareRecordCommand is unavailable: {exc}",
                     uid_ref=change.uid_ref or transfer.uid_ref or "",
                     resource_type=change.resource_type,
@@ -1617,7 +1678,9 @@ class EnterpriseHandler:
                 params = self._get_keeper_params()
                 command = share_record_command_cls()
                 if not hasattr(command, "execute"):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="share-record --action owner",
                         reason="Commander ShareRecordCommand has no execute(params, **kwargs) API",
                         uid_ref=change.uid_ref or transfer.uid_ref or "",
                         resource_type=change.resource_type,
@@ -1669,7 +1732,10 @@ class EnterpriseHandler:
         try:
             enterprise_role_command_cls = enterprise_role_command_class()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-enterprise.v1",
+                command="enterprise-role --enforcement",
+                exc=exc,
                 reason=f"Commander EnterpriseRoleCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -1720,12 +1786,18 @@ class EnterpriseHandler:
             self._ensure_keepercommander_version_for_apply()
             cmd = scim_list_command_class()()
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="scim list",
+                exc=exc,
                 reason=f"Commander SCIM discovery is unavailable: {exc}",
                 next_action="upgrade keepercommander or use --provider mock for offline planning",
             ) from exc
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="scim list",
+                exc=exc,
                 reason=f"Commander session unavailable for SCIM discovery: {type(exc).__name__}: {exc}",
                 next_action="run keeper login or provide a valid Commander/KSM login helper",
             ) from exc
@@ -1740,7 +1812,10 @@ class EnterpriseHandler:
             else:
                 raise ValueError(f"unexpected SCIM list response type {type(raw).__name__}")
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="scim list",
+                exc=exc,
                 reason=f"Commander SCIM discovery failed: {type(exc).__name__}: {exc}",
                 next_action="verify Commander login and SCIM list permissions",
             ) from exc
@@ -1825,7 +1900,9 @@ class EnterpriseHandler:
             except CapabilityError:
                 raise
             except Exception as exc:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="msp-target-admin-bootstrap.v1",
+                    exc=exc,
                     reason=f"device-approval apply failed for {email!r}: {type(exc).__name__}: {exc}",
                     next_action="verify enterprise admin role and Commander session",
                 ) from exc
@@ -1866,7 +1943,9 @@ class EnterpriseHandler:
                     live[f"pending.{email}"] = {"approved": False, "email": email}
             return live
         except Exception as exc:  # noqa: BLE001
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="msp-target-admin-bootstrap.v1",
+                exc=exc,
                 reason=f"discover_device_approval failed: {type(exc).__name__}: {exc}",
                 next_action="verify Commander session and enterprise admin role",
             ) from exc

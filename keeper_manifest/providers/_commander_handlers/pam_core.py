@@ -309,7 +309,8 @@ class PamCoreHandler:
 
         folder_uids = self._discover_folder_uids()
         if not folder_uids:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
                 reason=(
                     "CommanderCliProvider has no folder_uid for discover(); "
                     "pass an explicit folder_uid or run apply_plan() first so "
@@ -324,7 +325,9 @@ class PamCoreHandler:
             payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
             entries = _load_json(payload, command="ls --format json")
             if not isinstance(entries, list):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    command="ls --format json",
                     reason="Commander returned non-array JSON from `ls --format json`",
                     next_action=(
                         "upgrade Commander to >= 18.0 or verify the folder UID is accessible"
@@ -345,7 +348,9 @@ class PamCoreHandler:
                 item_payload = self._run_cmd(["get", keeper_uid, "--format", "json"])
                 item = _load_json(item_payload, command="get --format json")
                 if not isinstance(item, dict):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        command="get --format json",
                         reason="Commander returned non-object JSON from `get --format json`",
                         next_action=(
                             "upgrade Commander to >= 18.0 or check that the record UID is correct"
@@ -386,7 +391,9 @@ class PamCoreHandler:
             commander_module("keepercommander")
             api = keeper_api_module()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                exc=exc,
                 reason=f"MSP discover requires keepercommander: {exc.reason}",
                 next_action="pip install 'keepercommander>=18.0.0,<19'",
             ) from exc
@@ -414,7 +421,9 @@ class PamCoreHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                exc=exc,
                 reason=f"MSP managed-company discover failed: {type(exc).__name__}: {exc}",
                 next_action="ensure MSP admin session; run `keeper msp-down` then retry",
             ) from exc
@@ -476,7 +485,9 @@ class PamCoreHandler:
                 raw = self._run_enterprise_info_cmd(args, command=command)
             payload = _load_json(raw, command=command)
             if not isinstance(payload, list):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    command=command,
                     reason=f"Commander returned non-array JSON from `{command}`",
                     next_action="upgrade Commander to a version with enterprise-info JSON list output",
                 )
@@ -488,7 +499,9 @@ class PamCoreHandler:
                 command="enterprise-info -n -v --format json",
             )
             if not node_rows:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    command="enterprise-info -n -v --format json",
                     reason="Commander enterprise-info returned no node rows",
                     next_action="run `keeper enterprise-info -n -v --format json` and confirm admin access",
                 )
@@ -523,7 +536,10 @@ class PamCoreHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                command="enterprise-info",
+                exc=exc,
                 reason=f"enterprise-info discover failed: {type(exc).__name__}: {exc}",
                 next_action="ensure enterprise admin session; run `keeper enterprise-info` then retry",
             ) from exc
@@ -790,7 +806,9 @@ class PamCoreHandler:
             if change.kind is ChangeKind.CREATE:
                 ksm_app_name = str(payload.get("ksm_application_name") or "")
                 if not ksm_app_name:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        command="PAMCreateGatewayCommand",
                         reason="gateway mode:create requires ksm_application_name",
                         uid_ref=change.uid_ref,
                         resource_type=change.resource_type,
@@ -1017,7 +1035,8 @@ class PamCoreHandler:
             allow_nested_rotation=self._rotation_apply_is_enabled(),
         )
         if hits:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
                 reason="manifest declares capabilities the CommanderCliProvider does not implement yet: "
                 + "; ".join(hits),
                 next_action=(
@@ -1304,7 +1323,9 @@ class PamCoreHandler:
                 try:
                     live_records = self._discover()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
                         reason=f"discover() after pam import/extend failed: {exc.reason}",
                         next_action=exc.next_action,
                         context={**exc.context, "partial_outcomes": list(outcomes)},
@@ -1399,7 +1420,9 @@ class PamCoreHandler:
                         outcome.details["apply_failure_reason"] = exc.reason
                         if exc.next_action:
                             outcome.details["apply_failure_next_action"] = exc.next_action
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="pam-environment.v1",
+                            exc=exc,
                             reason=(
                                 f"apply stopped mid-batch while processing "
                                 f"{change.resource_type} uid_ref={change.uid_ref!r}: {exc.reason}"
@@ -1413,7 +1436,9 @@ class PamCoreHandler:
                 try:
                     outcomes.extend(self._apply_rotation_settings(plan, live_records))
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
                         reason=f"rotation apply failed after resource writes: {exc.reason}",
                         next_action=exc.next_action,
                         context={**exc.context, "partial_outcomes": list(outcomes)},
@@ -1422,7 +1447,9 @@ class PamCoreHandler:
                 try:
                     outcomes.extend(self._apply_rotation_scripts(live_records))
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
                         reason=f"rotation script attach failed: {exc.reason}",
                         next_action=exc.next_action,
                         context={**exc.context, "partial_outcomes": list(outcomes)},
@@ -1431,7 +1458,9 @@ class PamCoreHandler:
                 try:
                     outcomes.extend(self._apply_resource_attachments(live_records))
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
                         reason=f"resource attachment upload failed: {exc.reason}",
                         next_action=exc.next_action,
                         context={**exc.context, "partial_outcomes": list(outcomes)},
@@ -1440,7 +1469,9 @@ class PamCoreHandler:
                 try:
                     outcomes.extend(self._apply_pam_user_saas_plugins(plan, live_records))
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
                         reason=f"pamUser saas_plugins apply failed: {exc.reason}",
                         next_action=exc.next_action,
                         context={**exc.context, "partial_outcomes": list(outcomes)},
@@ -1596,7 +1627,9 @@ class PamCoreHandler:
         resources_uid = _entry_uid_by_name(project_entries, resources_name)
         users_uid = _entry_uid_by_name(project_entries, users_name)
         if not resources_uid or not users_uid:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                command="ls --format json",
                 reason=f"Commander did not return the shared folders for {project_path}",
                 next_action=f'inspect `keeper ls --format json "{project_path}"` and confirm scaffold creation succeeded',
             )
@@ -1678,7 +1711,9 @@ class PamCoreHandler:
         title = str(config.get("title") or config.get("uid_ref") or "").strip()
         environment = str(config.get("environment") or "").strip()
         if not title or not environment:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                command="pam config new",
                 reason="pam_configuration create requires title and environment",
                 next_action="set pam_configurations[].title and pam_configurations[].environment",
             )
@@ -1776,7 +1811,10 @@ class PamCoreHandler:
                 pass
             raw = gateway_list_command_cls().execute(params, format="json")
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                command="pam gateway list",
+                exc=exc,
                 reason=f"MC-scoped pam gateway list failed: {type(exc).__name__}: {exc}",
                 next_action="check managed-company context and retry",
             ) from exc
@@ -1823,7 +1861,9 @@ class PamCoreHandler:
                     "_pam_gateway_rows attempt %d failed: %s — retrying", attempt + 1, exc
                 )
 
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="pam-environment.v1",
+            command="pam gateway list",
             reason=f"pam gateway list failed after 3 attempts: {last_exc}",
             next_action="check network connectivity and retry",
         )
@@ -1880,7 +1920,9 @@ class PamCoreHandler:
                 command="pam project export --project-uid <uid>",
             )
             if not isinstance(data, dict):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    command="pam project export",
                     reason="Commander returned non-object JSON from `pam project export`",
                     next_action=(
                         "install or align to a Commander build with structured PAM project export "
@@ -1903,7 +1945,9 @@ class PamCoreHandler:
             command=f"ls --format json {project_uid}",
         )
         if not isinstance(entries, list):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                command="ls --format json",
                 reason="Commander returned non-array JSON from project folder `ls`",
                 next_action="inspect `keeper ls --format json <project_uid>` and retry",
             )
@@ -1933,7 +1977,9 @@ class PamCoreHandler:
         )
         project_uid = _entry_uid_by_name(project_entries, project_name)
         if not project_uid:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                command="ls --format json",
                 reason=f"Commander did not return project folder '{project_name}' under PAM Environments",
                 next_action='inspect `keeper ls --format json "PAM Environments"` and confirm import created the project folder',
             )
@@ -1945,7 +1991,9 @@ class PamCoreHandler:
         resources_name = f"{project_name} - Resources"
         resources_uid = _entry_uid_by_name(resources_entries, resources_name)
         if not resources_uid:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="pam-environment.v1",
+                command="ls --format json",
                 reason=f"Commander did not return resources folder '{resources_name}' under project '{project_name}'",
                 next_action=f"inspect `keeper ls --format json {project_uid}` and confirm import created the Resources folder",
             )

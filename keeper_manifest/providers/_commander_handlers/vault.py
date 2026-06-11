@@ -265,7 +265,8 @@ class VaultHandler:
             allow_nested_rotation=self._rotation_apply_is_enabled(),
         )
         if hits:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
                 reason="manifest declares capabilities the CommanderCliProvider does not implement yet: "
                 + "; ".join(hits),
                 next_action=(
@@ -274,7 +275,8 @@ class VaultHandler:
                 ),
             )
         if self._get_manifest_source().get("shared_folders"):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
                 reason="keeper-vault.v1 shared_folders is a Phase 7 feature not yet implemented",
                 next_action=(
                     "shared_folders support is planned for Phase 7; "
@@ -289,7 +291,8 @@ class VaultHandler:
             # CapabilityError so the operator gets the same hint as before.
             self._ensure_operator_project_folder()
         if not self._get_folder_uid():
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
                 reason="keeper-vault apply requires a shared folder uid (discover scope)",
                 next_action="pass --folder-uid or set KEEPER_DECLARATIVE_FOLDER",
             )
@@ -495,7 +498,8 @@ class VaultHandler:
                 continue
             if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
                 if getattr(plan, "allow_delete", False) is not True:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
                         reason="shared_folder delete requires --allow-delete",
                         uid_ref=change.uid_ref,
                         resource_type=change.resource_type,
@@ -605,7 +609,8 @@ class VaultHandler:
         if getattr(plan, "allow_delete", False) is True:
             return
         assert first_change is not None
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault.v1",
             reason="shared_folder membership removal requires --allow-delete",
             uid_ref=first_change.uid_ref,
             resource_type=first_change.resource_type,
@@ -622,7 +627,8 @@ class VaultHandler:
         """Create a Keeper shared folder using Commander's folder-add equivalent."""
         title = str(after.get("title") or "").strip()
         if not title:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
                 reason="shared_folder create is missing after.title",
                 resource_type=_VAULT_SHARED_FOLDER_RESOURCE_TYPE,
                 next_action="rebuild the vault plan from a manifest with shared_folders[].title",
@@ -636,7 +642,10 @@ class VaultHandler:
             api = keeper_api_module()
             folder_module = commander_module("keepercommander.commands.folder")
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="FolderAddCommand",
+                exc=exc,
                 reason=f"cannot create shared folder: keepercommander unavailable: {exc.reason}",
                 next_action=_INSTALL_COMMANDER_NEXT_ACTION,
             ) from exc
@@ -647,7 +656,9 @@ class VaultHandler:
             None,
         )
         if command_cls is None:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="FolderMakeCommand",
                 reason="Commander shared-folder create command is unavailable",
                 resource_type=_VAULT_SHARED_FOLDER_RESOURCE_TYPE,
                 next_action=(
@@ -706,7 +717,9 @@ class VaultHandler:
         elif uid is not None:
             uid_str = str(uid).strip()
         if not uid_str:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="FolderAddCommand",
                 reason="Commander shared-folder create did not return a folder UID",
                 resource_type=_VAULT_SHARED_FOLDER_RESOURCE_TYPE,
                 next_action="inspect Commander folder-add/mkdir output and retry",
@@ -796,7 +809,9 @@ class VaultHandler:
         payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
         entries = _load_json(payload, command="ls --format json")
         if not isinstance(entries, list):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="ls --format json",
                 reason="Commander returned non-array JSON from `ls --format json`",
                 next_action=(
                     "upgrade Commander to >= 18.0 or verify the vault folder UID is correct"
@@ -829,7 +844,8 @@ class VaultHandler:
         slice. Raise rather than fake support.
         """
         del after  # not used; retained so the signature matches the call site
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault.v1",
             reason=(
                 "keeper_fill create has no Commander writer in the pinned upstream "
                 "(17.2.x); manifest declares a keeper_fill block but apply cannot "
@@ -845,7 +861,8 @@ class VaultHandler:
     def vault_apply_keeper_fill_update(self, keeper_uid: str, patch: dict[str, Any]) -> None:
         """Reject keeper_fill update for the same reason as create (see above)."""
         del keeper_uid, patch
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault.v1",
             reason=(
                 "keeper_fill update has no Commander writer in the pinned upstream "
                 "(17.2.x); apply cannot land manifest drift onto the live keeper_fill "
@@ -859,7 +876,8 @@ class VaultHandler:
 
     def vault_apply_record_type_reject(self) -> None:
         """Reject record_type create/update: no Commander writer for type definitions."""
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault.v1",
             reason=(
                 "no Commander writer for record_type definitions in the pinned upstream "
                 "(17.2.x); plan can surface `record_types[]` but apply cannot land them in-vault."
@@ -883,7 +901,10 @@ class VaultHandler:
             api = keeper_api_module()
             record_edit_command_cls = record_edit_command_class()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="RecordEditCommand",
+                exc=exc,
                 reason=f"cannot update vault record body: keepercommander unavailable: {exc.reason}",
                 next_action=_INSTALL_COMMANDER_NEXT_ACTION,
             ) from exc
@@ -893,7 +914,9 @@ class VaultHandler:
             api.sync_down(params)
             cache = getattr(params, "record_cache", None) or {}
             if keeper_uid not in cache:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="RecordEditCommand",
                     reason=f"vault update: record {keeper_uid} not found in Commander cache after sync",
                     next_action="confirm the record uid and folder scope, then retry",
                 )
@@ -902,7 +925,9 @@ class VaultHandler:
             # Commander ``RecordEditCommand`` only accepts ``rv == 3`` for the
             # ``--data`` JSON path we use (see keepercommander ``recordv3.py``).
             if version != 3:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="RecordEditCommand",
                     reason=(
                         f"vault update: record {keeper_uid} must be record version 3 for JSON edit "
                         f"(got version={version})"
@@ -911,7 +936,9 @@ class VaultHandler:
                 )
             raw = rec.get("data_unencrypted")
             if raw is None:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="RecordEditCommand",
                     reason=f"vault update: record {keeper_uid} has no decrypted data in cache",
                     next_action="retry after a successful Commander sync_down",
                 )
@@ -938,7 +965,9 @@ class VaultHandler:
                 )
                 if err_tail:
                     reason = f"{reason}; stderr: {err_tail[:800]}"
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="RecordEditCommand",
                     reason=reason,
                     next_action=(
                         "inspect Commander stderr for edit validation errors; "
@@ -963,7 +992,10 @@ class VaultHandler:
         try:
             record_add_command_cls = record_add_command_class()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="RecordAddCommand",
+                exc=exc,
                 reason=f"cannot create vault record: keepercommander unavailable: {exc.reason}",
                 next_action=_INSTALL_COMMANDER_NEXT_ACTION,
             ) from exc
@@ -1011,7 +1043,9 @@ class VaultHandler:
         elif uid is not None:
             uid_str = str(uid).strip()
         if not uid_str:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="RecordAddCommand",
                 reason="Commander record-add did not return a record UID",
                 next_action="verify keepercommander record-add for typed records in shared folders",
             )
@@ -1031,7 +1065,9 @@ class VaultHandler:
                 live_records=live_records,
             )
         except ValueError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
                 reason=f"cannot apply resources[].users[].rotation_settings: {exc}",
                 next_action=(
                     "confirm pam project import/extend created the nested pamUser, "
@@ -1098,7 +1134,8 @@ class VaultHandler:
                 if live is None:
                     live = live_by_title.get(("pamUser", user_title))
                 if live is None or not live.keeper_uid:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
                         reason=(
                             f"rotation_scripts: cannot resolve pamUser '{user_title}' "
                             "to a live Keeper UID — run plan/import first"
@@ -1157,7 +1194,9 @@ class VaultHandler:
         try:
             live_records = self._discover()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
                 reason=f"attachments: discover() refresh failed: {exc.reason}",
                 next_action=exc.next_action,
                 context={**exc.context},
@@ -1192,7 +1231,8 @@ class VaultHandler:
             if live is None and isinstance(rtype, str) and title_res:
                 live = live_by_title.get((rtype, title_res))
             if live is None or not live.keeper_uid:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
                     reason=(
                         f"attachments: cannot resolve {rtype!r} uid_ref={uid_ref!r} "
                         f"title={title_res!r} to a live Keeper UID — run plan/import first"
@@ -1209,7 +1249,8 @@ class VaultHandler:
                     continue
                 file_path = os.path.expanduser(raw_path.strip())
                 if not os.path.isfile(file_path):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
                         reason=f"attachments: file missing on disk: {file_path!r}",
                         uid_ref=uid_ref,
                         resource_type=str(rtype),
@@ -1252,7 +1293,10 @@ class VaultHandler:
                 try:
                     saas_set_command_cls = pam_action_saas_set_command_class()
                 except CapabilityError as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="PAMActionSaasSetCommand",
+                        exc=exc,
                         reason=f"Commander PAMActionSaasSetCommand is unavailable: {exc.reason}",
                         uid_ref=uid_ref_val,
                         resource_type="pamUser",
@@ -1289,7 +1333,9 @@ class VaultHandler:
                     )
                 )
             elif argv[:3] == ["pam", "saas", "set"]:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="pam action saas set",
                     reason=(
                         "pamUser saas_plugins without config_record_uid is not supported for live Commander "
                         "apply (inline plugin_name/config only)"
@@ -1313,7 +1359,10 @@ class VaultHandler:
             try:
                 saas_remove_command_cls = pam_action_saas_remove_command_class()
             except CapabilityError as exc:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="PAMActionSaasRemoveCommand",
+                    exc=exc,
                     reason=f"Commander PAMActionSaasRemoveCommand is unavailable: {exc.reason}",
                     uid_ref=uid_ref_val,
                     resource_type="pamUser",
@@ -1505,13 +1554,18 @@ class VaultHandler:
         try:
             uid = self._with_keeper_session_refresh(resolve_once)
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="ls --format json",
+                exc=exc,
                 reason=f"could not resolve folder path {path!r}: {type(exc).__name__}: {exc}",
                 next_action="inspect the Commander folder tree and retry",
             ) from exc
         if uid:
             return uid
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-vault.v1",
+            command="ls --format json",
             reason=f"Commander did not return folder UID for {path!r} after create",
             next_action="inspect `keeper ls -f --format json` and retry",
         )
@@ -1581,7 +1635,9 @@ class VaultHandler:
             record_management = keeper_record_management_module()
             vault = keeper_vault_module()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
                 reason=f"cannot write ownership marker: keepercommander unavailable: {exc.reason}",
                 next_action=_INSTALL_COMMANDER_NEXT_ACTION,
             ) from exc
@@ -1607,7 +1663,8 @@ class VaultHandler:
                 )
                 return
             if not isinstance(record, vault.TypedRecord):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
                     reason=f"cannot write ownership marker: record {keeper_uid} is not a TypedRecord",
                     next_action="confirm the record type and retry",
                 )
@@ -1633,7 +1690,9 @@ class VaultHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
                 reason=f"cannot write ownership marker: {type(exc).__name__}: {exc}",
                 next_action="inspect the Commander output above and retry",
             ) from exc

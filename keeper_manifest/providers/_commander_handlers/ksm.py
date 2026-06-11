@@ -767,7 +767,8 @@ class KsmHandler:
 
             upstream_gap_next_action = _ksm_upstream_gap_next_action(change.resource_type)
             if upstream_gap_next_action:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
                     reason=(
                         f"{change.resource_type} is an upstream-gap KSM operation on "
                         "Commander 18.0.0"
@@ -803,7 +804,8 @@ class KsmHandler:
                         )
                         continue
                     if not app_uid or not secret_uid:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
                             reason="KSM share update requires resolvable app and secret UIDs",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -847,7 +849,8 @@ class KsmHandler:
                         )
                         continue
                     if not app_uid or not secret_uid:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
                             reason="KSM share delete requires resolvable app and secret UIDs",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -892,7 +895,8 @@ class KsmHandler:
                         )
                         continue
                     if not app_uid or not client_ids:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
                             reason="KSM client delete requires app_uid_ref and client identifier",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -959,7 +963,8 @@ class KsmHandler:
                     new_name = str(change.after.get("name") or "").strip()
                     app_uid_or_name = change.keeper_uid or name
                     if not new_name:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
                             reason="KSM app UPDATE change has no new 'name' in after-dict",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -968,7 +973,10 @@ class KsmHandler:
                     try:
                         rename_command = _ksm_command()
                     except CapabilityError as exc:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
+                            command="KSMCommand",
+                            exc=exc,
                             reason=f"Commander KSMCommand is unavailable: {exc}",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -988,7 +996,9 @@ class KsmHandler:
                         )
                         continue
                     if not hasattr(rename_command, "update_app"):
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
+                            command="KSMCommand.update_app",
                             reason="Commander KSMCommand has no update_app API",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -1008,7 +1018,10 @@ class KsmHandler:
                     except CapabilityError:
                         raise
                     except Exception as exc:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
+                            command="KSMCommand.update_app",
+                            exc=exc,
                             reason=f"KSM app rename failed: {type(exc).__name__}: {exc}",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -1033,7 +1046,8 @@ class KsmHandler:
                     and change.resource_type == _KSM_CLIENT_RESOURCE_TYPE
                 ):
                     if change.after.get("rotate"):
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
                             reason="KSM client rotation is not implemented",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -1080,7 +1094,8 @@ class KsmHandler:
                     continue
 
                 if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
                         reason=_KSM_CREATE_ONLY_UNSUPPORTED_REASON,
                         uid_ref=change.uid_ref or name,
                         resource_type=change.resource_type,
@@ -1131,7 +1146,8 @@ class KsmHandler:
                     )
                     continue
                 if not app_uid:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
                         reason="KSM client create requires after.app_uid_ref",
                         uid_ref=change.uid_ref or name,
                         resource_type=change.resource_type,
@@ -1154,7 +1170,9 @@ class KsmHandler:
 
             if change.kind is ChangeKind.CREATE and change.resource_type == "ksm_token":
                 if not self._supports_secrets_manager_token_add():
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
+                        command="secrets-manager token add",
                         reason=(
                             "KSM token create requires Commander capability "
                             "`secrets-manager token add <app_uid>`"
@@ -1209,7 +1227,8 @@ class KsmHandler:
                     )
                     continue
                 if not app_uid or not secret_uid:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
                         reason="KSM record share create requires resolvable app and secret UIDs",
                         uid_ref=change.uid_ref or name,
                         resource_type=change.resource_type,
@@ -1259,7 +1278,8 @@ class KsmHandler:
                 continue
 
             if change.resource_type != _KSM_APP_RESOURCE_TYPE:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
                     reason=_KSM_CREATE_ONLY_UNSUPPORTED_REASON,
                     uid_ref=change.uid_ref or name,
                     resource_type=change.resource_type,
@@ -1283,7 +1303,10 @@ class KsmHandler:
             try:
                 ksm_command = _ksm_command()
             except CapabilityError as exc:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
+                    command="KSMCommand",
+                    exc=exc,
                     reason=f"Commander KSMCommand is unavailable: {exc}",
                     uid_ref=change.uid_ref or name,
                     resource_type=change.resource_type,
@@ -1306,7 +1329,9 @@ class KsmHandler:
                     name: str = name,
                 ) -> str:
                     if not hasattr(ksm_command, "add_new_v5_app"):
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
+                            command="KSMCommand.add_new_v5_app",
                             reason="Commander KSMCommand has no add_new_v5_app(params, name) API",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -1319,7 +1344,9 @@ class KsmHandler:
                     if not uid and hasattr(ksm_command, "get_app_record"):
                         uid = _ksm_app_record_uid(ksm_command.get_app_record(mc_params, name))
                     if not uid:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
+                            command="KSMCommand.add_new_v5_app",
                             reason=f"KSM app create returned no UID for {name!r} in MC {target_mc!r}",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -1332,7 +1359,10 @@ class KsmHandler:
                 except CapabilityError:
                     raise
                 except Exception as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
+                        command="KSMCommand.add_new_v5_app",
+                        exc=exc,
                         reason=f"KSM app create in MC {target_mc!r} failed: {type(exc).__name__}: {exc}",
                         uid_ref=change.uid_ref or name,
                         resource_type=change.resource_type,
@@ -1368,7 +1398,9 @@ class KsmHandler:
                 ) -> str:
                     params = self._get_keeper_params()
                     if not hasattr(ksm_command, "add_new_v5_app"):
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
+                            command="KSMCommand.add_new_v5_app",
                             reason="Commander KSMCommand has no add_new_v5_app(params, name) API",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -1381,7 +1413,9 @@ class KsmHandler:
                     if not uid and hasattr(ksm_command, "get_app_record"):
                         uid = _ksm_app_record_uid(ksm_command.get_app_record(params, name))
                     if not uid:
-                        raise CapabilityError(
+                        raise CapabilityError.from_command(
+                            family="keeper-ksm.v1",
+                            command="KSMCommand.add_new_v5_app",
                             reason=f"Commander KSMCommand created no resolvable app UID for {name!r}",
                             uid_ref=change.uid_ref or name,
                             resource_type=change.resource_type,
@@ -1394,7 +1428,10 @@ class KsmHandler:
                 except CapabilityError:
                     raise
                 except Exception as exc:
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
+                        command="KSMCommand.add_new_v5_app",
+                        exc=exc,
                         reason=f"KSM application create failed: {type(exc).__name__}: {exc}",
                         uid_ref=change.uid_ref or name,
                         resource_type=change.resource_type,
@@ -1441,7 +1478,8 @@ class KsmHandler:
     ) -> list[ApplyOutcome]:
         """Reject MSP marker adoption on Commander until a marker writer exists."""
         first = next(iter(_msp_plan_changes(plan)), None)
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-ksm.v1",
             reason=_MSP_MARKER_UNSUPPORTED_REASON,
             uid_ref=(first.uid_ref if first else None),
             resource_type=(first.resource_type if first else "managed_company"),
@@ -1468,7 +1506,9 @@ class KsmHandler:
         if app_uid_by_uid_ref is not None:
             app_uid = app_uid_by_uid_ref.get(app_uid, app_uid)
         if not app_uid:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="secrets-manager token add",
                 reason="KSM token create requires after.app_uid_ref",
                 uid_ref=change.uid_ref or name,
                 resource_type=change.resource_type,
@@ -1513,7 +1553,8 @@ class KsmHandler:
         """Create a KSM application in the current Commander session."""
         name = app_name.strip()
         if not name:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
                 reason="KSM application create requires a name",
                 next_action="set a non-empty ksm_application_name",
             )
@@ -1531,7 +1572,10 @@ class KsmHandler:
         try:
             ksm_command = _ksm_command()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand",
+                exc=exc,
                 reason=f"Commander KSMCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -1540,7 +1584,9 @@ class KsmHandler:
             ) from exc
 
         if not hasattr(ksm_command, "add_new_v5_app"):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.add_new_v5_app",
                 reason="Commander KSMCommand has no add_new_v5_app(params, name) API",
                 next_action="need KSMCommand.add_new_v5_app(params, name)",
             )
@@ -1555,7 +1601,9 @@ class KsmHandler:
             if not uid and hasattr(ksm_command, "get_app_record"):
                 uid = _ksm_app_record_uid(ksm_command.get_app_record(params, name))
             if not uid:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
+                    command="KSMCommand.add_new_v5_app",
                     reason=f"Commander KSMCommand created no resolvable app UID for {name!r}",
                     next_action="inspect Commander KSM app-create output and retry after cleanup",
                 )
@@ -1573,7 +1621,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001 - intentional broad catch: KSM share apply outcome boundary
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.add_new_v5_app",
+                exc=exc,
                 reason=f"KSM application create failed: {type(exc).__name__}: {exc}",
                 next_action="verify Keeper Secrets Manager application create permissions",
             ) from exc
@@ -1718,7 +1769,10 @@ class KsmHandler:
             commander_api = keeper_api_module()
             ksm_command = _ksm_command()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_v5_app",
+                exc=exc,
                 reason=f"Commander KSMCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -1729,7 +1783,9 @@ class KsmHandler:
         def run_once() -> None:
             params = self._get_keeper_params()
             if not hasattr(ksm_command, "remove_v5_app"):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
+                    command="KSMCommand.remove_v5_app",
                     reason="Commander KSMCommand has no remove_v5_app API",
                     next_action="need KSMCommand.remove_v5_app(params, app_name_or_uid, purge, force)",
                 )
@@ -1742,7 +1798,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_v5_app",
+                exc=exc,
                 reason=f"KSM application delete failed: {type(exc).__name__}: {exc}",
                 next_action="verify Keeper Secrets Manager application delete permissions",
             ) from exc
@@ -1758,7 +1817,10 @@ class KsmHandler:
             commander_api = keeper_api_module()
             ksm_command = _ksm_command()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.update_app_share",
+                exc=exc,
                 reason=f"Commander KSMCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -1769,7 +1831,9 @@ class KsmHandler:
         def run_once() -> None:
             params = self._get_keeper_params()
             if not hasattr(ksm_command, "update_app_share"):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
+                    command="KSMCommand.update_app_share",
                     reason="Commander KSMCommand has no update_app_share API",
                     next_action=(
                         "need KSMCommand.update_app_share(params, secret_uids, "
@@ -1787,7 +1851,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.update_app_share",
+                exc=exc,
                 reason=f"KSM app share update failed: {type(exc).__name__}: {exc}",
                 next_action="verify the secret is already shared with this KSM app",
             ) from exc
@@ -1802,7 +1869,10 @@ class KsmHandler:
             commander_api = keeper_api_module()
             ksm_command = _ksm_command()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_share",
+                exc=exc,
                 reason=f"Commander KSMCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -1813,7 +1883,9 @@ class KsmHandler:
         def run_once() -> None:
             params = self._get_keeper_params()
             if not hasattr(ksm_command, "remove_share"):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
+                    command="KSMCommand.remove_share",
                     reason="Commander KSMCommand has no remove_share API",
                     next_action=(
                         "need KSMCommand.remove_share(params, app_name_or_uid, secret_uids); "
@@ -1832,7 +1904,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_share",
+                exc=exc,
                 reason=f"KSM app share delete failed: {type(exc).__name__}: {exc}",
                 next_action=(
                     "keeper secrets-manager share remove --app <app_uid> "
@@ -1851,7 +1926,10 @@ class KsmHandler:
             commander_api = keeper_api_module()
             ksm_command = _ksm_command()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.add_app_share",
+                exc=exc,
                 reason=f"Commander KSMCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -1862,7 +1940,9 @@ class KsmHandler:
         def run_once() -> None:
             params = self._get_keeper_params()
             if not hasattr(ksm_command, "add_app_share"):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
+                    command="KSMCommand.add_app_share",
                     reason="Commander KSMCommand has no add_app_share API",
                     next_action=(
                         "run manually: keeper secrets-manager app share <app_uid> "
@@ -1880,7 +1960,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.add_app_share",
+                exc=exc,
                 reason=f"KSM app share create failed: {type(exc).__name__}: {exc}",
                 next_action=(
                     "keeper secrets-manager app share <app_uid> --record-uid <record_uid>"
@@ -1894,7 +1977,9 @@ class KsmHandler:
         client_identifier: str,
     ) -> list[str]:
         if not app_uid or not client_identifier:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="secrets-manager client edit",
                 reason="KSM client update requires app_uid_ref and client identifier",
                 uid_ref=change.uid_ref or _ksm_change_name(change),
                 resource_type=change.resource_type,
@@ -1940,7 +2025,9 @@ class KsmHandler:
             for ip in after.get("allowed_ips") or []:
                 argv.extend(["--allowed-ip", str(ip)])
         if len(argv) == 7:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="secrets-manager client edit",
                 reason="KSM client update has no editable fields",
                 uid_ref=change.uid_ref or _ksm_change_name(change),
                 resource_type=change.resource_type,
@@ -1955,7 +2042,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="secrets-manager client edit",
+                exc=exc,
                 reason=f"KSM client update failed: {type(exc).__name__}: {exc}",
                 next_action=(
                     "verify Commander exposes `secrets-manager client edit` and "
@@ -1980,7 +2070,10 @@ class KsmHandler:
             commander_api = keeper_api_module()
             ksm_command = _ksm_command()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.add_client",
+                exc=exc,
                 reason=f"Commander KSMCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -1991,7 +2084,9 @@ class KsmHandler:
         def run_once() -> Any:
             params = self._get_keeper_params()
             if not hasattr(ksm_command, "add_client"):
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-ksm.v1",
+                    command="KSMCommand.add_client",
                     reason="Commander KSMCommand has no add_client API",
                     next_action=(
                         "need KSMCommand.add_client(params, app_name_or_uid, count, "
@@ -2019,7 +2114,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.add_client",
+                exc=exc,
                 reason=f"KSM client registration failed: {type(exc).__name__}: {exc}",
                 next_action=(
                     "keeper secrets-manager client add --app <app_uid> --name <client_name>"
@@ -2038,7 +2136,10 @@ class KsmHandler:
             commander_api = keeper_api_module()
             ksm_command = _ksm_command()
         except CapabilityError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_client",
+                exc=exc,
                 reason=f"Commander KSMCommand is unavailable: {exc}",
                 next_action=(
                     "upgrade keepercommander to a version that provides "
@@ -2051,7 +2152,9 @@ class KsmHandler:
             remove_all = any(item in {"*", "all"} for item in client_identifiers)
             if remove_all:
                 if not hasattr(ksm_command, "remove_all_clients"):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
+                        command="KSMCommand.remove_all_clients",
                         reason="Commander KSMCommand has no remove_all_clients API",
                         next_action=(
                             "need KSMCommand.remove_all_clients(params, app_name_or_uid, force); "
@@ -2062,7 +2165,9 @@ class KsmHandler:
                 ksm_command.remove_all_clients(params, app_uid, force)
             else:
                 if not hasattr(ksm_command, "remove_client"):
-                    raise CapabilityError(
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
+                        command="KSMCommand.remove_client",
                         reason="Commander KSMCommand has no remove_client API",
                         next_action=(
                             "need KSMCommand.remove_client(params, app_name_or_uid, "
@@ -2080,7 +2185,10 @@ class KsmHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_client",
+                exc=exc,
                 reason=f"KSM client removal failed: {type(exc).__name__}: {exc}",
                 next_action=(
                     "keeper secrets-manager client remove --app <app_uid> "

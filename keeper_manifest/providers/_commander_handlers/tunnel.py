@@ -110,12 +110,15 @@ class TunnelHandler:
             except CapabilityError:
                 raise
             except Exception as exc:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-tunnel.v1",
+                    command=command_name,
                     reason=f"keeper-tunnel.v1 {action} failed: {type(exc).__name__}: {exc}",
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
                     next_action="inspect Commander output and retry",
                     context={"kwargs": kwargs},
+                    exc=exc,
                 ) from exc
 
             outcomes.append(
@@ -147,9 +150,12 @@ class TunnelHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-tunnel.v1",
+                command="PAMTunnelListCommand",
                 reason=f"Commander tunnel discovery failed: {type(exc).__name__}: {exc}",
                 next_action="verify Commander login and tunnel list command support",
+                exc=exc,
             ) from exc
         try:
             if isinstance(raw, str):
@@ -157,9 +163,12 @@ class TunnelHandler:
             else:
                 data = raw
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-tunnel.v1",
+                command="PAMTunnelListCommand",
                 reason=f"Commander tunnel discovery returned invalid JSON: {type(exc).__name__}: {exc}",
                 next_action="upgrade keepercommander or inspect tunnel list output",
+                exc=exc,
             ) from exc
         if isinstance(data, dict):
             rows = data.get("tunnels") or data.get("records") or data.get("configs") or []
@@ -222,7 +231,8 @@ def _tunnel_record_uid(change: Change, payload: Mapping[str, Any]) -> str:
         value = change.keeper_uid
     if value is not None:
         return str(value)
-    raise CapabilityError(
+    raise CapabilityError.from_command(
+        family="keeper-tunnel.v1",
         reason="keeper-tunnel.v1 apply requires record_uid on each tunnel row",
         uid_ref=change.uid_ref,
         resource_type=change.resource_type,
@@ -324,11 +334,14 @@ def _command_class(name: str, change: Change) -> type[Any]:
     try:
         return getattr(importlib.import_module(_TUNNEL_MODULE), name)
     except (ImportError, AttributeError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-tunnel.v1",
+            command=name,
             reason=f"Commander {name} is unavailable: {exc}",
             uid_ref=change.uid_ref,
             resource_type=change.resource_type,
             next_action="upgrade keepercommander to 18.0.0+ and retry",
+            exc=exc,
         ) from exc
 
 

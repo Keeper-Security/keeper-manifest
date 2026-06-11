@@ -29,9 +29,11 @@ class SiemHandler:
         try:
             mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
         except ImportError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-siem.v1",
                 reason="keepercommander audit_alerts module unavailable",
                 next_action="upgrade to Commander 18.0.0+",
+                exc=exc,
             ) from exc
 
         params = self._get_keeper_params()
@@ -132,10 +134,13 @@ class SiemHandler:
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-siem.v1",
+                command="AuditAlertAddCommand",
                 reason=f"audit-alert apply failed: {type(exc).__name__}: {exc}",
                 next_action=_NEXT_ACTION,
                 context={"uid_ref": uid_ref, "name": desired_name},
+                exc=exc,
             ) from exc
 
     def delete_siem_alert(self, mod: Any, params: Any, change: Change) -> ApplyOutcome:
@@ -144,10 +149,13 @@ class SiemHandler:
         try:
             mod.AuditAlertDelete().execute(params, target=target, force=True)
         except Exception as exc:  # noqa: BLE001
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-siem.v1",
+                command="AuditAlertDeleteCommand",
                 reason=f"audit-alert delete failed: {type(exc).__name__}: {exc}",
                 next_action=_NEXT_ACTION,
                 context={"uid_ref": uid_ref, "target": target},
+                exc=exc,
             ) from exc
         return ApplyOutcome(uid_ref=uid_ref, keeper_uid=target, action="deleted", details={})
 
@@ -204,14 +212,18 @@ class SiemHandler:
             _ensure_enterprise_loaded(params)
             rows = _discover_alert_rows(mod, params, manifest_source)
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-siem.v1",
                 reason=f"Commander SIEM discovery is unavailable: {exc}",
                 next_action="upgrade keepercommander or use --provider mock for offline planning",
+                exc=exc,
             ) from exc
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-siem.v1",
                 reason=f"Commander SIEM discovery failed: {type(exc).__name__}: {exc}",
                 next_action="verify Commander login and enterprise audit-alert permissions",
+                exc=exc,
             ) from exc
         return {str(row.get("name", "")): row for row in rows if row.get("name")}
 
@@ -230,9 +242,11 @@ def _ensure_enterprise_loaded(params: Any) -> None:
         api = importlib.import_module("keepercommander.api")
         api.query_enterprise(params)
     except Exception as exc:  # noqa: BLE001
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-siem.v1",
             reason=f"Commander enterprise settings are unavailable: {type(exc).__name__}: {exc}",
             next_action=_NEXT_ACTION,
+            exc=exc,
         ) from exc
 
 

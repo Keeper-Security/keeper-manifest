@@ -109,7 +109,9 @@ class GatewayHaHandler:
                 continue
 
             if change.kind is ChangeKind.DELETE:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="gateway-ha.v1",
+                    command=_COMMAND,
                     reason="gateway-ha.v1 DELETE has no Commander verb",
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
@@ -119,7 +121,9 @@ class GatewayHaHandler:
             payload = _change_payload(change)
             unsupported = _unsupported_field(payload)
             if unsupported:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="gateway-ha.v1",
+                    command=_COMMAND,
                     reason=f"gateway-ha.v1 field '{unsupported}' has no Commander verb",
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
@@ -159,12 +163,15 @@ class GatewayHaHandler:
             except CapabilityError:
                 raise
             except Exception as exc:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="gateway-ha.v1",
+                    command=_COMMAND,
                     reason=f"gateway-ha.v1 max_instances apply failed: {type(exc).__name__}: {exc}",
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
                     next_action="inspect Commander output and retry",
                     context={"kwargs": kwargs},
+                    exc=exc,
                 ) from exc
 
             outcomes.append(
@@ -184,11 +191,14 @@ class GatewayHaHandler:
             module = importlib.import_module(_COMMAND_MODULE)
             command_cls = getattr(module, _COMMAND_NAME)
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="gateway-ha.v1",
+                command=_COMMAND,
                 reason=f"Commander {_COMMAND_NAME} is unavailable: {exc}",
                 uid_ref=change.uid_ref,
                 resource_type=change.resource_type,
                 next_action=_UPGRADE_NEXT_ACTION,
+                exc=exc,
             ) from exc
         return command_cls
 
@@ -226,7 +236,9 @@ def _gateway_selector(change: Change, payload: Mapping[str, Any]) -> str:
         or change.uid_ref
     )
     if not value:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="gateway-ha.v1",
+            command=_COMMAND,
             reason="gateway-ha.v1 max_instances apply requires a gateway name or UID",
             uid_ref=change.uid_ref,
             resource_type=change.resource_type,
@@ -238,7 +250,9 @@ def _gateway_selector(change: Change, payload: Mapping[str, Any]) -> str:
 def _max_instances(change: Change, payload: Mapping[str, Any]) -> int:
     raw = payload.get("max_instances")
     if raw is None:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="gateway-ha.v1",
+            command=_COMMAND,
             reason="gateway-ha.v1 Commander apply supports only max_instances",
             uid_ref=change.uid_ref,
             resource_type=change.resource_type,
@@ -247,14 +261,19 @@ def _max_instances(change: Change, payload: Mapping[str, Any]) -> int:
     try:
         value = int(raw)
     except (TypeError, ValueError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="gateway-ha.v1",
+            command=_COMMAND,
             reason="gateway-ha.v1 max_instances must be an integer >= 1",
             uid_ref=change.uid_ref,
             resource_type=change.resource_type,
             next_action="set max_instances to an integer >= 1",
+            exc=exc,
         ) from exc
     if value < 1:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="gateway-ha.v1",
+            command=_COMMAND,
             reason="gateway-ha.v1 max_instances must be an integer >= 1",
             uid_ref=change.uid_ref,
             resource_type=change.resource_type,

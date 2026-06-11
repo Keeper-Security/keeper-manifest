@@ -43,12 +43,15 @@ class EnterpriseApiKeyHandler:
         try:
             from keepercommander.commands.enterprise_api_keys import ApiKeyListCommand
         except ImportError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-enterprise-api-key.v1",
+                command="ApiKeyListCommand",
                 reason="keeper-enterprise-api-key.v1 discovery requires ApiKeyListCommand",
                 next_action=(
                     "upgrade keepercommander to a release that provides "
                     "keepercommander.commands.enterprise_api_keys.ApiKeyListCommand"
                 ),
+                exc=exc,
             ) from exc
 
         def _run_list() -> Any:
@@ -59,10 +62,13 @@ class EnterpriseApiKeyHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-enterprise-api-key.v1",
+                command="ApiKeyListCommand",
                 reason=f"public-api-key list failed: {type(exc).__name__}: {exc}",
                 resource_type=_RESOURCE_TYPE,
                 next_action="verify Commander enterprise admin permissions, then retry",
+                exc=exc,
             ) from exc
         return _normalise_list_result(result)
 
@@ -97,7 +103,8 @@ class EnterpriseApiKeyHandler:
                 )
                 continue
             if change.kind is ChangeKind.UPDATE:
-                raise CapabilityError(
+                raise CapabilityError.from_command(
+                    family="keeper-enterprise-api-key.v1",
                     reason="keeper-enterprise-api-key.v1 does not support UPDATE; keys are immutable",
                     uid_ref=change.uid_ref or "",
                     resource_type=change.resource_type,
@@ -145,7 +152,9 @@ class EnterpriseApiKeyHandler:
         try:
             from keepercommander.commands.enterprise_api_keys import ApiKeyGenerateCommand
         except ImportError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-enterprise-api-key.v1",
+                command="ApiKeyGenerateCommand",
                 reason="keeper-enterprise-api-key.v1 create requires ApiKeyGenerateCommand",
                 uid_ref=change.uid_ref or "",
                 resource_type=change.resource_type,
@@ -153,6 +162,7 @@ class EnterpriseApiKeyHandler:
                     "upgrade keepercommander to a release that provides "
                     "keepercommander.commands.enterprise_api_keys.ApiKeyGenerateCommand"
                 ),
+                exc=exc,
             ) from exc
         self._ensure_keepercommander_version_for_apply()
 
@@ -170,11 +180,14 @@ class EnterpriseApiKeyHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-enterprise-api-key.v1",
+                command="ApiKeyGenerateCommand",
                 reason=f"public-api-key generate failed: {type(exc).__name__}: {exc}",
                 uid_ref=change.uid_ref or "",
                 resource_type=change.resource_type,
                 next_action="verify Enterprise Public API key permissions, then retry",
+                exc=exc,
             ) from exc
 
         response = _json_object(result)
@@ -212,7 +225,9 @@ class EnterpriseApiKeyHandler:
         try:
             from keepercommander.commands.enterprise_api_keys import ApiKeyRevokeCommand
         except ImportError as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-enterprise-api-key.v1",
+                command="ApiKeyRevokeCommand",
                 reason="keeper-enterprise-api-key.v1 delete requires ApiKeyRevokeCommand",
                 uid_ref=change.uid_ref or "",
                 resource_type=change.resource_type,
@@ -220,6 +235,7 @@ class EnterpriseApiKeyHandler:
                     "upgrade keepercommander to a release that provides "
                     "keepercommander.commands.enterprise_api_keys.ApiKeyRevokeCommand"
                 ),
+                exc=exc,
             ) from exc
         self._ensure_keepercommander_version_for_apply()
 
@@ -235,11 +251,14 @@ class EnterpriseApiKeyHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-enterprise-api-key.v1",
+                command="ApiKeyRevokeCommand",
                 reason=f"public-api-key revoke failed: {type(exc).__name__}: {exc}",
                 uid_ref=change.uid_ref or "",
                 resource_type=change.resource_type,
                 next_action="verify Enterprise Public API key permissions and token_id, then retry",
+                exc=exc,
             ) from exc
 
         return ApplyOutcome(
@@ -376,7 +395,9 @@ def _delete_token_id(change: Change) -> int:
         or (change.before or {}).get("token_id")
     )
     if raw is None or str(raw).strip() == "":
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-enterprise-api-key.v1",
+            command="ApiKeyRevokeCommand",
             reason="keeper-enterprise-api-key.v1 DELETE requires token_id",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
@@ -385,11 +406,14 @@ def _delete_token_id(change: Change) -> int:
     try:
         return int(raw)
     except (TypeError, ValueError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-enterprise-api-key.v1",
+            command="ApiKeyRevokeCommand",
             reason=f"keeper-enterprise-api-key.v1 DELETE token_id must be numeric: {raw!r}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
             next_action="refresh public-api-key list and use the numeric token_id",
+            exc=exc,
         ) from exc
 
 

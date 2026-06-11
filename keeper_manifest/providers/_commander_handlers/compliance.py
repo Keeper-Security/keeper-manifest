@@ -43,11 +43,11 @@ class ComplianceHandler:
     def discover_compliance_m(self, manifest_source: Any) -> dict[str, Any]:
         """Discover compliance bundle profiles once Commander exposes an API."""
         _ = manifest_source
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason=(
                 "compliance-bundle discover is upstream-gap - no Commander compliance-bundle API"
             ),
-            resource_type=_COMPLIANCE_FAMILY,
             next_action=(
                 "use evidence-generation reports until Commander exposes compliance-bundle readback"
             ),
@@ -84,9 +84,9 @@ class ComplianceHandler:
     def discover_evidence_stream(self, manifest_source: Any) -> dict[str, Any]:
         """Commander readback for evidence_stream not yet available."""
         _ = manifest_source
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_EVIDENCE_STREAM_FAMILY,
             reason="continuous-evidence-stream discover is upstream-gap - no Commander evidence-stream API",
-            resource_type=_EVIDENCE_STREAM_FAMILY,
             next_action="use scheduled evidence-generation reports until Commander exposes streaming evidence-stream readback",
         )
 
@@ -98,7 +98,8 @@ class ComplianceHandler:
     ) -> list[ApplyOutcome]:
         """Plan continuous-evidence-stream.v1 as scheduled exports, not streaming."""
         if not dry_run:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family=_EVIDENCE_STREAM_FAMILY,
                 reason=(
                     "continuous-evidence-stream.v1 is a scheduled evidence export "
                     "declaration; Commander has no scheduler or streaming apply verb"
@@ -136,9 +137,9 @@ class ComplianceHandler:
     def discover_cmmc(self, manifest_source: Any) -> dict[str, Any]:
         """Discover CMMC compliance profiles once Commander exposes an API."""
         _ = manifest_source
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_CMMC_FAMILY,
             reason="cmmc discover is upstream-gap - no Commander CMMC API",
-            resource_type=_CMMC_FAMILY,
             next_action="upgrade Commander once a CMMC compliance profile readback API exists",
         )
 
@@ -153,9 +154,9 @@ class ComplianceHandler:
     def discover_dora(self, manifest_source: Any) -> dict[str, Any]:
         """Discover DORA compliance profiles once Commander exposes an API."""
         _ = manifest_source
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_DORA_FAMILY,
             reason="dora discover is upstream-gap - no Commander DORA API",
-            resource_type=_DORA_FAMILY,
             next_action="upgrade Commander once a DORA compliance profile readback API exists",
         )
 
@@ -237,7 +238,8 @@ def _raise_if_attestation_apply_required(changes: Iterable[Change]) -> None:
             ChangeKind.UPDATE,
             ChangeKind.DELETE,
         ):
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family=_COMPLIANCE_FAMILY,
                 reason=(
                     "compliance-bundle.v1 attestation vault record apply is not "
                     "implemented; Commander apply is evidence-generation-only mode"
@@ -262,7 +264,8 @@ def _report_command(payload: dict[str, Any]) -> list[str]:
         return ["password-report", "--format", "json", *args]
     if report == "risk-report":
         return ["risk-management", "security-benchmarks-get", "--format", "json", *args]
-    raise CapabilityError(
+    raise CapabilityError.from_command(
+        family=_COMPLIANCE_FAMILY,
         reason=f"unsupported compliance report type {report!r}",
         next_action=(
             "use one of security-audit, security-audit-report, compliance-report, "
@@ -280,18 +283,21 @@ def _manifest_base_dir(apply_manifest_path: str | None) -> Path:
 def _safe_evidence_output_path(base_dir: Path, payload: dict[str, Any]) -> Path:
     evidence_file = str(payload.get("evidence_file") or "")
     if not evidence_file:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason="compliance evidence export missing evidence_file",
             next_action="set controls[].evidence_file",
         )
     if "\x00" in evidence_file:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason="unsafe evidence_file contains NUL byte",
             next_action="remove NUL bytes from the evidence_file path in the manifest",
         )
     relative = Path(evidence_file)
     if relative.is_absolute() or ".." in relative.parts:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason=f"unsafe evidence_file {evidence_file!r}",
             next_action="use a relative evidence_file path inside output_dir",
         )
@@ -301,7 +307,8 @@ def _safe_evidence_output_path(base_dir: Path, payload: dict[str, Any]) -> Path:
     root = root.resolve(strict=False)
     candidate = (root / relative).resolve(strict=False)
     if not candidate.is_relative_to(root):
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason=f"unsafe evidence_file {evidence_file!r}: resolved path escapes output_dir",
             next_action="use a relative evidence_file path inside output_dir",
         )
@@ -337,16 +344,19 @@ def _maybe_update_manifest_generation_state(
 
             document = yaml.safe_load(raw) or {}
     except Exception as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason=(
                 "could not update compliance-bundle state.last_generated_at: "
                 f"{type(exc).__name__}: {redact(str(exc))}"
             ),
             next_action="fix the manifest file or run with a writable canonical YAML/JSON manifest",
+            exc=exc,
         ) from exc
 
     if not isinstance(document, dict):
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason="could not update compliance-bundle state.last_generated_at: manifest root is not an object",
             next_action="fix the manifest file before applying compliance evidence generation",
         )
@@ -354,7 +364,8 @@ def _maybe_update_manifest_generation_state(
     if state is None:
         state = {}
     if not isinstance(state, dict):
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=_COMPLIANCE_FAMILY,
             reason="could not update compliance-bundle state.last_generated_at: state is not an object",
             next_action="set state to an object or remove it before applying compliance evidence generation",
         )
@@ -384,7 +395,8 @@ def _apply_mapping_report_plan(
     missing_policy: str,
 ) -> list[ApplyOutcome]:
     if not dry_run:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family=family,
             reason=f"{family} apply is mapping-report-only: {missing_policy}",
             next_action="run plan/export evidence and apply any policy changes manually",
         )

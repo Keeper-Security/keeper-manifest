@@ -45,12 +45,15 @@ class AutomatorHandler:
             module = importlib.import_module(_AUTOMATOR_MODULE)
             automator_list_command = getattr(module, "AutomatorListCommand")
         except (ImportError, AttributeError) as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorListCommand",
                 reason="keeper-automator.v1 discovery requires AutomatorListCommand",
                 next_action=(
                     "upgrade keepercommander to a release that provides "
                     "keepercommander.commands.automator.AutomatorListCommand"
                 ),
+                exc=exc,
             ) from exc
 
         def _run_list() -> Any:
@@ -61,10 +64,13 @@ class AutomatorHandler:
         except CapabilityError:
             raise
         except Exception as exc:
-            raise CapabilityError(
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorListCommand",
                 reason=f"automator list failed: {type(exc).__name__}: {exc}",
                 resource_type=_RESOURCE_TYPE,
                 next_action="verify Commander enterprise admin permissions, then retry",
+                exc=exc,
             ) from exc
         return _normalise_list_result(result)
 
@@ -351,7 +357,9 @@ def _run_command(
         module = importlib.import_module(_AUTOMATOR_MODULE)
         command_cls = getattr(module, command_name)
     except (ImportError, AttributeError) as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command=command_name,
             reason=f"{failure_label} requires Commander {_AUTOMATOR_MODULE}.{command_name}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
@@ -359,6 +367,7 @@ def _run_command(
                 "upgrade keepercommander to a release that provides "
                 f"keepercommander.commands.automator.{command_name}"
             ),
+            exc=exc,
         ) from exc
 
     def _run() -> Any:
@@ -369,11 +378,14 @@ def _run_command(
     except CapabilityError:
         raise
     except Exception as exc:
-        raise CapabilityError(
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command=command_name,
             reason=f"{failure_label} failed: {type(exc).__name__}: {exc}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
             next_action="verify Commander enterprise admin permissions, then retry",
+            exc=exc,
         ) from exc
 
 
