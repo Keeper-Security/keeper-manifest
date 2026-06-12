@@ -215,6 +215,11 @@ class VaultHandler:
         ``_with_keeper_session_refresh``; every other dependency fails closed.
         """
 
+        # _unavailable is the fail-closed stub: every dep that this minimal
+        # constructor doesn't need raises CapabilityError on first call rather
+        # than silently succeeding or returning None.  This ensures callers that
+        # accidentally invoke a full-flow method get a loud, actionable error
+        # instead of a silent no-op.
         def _unavailable(*_args: Any, **_kwargs: Any) -> Any:
             raise CapabilityError(
                 reason="VaultHandler dependency is not available in marker-write context",

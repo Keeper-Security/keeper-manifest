@@ -70,7 +70,7 @@ def test_transport_service_mode_failure_raises_capability(monkeypatch: pytest.Mo
     assert "bad command" in exc.value.reason
 
 
-def test_vault_mixin_dry_run_create_and_permission_helpers(
+def test_vault_handler_dry_run_create_and_permission_helpers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _provider(monkeypatch, manifest_source={"schema": "keeper-vault.v1"})
@@ -97,7 +97,7 @@ def test_vault_mixin_dry_run_create_and_permission_helpers(
     assert provider._commander_path_components("Root/Child") == ["Root", "Child"]
 
 
-def test_sharing_mixin_dry_run_orders_deletes_and_conflicts(
+def test_sharing_handler_dry_run_orders_deletes_and_conflicts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _provider(monkeypatch)
@@ -152,7 +152,7 @@ def test_pam_core_apply_plan_dispatches_sharing_manifest(
     assert seen == [(plan, True)]
 
 
-def test_ksm_mixin_app_delete_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ksm_handler_app_delete_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _provider(monkeypatch)
     plan = build_plan(
         "ksm",
@@ -175,7 +175,7 @@ def test_ksm_mixin_app_delete_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
     assert outcomes[0].details["dry_run"] is True
 
 
-def test_msp_mixin_managed_company_create_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_msp_handler_managed_company_create_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _provider(monkeypatch)
     monkeypatch.setattr(provider, "discover_managed_companies", lambda: [])
     plan = build_plan(
@@ -199,7 +199,7 @@ def test_msp_mixin_managed_company_create_dry_run(monkeypatch: pytest.MonkeyPatc
     assert outcomes[0].details["kwargs"]["name"] == "Acme MC"
 
 
-def test_enterprise_mixin_team_create_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enterprise_handler_team_create_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _provider(monkeypatch)
     plan = build_plan(
         "enterprise",
