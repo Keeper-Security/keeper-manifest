@@ -116,6 +116,35 @@ class _SharingMixin:
             set_shared_folder_default_record_share_route=(
                 lambda **kw: self._set_shared_folder_default_record_share(**kw)
             ),
+            apply_sharing_plan_paced_route=(
+                lambda *a, **kw: self._apply_sharing_plan_paced(*a, **kw)
+            ),
+            discover_share_folder_acl_rows_route=(
+                lambda *a, **kw: self._discover_share_folder_acl_rows(*a, **kw)
+            ),
+            discover_shared_folder_acl_route=(
+                lambda *a, **kw: self._discover_shared_folder_acl(*a, **kw)
+            ),
+            discover_sharing_sidecars_route=(
+                lambda *a, **kw: self._discover_sharing_sidecars(*a, **kw)
+            ),
+            discover_sharing_sidecars_cached_route=(
+                lambda *a, **kw: self._discover_sharing_sidecars_cached(*a, **kw)
+            ),
+            revoke_record_share_from_user_route=(
+                lambda *a, **kw: self._revoke_record_share_from_user(*a, **kw)
+            ),
+            share_record_to_user_route=(lambda *a, **kw: self._share_record_to_user(*a, **kw)),
+            sharing_apply_create_or_update_route=(
+                lambda *a, **kw: self._sharing_apply_create_or_update(*a, **kw)
+            ),
+            sharing_apply_delete_route=(lambda *a, **kw: self._sharing_apply_delete(*a, **kw)),
+            sharing_apply_share_folder_acl_route=(
+                lambda *a, **kw: self._sharing_apply_share_folder_acl(*a, **kw)
+            ),
+            sharing_delete_sidecar_route=(lambda *a, **kw: self._sharing_delete_sidecar(*a, **kw)),
+            sharing_sidecar_for_route=(lambda *a, **kw: self._sharing_sidecar_for(*a, **kw)),
+            sharing_upsert_sidecar_route=(lambda *a, **kw: self._sharing_upsert_sidecar(*a, **kw)),
         )
 
     # ------------------------------------------------------------------
@@ -132,26 +161,9 @@ class _SharingMixin:
         """Apply ``keeper-vault-sharing.v1`` folder + ACL rows."""
         self._sharing_sidecars_cache = None
         try:
-            handler = self._sharing_handler()
-            # Wire all cache-ops and resolution methods to self so internal calls
-            # to these methods inside the handler hit the mixin-owned implementations.
-            handler._sharing_sidecars_cache = getattr(self, "_sharing_sidecars_cache", None)
-            handler._discover_sharing_sidecars_cached = (  # type: ignore[method-assign]
-                lambda: self._discover_sharing_sidecars_cached()
+            result = self._sharing_handler().apply_sharing_plan(
+                plan, dry_run=dry_run, checkpoint=checkpoint
             )
-            handler._sharing_sidecar_for = (  # type: ignore[method-assign]
-                lambda uid_ref, resource_type: self._sharing_sidecar_for(uid_ref, resource_type)
-            )
-            handler._sharing_upsert_sidecar = (  # type: ignore[method-assign]
-                lambda *, payload, marker, title: self._sharing_upsert_sidecar(
-                    payload=payload, marker=marker, title=title
-                )
-            )
-            handler._sharing_delete_sidecar = (  # type: ignore[method-assign]
-                lambda uid_ref, resource_type: self._sharing_delete_sidecar(uid_ref, resource_type)
-            )
-            handler._sharing_resolve_record_ref = lambda ref: self._sharing_resolve_record_ref(ref)  # type: ignore[method-assign]
-            result = handler.apply_sharing_plan(plan, dry_run=dry_run, checkpoint=checkpoint)
         finally:
             self._sharing_sidecars_cache = None
         return result
@@ -167,42 +179,10 @@ class _SharingMixin:
         return handler._apply_sharing_plan_paced(plan, dry_run=dry_run, checkpoint=checkpoint)
 
     def _sharing_apply_create_or_update(self, change: Change) -> str:
-        handler = self._sharing_handler()
-        # Wire the handler's cache-ops to self's cache so internal calls to
-        # _sharing_sidecar_for / _sharing_upsert_sidecar / _sharing_delete_sidecar
-        # within the handler hit the mixin-owned cache.
-        handler._sharing_sidecars_cache = getattr(self, "_sharing_sidecars_cache", None)
-        handler._discover_sharing_sidecars_cached = (  # type: ignore[method-assign]
-            lambda: self._discover_sharing_sidecars_cached()
-        )
-        handler._sharing_sidecar_for = (  # type: ignore[method-assign]
-            lambda uid_ref, resource_type: self._sharing_sidecar_for(uid_ref, resource_type)
-        )
-        handler._sharing_upsert_sidecar = (  # type: ignore[method-assign]
-            lambda *, payload, marker, title: self._sharing_upsert_sidecar(
-                payload=payload, marker=marker, title=title
-            )
-        )
-        handler._sharing_delete_sidecar = (  # type: ignore[method-assign]
-            lambda uid_ref, resource_type: self._sharing_delete_sidecar(uid_ref, resource_type)
-        )
-        handler._sharing_resolve_record_ref = (  # type: ignore[method-assign]
-            lambda ref: self._sharing_resolve_record_ref(ref)
-        )
-        return handler._sharing_apply_create_or_update(change)
+        return self._sharing_handler()._sharing_apply_create_or_update(change)
 
     def _sharing_apply_delete(self, change: Change) -> None:
-        handler = self._sharing_handler()
-        handler._discover_sharing_sidecars_cached = (  # type: ignore[method-assign]
-            lambda: self._discover_sharing_sidecars_cached()
-        )
-        handler._sharing_sidecar_for = (  # type: ignore[method-assign]
-            lambda uid_ref, resource_type: self._sharing_sidecar_for(uid_ref, resource_type)
-        )
-        handler._sharing_delete_sidecar = (  # type: ignore[method-assign]
-            lambda uid_ref, resource_type: self._sharing_delete_sidecar(uid_ref, resource_type)
-        )
-        return handler._sharing_apply_delete(change)
+        return self._sharing_handler()._sharing_apply_delete(change)
 
     def _discover_sharing_rows(self) -> list[LiveRecord]:
         return self._sharing_handler().discover_sharing_rows()
@@ -409,24 +389,12 @@ class _SharingMixin:
         )
 
     def _sharing_apply_share_folder_acl(self, payload: dict[str, Any], *, change: Change) -> None:
-        handler = self._sharing_handler()
-        handler._sharing_sidecar_for = (  # type: ignore[method-assign]
-            lambda uid_ref, resource_type: self._sharing_sidecar_for(uid_ref, resource_type)
-        )
-        handler._discover_sharing_sidecars_cached = (  # type: ignore[method-assign]
-            lambda: self._discover_sharing_sidecars_cached()
-        )
-        return handler._sharing_apply_share_folder_acl(payload, change=change)
+        return self._sharing_handler()._sharing_apply_share_folder_acl(payload, change=change)
 
     def _sharing_resolve_ref(self, ref: str, *, expected_resource_type: str) -> str:
-        handler = self._sharing_handler()
-        handler._sharing_sidecar_for = (  # type: ignore[method-assign]
-            lambda uid_ref, resource_type: self._sharing_sidecar_for(uid_ref, resource_type)
+        return self._sharing_handler()._sharing_resolve_ref(
+            ref, expected_resource_type=expected_resource_type
         )
-        handler._discover_sharing_sidecars_cached = (  # type: ignore[method-assign]
-            lambda: self._discover_sharing_sidecars_cached()
-        )
-        return handler._sharing_resolve_ref(ref, expected_resource_type=expected_resource_type)
 
     def _sharing_resolve_record_ref(self, ref: str) -> str:
         return self._sharing_handler()._sharing_resolve_record_ref(ref)

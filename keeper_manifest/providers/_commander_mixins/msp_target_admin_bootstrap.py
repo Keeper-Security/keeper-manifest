@@ -83,6 +83,10 @@ class _MspTargetAdminBootstrapMixin:
                 _self_module._import_authenticate_as_bootstrapped_user()
             ),
             import_enterprise_user_command=lambda: _self_module._import_enterprise_user_command(),
+            try_enrol_totp_via_auth_as_user_route=(
+                lambda **kw: self._try_enrol_totp_via_auth_as_user(**kw)
+            ),
+            write_totp_to_stash_record_route=(lambda **kw: self._write_totp_to_stash_record(**kw)),
         )
 
     # ------------------------------------------------------------------
@@ -114,17 +118,9 @@ class _MspTargetAdminBootstrapMixin:
         dry_run: bool = False,
     ) -> list[ApplyOutcome]:
         """Apply each plan change. CREATE goes through Commander; NOOP/CONFLICT pass through."""
-        handler = self._msp_target_admin_bootstrap_handler()
-        # Wire patchable private methods through self so instance-level
-        # monkeypatches (tests set provider._try_enrol_totp_via_auth_as_user = ...)
-        # are respected at call time.
-        handler._try_enrol_totp_via_auth_as_user = (  # type: ignore[method-assign]
-            lambda **kw: self._try_enrol_totp_via_auth_as_user(**kw)
+        return self._msp_target_admin_bootstrap_handler().apply_msp_target_admin_bootstrap_plan(
+            plan, manifest, dry_run=dry_run
         )
-        handler._write_totp_to_stash_record = (  # type: ignore[method-assign]
-            lambda **kw: self._write_totp_to_stash_record(**kw)
-        )
-        return handler.apply_msp_target_admin_bootstrap_plan(plan, manifest, dry_run=dry_run)
 
     def _try_enrol_totp_via_auth_as_user(
         self,

@@ -307,6 +307,8 @@ class MspTargetAdminBootstrapHandler:
         import_pyotp: Callable[[], Any],
         import_authenticate_as_bootstrapped_user: Callable[[], Any],
         import_enterprise_user_command: Callable[[], type],
+        try_enrol_totp_via_auth_as_user_route: Callable[..., Any] | None = None,
+        write_totp_to_stash_record_route: Callable[..., Any] | None = None,
     ) -> None:
         self._get_keeper_params = get_keeper_params
         self._with_mc_context = with_mc_context
@@ -318,6 +320,22 @@ class MspTargetAdminBootstrapHandler:
         self._import_pyotp = import_pyotp
         self._import_authenticate_as_bootstrapped_user = import_authenticate_as_bootstrapped_user
         self._import_enterprise_user_command = import_enterprise_user_command
+        # Provider-routed seams
+        self._try_enrol_totp_via_auth_as_user_route = try_enrol_totp_via_auth_as_user_route
+        self._write_totp_to_stash_record_route = write_totp_to_stash_record_route
+
+    # ── PROVIDER-ROUTED DISPATCH HELPERS ──────────────────────────────
+
+    def _route_try_enrol_totp_via_auth_as_user(self, **kwargs: Any) -> str | None:
+        if self._try_enrol_totp_via_auth_as_user_route is not None:
+            return self._try_enrol_totp_via_auth_as_user_route(**kwargs)
+        return self._try_enrol_totp_via_auth_as_user(**kwargs)
+
+    def _route_write_totp_to_stash_record(self, **kwargs: Any) -> None:
+        if self._write_totp_to_stash_record_route is not None:
+            self._write_totp_to_stash_record_route(**kwargs)
+            return
+        self._write_totp_to_stash_record(**kwargs)
 
     # ── PLAN-TIME DISCOVERY ────────────────────────────────────────────
 
@@ -662,7 +680,7 @@ class MspTargetAdminBootstrapHandler:
             issuer=issuer, email=email, secret_base32=secret_base32
         )
 
-        server_seed = self._try_enrol_totp_via_auth_as_user(
+        server_seed = self._route_try_enrol_totp_via_auth_as_user(
             mc_params=mc_params,
             row=row,
             stashed_record_uid=stashed_record_uid,
@@ -684,7 +702,7 @@ class MspTargetAdminBootstrapHandler:
             enrolled_server_side = False
 
         try:
-            self._write_totp_to_stash_record(
+            self._route_write_totp_to_stash_record(
                 mc_params=mc_params,
                 stashed_record_uid=stashed_record_uid,
                 otpauth_uri=authoritative_uri,

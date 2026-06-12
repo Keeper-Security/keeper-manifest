@@ -89,6 +89,19 @@ class SharingHandler:
         revoke_folder_grantee_route: GranteeRoute | None = None,
         share_record_to_shared_folder_route: RecordShareRoute | None = None,
         set_shared_folder_default_record_share_route: RecordShareRoute | None = None,
+        apply_sharing_plan_paced_route: Callable[..., Any] | None = None,
+        discover_share_folder_acl_rows_route: Callable[..., Any] | None = None,
+        discover_shared_folder_acl_route: Callable[..., Any] | None = None,
+        discover_sharing_sidecars_route: Callable[..., Any] | None = None,
+        discover_sharing_sidecars_cached_route: Callable[..., Any] | None = None,
+        revoke_record_share_from_user_route: Callable[..., Any] | None = None,
+        share_record_to_user_route: Callable[..., Any] | None = None,
+        sharing_apply_create_or_update_route: Callable[..., Any] | None = None,
+        sharing_apply_delete_route: Callable[..., Any] | None = None,
+        sharing_apply_share_folder_acl_route: Callable[..., Any] | None = None,
+        sharing_delete_sidecar_route: Callable[..., Any] | None = None,
+        sharing_sidecar_for_route: Callable[..., Any] | None = None,
+        sharing_upsert_sidecar_route: Callable[..., Any] | None = None,
     ) -> None:
         self._run_cmd = run_cmd
         self._get_folder_uid = get_folder_uid
@@ -113,6 +126,19 @@ class SharingHandler:
         self._set_shared_folder_default_record_share_route = (
             set_shared_folder_default_record_share_route
         )
+        self._apply_sharing_plan_paced_route = apply_sharing_plan_paced_route
+        self._discover_share_folder_acl_rows_route = discover_share_folder_acl_rows_route
+        self._discover_shared_folder_acl_route = discover_shared_folder_acl_route
+        self._discover_sharing_sidecars_route = discover_sharing_sidecars_route
+        self._discover_sharing_sidecars_cached_route = discover_sharing_sidecars_cached_route
+        self._revoke_record_share_from_user_route = revoke_record_share_from_user_route
+        self._share_record_to_user_route = share_record_to_user_route
+        self._sharing_apply_create_or_update_route = sharing_apply_create_or_update_route
+        self._sharing_apply_delete_route = sharing_apply_delete_route
+        self._sharing_apply_share_folder_acl_route = sharing_apply_share_folder_acl_route
+        self._sharing_delete_sidecar_route = sharing_delete_sidecar_route
+        self._sharing_sidecar_for_route = sharing_sidecar_for_route
+        self._sharing_upsert_sidecar_route = sharing_upsert_sidecar_route
         # Cache for sidecar records — reset around each top-level apply call
         self._sharing_sidecars_cache: list[LiveRecord] | None = None
 
@@ -154,6 +180,90 @@ class SharingHandler:
             return
         self._set_shared_folder_default_record_share(**kwargs)
 
+    def _route_apply_sharing_plan_paced(
+        self,
+        plan: Plan,
+        *,
+        dry_run: bool = False,
+        checkpoint: ApplyCheckpoint | None = None,
+    ) -> list[ApplyOutcome]:
+        if self._apply_sharing_plan_paced_route is not None:
+            return self._apply_sharing_plan_paced_route(
+                plan, dry_run=dry_run, checkpoint=checkpoint
+            )
+        return self._apply_sharing_plan_paced(plan, dry_run=dry_run, checkpoint=checkpoint)
+
+    def _route_discover_share_folder_acl_rows(self, sidecars: list[LiveRecord]) -> list[LiveRecord]:
+        if self._discover_share_folder_acl_rows_route is not None:
+            return self._discover_share_folder_acl_rows_route(sidecars)
+        return self._discover_share_folder_acl_rows(sidecars)
+
+    def _route_discover_shared_folder_acl(self, *, shared_folder_uid: str) -> dict[str, Any]:
+        if self._discover_shared_folder_acl_route is not None:
+            return self._discover_shared_folder_acl_route(shared_folder_uid=shared_folder_uid)
+        return self._discover_shared_folder_acl(shared_folder_uid=shared_folder_uid)
+
+    def _route_discover_sharing_sidecars(self) -> list[LiveRecord]:
+        if self._discover_sharing_sidecars_route is not None:
+            return self._discover_sharing_sidecars_route()
+        return self._discover_sharing_sidecars()
+
+    def _route_discover_sharing_sidecars_cached(self) -> list[LiveRecord]:
+        if self._discover_sharing_sidecars_cached_route is not None:
+            return self._discover_sharing_sidecars_cached_route()
+        return self._discover_sharing_sidecars_cached()
+
+    def _route_revoke_record_share_from_user(self, **kwargs: Any) -> None:
+        if self._revoke_record_share_from_user_route is not None:
+            self._revoke_record_share_from_user_route(**kwargs)
+            return
+        self._revoke_record_share_from_user(**kwargs)
+
+    def _route_share_record_to_user(self, **kwargs: Any) -> None:
+        if self._share_record_to_user_route is not None:
+            self._share_record_to_user_route(**kwargs)
+            return
+        self._share_record_to_user(**kwargs)
+
+    def _route_sharing_apply_create_or_update(self, change: Change) -> str:
+        if self._sharing_apply_create_or_update_route is not None:
+            return self._sharing_apply_create_or_update_route(change)
+        return self._sharing_apply_create_or_update(change)
+
+    def _route_sharing_apply_delete(self, change: Change) -> None:
+        if self._sharing_apply_delete_route is not None:
+            self._sharing_apply_delete_route(change)
+            return
+        self._sharing_apply_delete(change)
+
+    def _route_sharing_apply_share_folder_acl(
+        self, payload: dict[str, Any], *, change: Change
+    ) -> None:
+        if self._sharing_apply_share_folder_acl_route is not None:
+            self._sharing_apply_share_folder_acl_route(payload, change=change)
+            return
+        self._sharing_apply_share_folder_acl(payload, change=change)
+
+    def _route_sharing_delete_sidecar(self, uid_ref: str | None, resource_type: str | None) -> None:
+        if self._sharing_delete_sidecar_route is not None:
+            self._sharing_delete_sidecar_route(uid_ref, resource_type)
+            return
+        self._sharing_delete_sidecar(uid_ref, resource_type)
+
+    def _route_sharing_sidecar_for(
+        self, uid_ref: str | None, resource_type: str | None
+    ) -> LiveRecord | None:
+        if self._sharing_sidecar_for_route is not None:
+            return self._sharing_sidecar_for_route(uid_ref, resource_type)
+        return self._sharing_sidecar_for(uid_ref, resource_type)
+
+    def _route_sharing_upsert_sidecar(
+        self, *, payload: dict[str, Any], marker: dict[str, Any], title: str
+    ) -> str:
+        if self._sharing_upsert_sidecar_route is not None:
+            return self._sharing_upsert_sidecar_route(payload=payload, marker=marker, title=title)
+        return self._sharing_upsert_sidecar(payload=payload, marker=marker, title=title)
+
     # ------------------------------------------------------------------
     # Top-level apply entry-point
     # ------------------------------------------------------------------
@@ -170,7 +280,9 @@ class SharingHandler:
         self._sharing_sidecars_cache = None
         try:
             with commander_pace_scope(pace_sec=sharing_pace_sec()), self._batch_commands_scope():
-                return self._apply_sharing_plan_paced(plan, dry_run=dry_run, checkpoint=checkpoint)
+                return self._route_apply_sharing_plan_paced(
+                    plan, dry_run=dry_run, checkpoint=checkpoint
+                )
         finally:
             self._sharing_sidecars_cache = None
 
@@ -249,7 +361,7 @@ class SharingHandler:
                         )
                     )
                     continue
-                keeper_uid = self._sharing_apply_create_or_update(change)
+                keeper_uid = self._route_sharing_apply_create_or_update(change)
                 outcomes.append(
                     outcome(
                         change,
@@ -270,7 +382,7 @@ class SharingHandler:
                         )
                     )
                     continue
-                keeper_uid = self._sharing_apply_create_or_update(change)
+                keeper_uid = self._route_sharing_apply_create_or_update(change)
                 outcomes.append(
                     outcome(
                         change,
@@ -304,7 +416,7 @@ class SharingHandler:
                     )
                 )
                 continue
-            self._sharing_apply_delete(change)
+            self._route_sharing_apply_delete(change)
             outcomes.append(
                 outcome(
                     change,
@@ -362,7 +474,7 @@ class SharingHandler:
             payload["keeper_uid"] = keeper_uid
             payload.setdefault("name", payload.get("path"))
         elif resource_type == "sharing_share_folder":
-            self._sharing_apply_share_folder_acl(payload, change=change)
+            self._route_sharing_apply_share_folder_acl(payload, change=change)
             keeper_uid = (
                 str(payload.get("keeper_uid"))
                 if payload.get("keeper_uid")
@@ -387,11 +499,11 @@ class SharingHandler:
             )
 
         if not skip_sidecar:
-            self._sharing_upsert_sidecar(payload=payload, marker=marker, title=change.title)
+            self._route_sharing_upsert_sidecar(payload=payload, marker=marker, title=change.title)
         return str(payload["keeper_uid"])
 
     def _sharing_apply_delete(self, change: Change) -> None:
-        sidecar = self._sharing_sidecar_for(change.uid_ref, change.resource_type)
+        sidecar = self._route_sharing_sidecar_for(change.uid_ref, change.resource_type)
         payload = dict(sidecar.payload if sidecar is not None else change.before or {})
         if change.resource_type == "sharing_share_folder":
             self._sharing_revoke_share_folder_acl(payload, change=change)
@@ -409,12 +521,12 @@ class SharingHandler:
                 resource_type=change.resource_type,
                 next_action="remove the unsupported sharing row and retry",
             )
-        self._sharing_delete_sidecar(change.uid_ref, change.resource_type)
+        self._route_sharing_delete_sidecar(change.uid_ref, change.resource_type)
 
     def _sharing_full_payload(self, change: Change) -> dict[str, Any]:
         payload = dict(change.after or {})
         if change.kind is ChangeKind.UPDATE:
-            sidecar = self._sharing_sidecar_for(change.uid_ref, change.resource_type)
+            sidecar = self._route_sharing_sidecar_for(change.uid_ref, change.resource_type)
             if sidecar is not None:
                 merged = dict(sidecar.payload)
                 merged.update(payload)
@@ -551,7 +663,7 @@ class SharingHandler:
         )
         user_email = _require_payload_str(payload, "user_email", change)
         payload["record_uid"] = record_uid
-        self._share_record_to_user(
+        self._route_share_record_to_user(
             record_uid=record_uid,
             user_email=user_email,
             can_edit=_payload_bool(payload, "can_edit", False),
@@ -569,7 +681,7 @@ class SharingHandler:
             record_uid = self._route_resolve_record_ref(str(payload["record_uid_ref"]))
         user_email = str(payload.get("user_email") or "")
         if record_uid and user_email:
-            self._revoke_record_share_from_user(record_uid=record_uid, user_email=user_email)
+            self._route_revoke_record_share_from_user(record_uid=record_uid, user_email=user_email)
 
     # ------------------------------------------------------------------
     # Commander share/revoke primitives
@@ -720,9 +832,9 @@ class SharingHandler:
 
     def discover_sharing_rows(self) -> list[LiveRecord]:
         with commander_pace_scope(pace_sec=sharing_pace_sec()):
-            rows = self._discover_sharing_sidecars()
+            rows = self._route_discover_sharing_sidecars()
             if sharing_discover_acl_enabled():
-                rows.extend(self._discover_share_folder_acl_rows(rows))
+                rows.extend(self._route_discover_share_folder_acl_rows(rows))
             return rows
 
     def _discover_share_folder_acl_rows(self, sidecars: list[LiveRecord]) -> list[LiveRecord]:
@@ -749,7 +861,7 @@ class SharingHandler:
                 continue
             shared_folder_uid_ref = f"keeper-vault-sharing:shared_folders:{sf_uid_ref}"
             try:
-                acl = self._discover_shared_folder_acl(shared_folder_uid=str(row.keeper_uid))
+                acl = self._route_discover_shared_folder_acl(shared_folder_uid=str(row.keeper_uid))
             except CapabilityError:
                 continue
             for user in acl.get("users") or []:
@@ -859,7 +971,7 @@ class SharingHandler:
     def _discover_sharing_sidecars_cached(self) -> list[LiveRecord]:
         cache = self._sharing_sidecars_cache
         if cache is None:
-            cache = list(self._discover_sharing_sidecars())
+            cache = list(self._route_discover_sharing_sidecars())
             self._sharing_sidecars_cache = cache
         return cache
 
@@ -870,7 +982,7 @@ class SharingHandler:
         marker: dict[str, Any],
         title: str,
     ) -> str:
-        self._sharing_delete_sidecar(
+        self._route_sharing_delete_sidecar(
             str(marker.get("uid_ref") or ""),
             str(marker.get("resource_type") or ""),
         )
@@ -916,7 +1028,7 @@ class SharingHandler:
     def _sharing_delete_sidecar(self, uid_ref: str | None, resource_type: str | None) -> None:
         if not uid_ref or not resource_type:
             return
-        sidecars = self._discover_sharing_sidecars_cached()
+        sidecars = self._route_discover_sharing_sidecars_cached()
         for sidecar in list(sidecars):
             marker = sidecar.marker or {}
             if marker.get("uid_ref") != uid_ref or marker.get("resource_type") != resource_type:
@@ -934,7 +1046,7 @@ class SharingHandler:
     ) -> LiveRecord | None:
         if not uid_ref or not resource_type:
             return None
-        for sidecar in self._discover_sharing_sidecars_cached():
+        for sidecar in self._route_discover_sharing_sidecars_cached():
             marker = sidecar.marker or {}
             if marker.get("uid_ref") == uid_ref and marker.get("resource_type") == resource_type:
                 return sidecar
@@ -946,7 +1058,7 @@ class SharingHandler:
 
     def _sharing_resolve_ref(self, ref: str, *, expected_resource_type: str) -> str:
         uid_ref = _sharing_uid_ref_from_ref(ref)
-        sidecar = self._sharing_sidecar_for(uid_ref, expected_resource_type)
+        sidecar = self._route_sharing_sidecar_for(uid_ref, expected_resource_type)
         if sidecar is None:
             raise CapabilityError.from_command(
                 family="keeper-vault-sharing.v1",
