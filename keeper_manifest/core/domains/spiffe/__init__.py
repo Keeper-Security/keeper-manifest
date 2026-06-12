@@ -1,12 +1,12 @@
 """SPIFFE domain: workload identity bindings and SPIFFE ID rules for Keeper resources."""
 
-from keeper_manifest.core.models_spiffe import (
+from keeper_manifest.core.domains.spiffe.models_spiffe import (
     SpiffeBindingManifestV1,
     SpiffeIdentityRule,
     SpiffeMatchMode,
     SpiffeResourceBinding,
 )
-from keeper_manifest.core.spiffe_diff import (
+from keeper_manifest.core.domains.spiffe.spiffe_diff import (
     compute_spiffe_diff,
 )
 
