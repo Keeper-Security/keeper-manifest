@@ -2,7 +2,7 @@
 Note: keeper_manifest_spec_diff.py does not exist; compute_keeper_manifest_spec_diff
 is defined directly in models_keeper_manifest_spec.py."""
 
-from keeper_manifest.core.models_keeper_manifest_spec import (
+from keeper_manifest.core.domains.spec.models_keeper_manifest_spec import (
     DEFAULT_RECORD_TYPE,
     KEEPER_MANIFEST_SPEC_FAMILY,
     KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
