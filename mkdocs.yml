@@ -249,5 +249,10 @@ nav:
           - MSP showcase proof 2026-06-05: live-proof/2026-06-05-msp-showcase-live-proof.md
           - Service Mode transport smoke 2026-06-11: live-proof/2026-06-11-service-mode-transport-smoke.md
 
+  - Upstream:
+      - Issue 001 — pam project list Invalid JSON: upstream/issue-001-pam-project-list-invalid-json.md
+      - Issue 002 — whoami 500 NoneType: upstream/issue-002-whoami-500-nonetype.md
+      - Issue 003 — policy first-token-only: upstream/issue-003-policy-first-token-only.md
+
   - Contributing:
       - Documentation style guide: STYLE.md
