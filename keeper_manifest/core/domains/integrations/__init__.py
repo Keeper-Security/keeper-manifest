@@ -1,22 +1,22 @@
 """Integrations domain: email, events, identity, ITSM gates, MCP server bindings,
 MCP allowlist, SIEM, and Slack approval gates."""
 
-from keeper_manifest.core.email_diff import (
+from keeper_manifest.core.domains.integrations.email_diff import (
     compute_email_diff,
 )
-from keeper_manifest.core.integrations_events_diff import (
+from keeper_manifest.core.domains.integrations.integrations_events_diff import (
     compute_events_diff,
 )
-from keeper_manifest.core.integrations_identity_diff import (
+from keeper_manifest.core.domains.integrations.integrations_identity_diff import (
     compute_identity_diff,
 )
-from keeper_manifest.core.itsm_gate_diff import (
+from keeper_manifest.core.domains.integrations.itsm_gate_diff import (
     compute_itsm_gate_diff,
 )
-from keeper_manifest.core.mcp_allowlist_diff import (
+from keeper_manifest.core.domains.integrations.mcp_allowlist_diff import (
     compute_mcp_allowlist_diff,
 )
-from keeper_manifest.core.models_email import (
+from keeper_manifest.core.domains.integrations.models_email import (
     EMAIL_FAMILY,
     EmailProvider,
     NonEmptyString,
@@ -26,7 +26,7 @@ from keeper_manifest.core.models_email import (
     VaultRecordRef,
     load_email_manifest,
 )
-from keeper_manifest.core.models_integrations_events import (
+from keeper_manifest.core.domains.integrations.models_integrations_events import (
     EVENTS_FAMILY,
     ApiKeyExpires,
     CertErrors,
@@ -40,7 +40,7 @@ from keeper_manifest.core.models_integrations_events import (
     Severity,
     load_events_manifest,
 )
-from keeper_manifest.core.models_integrations_identity import (
+from keeper_manifest.core.domains.integrations.models_integrations_identity import (
     IDENTITY_FAMILY,
     DomainName,
     IdentityAutomator,
@@ -53,7 +53,7 @@ from keeper_manifest.core.models_integrations_identity import (
     RoleRef,
     load_identity_manifest,
 )
-from keeper_manifest.core.models_itsm_gate import (
+from keeper_manifest.core.domains.integrations.models_itsm_gate import (
     ItsmApprovalGate,
     ItsmApprovalGateManifestV1,
     ItsmApprovalState,
@@ -61,20 +61,20 @@ from keeper_manifest.core.models_itsm_gate import (
     ItsmGatePolicy,
     ItsmPlatform,
 )
-from keeper_manifest.core.models_mcp import (
+from keeper_manifest.core.domains.integrations.models_mcp import (
     McpCredentialSlot,
     McpSecretsBindingManifestV1,
     McpSecretSource,
     McpServerBinding,
     McpServerCredential,
 )
-from keeper_manifest.core.models_mcp_allowlist import (
+from keeper_manifest.core.domains.integrations.models_mcp_allowlist import (
     MCP_ALLOWLIST_FAMILY,
     McpAllowlistManifest,
     McpServerEntry,
     load_mcp_allowlist_manifest,
 )
-from keeper_manifest.core.models_siem import (
+from keeper_manifest.core.domains.integrations.models_siem import (
     SIEM_FAMILY,
     SiemAlertRule,
     SiemCertErrors,
@@ -88,17 +88,17 @@ from keeper_manifest.core.models_siem import (
     SiemSinkType,
     load_siem_manifest,
 )
-from keeper_manifest.core.models_slack_gate import (
+from keeper_manifest.core.domains.integrations.models_slack_gate import (
     SlackApprovalGate,
     SlackApprovalGateManifestV1,
     SlackApprovalMode,
     SlackApprover,
     SlackEscalationAction,
 )
-from keeper_manifest.core.siem_diff import (
+from keeper_manifest.core.domains.integrations.siem_diff import (
     compute_siem_diff,
 )
-from keeper_manifest.core.slack_gate_diff import (
+from keeper_manifest.core.domains.integrations.slack_gate_diff import (
     compute_slack_gate_diff,
 )
 

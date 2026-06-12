@@ -1,9 +1,9 @@
 """Automation domain: Keeper Automator configuration and diff."""
 
-from keeper_manifest.core.automator_diff import (
+from keeper_manifest.core.domains.automation.automator_diff import (
     compute_automator_diff,
 )
-from keeper_manifest.core.models_automator import (
+from keeper_manifest.core.domains.automation.models_automator import (
     AUTOMATOR_FAMILY,
     AutomatorEntry,
     AutomatorManifestV1,

@@ -1,22 +1,22 @@
 """Compliance domain: CMMC, general compliance, CSPM, DORA, evidence streams,
 PQC (post-quantum cryptography), and trust chain manifests."""
 
-from keeper_manifest.core.cmmc_diff import (
+from keeper_manifest.core.domains.compliance.cmmc_diff import (
     compute_cmmc_diff,
 )
-from keeper_manifest.core.compliance_diff import (
+from keeper_manifest.core.domains.compliance.compliance_diff import (
     compute_compliance_diff,
 )
-from keeper_manifest.core.cspm_diff import (
+from keeper_manifest.core.domains.compliance.cspm_diff import (
     compute_cspm_diff,
 )
-from keeper_manifest.core.dora_diff import (
+from keeper_manifest.core.domains.compliance.dora_diff import (
     compute_dora_diff,
 )
-from keeper_manifest.core.evidence_stream_diff import (
+from keeper_manifest.core.domains.compliance.evidence_stream_diff import (
     compute_evidence_stream_diff,
 )
-from keeper_manifest.core.models_cmmc import (
+from keeper_manifest.core.domains.compliance.models_cmmc import (
     CmmcControlMapping,
     CmmcControlStatus,
     CmmcDomain,
@@ -24,7 +24,7 @@ from keeper_manifest.core.models_cmmc import (
     CmmcProfileManifestV1,
     CmmcScopeConfig,
 )
-from keeper_manifest.core.models_compliance import (
+from keeper_manifest.core.domains.compliance.models_compliance import (
     AttestationRecord,
     ComplianceBundleManifestV1,
     ComplianceBundleScope,
@@ -33,7 +33,7 @@ from keeper_manifest.core.models_compliance import (
     ControlMapping,
     ReportType,
 )
-from keeper_manifest.core.models_cspm import (
+from keeper_manifest.core.domains.compliance.models_cspm import (
     CspmFindingRule,
     CspmRemediationManifestV1,
     CspmSeverity,
@@ -41,7 +41,7 @@ from keeper_manifest.core.models_cspm import (
     CspmWebhookConfig,
     RemediationAction,
 )
-from keeper_manifest.core.models_dora import (
+from keeper_manifest.core.domains.compliance.models_dora import (
     DoraArticle,
     DoraControlMapping,
     DoraControlStatus,
@@ -49,31 +49,31 @@ from keeper_manifest.core.models_dora import (
     DoraProfileManifestV1,
     DoraReportingConfig,
 )
-from keeper_manifest.core.models_evidence_stream import (
+from keeper_manifest.core.domains.compliance.models_evidence_stream import (
     ContinuousEvidenceStreamManifestV1,
     EvidenceSamplingSchedule,
     EvidenceStorageBackend,
     EvidenceStorageConfig,
     EvidenceStreamEntry,
 )
-from keeper_manifest.core.models_pqc import (
+from keeper_manifest.core.domains.compliance.models_pqc import (
     PqcAlgorithm,
     PqcComplianceFramework,
     PqcMigrationStatus,
     PqcPolicyManifestV1,
     PqcResourceRequirement,
 )
-from keeper_manifest.core.models_trust_chain import (
+from keeper_manifest.core.domains.compliance.models_trust_chain import (
     AgentDelegationRule,
     AttestationRequirement,
     DelegationMode,
     DelegationScope,
     TrustChainManifestV1,
 )
-from keeper_manifest.core.pqc_diff import (
+from keeper_manifest.core.domains.compliance.pqc_diff import (
     compute_pqc_diff,
 )
-from keeper_manifest.core.trust_chain_diff import (
+from keeper_manifest.core.domains.compliance.trust_chain_diff import (
     compute_trust_chain_diff,
 )
 

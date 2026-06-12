@@ -2,20 +2,20 @@
 pipeline environments, privileged access, rotation policies, SaaS rotation,
 secret scanner, secrets sync, and tunnels."""
 
-from keeper_manifest.core.connection_profile_diff import (
+from keeper_manifest.core.domains.pam.connection_profile_diff import (
     compute_connection_profile_diff,
 )
-from keeper_manifest.core.db_access_diff import (
+from keeper_manifest.core.domains.pam.db_access_diff import (
     compute_db_access_diff,
 )
-from keeper_manifest.core.epm_diff import (
+from keeper_manifest.core.domains.pam.epm_diff import (
     compute_epm_diff,
     compute_epm_policy_diff,
 )
-from keeper_manifest.core.gateway_ha_diff import (
+from keeper_manifest.core.domains.pam.gateway_ha_diff import (
     compute_gateway_ha_diff,
 )
-from keeper_manifest.core.models_connection_profile import (
+from keeper_manifest.core.domains.pam.models_connection_profile import (
     ConnectionProtocol,
     DatabaseConnectionOptions,
     PamConnectionProfile,
@@ -25,7 +25,7 @@ from keeper_manifest.core.models_connection_profile import (
     RecordingQuality,
     SshConnectionOptions,
 )
-from keeper_manifest.core.models_db_access import (
+from keeper_manifest.core.domains.pam.models_db_access import (
     DbAccessPolicyManifestV1,
     DbAccessRule,
     DbAccountMode,
@@ -33,7 +33,7 @@ from keeper_manifest.core.models_db_access import (
     DbSessionAudit,
     SqlAssistMode,
 )
-from keeper_manifest.core.models_epm import (
+from keeper_manifest.core.domains.pam.models_epm import (
     EPM_FAMILY,
     EPM_POLICY_FAMILY,
     DefaultPolicyCategory,
@@ -53,7 +53,7 @@ from keeper_manifest.core.models_epm import (
     load_epm_manifest,
     load_epm_policy_manifest,
 )
-from keeper_manifest.core.models_gateway_ha import (
+from keeper_manifest.core.domains.pam.models_gateway_ha import (
     GATEWAY_HA_FAMILY,
     GatewayHaCluster,
     GatewayHaHealthCheck,
@@ -61,7 +61,7 @@ from keeper_manifest.core.models_gateway_ha import (
     GatewayHaMember,
     GatewayHaStrategy,
 )
-from keeper_manifest.core.models_pam_extended import (
+from keeper_manifest.core.domains.pam.models_pam_extended import (
     PAM_EXTENDED_FAMILY,
     PamExtendedDiscoveryRule,
     PamExtendedGatewayConfig,
@@ -73,13 +73,13 @@ from keeper_manifest.core.models_pam_extended import (
     PortNumber,
     load_pam_extended_manifest,
 )
-from keeper_manifest.core.models_pipeline_env import (
+from keeper_manifest.core.domains.pam.models_pipeline_env import (
     EphemeralResourceSpec,
     PipelineEphemeralEnvironment,
     PipelineEphemeralManifestV1,
     PipelineProvider,
 )
-from keeper_manifest.core.models_privileged_access import (
+from keeper_manifest.core.domains.pam.models_privileged_access import (
     PRIVILEGED_ACCESS_FAMILY,
     PrivilegedAccessManifestV1,
     PrivilegedGroup,
@@ -89,7 +89,7 @@ from keeper_manifest.core.models_privileged_access import (
     PrivilegedUserRef,
     load_privileged_access_manifest,
 )
-from keeper_manifest.core.models_rotation import (
+from keeper_manifest.core.domains.pam.models_rotation import (
     RotationNotification,
     RotationNotifyMode,
     RotationPasswordPolicy,
@@ -100,7 +100,7 @@ from keeper_manifest.core.models_rotation import (
 )
 
 # rotation_diff.py defines no public symbols — nothing to import
-from keeper_manifest.core.models_saas_rotation import (
+from keeper_manifest.core.domains.pam.models_saas_rotation import (
     SAAS_ROTATION_FAMILY,
     SaaSRotationBinding,
     SaaSRotationConfig,
@@ -109,20 +109,20 @@ from keeper_manifest.core.models_saas_rotation import (
     VaultRecordRef,
     load_saas_rotation_manifest,
 )
-from keeper_manifest.core.models_secret_scanner import (
+from keeper_manifest.core.domains.pam.models_secret_scanner import (
     AlertPatternMapping,
     RotationSeverity,
     SecretScannerBridgeManifestV1,
     SecretScannerSource,
     WebhookConfig,
 )
-from keeper_manifest.core.models_secrets_sync import (
+from keeper_manifest.core.domains.pam.models_secrets_sync import (
     SECRETS_SYNC_FAMILY,
     SecretsSyncConfig,
     SecretsSyncManifestV1,
     load_secrets_sync_manifest,
 )
-from keeper_manifest.core.models_tunnel import (
+from keeper_manifest.core.domains.pam.models_tunnel import (
     TUNNEL_FAMILY,
     TunnelConfig,
     TunnelGatewayBinding,
@@ -131,25 +131,25 @@ from keeper_manifest.core.models_tunnel import (
     TunnelRef,
     load_tunnel_manifest,
 )
-from keeper_manifest.core.pam_extended_diff import (
+from keeper_manifest.core.domains.pam.pam_extended_diff import (
     compute_pam_extended_diff,
 )
-from keeper_manifest.core.pipeline_env_diff import (
+from keeper_manifest.core.domains.pam.pipeline_env_diff import (
     compute_pipeline_env_diff,
 )
-from keeper_manifest.core.privileged_access_diff import (
+from keeper_manifest.core.domains.pam.privileged_access_diff import (
     compute_privileged_access_diff,
 )
-from keeper_manifest.core.saas_rotation_diff import (
+from keeper_manifest.core.domains.pam.saas_rotation_diff import (
     compute_saas_rotation_diff,
 )
-from keeper_manifest.core.secret_scanner_diff import (
+from keeper_manifest.core.domains.pam.secret_scanner_diff import (
     compute_secret_scanner_diff,
 )
-from keeper_manifest.core.secrets_sync_diff import (
+from keeper_manifest.core.domains.pam.secrets_sync_diff import (
     compute_secrets_sync_diff,
 )
-from keeper_manifest.core.tunnel_diff import (
+from keeper_manifest.core.domains.pam.tunnel_diff import (
     compute_tunnel_diff,
 )
 

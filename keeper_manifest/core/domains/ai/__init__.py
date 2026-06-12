@@ -1,28 +1,28 @@
 """AI domain: agent kits, memory policy, agentic skill policy, AI Act, AI agents,
 AI policy, AI tokens, and non-human identities (NHI)."""
 
-from keeper_manifest.core.agent_kit_diff import (
+from keeper_manifest.core.domains.ai.agent_kit_diff import (
     compute_agent_kit_diff,
 )
-from keeper_manifest.core.agent_memory_policy_diff import (
+from keeper_manifest.core.domains.ai.agent_memory_policy_diff import (
     compute_agent_memory_policy_diff,
 )
-from keeper_manifest.core.agentic_skill_policy_diff import (
+from keeper_manifest.core.domains.ai.agentic_skill_policy_diff import (
     compute_agentic_skill_policy_diff,
 )
-from keeper_manifest.core.ai_act_diff import (
+from keeper_manifest.core.domains.ai.ai_act_diff import (
     compute_ai_act_diff,
 )
-from keeper_manifest.core.ai_agent_diff import (
+from keeper_manifest.core.domains.ai.ai_agent_diff import (
     compute_ai_agent_diff,
 )
-from keeper_manifest.core.ai_policy_diff import (
+from keeper_manifest.core.domains.ai.ai_policy_diff import (
     compute_ai_policy_diff,
 )
-from keeper_manifest.core.ai_token_diff import (
+from keeper_manifest.core.domains.ai.ai_token_diff import (
     compute_ai_token_diff,
 )
-from keeper_manifest.core.models_agent_kit import (
+from keeper_manifest.core.domains.ai.models_agent_kit import (
     AgentKitManifestV1,
     SakAgent,
     SakCommanderBinding,
@@ -32,7 +32,7 @@ from keeper_manifest.core.models_agent_kit import (
 )
 
 # UidRef and NonEmptyString appear in multiple source files; expose once each.
-from keeper_manifest.core.models_agent_memory_policy import (
+from keeper_manifest.core.domains.ai.models_agent_memory_policy import (
     AGENT_MEMORY_POLICY_FAMILY,
     AgentMemoryPolicyManifest,
     MemoryIsolationMode,
@@ -41,14 +41,14 @@ from keeper_manifest.core.models_agent_memory_policy import (
     UidRef,
     load_agent_memory_policy_manifest,
 )
-from keeper_manifest.core.models_agentic_skill_policy import (
+from keeper_manifest.core.domains.ai.models_agentic_skill_policy import (
     AGENTIC_SKILL_POLICY_FAMILY,
     AgenticSkillPolicyManifest,
     AgentRolePolicy,
     SkillEntry,
     load_agentic_skill_policy_manifest,
 )
-from keeper_manifest.core.models_ai_act import (
+from keeper_manifest.core.domains.ai.models_ai_act import (
     AiActAnnexIiiCategory,
     AiActArticleStatus,
     AiActControlMapping,
@@ -57,13 +57,13 @@ from keeper_manifest.core.models_ai_act import (
     AiActProfileManifestV1,
     AiActRiskTier,
 )
-from keeper_manifest.core.models_ai_agent import (
+from keeper_manifest.core.domains.ai.models_ai_agent import (
     AI_AGENT_FAMILY,
     AiAgentManifest,
     AiAgentResource,
     load_ai_agent_manifest,
 )
-from keeper_manifest.core.models_ai_policy import (
+from keeper_manifest.core.domains.ai.models_ai_policy import (
     AI_POLICY_FAMILY,
     AiPolicyManifestV1,
     AiSessionPolicy,
@@ -71,7 +71,7 @@ from keeper_manifest.core.models_ai_policy import (
     AnomalySensitivity,
     SessionAction,
 )
-from keeper_manifest.core.models_ai_token import (
+from keeper_manifest.core.domains.ai.models_ai_token import (
     AiCapabilityToken,
     AiTokenManifestV1,
     AiTokenResourceBinding,
@@ -80,7 +80,7 @@ from keeper_manifest.core.models_ai_token import (
     TokenScope,
     WorkloadIdentityBinding,
 )
-from keeper_manifest.core.models_nhi import (
+from keeper_manifest.core.domains.ai.models_nhi import (
     NHI_FAMILY,
     NhiAgent,
     NhiAgentKind,
@@ -92,7 +92,7 @@ from keeper_manifest.core.models_nhi import (
     NhiScopeBinding,
     load_nhi_manifest,
 )
-from keeper_manifest.core.nhi_diff import (
+from keeper_manifest.core.domains.ai.nhi_diff import (
     compute_nhi_diff,
 )
 

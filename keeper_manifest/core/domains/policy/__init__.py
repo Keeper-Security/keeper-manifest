@@ -2,7 +2,7 @@
 session timeout, and audit policies. Note: policy_diff.py does not exist;
 compute_policy_diff is defined directly in models_policy.py."""
 
-from keeper_manifest.core.models_policy import (
+from keeper_manifest.core.domains.policy.models_policy import (
     AUDIT_POLICY,
     AUDIT_POLICY_NAME,
     COMMANDER_WIRED_POLICY_TYPES,

@@ -1,21 +1,21 @@
 """Enterprise domain: device approval, enterprise structure, enterprise API keys,
 and SCIM provisioning."""
 
-from keeper_manifest.core.device_approval_diff import (
+from keeper_manifest.core.domains.enterprise.device_approval_diff import (
     compute_device_approval_diff,
 )
-from keeper_manifest.core.enterprise_api_key_diff import (
+from keeper_manifest.core.domains.enterprise.enterprise_api_key_diff import (
     compute_enterprise_api_key_diff,
 )
-from keeper_manifest.core.enterprise_diff import (
+from keeper_manifest.core.domains.enterprise.enterprise_diff import (
     compute_enterprise_diff,
 )
-from keeper_manifest.core.models_device_approval import (
+from keeper_manifest.core.domains.enterprise.models_device_approval import (
     DEVICE_APPROVAL_FAMILY,
     DeviceApprovalEntry,
     DeviceApprovalManifestV1,
 )
-from keeper_manifest.core.models_enterprise import (
+from keeper_manifest.core.domains.enterprise.models_enterprise import (
     ENTERPRISE_CONFIG_RESOURCE_TYPES,
     ENTERPRISE_FAMILY,
     Alias,
@@ -34,13 +34,13 @@ from keeper_manifest.core.models_enterprise import (
     UserRef,
     load_enterprise_manifest,
 )
-from keeper_manifest.core.models_enterprise_api_key import (
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
     ENTERPRISE_API_KEY_FAMILY,
     EnterpriseApiKey,
     EnterpriseApiKeyManifestV1,
     EnterpriseApiKeyRole,
 )
-from keeper_manifest.core.models_scim import (
+from keeper_manifest.core.domains.enterprise.models_scim import (
     ScimEndpointSpec,
     ScimManifestV1,
     ScimNode,
@@ -48,7 +48,7 @@ from keeper_manifest.core.models_scim import (
     ScimTeam,
     ScimUser,
 )
-from keeper_manifest.core.scim_diff import (
+from keeper_manifest.core.domains.enterprise.scim_diff import (
     compute_scim_diff,
     scim_apply_order,
 )

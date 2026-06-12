@@ -1,9 +1,9 @@
 """KSM domain: Keeper Secrets Manager applications, tokens, clients, and record shares."""
 
-from keeper_manifest.core.ksm_diff import (
+from keeper_manifest.core.domains.ksm.ksm_diff import (
     compute_ksm_diff,
 )
-from keeper_manifest.core.models_ksm import (
+from keeper_manifest.core.domains.ksm.models_ksm import (
     KSM_FAMILY,
     AppRef,
     KsmApp,

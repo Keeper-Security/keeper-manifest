@@ -2,7 +2,7 @@
 Collision note: WorkflowApprover appears in both models_workflow and
 models_workflow_gate; it is imported once from models_workflow."""
 
-from keeper_manifest.core.models_workflow import (
+from keeper_manifest.core.domains.workflow.models_workflow import (
     WORKFLOW_FAMILY,
     ApproverRef,
     NonEmptyString,
@@ -16,7 +16,7 @@ from keeper_manifest.core.models_workflow import (
     WorkflowStatus,
     load_workflow_manifest,
 )
-from keeper_manifest.core.models_workflow_gate import (
+from keeper_manifest.core.domains.workflow.models_workflow_gate import (
     WORKFLOW_GATE_FAMILY,
     WorkflowApprovalType,
     WorkflowGate,
@@ -26,10 +26,10 @@ from keeper_manifest.core.models_workflow_gate import (
     WorkflowStep,
     WorkflowTrigger,
 )
-from keeper_manifest.core.workflow_diff import (
+from keeper_manifest.core.domains.workflow.workflow_diff import (
     compute_workflow_diff,
 )
-from keeper_manifest.core.workflow_gate_diff import (
+from keeper_manifest.core.domains.workflow.workflow_gate_diff import (
     compute_workflow_gate_diff,
 )
 

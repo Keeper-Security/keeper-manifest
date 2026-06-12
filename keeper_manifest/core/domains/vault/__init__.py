@@ -1,11 +1,11 @@
 """Vault domain: vault sharing, Keeper Drive, vault diff, and sharing diff."""
 
-from keeper_manifest.core.keeper_drive_diff import (
+from keeper_manifest.core.domains.vault.keeper_drive_diff import (
     compute_keeper_drive_diff,
 )
 
 # vault_sharing_diff.py defines no public symbols — nothing to import
-from keeper_manifest.core.models_keeper_drive import (
+from keeper_manifest.core.domains.vault.models_keeper_drive import (
     KEEPER_DRIVE_FAMILY,
     FileRef,
     FolderRef,
@@ -17,7 +17,7 @@ from keeper_manifest.core.models_keeper_drive import (
     UidRef,
     load_keeper_drive_manifest,
 )
-from keeper_manifest.core.models_vault_sharing import (
+from keeper_manifest.core.domains.vault.models_vault_sharing import (
     VAULT_SHARING_FAMILY,
     VaultSharingFolder,
     VaultSharingManifestV1,
@@ -29,10 +29,10 @@ from keeper_manifest.core.models_vault_sharing import (
     VaultSharingShareFolder,
     load_vault_sharing_manifest,
 )
-from keeper_manifest.core.sharing_diff import (
+from keeper_manifest.core.domains.vault.sharing_diff import (
     compute_sharing_diff,
 )
-from keeper_manifest.core.vault_diff import (
+from keeper_manifest.core.domains.vault.vault_diff import (
     compute_vault_diff,
 )
 

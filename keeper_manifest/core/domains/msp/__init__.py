@@ -1,11 +1,11 @@
 """MSP domain: managed service provider company markers and target admin bootstrap."""
 
-from keeper_manifest.core.models_msp import (
+from keeper_manifest.core.domains.msp.models_msp import (
     MSP_MARKER_RESOURCE_TYPE,
     ManagedCompanyMarker,
     managed_company_marker,
 )
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
     MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
     BootstrapUidRef,
     EmailString,
@@ -14,10 +14,10 @@ from keeper_manifest.core.models_msp_target_admin_bootstrap import (
     NonEmptyString,
     load_msp_target_admin_bootstrap_manifest,
 )
-from keeper_manifest.core.msp_diff import (
+from keeper_manifest.core.domains.msp.msp_diff import (
     compute_msp_diff,
 )
-from keeper_manifest.core.msp_target_admin_bootstrap_diff import (
+from keeper_manifest.core.domains.msp.msp_target_admin_bootstrap_diff import (
     RESOURCE_TYPE,
     compute_msp_target_admin_bootstrap_diff,
     scrub_password_fields,
