@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_workflow import WorkflowManifestV1
+from keeper_manifest.core.domains.workflow.models_workflow import WorkflowManifestV1
 
 
 def _ref_leaf(ref: Any) -> str:

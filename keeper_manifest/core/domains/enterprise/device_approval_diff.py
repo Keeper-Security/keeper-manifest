@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_device_approval import DeviceApprovalManifestV1
+from keeper_manifest.core.domains.enterprise.models_device_approval import DeviceApprovalManifestV1
 
 _RESOURCE_TYPE = "device_approval"
 

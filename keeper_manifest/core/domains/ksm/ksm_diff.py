@@ -8,7 +8,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _normalise_value
-from keeper_manifest.core.models_ksm import KsmManifestV1
+from keeper_manifest.core.domains.ksm.models_ksm import KsmManifestV1
 
 _BLOCK_ORDER = ("apps", "tokens", "clients", "record_shares", "config_outputs")
 _RESOURCE_BY_BLOCK = {

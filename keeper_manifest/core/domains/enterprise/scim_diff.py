@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_scim import ScimManifestV1
+from keeper_manifest.core.domains.enterprise.models_scim import ScimManifestV1
 
 
 def scim_apply_order(manifest: ScimManifestV1) -> list[str]:

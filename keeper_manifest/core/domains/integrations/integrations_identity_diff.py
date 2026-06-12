@@ -14,7 +14,9 @@ from keeper_manifest.core.diff_helpers import (
     _payload_for_delta,
     _roles_from_readback,
 )
-from keeper_manifest.core.models_integrations_identity import IdentityManifestV1
+from keeper_manifest.core.domains.integrations.models_integrations_identity import (
+    IdentityManifestV1,
+)
 
 _BLOCK_ORDER = ("domains", "scim", "api_keys", "automators", "sso_providers", "outbound_email")
 _RESOURCE_BY_BLOCK = {

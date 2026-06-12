@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_keeper_drive import KeeperDriveManifestV1
+from keeper_manifest.core.domains.vault.models_keeper_drive import KeeperDriveManifestV1
 
 
 def compute_keeper_drive_diff(

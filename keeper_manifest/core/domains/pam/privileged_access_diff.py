@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_privileged_access import PrivilegedAccessManifestV1
+from keeper_manifest.core.domains.pam.models_privileged_access import PrivilegedAccessManifestV1
 
 
 def compute_privileged_access_diff(

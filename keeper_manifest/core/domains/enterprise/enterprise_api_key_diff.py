@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_enterprise_api_key import (
+from keeper_manifest.core.domains.enterprise.models_enterprise_api_key import (
     EnterpriseApiKeyManifestV1,
     EnterpriseApiKeyRole,
 )

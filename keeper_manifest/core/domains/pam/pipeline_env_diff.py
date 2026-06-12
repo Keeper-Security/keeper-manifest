@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_pipeline_env import PipelineEphemeralManifestV1
+from keeper_manifest.core.domains.pam.models_pipeline_env import PipelineEphemeralManifestV1
 
 
 def compute_pipeline_env_diff(

@@ -7,7 +7,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _field_delta, _normalise_value
-from keeper_manifest.core.models_email import OutboundEmailManifestV1
+from keeper_manifest.core.domains.integrations.models_email import OutboundEmailManifestV1
 
 _DELETE_SKIP_REASON = "unmanaged email config; pass allow_delete=True to remove"
 

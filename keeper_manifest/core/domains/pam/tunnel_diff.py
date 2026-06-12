@@ -7,7 +7,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _live_rows
-from keeper_manifest.core.models_tunnel import TunnelManifestV1
+from keeper_manifest.core.domains.pam.models_tunnel import TunnelManifestV1
 
 
 def _row_uid(key: str, row: Mapping[str, Any]) -> str:

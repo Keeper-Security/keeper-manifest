@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
+from keeper_manifest.core.domains.spiffe.models_spiffe import SpiffeBindingManifestV1
 
 
 def compute_spiffe_diff(

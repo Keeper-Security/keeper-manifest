@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_ai_policy import AiPolicyManifestV1, AiSessionPolicy
+from keeper_manifest.core.domains.ai.models_ai_policy import AiPolicyManifestV1, AiSessionPolicy
 
 
 def _canonical_json(value: Any) -> str:

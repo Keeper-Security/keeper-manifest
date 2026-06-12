@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_automator import AutomatorManifestV1
+from keeper_manifest.core.domains.automation.models_automator import AutomatorManifestV1
 
 _RESOURCE_TYPE = "automator"
 _DELETE_SKIP_REASON = "unmanaged automator; pass allow_delete=True to remove"

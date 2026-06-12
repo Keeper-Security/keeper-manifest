@@ -7,7 +7,9 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _live_rows
-from keeper_manifest.core.models_connection_profile import PamConnectionProfileManifestV1
+from keeper_manifest.core.domains.pam.models_connection_profile import (
+    PamConnectionProfileManifestV1,
+)
 
 
 def _ref_leaf(value: Any, prefix: str = "keeper-vault:records:") -> str:

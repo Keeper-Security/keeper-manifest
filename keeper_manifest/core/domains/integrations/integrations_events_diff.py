@@ -14,7 +14,7 @@ from keeper_manifest.core.diff_helpers import (
     _payload_for_delta,
     _roles_from_readback,
 )
-from keeper_manifest.core.models_integrations_events import EventsManifestV1
+from keeper_manifest.core.domains.integrations.models_integrations_events import EventsManifestV1
 
 _BLOCK_ORDER = ("automation_rules", "audit_alerts", "api_keys", "event_routes")
 _RESOURCE_BY_BLOCK = {

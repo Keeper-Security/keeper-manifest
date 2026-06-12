@@ -8,8 +8,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
 from keeper_manifest.core.metadata import MANAGER_NAME
-from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
 
 _BLOCK_ORDER = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
 _RESOURCE_BY_BLOCK = {

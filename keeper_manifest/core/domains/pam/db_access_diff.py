@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_db_access import DbAccessPolicyManifestV1
+from keeper_manifest.core.domains.pam.models_db_access import DbAccessPolicyManifestV1
 
 
 def compute_db_access_diff(

@@ -8,7 +8,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _field_delta, _normalise_value
-from keeper_manifest.core.models_siem import SiemManifestV1
+from keeper_manifest.core.domains.integrations.models_siem import SiemManifestV1
 
 _BLOCK_ORDER = ("sinks", "routes", "alerts")
 _RESOURCE_BY_BLOCK = {

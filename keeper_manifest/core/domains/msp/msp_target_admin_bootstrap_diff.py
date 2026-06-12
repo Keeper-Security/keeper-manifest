@@ -45,7 +45,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_msp_target_admin_bootstrap import (
+from keeper_manifest.core.domains.msp.models_msp_target_admin_bootstrap import (
     MspTargetAdminBootstrapManifestV1,
     MspTargetAdminBootstrapRow,
 )

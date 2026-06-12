@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_agent_memory_policy import AgentMemoryPolicyManifest
+from keeper_manifest.core.domains.ai.models_agent_memory_policy import AgentMemoryPolicyManifest
 
 
 def compute_agent_memory_policy_diff(

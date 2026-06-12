@@ -7,7 +7,10 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_compliance import ComplianceBundleManifestV1, ControlMapping
+from keeper_manifest.core.domains.compliance.models_compliance import (
+    ComplianceBundleManifestV1,
+    ControlMapping,
+)
 
 
 def _evidence_output_path(output_dir: str, control: ControlMapping) -> str:

@@ -8,7 +8,11 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _field_delta, _normalise_value
-from keeper_manifest.core.models_epm import EPM_POLICY_FAMILY, EpmManifestV1, EpmPolicyManifestV1
+from keeper_manifest.core.domains.pam.models_epm import (
+    EPM_POLICY_FAMILY,
+    EpmManifestV1,
+    EpmPolicyManifestV1,
+)
 
 _BLOCK_ORDER = ("watchlists", "policies", "approvers", "audit_config")
 _RESOURCE_BY_BLOCK = {

@@ -7,7 +7,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _live_rows
-from keeper_manifest.core.models_secrets_sync import SecretsSyncManifestV1
+from keeper_manifest.core.domains.pam.models_secrets_sync import SecretsSyncManifestV1
 
 # Fields the Commander `pam universal-sync-config list --format json` readback
 # reports reliably. Folder membership is only exposed as a count (not the UID

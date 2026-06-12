@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_cloud_jit import CloudJitManifestV1
+from keeper_manifest.core.domains.jit.models_cloud_jit import CloudJitManifestV1
 
 
 def compute_cloud_jit_diff(

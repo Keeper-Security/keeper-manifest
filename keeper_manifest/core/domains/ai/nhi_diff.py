@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_nhi import NhiAgentManifest
+from keeper_manifest.core.domains.ai.models_nhi import NhiAgentManifest
 
 
 def compute_nhi_diff(

@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_mcp_allowlist import McpAllowlistManifest
+from keeper_manifest.core.domains.integrations.models_mcp_allowlist import McpAllowlistManifest
 
 
 def compute_mcp_allowlist_diff(

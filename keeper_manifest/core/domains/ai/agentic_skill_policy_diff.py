@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_agentic_skill_policy import AgenticSkillPolicyManifest
+from keeper_manifest.core.domains.ai.models_agentic_skill_policy import AgenticSkillPolicyManifest
 
 
 def compute_agentic_skill_policy_diff(

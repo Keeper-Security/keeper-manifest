@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_jit import JitManifestV1
+from keeper_manifest.core.domains.jit.models_jit import JitManifestV1
 from keeper_manifest.core.preview import preview_is_enabled
 
 _ROTATION_ON_RELEASE_CONFLICT_REASON = (

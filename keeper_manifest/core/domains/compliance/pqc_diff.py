@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
+from keeper_manifest.core.domains.compliance.models_pqc import PqcPolicyManifestV1
 
 
 def compute_pqc_diff(

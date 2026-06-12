@@ -8,7 +8,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _field_delta, _normalise_value
-from keeper_manifest.core.models_pam_extended import PamExtendedManifestV1
+from keeper_manifest.core.domains.pam.models_pam_extended import PamExtendedManifestV1
 
 _BLOCK_ORDER = (
     "resources",

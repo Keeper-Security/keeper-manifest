@@ -7,7 +7,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _live_rows
-from keeper_manifest.core.models_saas_rotation import SaaSRotationManifestV1
+from keeper_manifest.core.domains.pam.models_saas_rotation import SaaSRotationManifestV1
 
 
 def _ref_leaf(value: str, prefix: str) -> str:
