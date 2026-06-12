@@ -168,15 +168,22 @@ should hold `login`, `password`, and `oneTimeCode` fields.
 
 ## Quality gates
 
+**The only accepted pre-commit gate is:**
+
 ```bash
-ruff check .
-ruff format --check .
-mypy keeper_manifest
-pytest -q tests/ -k 'not live'
+bash scripts/local_gates/run_local_gates.sh
 ```
 
-All four gates pass on a clean checkout. Live tenant tests
-(`pytest tests/live/`) are skipped by default; opt in with
+This runs ruff (lint + format), mypy, the **full root pytest config** (all
+sibling suites, not just `tests/`), the capability drift audit, and a strict
+mkdocs build. All checks must pass before a change lands.
+
+> **Narrow selectors are for debugging only, never for landing.**
+> `pytest tests/ -k "not live"` or any other scoped selector may silently miss
+> failures in sibling suites — a narrower selector hid two regressions on
+> 2026-06-11. Never use a narrow selector to decide a change is safe to land.
+
+Live tenant tests (`pytest tests/live/`) are skipped by default; opt in with
 `KEEPER_MANIFEST_LIVE_TENANT=1` plus the env vars in
 [`docs/operations/LIVE_TEST_RUNBOOK.md`](./docs/operations/LIVE_TEST_RUNBOOK.md).
 

@@ -83,3 +83,6 @@ demo/
 **/sessions.json
 *.pdf
 
+# Local gate runner scripts — sandbox session helpers, not part of the repo
+.km_gates.sh
+.km_*.sh

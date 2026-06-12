@@ -14,13 +14,28 @@ pip install -e ".[dev]"
 
 ## Local Checks
 
-Run focused tests while iterating, then run the repository gates before opening a PR:
+**The only accepted pre-commit gate is:**
 
 ```bash
-ruff check .
-ruff format --check .
-mypy keeper_manifest
-pytest -q tests/ -k 'not live'
+bash scripts/local_gates/run_local_gates.sh
+```
+
+This runs ruff (lint + format), mypy, the full pytest suite (root config — all
+sibling suites), the capability drift audit, and a strict mkdocs build. It must
+exit 0 before a change is considered safe to land.
+
+> **Narrow selectors are for debugging only, never for landing.**
+> Running `pytest tests/ -k "not live"` or any other ad-hoc selector is fine
+> while iterating, but it does not constitute a gate pass — a narrower selector
+> hid two regressions on 2026-06-11.
+
+While iterating you can run individual checks:
+
+```bash
+python3 -m ruff check .
+python3 -m ruff format --check .
+python3 -m mypy keeper_manifest
+python3 -m pytest -q tests/path/to/specific_test.py
 ```
 
 - `detect-secrets audit .secrets.baseline` — no unaudited high-confidence findings
