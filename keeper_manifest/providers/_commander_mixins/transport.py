@@ -1004,6 +1004,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
                             PAMProjectImportCommand,
                         )
 
+                        assert parsed is not None
                         cmd = PAMProjectImportCommand()
                         cmd.execute(
                             params,
@@ -1016,6 +1017,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
                             PAMProjectExtendCommand,
                         )
 
+                        assert parsed is not None
                         cmd = PAMProjectExtendCommand()
                         cmd.execute(
                             params,

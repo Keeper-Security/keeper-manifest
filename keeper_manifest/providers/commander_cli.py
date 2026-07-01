@@ -503,6 +503,13 @@ def build_post_import_tuning_argvs(
     else:
         argv = _build_pam_connection_edit_argv(record, resource, refs)
         ai_argv = _build_pam_connection_ai_argv(record, resource, refs)
+        if ai_argv is not None and argv is not None and len(argv) == 6 and argv[:4] == [
+            "pam",
+            "connection",
+            "edit",
+            "--configuration",
+        ]:
+            argv = None
     out: list[list[str]] = [] if argv is None else [argv]
     if ai_argv is not None:
         out.append(ai_argv)
@@ -955,9 +962,7 @@ def _build_pam_connection_edit_argv(
     )
     _append_option(argv, "--key-events", _on_off(connection.get("recording_include_keys")))
 
-    if len(argv) == 3 or (
-        len(argv) == 5 and argv[3] == "--configuration"
-    ):
+    if len(argv) == 3:
         return None
     argv.append(record)
     return argv
