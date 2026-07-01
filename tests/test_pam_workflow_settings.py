@@ -153,7 +153,13 @@ def test_ensure_pam_workflow_raises_capability_when_import_missing(
         importlib.reload(commander_cli_mod)
 
 
-def test_planner_emits_update_when_workflow_settings_drift() -> None:
+def test_planner_suppresses_workflow_settings_when_no_readback() -> None:
+    # Commander exposes no workflow readback (get --format json omits it; there is no
+    # pam workflow view --format json), so a live record always reports workflow_settings
+    # as absent.  Treating it as drift re-issued an UPDATE on every re-plan forever
+    # (live-proof docs/live-proof/2026-07-01-commander-18.0.9-workflow.*).  workflow_settings
+    # is therefore write-only: the marker-owned record must re-plan CLEAN, exactly like
+    # ssl_verification and the write-only connection keys.
     manifest = Manifest.model_validate(
         {
             "version": "1",
@@ -207,9 +213,7 @@ def test_planner_emits_update_when_workflow_settings_drift() -> None:
         for c in plan.changes
         if c.kind == ChangeKind.UPDATE and c.uid_ref == "m1" and c.resource_type == "pamMachine"
     ]
-    assert len(update_rows) == 1
-    assert update_rows[0].after is not None
-    assert update_rows[0].after.get("workflow_settings", {}).get("checkout_needed") is True
+    assert update_rows == []
 
 
 def test_mock_provider_dry_run_records_workflow_argvs() -> None:
@@ -264,7 +268,6 @@ def test_to_pam_import_json_drops_workflow_settings() -> None:
     assert "workflow_settings" not in resources[0]
 
 
-
 def test_options_workflow_alias_promotes_to_canonical_workflow_settings() -> None:
     manifest = Manifest.model_validate(
         {
@@ -289,7 +292,11 @@ def test_options_workflow_alias_promotes_to_canonical_workflow_settings() -> Non
     )
 
     resource = manifest.model_dump(mode="python", exclude_none=True)["resources"][0]
-    assert resource["workflow_settings"] == {"approvals_needed": 1, "checkout_needed": True, "approver_uid_refs": []}
+    assert resource["workflow_settings"] == {
+        "approvals_needed": 1,
+        "checkout_needed": True,
+        "approver_uid_refs": [],
+    }
     assert "workflow" not in resource.get("pam_settings", {}).get("options", {})
 
     argvs = build_post_import_tuning_argvs(

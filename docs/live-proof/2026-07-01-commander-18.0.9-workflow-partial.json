@@ -1,8 +1,0 @@
-{
-  "manifest_name": "km-live-proof4-130814-workflow",
-  "uid_ref": "res_workflow_130814",
-  "apply_rc": 5,
-  "replan_rc": 4,
-  "stderr_excerpt": "At least one --approver is required when --approvals-needed > 0.",
-  "replan_reason": "unmanaged record with matching title; pass --adopt or use an import workflow to claim it"
-}

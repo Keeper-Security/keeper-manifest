@@ -14,10 +14,12 @@
       "docs/live-proof/2026-07-01-commander-18.0.9-machine.json",
       "docs/live-proof/2026-07-01-commander-18.0.9-machine.md",
       "docs/live-proof/2026-07-01-commander-18.0.9-ai.json",
-      "docs/live-proof/2026-07-01-commander-18.0.9-ai.md"
+      "docs/live-proof/2026-07-01-commander-18.0.9-ai.md",
+      "docs/live-proof/2026-07-01-commander-18.0.9-workflow.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-workflow.md"
     ],
     "since_pin": "8372b86d",
-    "notes": "2026-07-01 Commander 18.0.9 live proof re-confirmed create -> marker -> clean re-plan for reference_existing PAM resources after fixing folder-scope readback. Proven: pamRemoteBrowser RBI options plus connection allow_file_uploads/allow_file_downloads/session_persistence; pamMachine connection.scrollback/rotate_on_termination/clear_launch_user; connection.ai enabled/session_terminate. Workflow inline alias remains partial because Commander workflow create requires approver data when approvals_needed > 0. Broader connection_ai_settings stays guarded until separately proven.",
+    "notes": "2026-07-01 Commander 18.0.9 live proof re-confirmed create -> marker -> clean re-plan for reference_existing PAM resources after fixing folder-scope readback. Proven: pamRemoteBrowser RBI options plus connection allow_file_uploads/allow_file_downloads/session_persistence; pamMachine connection.scrollback/rotate_on_termination/clear_launch_user; connection.ai enabled/session_terminate. Workflow inline alias (pam_settings.options.workflow -> workflow_settings) proven: approvals_needed:0 (no approver) and approvals_needed:1 with a nested pamUser approver both apply -> marker -> clean re-plan (workflow_settings is write-only; Commander exposes no workflow readback, so it is suppressed when live is None, like ssl_verification). Broader connection_ai_settings stays guarded until separately proven.",
     "tested": "2026-07-01",
     "test_environment": "lab"
   },

@@ -103,7 +103,12 @@ _RBI_WRITE_ONLY_CONNECTION_KEYS = frozenset(
 _PAM_WRITE_ONLY_CONNECTION_KEYS = frozenset(
     {"scrollback", "rotate_on_termination", "clear_launch_user", "ai"}
 )
-_PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification"})
+_PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification", "workflow_settings"})
+# ``workflow_settings`` is applied via ``pam workflow create|update`` but Commander
+# exposes no readback (``get --format json`` omits it and there is no
+# ``pam workflow view --format json``), so a live record always reports None.
+# Treat it as write-only: suppress the desired-only re-plan drift when live is None,
+# exactly like ``ssl_verification`` and the write-only connection keys.
 
 
 def _desired_objects(manifest: Manifest) -> list[tuple[str, str, str, dict[str, Any]]]:
