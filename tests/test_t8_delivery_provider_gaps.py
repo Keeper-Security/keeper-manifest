@@ -582,6 +582,48 @@ def test_commander_library_sdk_apply_pam_project_create_extend_and_failure(
             has_existing=False,
         )
 
+    kcm_import = types.ModuleType("keepercommander.commands.pam_import.kcm_import")
+
+    class FakeKcmImportCommand:
+        def execute(self, params: object, **kwargs: Any) -> dict[str, str]:
+            calls.append({"command": "kcm-import", "params": params, **kwargs})
+            return {"record_uid": "KCM_IMPORT_UID"}
+
+    class FakeKcmCleanupCommand:
+        def execute(self, params: object, **kwargs: Any) -> dict[str, str]:
+            calls.append({"command": "kcm-cleanup", "params": params, **kwargs})
+            return {"record_uid": "KCM_CLEANUP_UID"}
+
+    kcm_import.PAMProjectKCMImportCommand = FakeKcmImportCommand
+    kcm_import.PAMProjectKCMCleanupCommand = FakeKcmCleanupCommand
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_import.kcm_import", kcm_import)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_version.supports_pam_project_kcm_commands",
+        lambda: True,
+    )
+
+    kcm_import_result = adapter._apply_pam_project(
+        Plan("project"),
+        {"schema": "pam-environment.v1"},
+        dry_run=True,
+        has_existing=False,
+        project_subcommand="kcm-import",
+        command_kwargs={"db_host": "db.example", "output": "/tmp/out.json"},
+    )
+    kcm_cleanup_result = adapter._apply_pam_project(
+        Plan("project"),
+        {"schema": "pam-environment.v1"},
+        dry_run=False,
+        has_existing=False,
+        project_subcommand="kcm-cleanup",
+        command_kwargs={"config_uid": "CFG_UID"},
+    )
+
+    assert kcm_import_result == {"record_uid": "KCM_IMPORT_UID"}
+    assert kcm_cleanup_result == {"record_uid": "KCM_CLEANUP_UID"}
+    assert any(call.get("command") == "kcm-import" and call["project_name"] == "project" for call in calls)
+    assert any(call.get("command") == "kcm-cleanup" and call["config_uid"] == "CFG_UID" for call in calls)
+
 
 def test_commander_library_sdk_delete_record_base_fallback_and_missing_command(
     monkeypatch: pytest.MonkeyPatch,

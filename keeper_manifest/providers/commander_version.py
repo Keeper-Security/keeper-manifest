@@ -206,6 +206,30 @@ def supports_pam_connection_ai() -> bool:
     )
 
 
+@lru_cache(maxsize=1)
+def supports_pam_project_kcm_commands() -> bool:
+    """Probe the imported package for ``pam project kcm-import`` and ``kcm-cleanup``."""
+    if get_commander_version() < (18, 0, 9):
+        return False
+    import_cls = _command_class(
+        "keepercommander.commands.pam_import.kcm_import", "PAMProjectKCMImportCommand"
+    )
+    cleanup_cls = _command_class(
+        "keepercommander.commands.pam_import.kcm_import", "PAMProjectKCMCleanupCommand"
+    )
+    if import_cls is None or cleanup_cls is None:
+        return False
+    import_parser = _command_parser(import_cls)
+    cleanup_parser = _command_parser(cleanup_cls)
+    if import_parser is None or cleanup_parser is None:
+        return False
+    return (
+        _parser_has_option(import_parser, "--db-host")
+        and _parser_has_option(import_parser, "--output")
+        and _parser_has_option(cleanup_parser, "--config")
+    )
+
+
 def supports_secrets_manager_token_add() -> bool:
     """Probe the imported package for ``secrets-manager token add <app_uid>``.
 

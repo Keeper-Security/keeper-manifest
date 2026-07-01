@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import builtins
 import json
 import sys
@@ -480,6 +481,57 @@ def test_pam_project_extend_in_process_executes_extend_command(
             {"config": "Config", "file_name": "/tmp/manifest.json", "dry_run": True},
         )
     ]
+
+
+def test_run_pam_project_in_process_supports_kcm_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = _provider(monkeypatch)
+    params = object()
+    provider._keeper_params = params
+    monkeypatch.setattr(
+        provider,
+        "_with_keeper_session_refresh",
+        lambda func: func(),
+    )
+
+    seen: list[tuple[object, dict[str, object]]] = []
+
+    keepercommander = types.ModuleType("keepercommander")
+    commands = types.ModuleType("keepercommander.commands")
+    pam_import = types.ModuleType("keepercommander.commands.pam_import")
+    kcm_import = types.ModuleType("keepercommander.commands.pam_import.kcm_import")
+    for module in (keepercommander, commands, pam_import):
+        module.__path__ = []  # type: ignore[attr-defined]
+
+    class FakeKcmCleanupCommand:
+        def get_parser(self) -> argparse.ArgumentParser:
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--config")
+            parser.add_argument("--dry-run", action="store_true")
+            return parser
+
+        def execute(self, call_params: object, **kwargs: object) -> str:
+            seen.append((call_params, dict(kwargs)))
+            print("cleanup ok")
+            return ""
+
+    kcm_import.PAMProjectKCMCleanupCommand = FakeKcmCleanupCommand
+    monkeypatch.setitem(sys.modules, "keepercommander", keepercommander)
+    monkeypatch.setitem(sys.modules, "keepercommander.commands", commands)
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_import", pam_import)
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_import.kcm_import", kcm_import)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_version.supports_pam_project_kcm_commands",
+        lambda: True,
+    )
+
+    output = provider._run_pam_project_in_process(
+        ["pam", "project", "kcm-cleanup", "--config", "Cfg", "--dry-run"]
+    )
+
+    assert output.strip() == "cleanup ok"
+    assert seen == [(params, {"config": "Cfg", "dry_run": True})]
 
 
 def test_get_keeper_params_wraps_generic_helper_failure(

@@ -39,6 +39,8 @@ from keeper_manifest.providers._commander_facade import (
     keeper_vault_module,
     pam_project_extend_command_class,
     pam_project_import_command_class,
+    pam_project_kcm_cleanup_command_class,
+    pam_project_kcm_import_command_class,
     record_remove_command_class,
 )
 from keeper_manifest.providers.commander_cli import (
@@ -205,27 +207,57 @@ class _CommanderSdkAdapter:
         *,
         dry_run: bool,
         has_existing: bool,
+        project_subcommand: str | None = None,
+        command_kwargs: Mapping[str, Any] | None = None,
     ) -> Mapping[str, Any]:
         params = self._params_or_login()
-        payload = to_pam_import_json(manifest_source)
+        subcommand = project_subcommand or ("extend" if has_existing else "import")
         temp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as handle:
-                json.dump(payload, handle, indent=2)
-                temp_path = Path(handle.name)
-            if has_existing:
-                result = pam_project_extend_command_class()().execute(
-                    params,
-                    config=_first_pam_config_name(payload),
-                    file_name=str(temp_path),
-                    dry_run=dry_run,
+            if subcommand in {"import", "extend"}:
+                payload = to_pam_import_json(manifest_source)
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as handle:
+                    json.dump(payload, handle, indent=2)
+                    temp_path = Path(handle.name)
+                if subcommand == "extend":
+                    result = pam_project_extend_command_class()().execute(
+                        params,
+                        config=_first_pam_config_name(payload),
+                        file_name=str(temp_path),
+                        dry_run=dry_run,
+                    )
+                else:
+                    result = pam_project_import_command_class()().execute(
+                        params,
+                        project_name=plan.manifest_name,
+                        file_name=str(temp_path),
+                        dry_run=dry_run,
+                    )
+            elif subcommand in {"kcm-import", "kcm-cleanup"}:
+                from keeper_manifest.providers.commander_version import (
+                    supports_pam_project_kcm_commands,
                 )
+
+                if not supports_pam_project_kcm_commands():
+                    raise CapabilityError(
+                        reason=(
+                            "PAM project KCM helpers are unavailable: keepercommander is "
+                            "missing kcm-import/kcm-cleanup support (requires 18.0.9+)"
+                        ),
+                        next_action="upgrade with pip install -U 'keepercommander>=18.0.9,<19'",
+                    )
+                kwargs = dict(command_kwargs or {})
+                if subcommand == "kcm-import":
+                    kwargs.setdefault("project_name", plan.manifest_name)
+                    kwargs.setdefault("dry_run", dry_run)
+                    result = pam_project_kcm_import_command_class()().execute(params, **kwargs)
+                else:
+                    kwargs.setdefault("dry_run", dry_run)
+                    result = pam_project_kcm_cleanup_command_class()().execute(params, **kwargs)
             else:
-                result = pam_project_import_command_class()().execute(
-                    params,
-                    project_name=plan.manifest_name,
-                    file_name=str(temp_path),
-                    dry_run=dry_run,
+                raise CapabilityError(
+                    reason=f"unsupported PAM project helper subcommand: {subcommand}",
+                    next_action="use import, extend, kcm-import, or kcm-cleanup",
                 )
             return result if isinstance(result, Mapping) else {}
         except Exception as exc:

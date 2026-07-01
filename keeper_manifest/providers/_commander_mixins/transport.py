@@ -273,7 +273,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
             len(args) >= 3
             and args[0] == "pam"
             and args[1] == "project"
-            and args[2] in {"import", "extend"}
+            and args[2] in {"import", "extend", "kcm-import", "kcm-cleanup"}
         ):
             return self._run_pam_project_in_process(args)
         if (
@@ -981,12 +981,9 @@ class _TransportMixin(_ServiceModeTransportMixin):
             ) from exc
 
     def _run_pam_project_in_process(self, args: list[str]) -> str:
-        """Parse argv for pam project {import,extend} and call the        Commander class directly with a logged-in KeeperParams. Returns
-        whatever the command printed to stdout, so callers that greppy the
-        output (e.g. for access_token) keep working.
-        """
+        """Run ``pam project`` apply and KCM helper verbs in-process."""
         subcmd = args[2]
-        parsed = _parse_pam_project_args(args[3:])
+        parsed = _parse_pam_project_args(args[3:]) if subcmd in {"import", "extend"} else None
 
         stdout = ""
         stderr = ""
@@ -1014,7 +1011,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
                             file_name=parsed.get("file"),
                             dry_run=parsed.get("dry_run", False),
                         )
-                    else:
+                    elif subcmd == "extend":
                         from keepercommander.commands.pam_import.extend import (
                             PAMProjectExtendCommand,
                         )
@@ -1026,6 +1023,33 @@ class _TransportMixin(_ServiceModeTransportMixin):
                             file_name=parsed.get("file"),
                             dry_run=parsed.get("dry_run", False),
                         )
+                    else:
+                        from keeper_manifest.providers.commander_version import (
+                            supports_pam_project_kcm_commands,
+                        )
+
+                        if not supports_pam_project_kcm_commands():
+                            raise CapabilityError(
+                                reason=(
+                                    "PAM project KCM helpers are unavailable: keepercommander "
+                                    "is missing kcm-import/kcm-cleanup support (requires 18.0.9+)"
+                                ),
+                                next_action="upgrade with pip install -U 'keepercommander>=18.0.9,<19'",
+                            )
+                        if subcmd == "kcm-import":
+                            from keepercommander.commands.pam_import.kcm_import import (
+                                PAMProjectKCMImportCommand,
+                            )
+
+                            cmd = PAMProjectKCMImportCommand()
+                        else:
+                            from keepercommander.commands.pam_import.kcm_import import (
+                                PAMProjectKCMCleanupCommand,
+                            )
+
+                            cmd = PAMProjectKCMCleanupCommand()
+                        parsed_kcm = vars(cmd.get_parser().parse_args(args[3:]))
+                        cmd.execute(params, **parsed_kcm)
             finally:
                 stdout = buf_out.getvalue()
                 stderr = buf_err.getvalue()

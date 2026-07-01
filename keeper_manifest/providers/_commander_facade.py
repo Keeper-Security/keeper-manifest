@@ -112,6 +112,24 @@ def pam_project_extend_command_class() -> type[CommanderCommand]:
     )
 
 
+def pam_project_kcm_import_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr(
+            "keepercommander.commands.pam_import.kcm_import", "PAMProjectKCMImportCommand"
+        ),
+    )
+
+
+def pam_project_kcm_cleanup_command_class() -> type[CommanderCommand]:
+    return cast(
+        "type[CommanderCommand]",
+        commander_attr(
+            "keepercommander.commands.pam_import.kcm_import", "PAMProjectKCMCleanupCommand"
+        ),
+    )
+
+
 def pam_gateway_list_command_class() -> type[CommanderCommand]:
     return cast(
         "type[CommanderCommand]",
