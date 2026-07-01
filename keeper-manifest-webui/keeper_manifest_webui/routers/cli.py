@@ -20,6 +20,14 @@ from keeper_manifest_webui.providers import provider_environment
 _ALLOWED_EXECUTABLES = ("keeper-manifest", "keeper")
 
 
+def _coerce_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
 def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
     @app.post("/api/cli/execute", dependencies=auth)
     def cli_execute(req: CliExecuteRequest) -> CommandResult:
@@ -170,8 +178,8 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
                 duration_ms = int((time.monotonic() - started) * 1000)
                 return CommandResult(
                     exit_code=124,
-                    stdout=_redact_string(exc.stdout) if exc.stdout else "",
-                    stderr=f"Command timed out after 120s:\n{_redact_string(exc.stderr) if exc.stderr else ''}",
+                    stdout=_redact_string(_coerce_text(exc.stdout)),
+                    stderr=f"Command timed out after 120s:\n{_redact_string(_coerce_text(exc.stderr))}",
                     duration_ms=duration_ms,
                     command=_redact_argv(cmd),
                 )

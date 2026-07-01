@@ -28,8 +28,7 @@ const STORE_KEYS = {
 const VIEW_TITLES = {
   dashboard: ["Dashboard", "Health, environment, and quick actions"],
   manifests: ["Manifests", "Browse and preview manifests under your workspace"],
-  vault: ["Keeper Vault", "Browse and securely manage your Password Manager credentials"],
-  keeperdb: ["KeeperDB Proxy", "Configure local secure proxies and access policies for PAM databases"],
+  assistant: ["AI Assistant", "Natural-language manifest help — validate, plan, dry-run (never live-apply)"],
   validate: ["Validate", "Schema, graph, and optional online checks"],
   plan: ["Plan", "Compute the delta between manifest and provider"],
   diff: ["Diff", "Field-level view of pending changes"],
@@ -358,6 +357,10 @@ function showView(view) {
   $("#topbarSubtitle").textContent = sub;
   if (view === "dashboard") refreshHealth();
   if (view === "timeline") refreshTimeline();
+  if (view === "assistant") {
+    _ensureAssistantLoaded();
+    setTimeout(() => $("#assistantInput")?.focus(), 50);
+  }
   if (view === "cli") {
     const pSpan = $("#cliSelectedProvider");
     if (pSpan) pSpan.textContent = state.provider;
@@ -1442,8 +1445,7 @@ function wire() {
   wireAck($("#importDryRun"), $("#importAck"));
   _initMigrate();
   _initTimeline();
-  _initVault();
-  _initKeeperDb();
+  _initAssistantView();
   _initCliView();
 
   // Keyboard shortcut: Cmd/Ctrl+Enter triggers the active view's primary action.
@@ -1469,947 +1471,222 @@ function wire() {
 }
 
 // ---------------------------------------------------------------------------
-// Keeper Vault & Password Manager Controller
+// AI Assistant Controller
 // ---------------------------------------------------------------------------
 
-let vaultRecords = [];
-let selectedRecordId = null;
+const assistantState = {
+  loaded: false,
+  loading: false,
+  status: null,
+  thread: [],
+};
 
-const DEFAULT_MOCK_RECORDS = [
-  {
-    id: "rec.db.prod",
-    title: "Production Postgres DB",
-    type: "databaseCredentials",
-    user: "postgres_admin",
-    pass: "postgres_mock_pass_redacted",
-    url: "jdbc:postgresql://db-prod.internal:5432/main",
-    notes: "Primary production database. Credentials rotated weekly via rotation-policy.v1.",
-    custom: [
-      { name: "host", value: "db-prod.internal" },
-      { name: "port", value: "5432" },
-      { name: "ssl_mode", value: "verify-full" }
-    ]
-  },
-  {
-    id: "rec.api.deploy",
-    title: "AWS API Deploy Key",
-    type: "login",
-    user: "aws_deploy_role",
-    pass: "MOCK_AWS_SECRET_KEY_REDACTED",
-    url: "https://aws.amazon.com",
-    notes: "Deployer IAM credential used by CI workflows.",
-    custom: [
-      { name: "region", value: "us-east-1" },
-      { name: "mfa_enabled", value: "true" }
-    ]
-  },
-  {
-    id: "rec.ssh.bastion",
-    title: "Bastion SSH Private Key",
-    type: "sshKeys",
-    user: "bastion_user",
-    pass: "MOCK_SSH_KEY_PLACEHOLDER_DO_NOT_USE",
-    url: "ssh://bastion.internal",
-    notes: "SSH key for secondary tunnel path. Monitored via connection-profile.v1.",
-    custom: [
-      { name: "key_type", value: "rsa" },
-      { name: "bits", value: "4096" }
-    ]
+function _assistantManifestPath() {
+  return state.manifestPath || "examples/your-manifest.yaml";
+}
+
+function _assistantManifestLabel() {
+  return state.manifestPath || "Pick a manifest for manifest-specific questions.";
+}
+
+function _renderAssistantManifestState() {
+  const el = $("#assistantManifestStatus");
+  if (el) {
+    el.textContent = state.manifestPath
+      ? `Active manifest: ${state.manifestPath}`
+      : "Pick a manifest for manifest-specific questions.";
   }
-];
-
-function _initVault() {
-  const searchInput = $("#vaultSearch");
-  const listContainer = $("#vaultList");
-  const addRecordBtn = $("#btnVaultAddRecord");
-  
-  const detailPanel = $("#vaultRecordDetails");
-  const emptyState = $("#vaultEmptyState");
-  
-  const viewModeSec = $("#vaultDetailViewMode");
-  const editModeSec = $("#vaultDetailEditMode");
-  const terminalModeSec = $("#vaultDetailTerminalMode");
-  
-  if (!listContainer) return;
-
-  // Search filter
-  searchInput.addEventListener("input", () => {
-    renderVaultList(searchInput.value);
-  });
-
-  // Add Record
-  addRecordBtn.addEventListener("click", () => {
-    selectedRecordId = "new-" + Date.now();
-    const newRecord = {
-      id: selectedRecordId,
-      title: "New Record",
-      type: "login",
-      user: "",
-      pass: "",
-      url: "",
-      notes: "",
-      custom: []
-    };
-    vaultRecords.push(newRecord);
-    renderVaultList();
-    showVaultRecord(selectedRecordId);
-    $("#btnVaultEditRecord").click(); // Trigger edit mode immediately
-  });
-
-  // Edit Mode Buttons
-  $("#btnVaultEditRecord").addEventListener("click", () => {
-    viewModeSec.style.display = "none";
-    editModeSec.style.display = "flex";
-    populateEditForm();
-  });
-
-  $("#btnVaultCancelEdit").addEventListener("click", () => {
-    if (String(selectedRecordId).startsWith("new-") && !vaultRecords.find(r => r.id === selectedRecordId)?.user) {
-      // Clean up empty unsaved new record
-      vaultRecords = vaultRecords.filter(r => r.id !== selectedRecordId);
-      selectedRecordId = null;
-      renderVaultList();
-      detailPanel.style.display = "none";
-      emptyState.style.display = "flex";
-    } else {
-      editModeSec.style.display = "none";
-      viewModeSec.style.display = "flex";
-      $("#passwordGeneratorWidget").style.display = "none";
-    }
-  });
-
-  $("#btnVaultSaveRecord").addEventListener("click", () => {
-    saveRecordData();
-  });
-
-  $("#btnVaultDeleteRecord").addEventListener("click", () => {
-    if (confirm("Are you sure you want to permanently delete this vault record?")) {
-      vaultRecords = vaultRecords.filter(r => r.id !== selectedRecordId);
-      selectedRecordId = null;
-      renderVaultList();
-      detailPanel.style.display = "none";
-      emptyState.style.display = "flex";
-      toast("Record deleted", "info");
-      writeBackVaultManifest();
-    }
-  });
-
-  // Password Generator Actions
-  $("#btnShowPassGen").addEventListener("click", (e) => {
-    e.preventDefault();
-    const widget = $("#passwordGeneratorWidget");
-    widget.style.display = widget.style.display === "none" ? "flex" : "none";
-    updatePassGenStrength();
-  });
-
-  $("#passGenLen").addEventListener("input", () => {
-    $("#passGenLenLabel").textContent = $("#passGenLen").value;
-    updatePassGenStrength();
-  });
-  
-  ["Upper", "Lower", "Numbers", "Symbols"].forEach(id => {
-    $(`#passGen${id}`).addEventListener("change", updatePassGenStrength);
-  });
-
-  $("#btnPassGenGenerate").addEventListener("click", (e) => {
-    e.preventDefault();
-    const len = parseInt($("#passGenLen").value);
-    const upper = $("#passGenUpper").checked;
-    const lower = $("#passGenLower").checked;
-    const nums = $("#passGenNumbers").checked;
-    const syms = $("#passGenSymbols").checked;
-    
-    const pass = generateSecurePassword(len, upper, lower, nums, syms);
-    $("#vaultEditPass").value = pass;
-    $("#vaultEditPass").type = "text"; // make visible momentarily
-    toast("New secure password generated", "info");
-  });
-
-  // Copy buttons
-  $$(".btn-copy").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const targetId = btn.dataset.target;
-      const val = $(`#${targetId}`).textContent;
-      navigator.clipboard.writeText(val);
-      toast("Value copied to clipboard", "info");
-    });
-  });
-
-  $(".btn-toggle-pass").addEventListener("click", () => {
-    const el = $("#vaultDetailPass");
-    const rec = vaultRecords.find(r => r.id === selectedRecordId);
-    if (!rec) return;
-    if (el.textContent === "••••••••") {
-      el.textContent = rec.pass;
-      el.classList.remove("detail-field__text--password");
-      $(".btn-toggle-pass").textContent = "🙈";
-    } else {
-      el.textContent = "••••••••";
-      el.classList.add("detail-field__text--password");
-      $(".btn-toggle-pass").textContent = "👁️";
-    }
-  });
-
-  $(".btn-copy-pass").addEventListener("click", () => {
-    const rec = vaultRecords.find(r => r.id === selectedRecordId);
-    if (rec) {
-      navigator.clipboard.writeText(rec.pass);
-      toast("Password copied to clipboard", "info");
-    }
-  });
-
-  $("#btnVaultAddCustomField").addEventListener("click", (e) => {
-    e.preventDefault();
-    appendEditCustomFieldRow("", "");
-  });
-
-  // Connect / Terminal Trigger Actions
-  $("#btnVaultConnect")?.addEventListener("click", () => {
-    const rec = vaultRecords.find(r => r.id === selectedRecordId);
-    if (!rec) return;
-
-    viewModeSec.style.display = "none";
-    terminalModeSec.style.display = "flex";
-    const termLines = $("#vaultTerminalLines");
-    termLines.innerHTML = "";
-    $("#vaultTerminalInput").value = "";
-    $("#vaultTerminalInput").focus();
-
-    const lines = [
-      "Connecting to target gateway...",
-      "Resolving endpoint and credentials from local vault metadata...",
-      `Injected credentials for "${rec.title}" (ID: ${rec.id}) via secure local memory.`,
-    ];
-    if (rec.type === "sshKeys") {
-      lines.push(
-        "Verifying host keys...",
-        "Authenticating with private key...",
-        "Connection established. Interactive shell spawned successfully.",
-        "",
-        "Welcome to Rocky Linux 9 (sandbox instance).",
-        "System resources: 0.12% CPU, 452MB/1.9GB RAM, 14.2GB/20GB HDD.",
-        "Security update check: 0 package upgrades available.",
-        `Logged in as: ${rec.user || 'ec2-user'}`,
-        'Type "help" or "?" to see available sandbox commands.',
-        ""
-      );
-      $("#vaultTerminalPrompt").textContent = `${rec.user || 'ec2-user'}@rocky-sandbox:~$ `;
-    } else {
-      lines.push(
-        "Establishing tunnel proxy to target PostgreSQL database...",
-        "Port forwarding rule loaded: localhost:5432 -> 10.0.0.10:5432.",
-        "Launching interactive psql shell...",
-        "",
-        "psql (15.3, server 14.8)",
-        'Type "help" or "?" for help. Type "exit" to quit.',
-        ""
-      );
-      $("#vaultTerminalPrompt").textContent = "postgres=# ";
-    }
-
-    let i = 0;
-    const interval = setInterval(() => {
-      if (i < lines.length) {
-        appendTerminalLine(lines[i]);
-        i++;
-      } else {
-        clearInterval(interval);
-        $("#vaultTerminalInput").focus();
-      }
-    }, 150);
-  });
-
-  $("#btnVaultCloseTerminal")?.addEventListener("click", () => {
-    terminalModeSec.style.display = "none";
-    viewModeSec.style.display = "flex";
-  });
-
-  $("#vaultTerminalInput")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      const cmd = e.target.value;
-      e.target.value = "";
-      
-      const prompt = $("#vaultTerminalPrompt").textContent;
-      appendTerminalLine(prompt + cmd);
-      
-      const rec = vaultRecords.find(r => r.id === selectedRecordId);
-      if (cmd.trim()) {
-        handleTerminalCommand(cmd.trim(), rec);
-      }
-    }
-  });
-
-  // Navigation load hook
-  window.addEventListener("hashchange", () => {
-    if (location.hash === "#vault") {
-      loadVaultFromManifestOrMock();
-    }
-  });
-  
-  if (location.hash === "#vault") {
-    loadVaultFromManifestOrMock();
+  const hint = $("#assistantManifestHint");
+  if (hint) {
+    hint.textContent = state.manifestPath
+      ? `Config snippet now points at ${state.manifestPath}.`
+      : "The config snippet uses your active manifest path when one is selected.";
   }
 }
 
-async function loadVaultFromManifestOrMock() {
-  if (state.manifestPath) {
-    try {
-      const res = await api(`/api/manifest?path=${encodeURIComponent(state.manifestPath)}`);
-      if (res && res.content && res.content.includes("keeper-vault.v1")) {
-        parseVaultManifestYAML(res.content);
-        renderVaultList();
-        return;
-      }
-    } catch (_) {
-      // Fallback
-    }
+function _assistantConfigJson() {
+  const base = assistantState.status?.mcp_client_config || {
+    mcpServers: {
+      "keeper-manifest": {
+        command: "keeper-manifest-mcp-server",
+        env: { KEEPER_MANIFEST_MCP_MANIFEST: "__ACTIVE_MANIFEST_PATH__" },
+      },
+    },
+  };
+  const clone = JSON.parse(JSON.stringify(base));
+  if (clone.mcpServers?.["keeper-manifest"]) {
+    clone.mcpServers["keeper-manifest"].env = clone.mcpServers["keeper-manifest"].env || {};
+    clone.mcpServers["keeper-manifest"].env.KEEPER_MANIFEST_MCP_MANIFEST = _assistantManifestPath();
   }
-  // Load standard mocks
-  vaultRecords = JSON.parse(JSON.stringify(DEFAULT_MOCK_RECORDS));
-  renderVaultList();
+  return JSON.stringify(clone, null, 2);
 }
 
-function parseVaultManifestYAML(yamlText) {
-  vaultRecords = [];
-  try {
-    // Regex parsing designed for standard keeper-vault.v1 shape
-    const recordBlocks = yamlText.split(/\s*-\s+uid_ref:\s*/);
-    if (recordBlocks.length <= 1) return;
-    
-    for (let i = 1; i < recordBlocks.length; i++) {
-      const block = recordBlocks[i];
-      const lines = block.split("\n");
-      const uid_ref = lines[0].trim();
-      
-      let title = uid_ref;
-      let type = "login";
-      let user = "";
-      let pass = "";
-      let url = "";
-      let notes = "";
-      let custom = [];
-      
-      let inCustomFields = false;
-      
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        
-        // Handle indent changes
-        if (line.match(/^\s{4,}[a-zA-Z]/)) {
-          // nested property
-        } else if (line.match(/^\s{2}[a-zA-Z]/)) {
-          inCustomFields = false;
-        }
-
-        if (trimmed.startsWith("title:")) {
-          title = trimmed.split("title:")[1].trim().replace(/^['"]|['"]$/g, "");
-        } else if (trimmed.startsWith("type:")) {
-          type = trimmed.split("type:")[1].trim().replace(/^['"]|['"]$/g, "");
-        } else if (trimmed.startsWith("user:") || trimmed.startsWith("username:")) {
-          user = trimmed.split(/user:|username:/)[1].trim().replace(/^['"]|['"]$/g, "");
-        } else if (trimmed.startsWith("password:") || trimmed.startsWith("pass:")) {
-          pass = trimmed.split(/password:|pass:/)[1].trim().replace(/^['"]|['"]$/g, "");
-        } else if (trimmed.startsWith("url:") || trimmed.startsWith("website:")) {
-          url = trimmed.split(/url:|website:/)[1].trim().replace(/^['"]|['"]$/g, "");
-        } else if (trimmed.startsWith("notes:")) {
-          notes = trimmed.split("notes:")[1].trim().replace(/^['"]|['"]$/g, "");
-        } else if (trimmed.startsWith("custom_fields:") || trimmed.startsWith("fields:")) {
-          inCustomFields = true;
-        } else if (inCustomFields && trimmed.includes(":")) {
-          const parts = trimmed.split(":");
-          custom.push({
-            name: parts[0].trim(),
-            value: parts.slice(1).join(":").trim().replace(/^['"]|['"]$/g, "")
-          });
-        }
-      }
-      
-      vaultRecords.push({
-        id: uid_ref,
-        title: title,
-        type: type,
-        user: user,
-        pass: pass,
-        url: url,
-        notes: notes,
-        custom: custom
-      });
-    }
-  } catch (e) {
-    toast("Failed parsing Vault YAML - loaded mock records", "warn");
-    vaultRecords = JSON.parse(JSON.stringify(DEFAULT_MOCK_RECORDS));
-  }
-}
-
-async function writeBackVaultManifest() {
-  if (!state.manifestPath) return;
-  
-  // Format standard vault-manifest YAML
-  let yaml = `schema: keeper-vault.v1\nrecords:\n`;
-  for (const r of vaultRecords) {
-    yaml += `  - uid_ref: "${r.id}"\n`;
-    yaml += `    title: "${r.title.replace(/"/g, '\\"')}"\n`;
-    yaml += `    type: "${r.type}"\n`;
-    if (r.user) yaml += `    user: "${r.user.replace(/"/g, '\\"')}"\n`;
-    if (r.pass) yaml += `    password: "${r.pass.replace(/"/g, '\\"')}"\n`;
-    if (r.url) yaml += `    url: "${r.url}"\n`;
-    if (r.notes) yaml += `    notes: "${r.notes.replace(/\n/g, '\\n').replace(/"/g, '\\"')}"\n`;
-    if (r.custom && r.custom.length > 0) {
-      yaml += `    custom_fields:\n`;
-      for (const f of r.custom) {
-        if (f.name && f.value) {
-          yaml += `      ${f.name}: "${f.value.replace(/"/g, '\\"')}"\n`;
-        }
-      }
-    }
-  }
-  
-  try {
-    await api("/api/manifest", {
-      method: "PUT",
-      body: JSON.stringify({ path: state.manifestPath, content: yaml })
-    });
-    toast("Vault manifest updated on disk", "ok");
-  } catch (e) {
-    toast("Could not save manifest to disk", "err");
-  }
-}
-
-function renderVaultList(filterStr = "") {
-  const listContainer = $("#vaultList");
-  listContainer.innerHTML = "";
-  
-  const low = filterStr.toLowerCase().trim();
-  const filtered = vaultRecords.filter(r => 
-    r.title.toLowerCase().includes(low) || 
-    r.user.toLowerCase().includes(low) || 
-    r.id.toLowerCase().includes(low)
-  );
-
-  if (filtered.length === 0) {
-    listContainer.innerHTML = `<div class="vault-empty-search muted">No records found.</div>`;
+function _renderAssistantMessages() {
+  const host = $("#assistantMessages");
+  if (!host) return;
+  if (!assistantState.thread.length) {
+    host.innerHTML = `
+      <div class="assistant-message assistant-message--assistant">
+        <div class="assistant-message__role">Assistant</div>
+        <div class="assistant-message__body">Ask about a selected manifest, family schema, refusal reason, plan output, or dry-run impact.</div>
+      </div>`;
     return;
   }
-
-  filtered.forEach(r => {
-    const item = document.createElement("div");
-    item.className = `vault-item ${r.id === selectedRecordId ? "is-active" : ""}`;
-    item.setAttribute("role", "option");
-    item.setAttribute("tabindex", "0");
-    
-    let icon = "🔑";
-    if (r.type === "databaseCredentials") icon = "🗄️";
-    else if (r.type === "serverCredentials") icon = "🖥️";
-    else if (r.type === "sshKeys") icon = "🔐";
-    else if (r.type === "generalNote") icon = "📝";
-
-    item.innerHTML = `
-      <span class="vault-item__icon">${icon}</span>
-      <div class="vault-item__content">
-        <span class="vault-item__title">${escapeHtml(r.title)}</span>
-        <span class="vault-item__type">${escapeHtml(r.user || r.id)}</span>
-      </div>
-    `;
-    
-    item.addEventListener("click", () => {
-      selectedRecordId = r.id;
-      $$(".vault-item").forEach(el => el.classList.remove("is-active"));
-      item.classList.add("is-active");
-      showVaultRecord(r.id);
-    });
-
-    listContainer.appendChild(item);
-  });
+  host.innerHTML = assistantState.thread
+    .map(
+      (msg) => `
+        <div class="assistant-message assistant-message--${escapeHtml(msg.role)}">
+          <div class="assistant-message__role">${escapeHtml(msg.role)}</div>
+          <div class="assistant-message__body">${escapeHtml(msg.content).replace(/\n/g, "<br>")}</div>
+        </div>`,
+    )
+    .join("");
+  host.scrollTop = host.scrollHeight;
 }
 
-function showVaultRecord(id) {
-  const rec = vaultRecords.find(r => r.id === id);
-  if (!rec) return;
-
-  $("#vaultEmptyState").style.display = "none";
-  $("#vaultRecordDetails").style.display = "flex";
-  $("#vaultDetailViewMode").style.display = "flex";
-  $("#vaultDetailEditMode").style.display = "none";
-  $("#vaultDetailTerminalMode").style.display = "none";
-  $("#passwordGeneratorWidget").style.display = "none";
-
-  const btnConnect = $("#btnVaultConnect");
-  if (btnConnect) {
-    if ((rec.type === "sshKeys" || rec.type === "databaseCredentials") && window.__KEEPER_MANIFEST_WEBUI_DEMO === true) {
-      btnConnect.style.display = "inline-flex";
-    } else {
-      btnConnect.style.display = "none";
-    }
-  }
-
-  let icon = "🔑";
-  let label = "Login";
-  if (rec.type === "databaseCredentials") { icon = "🗄️"; label = "Database Credentials"; }
-  else if (rec.type === "serverCredentials") { icon = "🖥️"; label = "Server Credentials"; }
-  else if (rec.type === "sshKeys") { icon = "🔐"; label = "SSH Keys"; }
-  else if (rec.type === "generalNote") { icon = "📝"; label = "Secure Note"; }
-
-  $("#vaultDetailIcon").textContent = icon;
-  $("#vaultDetailTitle").textContent = rec.title;
-  $("#vaultDetailType").textContent = label;
-  
-  $("#vaultDetailUser").textContent = rec.user || "(none)";
-  $("#vaultDetailPass").textContent = "••••••••";
-  $(".btn-toggle-pass").textContent = "👁️";
-  
-  const urlAnchor = $("#vaultDetailUrl");
-  if (rec.url) {
-    urlAnchor.href = rec.url;
-    urlAnchor.textContent = rec.url;
-    urlAnchor.style.display = "inline-block";
-    urlAnchor.parentElement.parentElement.style.display = "flex";
-  } else {
-    urlAnchor.parentElement.parentElement.style.display = "none";
-  }
-
-  // Render Custom fields
-  const customList = $("#vaultDetailCustomFieldsList");
-  customList.innerHTML = "";
-  if (rec.custom && rec.custom.length > 0) {
-    $("#vaultDetailCustomFieldsGroup").style.display = "flex";
-    rec.custom.forEach(f => {
-      if (!f.name || !f.value) return;
-      const row = document.createElement("div");
-      row.className = "custom-field-row";
-      row.innerHTML = `
-        <span class="custom-field-row__name">${escapeHtml(f.name)}</span>
-        <span class="custom-field-row__value">${escapeHtml(f.value)}</span>
-      `;
-      customList.appendChild(row);
-    });
-  } else {
-    $("#vaultDetailCustomFieldsGroup").style.display = "none";
-  }
-
-  const notesEl = $("#vaultDetailNotes");
-  notesEl.textContent = rec.notes || "";
-  notesEl.parentElement.parentElement.style.display = rec.notes ? "flex" : "none";
-}
-
-function populateEditForm() {
-  const rec = vaultRecords.find(r => r.id === selectedRecordId);
-  if (!rec) return;
-
-  $("#vaultEditTitle").value = rec.title;
-  $("#vaultEditType").value = rec.type;
-  $("#vaultEditUser").value = rec.user;
-  $("#vaultEditPass").value = rec.pass;
-  $("#vaultEditPass").type = "password";
-  $("#vaultEditUrl").value = rec.url;
-  $("#vaultEditNotes").value = rec.notes;
-
-  // Custom Fields
-  const container = $("#vaultEditCustomFields");
-  container.innerHTML = "";
-  if (rec.custom && rec.custom.length > 0) {
-    rec.custom.forEach(f => appendEditCustomFieldRow(f.name, f.value));
-  }
-}
-
-function appendEditCustomFieldRow(name = "", val = "") {
-  const container = $("#vaultEditCustomFields");
-  const row = document.createElement("div");
-  row.className = "edit-custom-field-row";
-  row.innerHTML = `
-    <input class="input edit-custom-name" placeholder="Name" value="${escapeHtml(name)}" style="flex:1" />
-    <input class="input edit-custom-value" placeholder="Value" value="${escapeHtml(val)}" style="flex:2" />
-    <button class="btn btn--danger btn-del-custom" style="padding:4px 10px">×</button>
-  `;
-  
-  row.querySelector(".btn-del-custom").addEventListener("click", (e) => {
-    e.preventDefault();
-    row.remove();
-  });
-  
-  container.appendChild(row);
-}
-
-function saveRecordData() {
-  const rec = vaultRecords.find(r => r.id === selectedRecordId);
-  if (!rec) return;
-
-  const newTitle = $("#vaultEditTitle").value.trim();
-  if (!newTitle) {
-    toast("Title is required", "err");
+function _renderAssistantToolCalls(toolCalls = []) {
+  const host = $("#assistantToolCalls");
+  if (!host) return;
+  if (!toolCalls.length) {
+    host.innerHTML = "";
     return;
   }
+  host.innerHTML = toolCalls
+    .map((call, idx) => {
+      const args = escapeHtml(JSON.stringify(call.args || {}, null, 2));
+      const summary = escapeHtml(call.result_summary || "");
+      return `
+        <details class="assistant-tool-call" ${idx === toolCalls.length - 1 ? "open" : ""}>
+          <summary>${escapeHtml(call.tool || "tool")} — ${summary}</summary>
+          <pre>${args}</pre>
+        </details>`;
+    })
+    .join("");
+}
 
-  rec.title = newTitle;
-  rec.type = $("#vaultEditType").value;
-  rec.user = $("#vaultEditUser").value.trim();
-  rec.pass = $("#vaultEditPass").value;
-  rec.url = $("#vaultEditUrl").value.trim();
-  rec.notes = $("#vaultEditNotes").value.trim();
+function _renderAssistantStatus() {
+  const status = assistantState.status;
+  if (!status) return;
 
-  // Gather custom fields
-  rec.custom = [];
-  $$(".edit-custom-field-row").forEach(row => {
-    const name = row.querySelector(".edit-custom-name").value.trim();
-    const value = row.querySelector(".edit-custom-value").value.trim();
-    if (name && value) {
-      rec.custom.push({ name, value });
+  const configuredPill = $("#assistantConfiguredPill");
+  if (configuredPill) {
+    configuredPill.textContent = status.configured
+      ? `Mode A ready · ${status.provider}/${status.model}`
+      : "Mode A key missing";
+    configuredPill.className = `pill ${status.configured ? "pill--ok" : "pill--warn"}`;
+  }
+
+  const mcpPill = $("#assistantMcpPill");
+  if (mcpPill) {
+    mcpPill.textContent = status.mcp_available ? "Mode B MCP ready" : "Mode B MCP unavailable";
+    mcpPill.className = `pill ${status.mcp_available ? "pill--ok" : "pill--err"}`;
+  }
+
+  const summary = $("#assistantMcpSummary");
+  if (summary) {
+    summary.textContent = status.mcp_available
+      ? `MCP exports ${status.tools.length} read-only tools. Copy config into Cursor or Claude Desktop.`
+      : "MCP runtime unavailable in this checkout. In-app chat may still explain config issues.";
+  }
+
+  const banner = $("#assistantConfigBanner");
+  const bannerText = $("#assistantConfigBannerText");
+  if (banner) banner.hidden = !!status.configured;
+  if (bannerText && !status.configured) {
+    bannerText.textContent =
+      "Set KEEPER_MANIFEST_WEBUI_LLM_KEY on server to enable in-app chat. Mode B below still works.";
+  }
+
+  const toolList = $("#assistantToolList");
+  if (toolList) {
+    toolList.innerHTML = (status.tools || [])
+      .map(
+        (tool) => `<span class="assistant-tool-chip" title="${escapeHtml(tool.description || "")}">${escapeHtml(tool.name || "tool")}</span>`,
+      )
+      .join("");
+  }
+
+  const config = $("#assistantMcpConfig");
+  if (config) config.textContent = _assistantConfigJson();
+  _renderAssistantManifestState();
+}
+
+async function _ensureAssistantLoaded(force = false) {
+  if (assistantState.loading) return;
+  if (assistantState.loaded && !force) {
+    _renderAssistantStatus();
+    return;
+  }
+  assistantState.loading = true;
+  try {
+    assistantState.status = await api("/api/assistant/status");
+    assistantState.loaded = true;
+    _renderAssistantStatus();
+  } catch (e) {
+    toast(`Assistant status failed: ${e.message}`, "err");
+  } finally {
+    assistantState.loading = false;
+  }
+}
+
+async function _sendAssistantChat() {
+  const input = $("#assistantInput");
+  const btn = $("#btnAssistantSend");
+  if (!input || !btn) return;
+  const content = input.value.trim();
+  if (!content) return;
+
+  assistantState.thread.push({ role: "user", content });
+  input.value = "";
+  _renderAssistantMessages();
+  _renderAssistantToolCalls([]);
+  setBusy(btn, true, "Sending...");
+  try {
+    const res = await api("/api/assistant/chat", {
+      method: "POST",
+      body: JSON.stringify({
+        messages: assistantState.thread,
+        manifest: state.manifestPath || null,
+        provider: state.provider,
+      }),
+    });
+    if (!res.configured) {
+      assistantState.status = assistantState.status || {};
+      assistantState.status.configured = false;
+      _renderAssistantStatus();
+    }
+    assistantState.thread.push({ role: "assistant", content: res.reply || "No reply returned." });
+    _renderAssistantMessages();
+    _renderAssistantToolCalls(res.tool_calls || []);
+  } catch (e) {
+    assistantState.thread.push({ role: "assistant", content: `Assistant error: ${e.message}` });
+    _renderAssistantMessages();
+  } finally {
+    setBusy(btn, false);
+    input.focus();
+  }
+}
+
+function _initAssistantView() {
+  $("#btnAssistantSend")?.addEventListener("click", () => {
+    _sendAssistantChat();
+  });
+  $("#assistantInput")?.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      _sendAssistantChat();
     }
   });
-
-  // Re-generate ID/UID if newly added
-  if (String(rec.id).startsWith("new-")) {
-    rec.id = "rec." + newTitle.toLowerCase().replace(/[^a-z0-9]/g, ".");
-    selectedRecordId = rec.id;
-  }
-
-  toast("Record details saved", "ok");
-  renderVaultList();
-  showVaultRecord(rec.id);
-  writeBackVaultManifest();
-}
-
-// ---------------------------------------------------------------------------
-// Password Generator Helper Functions
-// ---------------------------------------------------------------------------
-
-function generateSecurePassword(length, upper, lower, numbers, symbols) {
-  const charPools = {
-    upper: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-    lower: "abcdefghijklmnopqrstuvwxyz",
-    numbers: "0123456789",
-    symbols: "!@#$%^&*()_+-=[]{}|;:,.<>?"
-  };
-
-  const getRandomInt = (max) => {
-    const array = new Uint32Array(1);
-    window.crypto.getRandomValues(array);
-    return array[0] % max;
-  };
-
-  let pool = "";
-  let mandatory = [];
-
-  if (upper) { pool += charPools.upper; mandatory.push(charPools.upper[getRandomInt(charPools.upper.length)]); }
-  if (lower) { pool += charPools.lower; mandatory.push(charPools.lower[getRandomInt(charPools.lower.length)]); }
-  if (numbers) { pool += charPools.numbers; mandatory.push(charPools.numbers[getRandomInt(charPools.numbers.length)]); }
-  if (symbols) { pool += charPools.symbols; mandatory.push(charPools.symbols[getRandomInt(charPools.symbols.length)]); }
-
-  if (!pool) return "";
-
-  // Fill up the rest of the password
-  let rest = [];
-  for (let i = mandatory.length; i < length; i++) {
-    rest.push(pool[getRandomInt(pool.length)]);
-  }
-
-  // Combine and shuffle using Fisher-Yates with CSPRNG
-  const full = [...mandatory, ...rest];
-  for (let i = full.length - 1; i > 0; i--) {
-    const j = getRandomInt(i + 1);
-    [full[i], full[j]] = [full[j], full[i]];
-  }
-
-  return full.join("");
-}
-
-function updatePassGenStrength() {
-  const len = parseInt($("#passGenLen").value);
-  const upper = $("#passGenUpper").checked;
-  const lower = $("#passGenLower").checked;
-  const nums = $("#passGenNumbers").checked;
-  const syms = $("#passGenSymbols").checked;
-
-  let score = 0;
-  if (len >= 12) score += 1;
-  if (len >= 18) score += 1;
-  if (upper) score += 1;
-  if (lower) score += 1;
-  if (nums) score += 1;
-  if (syms) score += 1;
-
-  const bar = $("#passGenStrengthBar");
-  const label = $("#passGenStrengthLabel");
-  
-  bar.className = "strength-bar";
-
-  if (score <= 3 || len < 12) {
-    bar.classList.add("strength-bar--weak");
-    label.textContent = "Weak";
-    label.style.color = "var(--status-err-fg)";
-  } else if (score <= 5) {
-    bar.classList.add("strength-bar--medium");
-    label.textContent = "Medium";
-    label.style.color = "var(--status-warn-fg)";
-  } else {
-    bar.classList.add("strength-bar--strong");
-    label.textContent = "Strong";
-    label.style.color = "var(--status-ok-fg)";
-  }
-}
-
-// ---------------------------------------------------------------------------
-// KeeperDB Proxy & Session Policy Controller
-// ---------------------------------------------------------------------------
-
-let keeperDbs = [];
-const MOCK_DATABASES = [
-  { id: "smoke-db-postgres", title: "Acme Postgres DB", engine: "postgresql", uid_ref: "res.acme.postgres.prod", port: 5432, enabled: true, proxyPort: 5432 },
-  { id: "smoke-db-mysql", title: "Acme MySQL Staging", engine: "mysql", uid_ref: "res.acme.mysql.staging", port: 3306, enabled: false, proxyPort: "" },
-  { id: "smoke-db-oracle", title: "Acme Oracle Warehouse", engine: "oracle", uid_ref: "res.acme.oracle.prod", port: 1521, enabled: false, proxyPort: "" }
-];
-
-function _initKeeperDb() {
-  const dbSelect = $("#keeperDbSelect");
-  const proxyToggle = $("#keeperDbProxyToggle");
-  const localPort = $("#keeperDbLocalPort");
-  const ttlSlider = $("#keeperDbTtl");
-  const auditDdl = $("#keeperDbAuditDdl");
-  const logQueries = $("#keeperDbLogQueries");
-  const sqlAssist = $("#keeperDbSqlAssist");
-  
-  if (!dbSelect) return;
-
-  dbSelect.addEventListener("change", () => {
-    showDatabase(dbSelect.value);
-  });
-
-  proxyToggle.addEventListener("change", () => {
-    const rec = keeperDbs.find(d => d.id === dbSelect.value);
-    if (rec) rec.enabled = proxyToggle.checked;
-    generateCliCommand();
-  });
-
-  localPort.addEventListener("input", () => {
-    const rec = keeperDbs.find(d => d.id === dbSelect.value);
-    if (rec) rec.proxyPort = localPort.value.trim();
-    generateCliCommand();
-  });
-
-  ttlSlider.addEventListener("input", () => {
-    $("#keeperDbTtlVal").textContent = ttlSlider.value;
-  });
-
-  $("#btnKeeperDbSaveConfig").addEventListener("click", () => {
-    const rec = keeperDbs.find(d => d.id === dbSelect.value);
-    if (rec) {
-      rec.enabled = proxyToggle.checked;
-      rec.proxyPort = localPort.value.trim();
-      toast("KeeperDB Proxy configuration saved to manifest", "ok");
-    }
-  });
-
-  $("#btnCopyKeeperDbCmd").addEventListener("click", () => {
-    const code = $("#keeperDbCliCmd").textContent;
-    navigator.clipboard.writeText(code);
-    toast("CLI Command copied", "info");
-  });
-
-  // Hash change hooks
-  window.addEventListener("hashchange", () => {
-    if (location.hash === "#keeperdb") {
-      loadKeeperDbsFromManifest();
-    }
-  });
-
-  if (location.hash === "#keeperdb") {
-    loadKeeperDbsFromManifest();
-  }
-}
-
-async function loadKeeperDbsFromManifest() {
-  keeperDbs = JSON.parse(JSON.stringify(MOCK_DATABASES));
-  
-  if (state.manifestPath) {
+  $("#btnAssistantCopyConfig")?.addEventListener("click", async () => {
     try {
-      const res = await api(`/api/manifest?path=${encodeURIComponent(state.manifestPath)}`);
-      // Parse database fields if any are present
-      if (res && res.content) {
-        const matches = res.content.match(/connect_database:\s*['"]?([a-zA-Z0-9_.-]+)['"]?/g);
-        if (matches) {
-          keeperDbs = [];
-          matches.forEach((m, idx) => {
-            const dbRef = m.split(":")[1].trim().replace(/^['"]|['"]$/g, "");
-            keeperDbs.push({
-              id: "parsed-db-" + idx,
-              title: "Discovered DB " + dbRef,
-              engine: "postgresql",
-              uid_ref: dbRef,
-              port: 5432,
-              enabled: true,
-              proxyPort: 5432
-            });
-          });
-        }
-      }
-    } catch (_) {
-      // Fallback
+      await navigator.clipboard.writeText(_assistantConfigJson());
+      toast("Assistant MCP config copied", "ok");
+    } catch (e) {
+      toast(`Copy failed: ${e.message}`, "err");
     }
-  }
-
-  const dbSelect = $("#keeperDbSelect");
-  dbSelect.innerHTML = "";
-  keeperDbs.forEach(d => {
-    const opt = document.createElement("option");
-    opt.value = d.id;
-    opt.textContent = `${d.title} (${d.engine})`;
-    dbSelect.appendChild(opt);
   });
-
-  if (keeperDbs.length > 0) {
-    showDatabase(keeperDbs[0].id);
-  }
-}
-
-function showDatabase(id) {
-  const db = keeperDbs.find(d => d.id === id);
-  if (!db) return;
-
-  $("#keeperDbProxyToggle").checked = db.enabled;
-  $("#keeperDbLocalPort").value = db.proxyPort || "";
-  $("#keeperDbMiniDetails").innerHTML = `
-    <strong>Target Details</strong>
-    <div>UID Reference: <code>${escapeHtml(db.uid_ref)}</code></div>
-    <div>Target Engine: <code>${escapeHtml(db.engine)}</code></div>
-    <div>Default Port: <code>${db.port}</code></div>
-  `;
-
-  generateCliCommand();
-}
-
-function generateCliCommand() {
-  const dbSelect = $("#keeperDbSelect");
-  const db = keeperDbs.find(d => d.id === dbSelect.value);
-  if (!db) return;
-
-  const toggle = $("#keeperDbProxyToggle").checked;
-  const port = $("#keeperDbLocalPort").value.trim();
-
-  let cmd = `keeper pam tunnel edit ${db.uid_ref} --keeper-db-proxy ${toggle ? "on" : "off"}`;
-  if (toggle && port) {
-    cmd += ` --local-port ${port}`;
-  }
-
-  $("#keeperDbCliCmd").textContent = cmd;
-}
-
-function appendTerminalLine(text) {
-  const container = $("#vaultTerminalLines");
-  if (!container) return;
-  const div = document.createElement("div");
-  div.textContent = text;
-  container.appendChild(div);
-  const body = $("#vaultTerminalBody");
-  if (body) {
-    body.scrollTop = body.scrollHeight;
-  }
-}
-
-function handleTerminalCommand(cmd, rec) {
-  const low = cmd.toLowerCase().split(" ")[0];
-  if (rec.type === "sshKeys") {
-    switch (low) {
-      case "help":
-      case "?":
-        appendTerminalLine("Available commands:");
-        appendTerminalLine("  help, ?              - Show this help menu");
-        appendTerminalLine("  whoami               - Print active user name");
-        appendTerminalLine("  ls                   - List files in current directory");
-        appendTerminalLine("  cat <file>           - Display the content of a file");
-        appendTerminalLine("  keeper-manifest      - Run Keeper Manifest CLI control tool");
-        appendTerminalLine("  clear                - Clear terminal screen");
-        appendTerminalLine("  exit, quit           - Close this terminal session");
-        break;
-      case "whoami":
-        appendTerminalLine(rec.user || "ec2-user");
-        break;
-      case "ls":
-        appendTerminalLine("demo/  examples/  pyproject.toml  SCAFFOLD.md  requirements.txt");
-        break;
-      case "cat":
-        const file = cmd.split(" ")[1];
-        if (!file) {
-          appendTerminalLine("Usage: cat <filename>");
-        } else if (file.toLowerCase() === "scaffold.md") {
-          appendTerminalLine("# Keeper Manifest Scaffold");
-          appendTerminalLine("This repo contains the declarative control plane for the enterprise.");
-          appendTerminalLine("Check out demo/showcase/ for full deployment manifests.");
-        } else {
-          appendTerminalLine(`cat: ${file}: No such file or directory`);
-        }
-        break;
-      case "keeper-manifest":
-        appendTerminalLine("Running doctor checks...");
-        appendTerminalLine("----------------------------------");
-        appendTerminalLine("Python: 3.10.11 - [OK]");
-        appendTerminalLine("keepercommander: 18.2.1 - [OK]");
-        appendTerminalLine("KEEPER_CONFIG: /home/ec2-user/.keeper/config.json - [OK]");
-        appendTerminalLine("Local Manifest Store: /opt/dsk-demo/sdk-src/demo - [OK]");
-        appendTerminalLine("Doctor run complete. 0 issues detected.");
-        break;
-      case "clear":
-        const container = $("#vaultTerminalLines");
-        if (container) container.innerHTML = "";
-        break;
-      case "exit":
-      case "quit":
-        $("#vaultDetailTerminalMode").style.display = "none";
-        $("#vaultDetailViewMode").style.display = "flex";
-        break;
-      default:
-        appendTerminalLine(`bash: ${low}: command not found`);
-    }
-  } else {
-    // DB Tunnels / PostgreSQL connection
-    switch (low) {
-      case "help":
-      case "?":
-        appendTerminalLine("PostgreSQL interactive commands:");
-        appendTerminalLine("  \\dt                  - List all tables in current database");
-        appendTerminalLine("  SELECT ...           - Execute SQL query");
-        appendTerminalLine("  help, ?              - Show this help menu");
-        appendTerminalLine("  exit, \\q             - Exit psql interactive shell");
-        break;
-      case "\\dt":
-        appendTerminalLine("             List of relations");
-        appendTerminalLine(" Schema |       Name       | Type  |  Owner   ");
-        appendTerminalLine("--------+------------------+-------+----------");
-        appendTerminalLine(" public | audit_logs       | table | postgres");
-        appendTerminalLine(" public | iam_policies     | table | postgres");
-        appendTerminalLine(" public | secrets_metadata | table | postgres");
-        appendTerminalLine(" public | user_records     | table | postgres");
-        appendTerminalLine("(4 rows)");
-        break;
-      case "select":
-        if (cmd.toLowerCase().includes("user_records") || cmd.toLowerCase().includes("users")) {
-          appendTerminalLine(" id |    username     |   role    |      created_at     ");
-          appendTerminalLine("----+-----------------+-----------+---------------------");
-          appendTerminalLine("  1 | postgres_admin  | superuser | 2026-05-19 12:00:00");
-          appendTerminalLine("  2 | aws_deploy_role | operator  | 2026-05-19 12:15:00");
-          appendTerminalLine("  3 | bastion_user    | engineer  | 2026-05-19 12:30:00");
-          appendTerminalLine("(3 rows)");
-        } else if (cmd.toLowerCase().includes("audit")) {
-          appendTerminalLine(" id |   event    |     actor      |      timestamp      ");
-          appendTerminalLine("----+------------+----------------+---------------------");
-          appendTerminalLine("  1 | login      | postgres_admin | 2026-05-20 15:40:12");
-          appendTerminalLine("  2 | tunnel_on  | bastion_user   | 2026-05-20 15:41:00");
-          appendTerminalLine("(2 rows)");
-        } else {
-          appendTerminalLine(" id | status ");
-          appendTerminalLine("----+--------");
-          appendTerminalLine("  1 | OK     ");
-          appendTerminalLine("(1 row)");
-        }
-        break;
-      case "exit":
-      case "\\q":
-        $("#vaultDetailTerminalMode").style.display = "none";
-        $("#vaultDetailViewMode").style.display = "flex";
-        break;
-      default:
-        appendTerminalLine(`ERROR: syntax error at or near "${low}"`);
-    }
-  }
+  _renderAssistantMessages();
+  _renderAssistantManifestState();
 }
 
 function _initCliView() {

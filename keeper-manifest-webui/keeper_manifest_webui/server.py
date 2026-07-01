@@ -647,6 +647,7 @@ def create_app(
 
     auth = [Depends(_require_token)]
 
+    import keeper_manifest_webui.routers.assistant as _assistant_routes
     import keeper_manifest_webui.routers.cli as _cli_routes
     import keeper_manifest_webui.routers.lifecycle as _lifecycle_routes
     import keeper_manifest_webui.routers.manifests as _manifest_routes
@@ -655,6 +656,7 @@ def create_app(
     import keeper_manifest_webui.routers.static as _static_routes
 
     _metadata_routes.register_metadata_routes(app, auth)
+    _assistant_routes.register_assistant_routes(app, auth)
     _manifest_routes.register_manifest_routes(app, auth)
     _lifecycle_routes.register_lifecycle_routes(app, auth)
     _migrate_routes.register_migrate_routes(app, auth)

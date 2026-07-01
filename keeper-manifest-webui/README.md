@@ -214,6 +214,44 @@ For genuinely long runs against a busy tenant, prefer the **stream output**
 checkbox on each view: SSE streaming has no fixed deadline and emits a
 heartbeat every 10 s.
 
+
+## AI Assistant
+
+The WebUI now ships an **AI Assistant** view with two modes:
+
+- **Mode A — in-app chat**: server-side LLM call using read-only assistant tools. It can inspect manifests, validate, plan, explain refusals, list families, and run **dry-run apply only**. It never performs a live apply or any other mutating action.
+- **Mode B — connect your own MCP client**: no server LLM key required. The UI renders Keeper Manifest MCP tool availability, lists the exposed tools, and shows a copy-paste `mcpServers` snippet for Cursor or Claude Desktop.
+
+### Assistant environment variables
+
+```bash
+KEEPER_MANIFEST_WEBUI_LLM_KEY=...              # required for Mode A only
+KEEPER_MANIFEST_WEBUI_LLM_PROVIDER=anthropic   # or openai
+KEEPER_MANIFEST_WEBUI_LLM_MODEL=claude-3-5-sonnet-latest
+KEEPER_MANIFEST_WEBUI_LLM_BASE_URL=https://api.anthropic.com
+```
+
+Defaults:
+
+- Provider defaults to `anthropic`
+- Model defaults to `claude-3-5-sonnet-latest` for Anthropic and `gpt-4o` for OpenAI
+- Base URL defaults to the provider's public API endpoint
+
+If `KEEPER_MANIFEST_WEBUI_LLM_KEY` is unset, **Mode A stays disabled without error** and the assistant returns a friendly message pointing the operator to set the key or use **Mode B**.
+
+### Assistant safety boundary
+
+Mode A is intentionally constrained to:
+
+- manifest inspection
+- refusal and policy explanation
+- validate
+- plan
+- dry-run apply
+- family discovery / schema help
+
+It does **not** register or call any live-apply or other mutating MCP / CLI path.
+
 ## Features
 
 - **Dashboard** — structured `keeper-manifest doctor` (real status discs, not a Rich
@@ -223,6 +261,7 @@ heartbeat every 10 s.
   chosen subtree (default `examples/`), live filter, family pill, file-size
   + size-formatted. Picking a manifest persists across views as the
   *Active manifest* topbar chip.
+- **AI Assistant** — natural-language manifest help. Mode A is server-side in-app chat with read/validate/plan/dry-run tools only; Mode B exports MCP client config for Cursor / Claude Desktop without any server LLM key.
 - **Validate** — `keeper-manifest validate <path> --json [--online] [--emit-canonical]`.
   Renders summary tiles (family / mode / uid_refs / online) and a row of
   green stage pills.

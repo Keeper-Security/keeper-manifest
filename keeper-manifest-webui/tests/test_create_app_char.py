@@ -20,6 +20,8 @@ EXPECTED_API_ROUTES = {
     ("/api/orient", ("GET",)),
     ("/api/doctor", ("GET",)),
     ("/api/history", ("GET",)),
+    ("/api/assistant/status", ("GET",)),
+    ("/api/assistant/chat", ("POST",)),
     ("/api/manifests", ("GET",)),
     ("/api/manifest", ("GET",)),
     ("/api/manifest", ("PUT",)),

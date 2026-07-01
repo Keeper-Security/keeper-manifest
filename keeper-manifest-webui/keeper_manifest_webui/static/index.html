@@ -33,15 +33,10 @@
     <a class="nav-item" href="#manifests" data-view="manifests">
       <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h12v2H4V3zm0 4h12v2H4V7zm0 4h8v2H4v-2zm0 4h12v2H4v-2z" fill="currentColor"/></svg>
       <span>Manifests</span>
-    </a>
-    <a class="nav-item" href="#vault" data-view="vault">
-      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M18 8H2V6c0-1.1.9-2 2-2h12c1.1 0 2 .9 2 2v2zm-2 5H4v-3h12v3zm2-5v10c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V8h16z" fill="currentColor"/></svg>
-      <span>Keeper Vault</span>
-    </a>
-    <a class="nav-item" href="#keeperdb" data-view="keeperdb">
-      <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2c-3.87 0-7 1.12-7 2.5s3.13 2.5 7 2.5 7-1.12 7-2.5S13.87 2 10 2zm0 6c-3.87 0-7 1.12-7 2.5s3.13 2.5 7 2.5 7-1.12 7-2.5S13.87 8 10 8zm0 6c-3.87 0-7 1.12-7 2.5s3.13 2.5 7 2.5 7-1.12 7-2.5S13.87 14 10 14z" fill="currentColor"/></svg>
-      <span>KeeperDB Proxy</span>
-    </a>
+    </a><a class="nav-item" href="#assistant" data-view="assistant">
+  <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2a7 7 0 00-7 7c0 2.2 1.02 4.16 2.62 5.44V18l3.08-1.68A7 7 0 1010 2zm-2 7h4v2H8V9zm0-3h4v2H8V6zm0 6h2v2H8v-2z" fill="currentColor"/></svg>
+  <span>AI Assistant</span>
+</a>
     <a class="nav-item" href="#validate" data-view="validate">
       <svg class="nav-item__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.7 5.3l-8.4 8.4-4-4 1.4-1.4 2.6 2.6 7-7z" fill="currentColor"/></svg>
       <span>Validate</span>
@@ -652,274 +647,66 @@
     </div>
   </section>
 
-  <section id="view-vault" class="view" aria-labelledby="topbarTitle">
-    <div class="vault-container">
-      <div class="vault-sidebar">
-        <div class="vault-search-box">
-          <input type="search" id="vaultSearch" class="input" placeholder="Search records..." aria-label="Search records" />
-        </div>
-        <div class="vault-list-container">
-          <div id="vaultList" class="vault-list" role="listbox">
-            <!-- Dynamically populated -->
-          </div>
-        </div>
-        <div class="vault-sidebar-actions">
-          <button id="btnVaultAddRecord" class="btn btn--primary btn--full">+ Add Record</button>
-        </div>
-      </div>
-      <div class="vault-details" id="vaultDetailsPanel">
-        <div id="vaultEmptyState" class="vault-empty">
-          <div class="vault-empty__icon">🛡️</div>
-          <h3>Keeper Security Vault</h3>
-          <p class="muted">Select a record from the list to view or edit, or click "+ Add Record" to create a new one.</p>
-        </div>
-        <div id="vaultRecordDetails" class="vault-details-card" style="display:none">
-          <div class="vault-details-header">
-            <div class="vault-details-title-row">
-              <span class="vault-record-icon" id="vaultDetailIcon">🔑</span>
-              <h2 id="vaultDetailTitle">Record Title</h2>
-            </div>
-            <span class="pill pill--role" id="vaultDetailType">Login</span>
-          </div>
-          <div class="vault-details-body">
-            <!-- View Mode -->
-            <div id="vaultDetailViewMode" class="vault-mode-section">
-              <div class="detail-field">
-                <span class="detail-field__label">Login / Username</span>
-                <div class="detail-field__value-row">
-                  <span id="vaultDetailUser" class="detail-field__text">username</span>
-                  <button class="icon-btn btn-copy" data-target="vaultDetailUser" title="Copy Username">📋</button>
-                </div>
-              </div>
-              <div class="detail-field">
-                <span class="detail-field__label">Password</span>
-                <div class="detail-field__value-row">
-                  <span id="vaultDetailPass" class="detail-field__text detail-field__text--password">••••••••</span>
-                  <button class="icon-btn btn-toggle-pass" data-target="vaultDetailPass" title="Toggle Visibility">👁️</button>
-                  <button class="icon-btn btn-copy-pass" data-target="vaultDetailPass" title="Copy Password">📋</button>
-                </div>
-              </div>
-              <div class="detail-field">
-                <span class="detail-field__label">Website Address</span>
-                <div class="detail-field__value-row">
-                  <a id="vaultDetailUrl" href="#" target="_blank" rel="noopener" class="detail-field__link">https://example.com</a>
-                </div>
-              </div>
-              <div class="detail-field" id="vaultDetailCustomFieldsGroup">
-                <span class="detail-field__label">Custom Fields</span>
-                <div id="vaultDetailCustomFieldsList" class="custom-fields-list">
-                  <!-- Dynamically populated -->
-                </div>
-              </div>
-              <div class="detail-field">
-                <span class="detail-field__label">Notes</span>
-                <div class="detail-field__notes-container">
-                  <p id="vaultDetailNotes" class="detail-field__notes">Notes text</p>
-                </div>
-              </div>
-              <div class="vault-actions-row">
-                <button id="btnVaultConnect" class="btn btn--primary" style="display:none">Connect</button>
-                <button id="btnVaultEditRecord" class="btn btn--secondary">Edit</button>
-                <button id="btnVaultDeleteRecord" class="btn btn--danger">Delete</button>
-              </div>
-            </div>
-
-            <!-- Terminal/Connect Mode -->
-            <div id="vaultDetailTerminalMode" class="vault-mode-section" style="display:none; flex-direction:column; gap: var(--space-4); width: 100%;">
-              <div class="terminal-header" style="display:flex; justify-content:space-between; align-items:center; background:#1e1e1e; padding:10px 16px; border-radius:var(--radius-sm); border-bottom:1px solid #333; width:100%;">
-                <span class="terminal-title" id="vaultTerminalTitle" style="font-family:var(--font-mono); color:#4ade80; font-size:13px; font-weight:600;">terminal - session active</span>
-                <button id="btnVaultCloseTerminal" class="btn btn--secondary btn--sm" style="padding:4px 10px; font-size:12px;">Close Session</button>
-              </div>
-              <div class="terminal-body" id="vaultTerminalBody" style="background:#0a0a0f; color:#e0e0e0; font-family:var(--font-mono); padding:16px; border-radius:var(--radius-sm); border:1px solid #2a2a35; height:350px; overflow-y:auto; font-size:13px; line-height:1.5; width:100%;">
-                <div id="vaultTerminalLines" style="white-space:pre-wrap; word-break:break-all;"></div>
-                <div class="terminal-input-line" style="display:flex; align-items:center; margin-top:8px;">
-                  <span class="terminal-prompt" id="vaultTerminalPrompt" style="color:#4ade80; font-weight:600; margin-right:8px;">ec2-user@sandbox:~$</span>
-                  <input type="text" id="vaultTerminalInput" style="background:transparent; border:none; color:#ffffff; font-family:var(--font-mono); font-size:13px; flex:1; outline:none;" autocomplete="off" autofocus />
-                </div>
-              </div>
-            </div>
-
-            <!-- Edit Mode -->
-            <div id="vaultDetailEditMode" class="vault-mode-section" style="display:none">
-              <div class="field">
-                <span class="field__label">Title</span>
-                <input class="input" id="vaultEditTitle" required />
-              </div>
-              <div class="field">
-                <span class="field__label">Record Type</span>
-                <select class="select" id="vaultEditType">
-                  <option value="login">Login</option>
-                  <option value="databaseCredentials">Database Credentials</option>
-                  <option value="serverCredentials">Server Credentials</option>
-                  <option value="sshKeys">SSH Keys</option>
-                  <option value="generalNote">Secure Note</option>
-                </select>
-              </div>
-              <div class="field">
-                <span class="field__label">Username</span>
-                <input class="input" id="vaultEditUser" />
-              </div>
-              <div class="field">
-                <span class="field__label">Password</span>
-                <div class="input-action-row">
-                  <input class="input" id="vaultEditPass" type="password" />
-                  <button class="btn btn--secondary" id="btnShowPassGen">Generator</button>
-                </div>
-              </div>
-
-              <!-- Password Generator Widget -->
-              <div id="passwordGeneratorWidget" class="pass-gen-widget" style="display:none">
-                <h4 class="pass-gen-widget__title">Secure Password Generator</h4>
-                <div class="pass-gen-widget__strength">
-                  <div class="strength-bar" id="passGenStrengthBar"></div>
-                  <span id="passGenStrengthLabel" class="strength-label">Strong</span>
-                </div>
-                <div class="field">
-                  <span class="field__label">Length (<span id="passGenLenLabel">20</span>)</span>
-                  <input type="range" id="passGenLen" min="12" max="64" value="20" class="slider" />
-                </div>
-                <div class="checkbox-group">
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="passGenUpper" checked /> Uppercase (A-Z)
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="passGenLower" checked /> Lowercase (a-z)
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="passGenNumbers" checked /> Numbers (0-9)
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="passGenSymbols" checked /> Special Characters (!@#$)
-                  </label>
-                </div>
-                <button class="btn btn--secondary btn--full btn--sm" id="btnPassGenGenerate">Generate & Insert</button>
-              </div>
-
-              <div class="field">
-                <span class="field__label">Website URL</span>
-                <input class="input" id="vaultEditUrl" placeholder="https://" />
-              </div>
-              
-              <div class="field">
-                <span class="field__label">Custom Fields</span>
-                <div id="vaultEditCustomFields" class="edit-custom-fields">
-                  <!-- Custom fields dynamically listed here with inputs and delete btns -->
-                </div>
-                <button class="btn btn--secondary btn--sm" id="btnVaultAddCustomField">+ Add Custom Field</button>
-              </div>
-
-              <div class="field">
-                <span class="field__label">Notes</span>
-                <textarea class="textarea" id="vaultEditNotes" rows="4"></textarea>
-              </div>
-
-              <div class="vault-actions-row">
-                <button id="btnVaultSaveRecord" class="btn btn--primary">Save</button>
-                <button id="btnVaultCancelEdit" class="btn btn--secondary">Cancel</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="view-keeperdb" class="view" aria-labelledby="topbarTitle">
+<section id="view-assistant" class="view" aria-labelledby="topbarTitle">
+  <div class="grid grid--two assistant-layout">
     <div class="card">
       <div class="card__header">
-        <h2>KeeperDB Database & Session Policy Manager</h2>
+        <h2>AI Assistant</h2>
       </div>
-      <div class="card__body">
-        <p class="muted" style="margin-bottom: 24px">
-          Configure secure, credential-less local database access proxy tunnels and session control policies for PAM databases managed by the <code>pam-environment.v1</code> schema.
-        </p>
-        
-        <div class="db-manager-layout">
-          <div class="db-manager-sidebar">
-            <div class="field">
-              <span class="field__label">Select Target Database</span>
-              <select id="keeperDbSelect" class="select">
-                <!-- Dynamically loaded databases -->
-              </select>
-            </div>
-            <div class="db-details-mini" id="keeperDbMiniDetails">
-              <!-- Displays DB engine, target, configuration info -->
-            </div>
-          </div>
-
-          <div class="db-manager-content">
-            <div class="card card--nested">
-              <div class="card__header">
-                <h3>KeeperDB Proxy / Local Tunnel Settings</h3>
-              </div>
-              <div class="card__body">
-                <div class="toggle-control-row">
-                  <div class="toggle-control-label">
-                    <strong>Enable KeeperDB Local Proxy</strong>
-                    <p class="muted">Bypass raw password exports. Connect locally using local secure client proxy tunnels.</p>
-                  </div>
-                  <label class="switch-toggle">
-                    <input type="checkbox" id="keeperDbProxyToggle" />
-                    <span class="switch-slider"></span>
-                  </label>
-                </div>
-
-                <div class="field" id="keeperDbPortField" style="margin-top: 20px">
-                  <span class="field__label">Local Forwarding Port</span>
-                  <input class="input" id="keeperDbLocalPort" type="number" min="1024" max="65535" placeholder="Auto-assign" />
-                  <p class="muted">Local listening port (e.g. 5432, 3306) to map to this database connection.</p>
-                </div>
-              </div>
-            </div>
-
-            <div class="card card--nested" style="margin-top: 24px">
-              <div class="card__header">
-                <h3>Fine-Grained Database Access Control Policies</h3>
-              </div>
-              <div class="card__body">
-                <div class="field">
-                  <span class="field__label">Session Time-to-Live (TTL): <span id="keeperDbTtlVal">8</span> Hours</span>
-                  <input type="range" id="keeperDbTtl" min="1" max="24" value="8" class="slider" />
-                  <p class="muted">Session window. Tunnels automatically terminate and rotate after this threshold.</p>
-                </div>
-
-                <div class="checkbox-group" style="margin-top: 20px">
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="keeperDbAuditDdl" checked /> Audit and restrict structural DDL changes (ALTER, DROP)
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="keeperDbLogQueries" checked /> Log and index raw SQL query statements
-                  </label>
-                  <label class="checkbox-label">
-                    <input type="checkbox" id="keeperDbSqlAssist" /> Enable AI SQL Assist natural-language assistant
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            <div class="card card--nested" style="margin-top: 24px" id="keeperDbCmdCard">
-              <div class="card__header">
-                <h3>Required Gateway / Tunnel Command</h3>
-              </div>
-              <div class="card__body">
-                <p class="muted">KeeperDB tunnels require gateway enablement. Run the following command with the actual Tunnel Record UID:</p>
-                <div class="code-block-container">
-                  <pre class="codeblock" id="keeperDbCliCmd">keeper pam tunnel edit &lt;tunnel-uid&gt; --keeper-db-proxy on</pre>
-                  <button class="btn btn--secondary btn--sm" id="btnCopyKeeperDbCmd">Copy Command</button>
-                </div>
-                <div style="margin-top: 16px; display: flex; gap: 12px">
-                  <button class="btn btn--primary" id="btnKeeperDbSaveConfig">Save and Update Manifest</button>
-                  <button class="btn btn--secondary" id="btnKeeperDbValidate">Validate Tunnel Config</button>
-                </div>
-              </div>
-            </div>
-
+      <div class="card__body assistant-chat-card">
+        <div class="callout info assistant-readonly-note">
+          <strong>Read-only:</strong> I can validate, plan, diff, explain, inspect, and dry-run, but never live-apply.
+        </div>
+        <div id="assistantConfigBanner" class="callout warn" hidden>
+          <strong>Mode A disabled.</strong>
+          <span id="assistantConfigBannerText">Set server LLM env vars to enable in-app chat. Mode B below still works.</span>
+        </div>
+        <div id="assistantMessages" class="assistant-messages" aria-live="polite">
+          <div class="assistant-message assistant-message--assistant">
+            <div class="assistant-message__role">Assistant</div>
+            <div class="assistant-message__body">Ask about a selected manifest, family schema, refusal reason, plan output, or dry-run impact.</div>
           </div>
         </div>
-
+        <div id="assistantToolCalls" class="assistant-tool-calls"></div>
+        <label class="field">
+          <span class="field__label">Chat</span>
+          <textarea id="assistantInput" class="textarea" rows="5" placeholder="Explain this manifest, validate it, or show dry-run blast radius..."></textarea>
+        </label>
+        <div class="assistant-actions">
+          <span class="muted" id="assistantManifestStatus">Pick a manifest for manifest-specific questions.</span>
+          <button id="btnAssistantSend" class="btn btn--primary" type="button">Send</button>
+        </div>
       </div>
     </div>
-  </section>
+    <div class="card">
+      <div class="card__header">
+        <h2>Connect your own MCP client</h2>
+      </div>
+      <div class="card__body assistant-mcp-card">
+        <div class="assistant-status-row">
+          <span id="assistantConfiguredPill" class="pill pill--warn">Mode A key missing</span>
+          <span id="assistantMcpPill" class="pill pill--info">Checking MCP...</span>
+        </div>
+        <p id="assistantMcpSummary" class="muted">Mode B works even when Mode A is not configured.</p>
+        <div>
+          <div class="assistant-config-row">
+            <strong>Available tools</strong>
+          </div>
+          <div id="assistantToolList" class="assistant-tool-list"></div>
+        </div>
+        <div>
+          <div class="assistant-config-row">
+            <strong>MCP client config</strong>
+            <button id="btnAssistantCopyConfig" class="btn btn--secondary btn--sm" type="button">Copy config</button>
+          </div>
+          <pre id="assistantMcpConfig" class="codeblock"></pre>
+          <p id="assistantManifestHint" class="muted">The config snippet uses your active manifest path when one is selected.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
   <section id="view-cli" class="view" aria-labelledby="topbarTitle">
     <div class="card">
       <div class="card__header">
