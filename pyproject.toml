@@ -43,7 +43,7 @@ dependencies = [
     "pyyaml>=6.0",
     "rich>=13.0",
     "jsonschema>=4.21",
-    "keepercommander==18.0.7",
+    "keepercommander==18.0.9",
     "protobuf>=4.25,<7",
     "pyotp",
 ]
