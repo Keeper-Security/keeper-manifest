@@ -180,6 +180,10 @@
         "notes": {
           "type": "string"
         },
+        "labels": {
+          "type": "boolean",
+          "description": "Create-time label toggle for Commander 18.0.9 record-add. Write-only; not read back by get."
+        },
         "fields": {
           "type": "array",
           "items": {

@@ -1104,6 +1104,9 @@ _DIFF_IGNORED_FIELDS = frozenset(
         # ``generate: true`` is create-time credential intent. Providers write
         # the generated secret, but Commander does not read the flag back.
         "generate",
+        # ``labels`` is a record-add toggle; Commander does not return the
+        # create intent through ``get`` after the record exists.
+        "labels",
         # SDK-only placement/linkage metadata — not record fields and never
         # observable from Commander `get`. Keep them out of the planner diff so
         # re-plans are clean when fields match.

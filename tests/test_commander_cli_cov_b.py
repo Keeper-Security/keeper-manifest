@@ -863,3 +863,22 @@ def test_vault_add_login_record_rejects_empty_uid(
         provider._vault_add_login_record({"title": "Login"})
 
     assert "record-add" in (exc_info.value.next_action or "")
+
+
+
+def test_vault_add_login_record_passes_labels_to_record_add(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = _provider(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    def execute(params: object, kwargs: dict[str, Any]) -> object:
+        seen.update(kwargs)
+        return "UID"
+
+    _install_record_add(monkeypatch, execute=execute)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: _Params())
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
+
+    assert provider._vault_add_login_record({"title": "Login", "labels": True}) == "UID"
+    assert seen["labels"] is True

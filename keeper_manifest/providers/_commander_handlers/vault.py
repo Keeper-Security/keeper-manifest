@@ -984,6 +984,7 @@ class VaultHandler:
                     force=False,
                     folder=self._get_folder_uid(),
                     attach=[],
+                    labels=after.get("labels"),
                 )
 
         try:

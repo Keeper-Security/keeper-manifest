@@ -287,6 +287,7 @@ class VaultRecord(_VaultModel):
     title: str
     folder_ref: str | None = None
     notes: str | None = None
+    labels: bool | None = None
     fields: list[dict[str, Any]] = Field(default_factory=list)
     custom: list[dict[str, Any]] = Field(default_factory=list)
     keeper_uid: str | None = None

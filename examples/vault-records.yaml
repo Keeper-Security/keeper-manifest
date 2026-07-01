@@ -13,6 +13,7 @@ records:
   - uid_ref: rec.login.web-admin
     type: login
     title: "Example Web Admin"
+    labels: true
     fields:
       - type: login
         label: Login

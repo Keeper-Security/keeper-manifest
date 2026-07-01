@@ -158,3 +158,9 @@ def test_load_declarative_manifest_string_vault() -> None:
     m = cast(VaultManifestV1, load_declarative_manifest_string(raw, suffix=".json"))
     assert m.vault_schema == VAULT_FAMILY
     assert m.records == []
+
+
+
+def test_vault_record_accepts_labels_toggle() -> None:
+    r = VaultRecord(uid_ref="r1", type="login", title="t", labels=True)
+    assert r.labels is True
