@@ -1348,6 +1348,34 @@
                     }
                   ]
                 },
+                "allow_file_uploads": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "$ref": "#/$defs/on_off"
+                    }
+                  ]
+                },
+                "allow_file_downloads": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "$ref": "#/$defs/on_off"
+                    }
+                  ]
+                },
+                "session_persistence": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "user",
+                    "resource"
+                  ]
+                },
                 "recording_include_keys": {
                   "type": "boolean"
                 },

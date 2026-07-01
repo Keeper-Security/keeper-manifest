@@ -56,3 +56,16 @@ def test_pam_environment_schema_has_expected_top_level_properties() -> None:
 def test_pam_environment_schema_additional_properties_false() -> None:
     schema = _schema()
     assert schema.get("additionalProperties") is False
+
+
+
+def test_pam_remote_browser_schema_exposes_rbi_file_transfer_and_persistence_fields() -> None:
+    connection = (
+        _schema()["$defs"]["pam_remote_browser"]["properties"]["pam_settings"]["properties"][
+            "connection"
+        ]["properties"]
+    )
+
+    assert "allow_file_uploads" in connection
+    assert "allow_file_downloads" in connection
+    assert connection["session_persistence"]["enum"] == ["none", "user", "resource"]

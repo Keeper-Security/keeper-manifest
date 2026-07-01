@@ -97,6 +97,9 @@ _MANAGED_TYPES = (
 _RBI_REPEATABLE_CONNECTION_KEYS = frozenset(
     {"autofill_targets", "allowed_url_patterns", "allowed_resource_url_patterns"}
 )
+_RBI_WRITE_ONLY_CONNECTION_KEYS = frozenset(
+    {"allow_file_uploads", "allow_file_downloads", "session_persistence"}
+)
 _PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification"})
 
 
@@ -350,6 +353,18 @@ def _pam_remote_browser_settings_equivalent(live_ps: Any, desired_ps: Any) -> bo
                 if live_val is None and norm_want:
                     continue
                 if normalize_rbi_repeatable_connection_list(live_val) != norm_want:
+                    return False
+            elif k in _RBI_WRITE_ONLY_CONNECTION_KEYS:
+                # Commander applies these RBI tuning fields but does not round-trip them
+                # through get --format json, so a managed record must re-plan clean.
+                if live_val is None:
+                    continue
+                live_norm = _normalize_rotation_enabled(live_val)
+                want_norm = _normalize_rotation_enabled(want)
+                if live_norm is not None or want_norm is not None:
+                    if live_norm != want_norm:
+                        return False
+                elif live_val != want:
                     return False
             elif live_val != want:
                 return False

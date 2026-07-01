@@ -50,6 +50,9 @@ resources:
       connection:
         protocol: http
         allow_url_manipulation: false
+        allow_file_uploads: "off"
+        allow_file_downloads: true
+        session_persistence: user
         disable_copy: true
         disable_paste: true
         ignore_server_cert: false

@@ -677,6 +677,9 @@ _RBI_TUNING_CONNECTION_KEYS = frozenset(
         "allow_url_manipulation",
         "allowed_url_patterns",
         "allowed_resource_url_patterns",
+        "allow_file_uploads",
+        "allow_file_downloads",
+        "session_persistence",
         "recording_include_keys",
         "disable_copy",
         "disable_paste",
@@ -945,6 +948,13 @@ def _build_pam_rbi_edit_argv(
         "--allowed-resource-urls",
         connection.get("allowed_resource_url_patterns"),
     )
+    _append_option(argv, "--allow-file-uploads", _on_off(connection.get("allow_file_uploads")))
+    _append_option(
+        argv,
+        "--allow-file-downloads",
+        _on_off(connection.get("allow_file_downloads")),
+    )
+    _append_option(argv, "--session-persistence", connection.get("session_persistence"))
     _append_option(argv, "--key-events", _on_off(connection.get("recording_include_keys")))
     _append_option(argv, "--allow-copy", _inverse_on_off(connection.get("disable_copy")))
     _append_option(argv, "--allow-paste", _inverse_on_off(connection.get("disable_paste")))

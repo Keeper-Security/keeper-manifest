@@ -231,6 +231,9 @@ class RbiConnection(_Model):
     allow_url_manipulation: bool | None = None
     allowed_url_patterns: list[str] | None = None
     allowed_resource_url_patterns: list[str] | None = None
+    allow_file_uploads: bool | OnOff | None = None
+    allow_file_downloads: bool | OnOff | None = None
+    session_persistence: Literal["none", "user", "resource"] | None = None
     recording_include_keys: bool | None = None
     disable_copy: bool | None = None
     disable_paste: bool | None = None
