@@ -692,6 +692,28 @@
         }
       }
     },
+    "connection_ai_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-keeper-live-proof": {
+        "status": "guarded",
+        "notes": "Commander 18.0.9+ only. Requires PAMConnectionAiCommand parser support; offline schema coverage only until live AI validation is available."
+      },
+      "properties": {
+        "enabled": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"enum": ["on", "off", "default"]}
+          ]
+        },
+        "session_terminate": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"enum": ["on", "off", "default"]}
+          ]
+        }
+      }
+    },
     "workflow_settings_inline": {
       "type": "object",
       "additionalProperties": false,
@@ -806,6 +828,9 @@
               "$ref": "#/$defs/on_off"
             }
           ]
+        },
+        "ai": {
+          "$ref": "#/$defs/connection_ai_settings"
         },
         "recording_include_keys": {
           "type": "boolean"

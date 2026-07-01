@@ -1198,6 +1198,65 @@ def test_build_post_import_tuning_argvs_for_rbi_declared_subset() -> None:
     ]
 
 
+def test_build_post_import_tuning_argvs_for_connection_ai_declared_subset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli._ensure_pam_connection_ai_available",
+        lambda: None,
+    )
+    resource = {
+        "type": "pamMachine",
+        "pam_configuration_uid_ref": "cfg.local",
+        "pam_settings": {
+            "connection": {
+                "ai": {"enabled": True, "session_terminate": "default"},
+            },
+        },
+    }
+
+    argvs = build_post_import_tuning_argvs(
+        "RES_UID",
+        resource,
+        resolved_refs={"cfg.local": "CFG_UID"},
+    )
+
+    assert argvs == [
+        [
+            "pam",
+            "connection",
+            "ai",
+            "RES_UID",
+            "--configuration",
+            "CFG_UID",
+            "--enabled",
+            "on",
+            "--session-terminate",
+            "default",
+        ]
+    ]
+
+
+def test_build_post_import_tuning_argvs_for_connection_ai_requires_capability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail() -> None:
+        raise CapabilityError(reason="PAM connection AI unavailable")
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli._ensure_pam_connection_ai_available",
+        fail,
+    )
+    with pytest.raises(CapabilityError, match="PAM connection AI unavailable"):
+        build_post_import_tuning_argvs(
+            "RES_UID",
+            {
+                "type": "pamMachine",
+                "pam_settings": {"connection": {"ai": {"enabled": True}}},
+            },
+        )
+
+
 def test_build_post_import_tuning_argvs_requires_resolved_refs() -> None:
     resource = {
         "type": "pamMachine",

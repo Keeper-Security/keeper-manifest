@@ -394,6 +394,14 @@ def _supports_pam_project_export() -> bool:
     return supports_pam_project_export()
 
 
+def _supports_pam_connection_ai() -> bool:
+    try:
+        from .commander_version import supports_pam_connection_ai
+    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander feature probe
+        return False
+    return supports_pam_connection_ai()
+
+
 def _v18_rotation_info_json() -> bool:
     return _supports_rotation_info_json()
 
@@ -426,6 +434,31 @@ def _ensure_keepercommander_version_for_apply() -> None:
                 "and read docs/COMMANDER.md for the pin rationale"
             ),
             context={"installed": installed, "required": _MIN_KEEPERCOMMANDER_VERSION},
+        )
+
+
+def _ensure_pam_connection_ai_available() -> None:
+    """Fail closed when Commander lacks ``pam connection ai`` (18.0.9+)."""
+    required = (18, 0, 9)
+    _ensure_keepercommander_version_for_apply()
+    installed = _keepercommander_installed_tuple()
+    if not _semver_tuple_at_least(installed, required):
+        iv = ".".join(str(x) for x in installed)
+        raise CapabilityError(
+            reason=(
+                f"PAM connection AI is unavailable: keepercommander {iv} is below "
+                "the minimum 18.0.9"
+            ),
+            next_action="upgrade with pip install -U 'keepercommander>=18.0.9,<19'",
+            context={"installed": installed, "required": required},
+        )
+    if not _supports_pam_connection_ai():
+        raise CapabilityError(
+            reason=(
+                "PAM connection AI is unavailable: keepercommander is missing "
+                "PAMConnectionAiCommand parser support (requires 18.0.9+)"
+            ),
+            next_action="upgrade with pip install -U 'keepercommander>=18.0.9,<19'",
         )
 
 
@@ -466,9 +499,13 @@ def build_post_import_tuning_argvs(
     resource_type = resource.get("type")
     if resource_type == "pamRemoteBrowser":
         argv = _build_pam_rbi_edit_argv(record, resource, refs)
+        ai_argv = None
     else:
         argv = _build_pam_connection_edit_argv(record, resource, refs)
+        ai_argv = _build_pam_connection_ai_argv(record, resource, refs)
     out: list[list[str]] = [] if argv is None else [argv]
+    if ai_argv is not None:
+        out.append(ai_argv)
     if change_kind is not None:
         out.extend(
             build_pam_workflow_apply_argvs(
@@ -701,9 +738,10 @@ def _has_post_import_tuning_fields(resource: Mapping[str, Any]) -> bool:
     else:
         option_keys = _CONNECTION_TUNING_OPTION_KEYS
         connection_keys = _CONNECTION_TUNING_CONNECTION_KEYS
+    ai = _as_mapping(connection.get("ai"))
     pam_branch = any(key in options for key in option_keys) or any(
         key in connection for key in connection_keys
-    )
+    ) or any(value not in (None, [], {}) for value in ai.values())
     ws = resource.get("workflow_settings")
     workflow_branch = isinstance(ws, Mapping) and any(v not in (None, [], {}) for v in ws.values())
     return pam_branch or workflow_branch
@@ -917,9 +955,29 @@ def _build_pam_connection_edit_argv(
     )
     _append_option(argv, "--key-events", _on_off(connection.get("recording_include_keys")))
 
-    if len(argv) == 3:
+    if len(argv) == 3 or (
+        len(argv) == 5 and argv[3] == "--configuration"
+    ):
         return None
     argv.append(record)
+    return argv
+
+
+def _build_pam_connection_ai_argv(
+    record: str, resource: Mapping[str, Any], refs: Mapping[str, str]
+) -> list[str] | None:
+    pam_settings = _as_mapping(resource.get("pam_settings"))
+    connection = _as_mapping(pam_settings.get("connection"))
+    ai = _as_mapping(connection.get("ai"))
+    enabled = _on_off(ai.get("enabled"))
+    session_terminate = _on_off(ai.get("session_terminate"))
+    if enabled is None and session_terminate is None:
+        return None
+    _ensure_pam_connection_ai_available()
+    argv = ["pam", "connection", "ai", record]
+    _append_ref(argv, "--configuration", resource.get("pam_configuration_uid_ref"), refs)
+    _append_option(argv, "--enabled", enabled)
+    _append_option(argv, "--session-terminate", session_terminate)
     return argv
 
 

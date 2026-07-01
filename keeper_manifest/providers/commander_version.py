@@ -186,6 +186,26 @@ def supports_rotation_info_json() -> bool:
     return False
 
 
+@lru_cache(maxsize=1)
+def supports_pam_connection_ai() -> bool:
+    """Probe the imported package for ``pam connection ai`` support (18.0.9+)."""
+    if get_commander_version() < (18, 0, 9):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.tunnel_and_connections", "PAMConnectionAiCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--configuration")
+        and _parser_has_option(parser, "--enabled")
+        and _parser_has_option(parser, "--session-terminate")
+    )
+
+
 def supports_secrets_manager_token_add() -> bool:
     """Probe the imported package for ``secrets-manager token add <app_uid>``.
 

@@ -78,3 +78,12 @@ def test_connection_base_schema_exposes_scrollback_rotate_and_clear_launch_user(
     assert "clear_launch_user" in connection
     assert "scrollback" in connection
     assert "rotate_on_termination" in connection
+
+
+
+def test_connection_ai_schema_is_guarded_and_exposed() -> None:
+    ai_schema = _schema()["$defs"]["connection_ai_settings"]
+    connection = _schema()["$defs"]["connection_base"]["properties"]
+
+    assert connection["ai"]["$ref"] == "#/$defs/connection_ai_settings"
+    assert ai_schema["x-keeper-live-proof"]["status"] == "guarded"

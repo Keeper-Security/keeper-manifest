@@ -101,7 +101,7 @@ _RBI_WRITE_ONLY_CONNECTION_KEYS = frozenset(
     {"allow_file_uploads", "allow_file_downloads", "session_persistence"}
 )
 _PAM_WRITE_ONLY_CONNECTION_KEYS = frozenset(
-    {"scrollback", "rotate_on_termination", "clear_launch_user"}
+    {"scrollback", "rotate_on_termination", "clear_launch_user", "ai"}
 )
 _PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification"})
 
@@ -324,6 +324,23 @@ def _pam_resource_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
             got = live_sec.get(k)
             if k in _PAM_WRITE_ONLY_CONNECTION_KEYS:
                 if got is None:
+                    continue
+                if k == "ai" and isinstance(want, dict):
+                    if not isinstance(got, dict):
+                        return False
+                    for ai_key, ai_want in want.items():
+                        if ai_want is None:
+                            continue
+                        ai_got = got.get(ai_key)
+                        if ai_got is None:
+                            continue
+                        ai_got_norm = _normalize_rotation_enabled(ai_got)
+                        ai_want_norm = _normalize_rotation_enabled(ai_want)
+                        if ai_got_norm is not None or ai_want_norm is not None:
+                            if ai_got_norm != ai_want_norm:
+                                return False
+                        elif ai_got != ai_want:
+                            return False
                     continue
                 got_norm = _normalize_rotation_enabled(got)
                 want_norm = _normalize_rotation_enabled(want)

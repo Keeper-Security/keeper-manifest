@@ -144,6 +144,11 @@ class AiSettings(_Model):
     risk_levels: dict[str, Any] | None = None
 
 
+class ConnectionAiSettings(_Model):
+    enabled: bool | OnOff | None = None
+    session_terminate: bool | OnOff | None = None
+
+
 class AalBinding(_Model):
     aal_level: Literal["AAL1", "AAL2", "AAL3"] | None = None
     phishing_resistant: bool = False
@@ -224,6 +229,7 @@ class ConnectionBase(_Model):
     autofill_credentials_uid_ref: str | None = None
     scrollback: bool | OnOff | None = None
     rotate_on_termination: bool | OnOff | None = None
+    ai: ConnectionAiSettings | None = None
     recording_include_keys: bool | None = None
     disable_copy: bool | None = None
     disable_paste: bool | None = None
