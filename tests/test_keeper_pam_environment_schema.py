@@ -78,6 +78,8 @@ def test_connection_base_schema_exposes_scrollback_rotate_and_clear_launch_user(
     assert "clear_launch_user" in connection
     assert "scrollback" in connection
     assert "rotate_on_termination" in connection
+    assert connection["scrollback"]["type"] == "integer"
+    assert connection["scrollback"]["minimum"] == 1
 
 
 

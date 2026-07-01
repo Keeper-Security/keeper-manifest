@@ -810,14 +810,9 @@
           "$ref": "#/$defs/uid_ref"
         },
         "scrollback": {
-          "oneOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "$ref": "#/$defs/on_off"
-            }
-          ]
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum scrollback buffer size in lines, positive integer, e.g. 5000."
         },
         "rotate_on_termination": {
           "oneOf": [

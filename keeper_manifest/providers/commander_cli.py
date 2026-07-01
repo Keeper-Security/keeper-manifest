@@ -503,12 +503,18 @@ def build_post_import_tuning_argvs(
     else:
         argv = _build_pam_connection_edit_argv(record, resource, refs)
         ai_argv = _build_pam_connection_ai_argv(record, resource, refs)
-        if ai_argv is not None and argv is not None and len(argv) == 6 and argv[:4] == [
-            "pam",
-            "connection",
-            "edit",
-            "--configuration",
-        ]:
+        if (
+            ai_argv is not None
+            and argv is not None
+            and len(argv) == 6
+            and argv[:4]
+            == [
+                "pam",
+                "connection",
+                "edit",
+                "--configuration",
+            ]
+        ):
             argv = None
     out: list[list[str]] = [] if argv is None else [argv]
     if ai_argv is not None:
@@ -746,9 +752,11 @@ def _has_post_import_tuning_fields(resource: Mapping[str, Any]) -> bool:
         option_keys = _CONNECTION_TUNING_OPTION_KEYS
         connection_keys = _CONNECTION_TUNING_CONNECTION_KEYS
     ai = _as_mapping(connection.get("ai"))
-    pam_branch = any(key in options for key in option_keys) or any(
-        key in connection for key in connection_keys
-    ) or any(value not in (None, [], {}) for value in ai.values())
+    pam_branch = (
+        any(key in options for key in option_keys)
+        or any(key in connection for key in connection_keys)
+        or any(value not in (None, [], {}) for value in ai.values())
+    )
     ws = resource.get("workflow_settings")
     workflow_branch = isinstance(ws, Mapping) and any(v not in (None, [], {}) for v in ws.values())
     return pam_branch or workflow_branch
@@ -954,7 +962,7 @@ def _build_pam_connection_edit_argv(
         _append_ref(argv, "--launch-user", connection.get("launch_credentials_uid_ref"), refs)
     _append_option(argv, "--protocol", connection.get("protocol"))
     _append_option(argv, "--connections-override-port", connection.get("port"))
-    _append_option(argv, "--scrollback", _on_off(connection.get("scrollback")))
+    _append_option(argv, "--scrollback", connection.get("scrollback"))
     _append_option(
         argv,
         "--rotate-on-termination",

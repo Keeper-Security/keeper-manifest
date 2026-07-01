@@ -58,6 +58,6 @@ resources:
         protocol: ssh
         port: "22"
         allow_supply_user: true
-        scrollback: "on"
+        scrollback: 5000
         rotate_on_termination: false
         clear_launch_user: true
