@@ -692,6 +692,38 @@
         }
       }
     },
+    "workflow_settings_inline": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approvals_needed": {"type": "integer", "minimum": 0},
+        "checkout_needed": {"type": "boolean"},
+        "start_access_on_approval": {"type": "boolean"},
+        "require_reason": {"type": "boolean"},
+        "require_ticket": {"type": "boolean"},
+        "require_mfa": {"type": "boolean"},
+        "access_length": {"type": "integer", "minimum": 0},
+        "allowed_days": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+          }
+        },
+        "allowed_from_time": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "allowed_to_time": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "approver_uid_refs": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/uid_ref"}
+        }
+      }
+    },
     "resource_options": {
       "type": "object",
       "additionalProperties": false,
@@ -725,6 +757,9 @@
         },
         "ai_settings": {
           "$ref": "#/$defs/ai_settings"
+        },
+        "workflow": {
+          "$ref": "#/$defs/workflow_settings_inline"
         }
       }
     },

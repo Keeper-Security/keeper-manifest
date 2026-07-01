@@ -200,6 +200,9 @@ class CommonOptions(_Model):
 class ResourceOptions(CommonOptions):
     jit_settings: JitSettings | None = None
     ai_settings: AiSettings | None = None
+    # ``workflow_settings`` stays canonical for apply/diff; this nested alias is
+    # accepted for schema parity and promoted during resource validation.
+    workflow: WorkflowSettings | None = Field(default=None, exclude=True)
 
 
 class RbiOptions(_Model):
@@ -483,6 +486,19 @@ class _ResourceBase(_Model):
     pam_settings: PamSettings | None = None
     workflow_settings: WorkflowSettings | None = None
     users: list[PamUser] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _promote_options_workflow(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or data.get("workflow_settings") is not None:
+            return data
+        pam_settings = data.get("pam_settings")
+        if not isinstance(pam_settings, dict):
+            return data
+        options = pam_settings.get("options")
+        if not isinstance(options, dict) or options.get("workflow") is None:
+            return data
+        return {**data, "workflow_settings": options.get("workflow")}
 
 
 class PamMachine(_ResourceBase):

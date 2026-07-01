@@ -262,3 +262,40 @@ def test_to_pam_import_json_drops_workflow_settings() -> None:
     resources = (doc.get("pam_data") or {}).get("resources") or []
     assert resources
     assert "workflow_settings" not in resources[0]
+
+
+
+def test_options_workflow_alias_promotes_to_canonical_workflow_settings() -> None:
+    manifest = Manifest.model_validate(
+        {
+            "version": "1",
+            "name": "p",
+            "resources": [
+                {
+                    "uid_ref": "m1",
+                    "type": "pamMachine",
+                    "title": "web",
+                    "pam_settings": {
+                        "options": {
+                            "workflow": {
+                                "approvals_needed": 1,
+                                "checkout_needed": True,
+                            }
+                        }
+                    },
+                }
+            ],
+        }
+    )
+
+    resource = manifest.model_dump(mode="python", exclude_none=True)["resources"][0]
+    assert resource["workflow_settings"] == {"approvals_needed": 1, "checkout_needed": True, "approver_uid_refs": []}
+    assert "workflow" not in resource.get("pam_settings", {}).get("options", {})
+
+    argvs = build_post_import_tuning_argvs(
+        "rec-m",
+        resource,
+        change_kind=ChangeKind.UPDATE,
+        manifest=manifest.model_dump(mode="python", exclude_none=True),
+    )
+    assert argvs == [["pam", "workflow", "update", "rec-m", "-n", "1", "-co", "true"]]
