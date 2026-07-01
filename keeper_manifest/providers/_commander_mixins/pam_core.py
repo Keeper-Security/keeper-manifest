@@ -29,6 +29,8 @@ from keeper_manifest.providers._commander.rotation import (
     _rotation_apply_is_enabled,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
+    _entry_uid_by_name,
+    _load_json,
     _pam_configuration_uid_ref,
     _reference_existing_pam_configs,
     _uses_reference_existing,
@@ -470,6 +472,15 @@ class _PamCoreMixin:
         if ref_cfgs:
             try:
                 ref_cfg_info = self._resolve_pam_config_by_keeper_uid(ref_cfgs[0]["keeper_uid"])
+                existing_res_uid = ref_cfg_info.get("existing_resources_folder_uid") or ""
+                existing_usr_uid = ref_cfg_info.get("existing_users_folder_uid") or ""
+                if existing_res_uid:
+                    self._folder_uid = existing_res_uid
+                    self.last_resolved_folder_uid = existing_res_uid
+                    self._resolved_resources_folder_uid = existing_res_uid
+                    if existing_usr_uid:
+                        self.last_resolved_users_folder_uid = existing_usr_uid
+                    return existing_res_uid
                 existing_res = ref_cfg_info.get("existing_resources_folder_title") or ""
                 if existing_res:
                     base_name = existing_res.replace(" - Resources", "").strip()
@@ -747,6 +758,38 @@ class _PamCoreMixin:
                 "shared folder KSM app sharing will be skipped",
                 keeper_uid,
             )
+        existing_users_folder_uid = config_row.get("shared_folder_uid", "")
+        existing_users_folder_title = config_row.get("shared_folder_title", "")
+        existing_resources_folder_title = (
+            existing_users_folder_title.replace(" - Users", " - Resources")
+            if existing_users_folder_title.endswith(" - Users")
+            else existing_users_folder_title.replace(" - users", " - Resources")
+        )
+        existing_resources_folder_uid = ""
+        if existing_users_folder_uid and existing_resources_folder_title:
+            try:
+                users_folder = _load_json(
+                    self._run_cmd(["get", existing_users_folder_uid, "--format", "json"]),
+                    command=f"get {existing_users_folder_uid} --format json",
+                )
+                parent_uid = ""
+                if isinstance(users_folder, dict):
+                    parent = users_folder.get("folder") or {}
+                    if isinstance(parent, dict):
+                        parent_uid = str(parent.get("uid") or "")
+                    if not parent_uid:
+                        parent_uid = str(users_folder.get("parent_uid") or "")
+                if parent_uid:
+                    siblings = _load_json(
+                        self._run_cmd(["ls", parent_uid, "--format", "json"]),
+                        command=f"ls {parent_uid} --format json",
+                    )
+                    if isinstance(siblings, list):
+                        existing_resources_folder_uid = (
+                            _entry_uid_by_name(siblings, existing_resources_folder_title) or ""
+                        )
+            except CapabilityError:
+                pass
         return {
             "gateway_name": gateway_row["gateway_name"] if gateway_row else "",
             "gateway_uid": gateway_uid,
@@ -757,12 +800,10 @@ class _PamCoreMixin:
             # PAM project's pre-existing folder names instead of inventing new ones
             # based on the manifest name.  shared_folder_title is the USERS folder
             # (e.g. "acme-fintech-pam - Users"); derive resources folder by suffix swap.
-            "existing_users_folder_title": config_row.get("shared_folder_title", ""),
-            "existing_resources_folder_title": (
-                config_row.get("shared_folder_title", "").replace(" - Users", " - Resources")
-                if config_row.get("shared_folder_title", "").endswith(" - Users")
-                else config_row.get("shared_folder_title", "").replace(" - users", " - Resources")
-            ),
+            "existing_users_folder_title": existing_users_folder_title,
+            "existing_resources_folder_title": existing_resources_folder_title,
+            "existing_users_folder_uid": existing_users_folder_uid,
+            "existing_resources_folder_uid": existing_resources_folder_uid,
         }
 
     def _pam_gateway_cache_attr(self, target_mc: Any) -> str:

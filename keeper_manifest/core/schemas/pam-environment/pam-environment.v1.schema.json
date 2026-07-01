@@ -8,11 +8,17 @@
     "evidence": [
       "scripts/smoke/scenarios.py",
       "docs/live-proof/keeper-pam-environment.v1.89047920.machine.sanitized.json",
-      "docs/live-proof/keeper-pam-environment.v1.89047920.rbi.sanitized.json"
+      "docs/live-proof/keeper-pam-environment.v1.89047920.rbi.sanitized.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-rbi.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-rbi.md",
+      "docs/live-proof/2026-07-01-commander-18.0.9-machine.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-machine.md",
+      "docs/live-proof/2026-07-01-commander-18.0.9-ai.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-ai.md"
     ],
-    "since_pin": "89047920a0df857e01fb59adcb0bfb9fa6db70bf",
-    "notes": "PAM lifecycle live-proven via the smoke matrix: pamMachine, pamDatabase, pamDirectory, and pamRemoteBrowser (2026-04-28) run plan -> apply -> clean re-plan -> destroy through the committed harness. `pamUserNestedRotation` / rotation preview paths remain as in scripts/smoke/README.md and docs/CAPABILITY_STATUS.md. Field-level import vs DAG-only labels: docs/CAPABILITY_STATUS.md Phase 3.",
-    "tested": "2026-05-17",
+    "since_pin": "8372b86d",
+    "notes": "2026-07-01 Commander 18.0.9 live proof re-confirmed create -> marker -> clean re-plan for reference_existing PAM resources after fixing folder-scope readback. Proven: pamRemoteBrowser RBI options plus connection allow_file_uploads/allow_file_downloads/session_persistence; pamMachine connection.scrollback/rotate_on_termination/clear_launch_user; connection.ai enabled/session_terminate. Workflow inline alias remains partial because Commander workflow create requires approver data when approvals_needed > 0. Broader connection_ai_settings stays guarded until separately proven.",
+    "tested": "2026-07-01",
     "test_environment": "lab"
   },
   "type": "object",

@@ -1090,24 +1090,37 @@ class PamCoreHandler:
                         # that Commander cannot reconcile back to the PAM project.
                         existing_res = ref_cfg_info.get("existing_resources_folder_title") or ""
                         existing_usr = ref_cfg_info.get("existing_users_folder_title") or ""
+                        existing_res_uid = ref_cfg_info.get("existing_resources_folder_uid") or ""
+                        existing_usr_uid = ref_cfg_info.get("existing_users_folder_uid") or ""
                         res_folder = existing_res or f"{plan.manifest_name} - Resources"
                         usr_folder = existing_usr or f"{plan.manifest_name} - Users"
                         if not dry_run:
-                            scaffold = self._ensure_reference_project_scaffold(
-                                project_name=plan.manifest_name,
-                                gateway_app_uid=ref_cfg_info["app_uid"],
-                                existing_resources_folder_name=existing_res or None,
-                                existing_users_folder_name=existing_usr or None,
-                            )
-                            self._invalidate_keeper_params()
-                            self._set_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_folder_uid(scaffold["resources_uid"])
-                            self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=scaffold["resources_name"],
-                                users_folder_name=scaffold["users_name"],
-                            )
+                            if existing_res_uid and existing_usr_uid:
+                                self._set_folder_uid(existing_res_uid)
+                                self._set_last_resolved_folder_uid(existing_res_uid)
+                                self._set_resolved_resources_folder_uid(existing_res_uid)
+                                self._set_last_resolved_users_folder_uid(existing_usr_uid)
+                                payload = _payload_for_extend(
+                                    payload,
+                                    resources_folder_name=res_folder,
+                                    users_folder_name=usr_folder,
+                                )
+                            else:
+                                scaffold = self._ensure_reference_project_scaffold(
+                                    project_name=plan.manifest_name,
+                                    gateway_app_uid=ref_cfg_info["app_uid"],
+                                    existing_resources_folder_name=existing_res or None,
+                                    existing_users_folder_name=existing_usr or None,
+                                )
+                                self._invalidate_keeper_params()
+                                self._set_folder_uid(scaffold["resources_uid"])
+                                self._set_last_resolved_folder_uid(scaffold["resources_uid"])
+                                self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
+                                payload = _payload_for_extend(
+                                    payload,
+                                    resources_folder_name=scaffold["resources_name"],
+                                    users_folder_name=scaffold["users_name"],
+                                )
                         else:
                             payload = _payload_for_extend(
                                 payload,
