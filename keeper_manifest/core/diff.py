@@ -100,6 +100,9 @@ _RBI_REPEATABLE_CONNECTION_KEYS = frozenset(
 _RBI_WRITE_ONLY_CONNECTION_KEYS = frozenset(
     {"allow_file_uploads", "allow_file_downloads", "session_persistence"}
 )
+_PAM_WRITE_ONLY_CONNECTION_KEYS = frozenset(
+    {"scrollback", "rotate_on_termination", "clear_launch_user"}
+)
 _PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification"})
 
 
@@ -311,8 +314,27 @@ def _pam_resource_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
         if live_sec is None and skip_absent_sections:
             continue
         live_sec = live_sec if isinstance(live_sec, dict) else {}
-        if not _dict_overlay_matches(live_sec, desired_sec):
-            return False
+        if section != "connection":
+            if not _dict_overlay_matches(live_sec, desired_sec):
+                return False
+            continue
+        for k, want in desired_sec.items():
+            if want is None:
+                continue
+            got = live_sec.get(k)
+            if k in _PAM_WRITE_ONLY_CONNECTION_KEYS:
+                if got is None:
+                    continue
+                got_norm = _normalize_rotation_enabled(got)
+                want_norm = _normalize_rotation_enabled(want)
+                if got_norm is not None or want_norm is not None:
+                    if got_norm != want_norm:
+                        return False
+                elif got != want:
+                    return False
+                continue
+            if got != want:
+                return False
     for scalar_key in ("allow_supply_host",):
         if desired_ps.get(scalar_key) is not None and live_ps.get(scalar_key) != desired_ps.get(
             scalar_key

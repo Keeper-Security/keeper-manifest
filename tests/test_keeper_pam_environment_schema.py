@@ -69,3 +69,12 @@ def test_pam_remote_browser_schema_exposes_rbi_file_transfer_and_persistence_fie
     assert "allow_file_uploads" in connection
     assert "allow_file_downloads" in connection
     assert connection["session_persistence"]["enum"] == ["none", "user", "resource"]
+
+
+
+def test_connection_base_schema_exposes_scrollback_rotate_and_clear_launch_user() -> None:
+    connection = _schema()["$defs"]["connection_base"]["properties"]
+
+    assert "clear_launch_user" in connection
+    assert "scrollback" in connection
+    assert "rotate_on_termination" in connection

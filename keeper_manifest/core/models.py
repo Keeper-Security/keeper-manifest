@@ -217,7 +217,10 @@ class ConnectionBase(_Model):
     allow_supply_user: bool | None = None
     administrative_credentials_uid_ref: str | None = None
     launch_credentials_uid_ref: str | None = None
+    clear_launch_user: bool | None = None
     autofill_credentials_uid_ref: str | None = None
+    scrollback: bool | OnOff | None = None
+    rotate_on_termination: bool | OnOff | None = None
     recording_include_keys: bool | None = None
     disable_copy: bool | None = None
     disable_paste: bool | None = None

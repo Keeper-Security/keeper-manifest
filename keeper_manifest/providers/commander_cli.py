@@ -659,8 +659,11 @@ _CONNECTION_TUNING_CONNECTION_KEYS = frozenset(
     {
         "administrative_credentials_uid_ref",
         "launch_credentials_uid_ref",
+        "clear_launch_user",
         "protocol",
         "port",
+        "scrollback",
+        "rotate_on_termination",
         "recording_include_keys",
     }
 )
@@ -900,9 +903,18 @@ def _build_pam_connection_edit_argv(
         connection.get("administrative_credentials_uid_ref"),
         refs,
     )
-    _append_ref(argv, "--launch-user", connection.get("launch_credentials_uid_ref"), refs)
+    if connection.get("clear_launch_user") is True:
+        argv.append("--clear-launch-user")
+    else:
+        _append_ref(argv, "--launch-user", connection.get("launch_credentials_uid_ref"), refs)
     _append_option(argv, "--protocol", connection.get("protocol"))
     _append_option(argv, "--connections-override-port", connection.get("port"))
+    _append_option(argv, "--scrollback", _on_off(connection.get("scrollback")))
+    _append_option(
+        argv,
+        "--rotate-on-termination",
+        _on_off(connection.get("rotate_on_termination")),
+    )
     _append_option(argv, "--key-events", _on_off(connection.get("recording_include_keys")))
 
     if len(argv) == 3:

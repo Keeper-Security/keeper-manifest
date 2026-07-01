@@ -746,8 +746,31 @@
         "launch_credentials_uid_ref": {
           "$ref": "#/$defs/uid_ref"
         },
+        "clear_launch_user": {
+          "type": "boolean"
+        },
         "autofill_credentials_uid_ref": {
           "$ref": "#/$defs/uid_ref"
+        },
+        "scrollback": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/on_off"
+            }
+          ]
+        },
+        "rotate_on_termination": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/on_off"
+            }
+          ]
         },
         "recording_include_keys": {
           "type": "boolean"
