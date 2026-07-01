@@ -25,14 +25,16 @@
     "status": "live-proven",
     "evidence": [
       "docs/live-proof/keeper-vault.v1.91119c4.sanitized.json",
-      "docs/capabilities/LIVE_TEST_RESULTS.md"
+      "docs/capabilities/LIVE_TEST_RESULTS.md",
+      "docs/live-proof/2026-07-01-commander-18.0.9-vault-labels.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-vault-labels.md"
     ],
     "provider": "commander",
-    "tested": "2026-05-17",
+    "tested": "2026-07-01",
     "test_environment": "lab",
-    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
-    "last_verified": "2026-05-17",
-    "notes": "Vault records are wired via Commander; the live smoke matrix covers create, clean re-plan, destroy, and empty re-discover."
+    "since_pin": "8372b86",
+    "last_verified": "2026-07-01",
+    "notes": "Vault records are wired via Commander; live proof covers create, clean re-plan, destroy/discover in the smoke matrix plus 18.0.9 live proof for records[].labels=false without a perpetual update."
   },
   "type": "object",
   "additionalProperties": false,
