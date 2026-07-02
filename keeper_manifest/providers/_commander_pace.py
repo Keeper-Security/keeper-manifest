@@ -37,6 +37,7 @@ _DEFAULT_SYNC_COALESCE_SEC = 20.0
 _DISCOVER_ACL_ENV = "KEEPER_MANIFEST_SHARING_DISCOVER_ACL"
 
 _tls = threading.local()
+_pace_lock = threading.Lock()
 _last_api_request_monotonic: float | None = None
 _last_sync_down_monotonic: float | None = None
 
@@ -99,12 +100,13 @@ def pace_before_commander_api() -> None:
     if sec is None or sec <= 0:
         return
     global _last_api_request_monotonic
-    now = time.monotonic()
-    if _last_api_request_monotonic is not None:
-        wait = sec - (now - _last_api_request_monotonic)
-        if wait > 0:
-            time.sleep(wait)
-    _last_api_request_monotonic = time.monotonic()
+    with _pace_lock:
+        now = time.monotonic()
+        if _last_api_request_monotonic is not None:
+            wait = sec - (now - _last_api_request_monotonic)
+            if wait > 0:
+                time.sleep(wait)
+        _last_api_request_monotonic = time.monotonic()
 
 
 def sync_down_coalesced(params: Any, *, force: bool = False) -> bool:
@@ -119,25 +121,28 @@ def sync_down_coalesced(params: Any, *, force: bool = False) -> bool:
     if not force and pace_scope_active():
         coalesce = sharing_sync_coalesce_sec()
         if coalesce > 0:
-            now = time.monotonic()
-            if (
-                _last_sync_down_monotonic is not None
-                and (now - _last_sync_down_monotonic) < coalesce
-            ):
-                return False
+            with _pace_lock:
+                now = time.monotonic()
+                if (
+                    _last_sync_down_monotonic is not None
+                    and (now - _last_sync_down_monotonic) < coalesce
+                ):
+                    return False
 
     pace_before_commander_api()
     api.sync_down(params)
-    now = time.monotonic()
-    _last_sync_down_monotonic = now
-    _last_api_request_monotonic = now
+    with _pace_lock:
+        now = time.monotonic()
+        _last_sync_down_monotonic = now
+        _last_api_request_monotonic = now
     return True
 
 
 def reset_pace_clocks_for_tests() -> None:
     """Test helper — reset module-level monotonic clocks."""
     global _last_api_request_monotonic, _last_sync_down_monotonic
-    _last_api_request_monotonic = None
-    _last_sync_down_monotonic = None
+    with _pace_lock:
+        _last_api_request_monotonic = None
+        _last_sync_down_monotonic = None
     if hasattr(_tls, "pace_sec"):
         delattr(_tls, "pace_sec")
