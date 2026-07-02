@@ -305,6 +305,7 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert lock_module._process_start_stamp(12345) is None
 
     monkeypatch.setattr(lock_module, "_pid_exists", lambda _pid: True)
+    monkeypatch.setattr(lock_module.sys, "platform", "linux")
 
     def fake_proc_stat(self: pathlib.Path, *args: object, **kwargs: object) -> str:
         if str(self) == "/proc/12345/stat":

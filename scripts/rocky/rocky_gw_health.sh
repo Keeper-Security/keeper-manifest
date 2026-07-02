@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# NOTE: DNS-fix logic duplicated in keeper-gw-selfheal.sh — keep in sync.
 # rocky_gw_health.sh — check + auto-fix Keeper gateway on Rocky (EC2)
 #
 # Usage:

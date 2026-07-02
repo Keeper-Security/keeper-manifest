@@ -13,6 +13,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -373,18 +374,19 @@ def _process_start_stamp(pid: int) -> str | None:
     if not _pid_exists(pid):
         return None
 
-    proc_stat = Path(f"/proc/{pid}/stat")
-    try:
-        raw = proc_stat.read_text(encoding="utf-8")
-    except OSError:
-        raw = ""
-    if raw:
+    if sys.platform.startswith("linux"):
+        proc_stat = Path(f"/proc/{pid}/stat")
         try:
-            after_comm = raw.rsplit(") ", 1)[1]
-            fields = after_comm.split()
-            return f"linux-starttime:{fields[19]}"
-        except (IndexError, ValueError):
-            pass
+            raw = proc_stat.read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+        if raw:
+            try:
+                after_comm = raw.rsplit(") ", 1)[1]
+                fields = after_comm.split()
+                return f"linux-starttime:{fields[19]}"
+            except (IndexError, ValueError):
+                pass
 
     if os.name == "nt":
         return _windows_process_start_stamp(pid)

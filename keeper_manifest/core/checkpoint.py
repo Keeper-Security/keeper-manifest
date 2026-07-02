@@ -11,6 +11,7 @@ Checkpoint file: <manifest_path>.keeper-manifest-checkpoint (JSON, alongside man
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,7 +81,9 @@ class ApplyCheckpoint:
                 for e in self.entries
             ],
         }
-        self._path.write_text(json.dumps(data, indent=2))
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2))
+        os.replace(tmp, self._path)
 
     @classmethod
     def load_or_create(cls, manifest_path: str, manifest_hash: str) -> ApplyCheckpoint:

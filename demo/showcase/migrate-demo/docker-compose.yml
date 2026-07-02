@@ -1,0 +1,65 @@
+version: "3.9"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# ACME Corp — Demo Application Stack
+# This file intentionally contains hardcoded credentials for demonstration
+# purposes.  keeper-manifest migrate scan will detect every secret below.
+# ──────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: app_service
+      POSTGRES_PASSWORD: "Sup3rS3cr3tDB!2024"      # plain-text DB password
+      POSTGRES_DB: appdb
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7
+    command: >
+      redis-server
+        --requirepass "redis_secret_pass_abc123"   # plain-text Redis auth
+    ports:
+      - "6379:6379"
+
+  api:
+    image: acme-api:latest
+    depends_on: [postgres, redis]
+    environment:
+      DATABASE_URL: "postgresql://app_service:Sup3rS3cr3tDB!2024@postgres:5432/appdb"
+      REDIS_URL: "redis://:redis_secret_pass_abc123@redis:6379/0"
+      # AWS credentials baked in for S3 uploads
+      AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE1"
+      AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1"  # gitleaks:allow
+      # GitHub token for dependency fetch
+      GITHUB_TOKEN: "ghp_ExAmPlEtOkEn1234567890abcdefghijklm"
+      # Stripe live key
+      STRIPE_SECRET_KEY: "sk_test_DEMO_FAKE_NOT_A_REAL_STRIPE_KEY_00000000"  # gitleaks:allow
+      # Internal service-to-service JWT secret
+      JWT_SIGNING_SECRET: "demo-jwt-secret-never-commit-this-to-git"
+      # OpenAI API key for AI features
+      OPENAI_API_KEY: "sk-proj-ACMEdemoOpenAIKeyForDemoOnly0000000000000000"
+    ports:
+      - "8080:8080"
+
+  worker:
+    image: acme-worker:latest
+    depends_on: [postgres, redis]
+    environment:
+      DATABASE_URL: "postgresql://app_service:Sup3rS3cr3tDB!2024@postgres:5432/appdb"
+      REDIS_URL: "redis://:redis_secret_pass_abc123@redis:6379/0"
+      AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE1"
+      AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1"  # gitleaks:allow
+      STRIPE_SECRET_KEY: "sk_test_DEMO_FAKE_NOT_A_REAL_STRIPE_KEY_00000000"  # gitleaks:allow
+
+  monitoring:
+    image: acme-monitoring:latest
+    environment:
+      # PagerDuty integration key (hardcoded)
+      PAGERDUTY_ROUTING_KEY: "R01abCd2eF3gH4iJ5kL6mN7oPq_FAKE_DEMO"  # gitleaks:allow
+      # Datadog API key
+      DD_API_KEY: "00000000000000000000000000000001"  # gitleaks:allow
+      DD_APP_KEY: "00000000000000000000000000000002"  # gitleaks:allow

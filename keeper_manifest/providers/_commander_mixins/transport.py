@@ -60,6 +60,12 @@ def _write_command_result(buffer: io.StringIO, result: Any) -> None:
 class _TransportMixin(_ServiceModeTransportMixin):
     """Method carrier — transport resource family."""
 
+    def _subprocess_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        if self._password:
+            env["KEEPER_PASSWORD"] = self._password
+        return env
+
     @contextlib.contextmanager
     def batch_commands_scope(self) -> Iterator[None]:
         """Context manager to queue compatible mutating commands and execute them in optimal batches."""
@@ -137,9 +143,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
         base = [self._bin]
         if self._config:
             base += ["--config", self._config]
-        env = os.environ.copy()
-        if self._password:
-            env["KEEPER_PASSWORD"] = self._password
+        env = self._subprocess_env()
         try:
             result = subprocess.run(
                 base + args,
@@ -358,9 +362,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
         base = [self._bin, "--batch-mode"]
         if self._config:
             base += ["--config", self._config]
-        env = os.environ.copy()
-        if self._password:
-            env["KEEPER_PASSWORD"] = self._password
+        env = self._subprocess_env()
         result = None
         for attempt in range(_COMMAND_RETRY_ATTEMPTS):
             try:
@@ -438,9 +440,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
         if self._config:
             base += ["--config", self._config]
 
-        env = os.environ.copy()
-        if self._password:
-            env["KEEPER_PASSWORD"] = self._password
+        env = self._subprocess_env()
 
         result = None
         for attempt in range(_COMMAND_RETRY_ATTEMPTS):

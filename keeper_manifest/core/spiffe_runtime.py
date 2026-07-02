@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1, SpiffeIdentityRule
+from keeper_manifest.core.url_guard import require_safe_url
 
 try:
     import jwt
@@ -121,6 +122,13 @@ class SpiffeRuntime:
             )
 
         url = f"{self.jwks_url}/v1/jwks/{self.trust_domain}"
+        try:
+            require_safe_url(url, context="SPIRE JWKS URL")
+        except ValueError as exc:
+            raise SpiffeRuntimeError(
+                "unsafe SPIRE JWKS URL",
+                next_action=str(exc),
+            ) from exc
         try:
             response = requests.get(url, timeout=self.timeout_seconds)
             raise_for_status = getattr(response, "raise_for_status", None)

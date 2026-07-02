@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -97,4 +99,5 @@ def materialize_context_manifest(
     with manifest_path.open("w", encoding="utf-8") as handle:
         yaml.safe_dump(context.manifest, handle, sort_keys=False, allow_unicode=True)
     os.chmod(manifest_path, 0o600)
+    atexit.register(shutil.rmtree, temp_dir, ignore_errors=True)
     return manifest_path

@@ -76,3 +76,6 @@ tofu apply
 
 No changes needed — same HCL, same provider sources (hashicorp/null + hashicorp/external),
 same bridge script. OpenTofu >= 1.6 supported.
+## State handling
+
+Terraform outputs include plan summaries (resource names only). Store state in an encrypted remote backend (for example S3 with SSE-KMS and `encrypt = true`). Keeper credentials never belong in state — supply them via environment variables at apply time only.

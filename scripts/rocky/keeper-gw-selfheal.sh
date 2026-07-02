@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# NOTE: DNS-fix logic duplicated in rocky_gw_health.sh — keep in sync.
 # /usr/local/bin/keeper-gw-selfheal.sh
 # Runs on Rocky itself — no external SSH needed.
 # Checks and auto-fixes Docker DNS + Keeper gateway container.

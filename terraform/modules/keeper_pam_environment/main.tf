@@ -7,6 +7,11 @@ variable "keeper_manifest_command" {
   description = "Keeper Manifest command: validate|plan|apply"
   type        = string
   default     = "plan"
+
+  validation {
+    condition     = contains(["validate", "plan", "apply"], var.keeper_manifest_command)
+    error_message = "keeper_manifest_command must be validate, plan, or apply."
+  }
 }
 
 variable "auto_approve" {

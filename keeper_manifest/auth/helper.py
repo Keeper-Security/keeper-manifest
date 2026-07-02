@@ -19,6 +19,8 @@ from keeper_manifest.secrets import KSM_CONFIG_ENV, load_keeper_login_from_ksm
 
 logger = logging.getLogger(__name__)
 
+_auto_login_ui_class_cache: dict[type, type] = {}
+
 KSM_CREDS_RECORD_UID_ENV = "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"
 KSM_LOGIN_FIELD_ENV = "KEEPER_MANIFEST_KSM_LOGIN_FIELD"
 KSM_PASSWORD_FIELD_ENV = "KEEPER_MANIFEST_KSM_PASSWORD_FIELD"
@@ -429,6 +431,12 @@ class EnvLoginHelper:
             )
         )
 
+        if config_dict.get("password"):
+            logger.warning(
+                "Commander config %s contains a plaintext password; prefer KEEPER_PASSWORD or a KSM record",
+                config_path,
+            )
+
         if has_pre_auth:
             creds = {
                 "email": config_dict["user"],
@@ -632,7 +640,11 @@ class _AutoLoginUi:
         self._two_factor_duration = two_factor_duration
         # Re-parent at construction so isinstance(self, LoginUi) holds
         # for Commander's runtime checks.
-        self.__class__ = type("_AutoLoginUiBound", (_AutoLoginUi, login_ui_base), {})
+        bound = _auto_login_ui_class_cache.setdefault(
+            login_ui_base,
+            type("_AutoLoginUiBound", (_AutoLoginUi, login_ui_base), {}),
+        )
+        self.__class__ = bound
 
     def _fresh_totp(self) -> str:
         import pyotp
