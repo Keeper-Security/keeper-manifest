@@ -60,32 +60,7 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
                 detail=str(exc),
             )
 
-        # Reject any tokens containing command execution/shell-spawning keywords or options
-        blocked_keywords = {
-            "run",
-            "exec",
-            "shell",
-            "system",
-            "sh",
-            "bash",
-            "python",
-            "cmd",
-            "powershell",
-            "zsh",
-            "eval",
-            "subprocess",
-            "spawn",
-            "os",
-        }
-        for token in tokens:
-            token_lower = token.lower()
-            if token_lower in blocked_keywords or any(
-                bk in token_lower for bk in ("--run", "--exec", "--shell", "--system")
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Security violation: Prohibited execution or shell-spawning parameter detected: '{token}'",
-                )
+        # The executable + subcommand allowlist is the security boundary.
 
         value_flags = {"--provider", "--folder-uid", "--target-mc", "--config"}
 

@@ -35,12 +35,13 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
 
     schema_resource = SCHEMA_RESOURCE_BY_FAMILY[family_id]
 
+    # example_path is best-effort; empty when installed as a wheel without examples/
     example_path: str | None = None
     examples_dir = _REPO_ROOT / "examples"
-    if examples_dir.exists():
+    if examples_dir.is_dir():
         for yaml_file in examples_dir.rglob("*.yaml"):
             try:
-                content = yaml_file.read_text()
+                content = yaml_file.read_text(encoding="utf-8")[:65536]
                 if family_id in content:
                     example_path = str(yaml_file.relative_to(_REPO_ROOT))
                     break

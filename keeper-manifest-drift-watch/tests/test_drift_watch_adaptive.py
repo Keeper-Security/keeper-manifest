@@ -112,7 +112,7 @@ def test_watch_loop_adaptive_reset_on_drift(caplog: pytest.LogCaptureFixture) ->
 
     run_count = 0
 
-    def plan_side_effect(path: str) -> DriftResult:
+    def plan_side_effect(path: str, *, repo_dir: str | None = None) -> DriftResult:
         nonlocal run_count
         run_count += 1
         if run_count == 3:

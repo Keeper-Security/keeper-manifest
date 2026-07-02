@@ -331,7 +331,7 @@ def test_run_stream_returns_sse_events(
     via LOAD_GLOBAL at call time, so the monkeypatch takes effect on the
     already-registered route."""
 
-    async def _mock_stream_events(run: Any, request: Any) -> AsyncIterator[str]:
+    async def _mock_stream_events(run: Any, request: Any, client_queue: Any) -> AsyncIterator[str]:
         yield f'event: status\ndata: {{"run_id": "{run.run_id}", "status": "started"}}\n\n'
         yield f'event: result\ndata: {{"run_id": "{run.run_id}", "exit_code": 0}}\n\n'
 

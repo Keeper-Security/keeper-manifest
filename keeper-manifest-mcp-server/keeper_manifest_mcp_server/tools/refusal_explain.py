@@ -79,11 +79,3 @@ def _load_manifest(manifest_path: str) -> dict[str, Any]:
         raise ValueError("manifest must be a mapping")
     return data
 
-
-def _primitive(code: str) -> str:
-    mapping = {
-        "REFUSE.SHARED_CREDENTIAL": "shared_credential",
-        "REFUSE.WILDCARD_SCOPE": "wildcard_scope",
-        "REFUSE.UNROTATED_AGE": "unrotated_age",
-    }
-    return mapping.get(code, code.lower().replace(".", "_"))

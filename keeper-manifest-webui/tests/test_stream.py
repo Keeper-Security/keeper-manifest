@@ -336,10 +336,11 @@ def test_pump_process_emits_stdout_line_and_result():
             bufsize=1,
         )
         run = stream_mod._Run(run_id="p1", process=proc, started=time.monotonic(), kind="test")
+        run.queues.append(asyncio.Queue())
         await stream_mod._pump_process(run, {})
         events = []
-        while not run.queue.empty():
-            events.append(run.queue.get_nowait())
+        while not run.queues[0].empty():
+            events.append(run.queues[0].get_nowait())
         return events
 
     events = asyncio.run(_run())
@@ -364,10 +365,11 @@ def test_pump_process_emits_stderr_lines():
             bufsize=1,
         )
         run = stream_mod._Run(run_id="p2", process=proc, started=time.monotonic(), kind="test")
+        run.queues.append(asyncio.Queue())
         await stream_mod._pump_process(run, {})
         events = []
-        while not run.queue.empty():
-            events.append(run.queue.get_nowait())
+        while not run.queues[0].empty():
+            events.append(run.queues[0].get_nowait())
         return events
 
     events = asyncio.run(_run())
@@ -389,6 +391,7 @@ def test_pump_process_marks_finished():
             bufsize=1,
         )
         run = stream_mod._Run(run_id="p3", process=proc, started=time.monotonic(), kind="test")
+        run.queues.append(asyncio.Queue())
         await stream_mod._pump_process(run, {})
         return run.finished
 
@@ -413,6 +416,7 @@ def test_pump_process_releases_semaphore_permit():
             bufsize=1,
         )
         run = stream_mod._Run(run_id="p4", process=proc, started=time.monotonic(), kind="test")
+        run.queues.append(asyncio.Queue())
         await stream_mod._pump_process(run, {})
         return run._permit_released
 
@@ -431,6 +435,7 @@ def test_pump_process_schedules_registry_reap():
             bufsize=1,
         )
         run = stream_mod._Run(run_id="p5", process=proc, started=time.monotonic(), kind="test")
+        run.queues.append(asyncio.Queue())
         registry: dict[str, Any] = {"p5": run}
         await stream_mod._pump_process(run, registry)
         # Entry still present (TTL is 300 s; we just verify call_later was set).
@@ -445,26 +450,28 @@ def test_pump_process_schedules_registry_reap():
 # ---------------------------------------------------------------------------
 
 
-def _make_run_with_queue(*events: Any) -> stream_mod._Run:
-    """Return a _Run whose queue is pre-loaded with events + None sentinel."""
+def _make_run_with_queue(*events: Any) -> tuple[stream_mod._Run, asyncio.Queue]:
+    """Return a _Run and client queue pre-loaded with events + None sentinel."""
     mock_proc = mock.Mock()
     mock_proc.terminate = mock.Mock()
     run = stream_mod._Run(
         run_id="se-test", process=mock_proc, started=time.monotonic(), kind="validate"
     )
+    client_queue: asyncio.Queue = asyncio.Queue()
+    run.queues.append(client_queue)
     for evt in events:
-        run.queue.put_nowait(evt)
-    run.queue.put_nowait(None)  # sentinel
-    return run
+        client_queue.put_nowait(evt)
+    client_queue.put_nowait(None)  # sentinel
+    return run, client_queue
 
 
 def test_stream_events_first_yield_is_status_started():
     async def _run():
-        run = _make_run_with_queue()
+        run, client_queue = _make_run_with_queue()
         req = mock.AsyncMock()
         req.is_disconnected = mock.AsyncMock(return_value=False)
         chunks = []
-        async for chunk in stream_mod._stream_events(run, req):
+        async for chunk in stream_mod._stream_events(run, req, client_queue):
             chunks.append(chunk)
         return chunks
 
@@ -477,14 +484,14 @@ def test_stream_events_first_yield_is_status_started():
 
 def test_stream_events_delivers_line_events():
     async def _run():
-        run = _make_run_with_queue(
+        run, client_queue = _make_run_with_queue(
             {"event": "line", "data": {"stream": "stdout", "text": "line-A", "ts": 0.0}},
             {"event": "line", "data": {"stream": "stderr", "text": "ERR line-B", "ts": 0.0}},
         )
         req = mock.AsyncMock()
         req.is_disconnected = mock.AsyncMock(return_value=False)
         chunks = []
-        async for chunk in stream_mod._stream_events(run, req):
+        async for chunk in stream_mod._stream_events(run, req, client_queue):
             chunks.append(chunk)
         return chunks
 
@@ -496,7 +503,7 @@ def test_stream_events_delivers_line_events():
 
 def test_stream_events_delivers_result_event():
     async def _run():
-        run = _make_run_with_queue(
+        run, client_queue = _make_run_with_queue(
             {
                 "event": "result",
                 "data": {"run_id": "r", "exit_code": 0, "duration_ms": 5, "cancelled": False},
@@ -505,7 +512,7 @@ def test_stream_events_delivers_result_event():
         req = mock.AsyncMock()
         req.is_disconnected = mock.AsyncMock(return_value=False)
         chunks = []
-        async for chunk in stream_mod._stream_events(run, req):
+        async for chunk in stream_mod._stream_events(run, req, client_queue):
             chunks.append(chunk)
         return chunks
 
@@ -525,6 +532,8 @@ def test_stream_events_terminates_run_on_client_disconnect():
         run = stream_mod._Run(
             run_id="dc-test", process=mock_proc, started=time.monotonic(), kind="validate"
         )
+        client_queue: asyncio.Queue = asyncio.Queue()
+        run.queues.append(client_queue)
         # Leave queue empty so it times out, then is_disconnected returns True.
         call_n = {"n": 0}
 
@@ -548,7 +557,7 @@ def test_stream_events_terminates_run_on_client_disconnect():
         with unittest.mock.patch("asyncio.wait_for", side_effect=fast_timeout):
             # First iteration: is_disconnected=False → queue timeout → heartbeat check
             # Second iteration: is_disconnected=True → terminate → return
-            async for chunk in stream_mod._stream_events(run, req):
+            async for chunk in stream_mod._stream_events(run, req, client_queue):
                 chunks.append(chunk)
 
         return run.cancelled
@@ -566,6 +575,8 @@ def test_stream_events_heartbeat_after_idle():
         mock_proc.wait.return_value = 0
 
         run = stream_mod._Run(run_id="hb-test", process=mock_proc, started=0.0, kind="validate")
+        client_queue: asyncio.Queue = asyncio.Queue()
+        run.queues.append(client_queue)
 
         # Separate counter for wait_for calls so it's independent of monotonic calls.
         wf_calls = {"n": 0}
@@ -577,8 +588,8 @@ def test_stream_events_heartbeat_after_idle():
                 coro.close()
                 raise TimeoutError()
             # Second call: return sentinel so the generator exits.
-            run.queue.put_nowait(None)
-            return await run.queue.get()
+            client_queue.put_nowait(None)
+            return await client_queue.get()
 
         # monotonic: first call (last_heartbeat init) → 0.0; second call (now) → 15.0.
         mono_values = iter([0.0, 15.0, 15.0])
@@ -595,7 +606,7 @@ def test_stream_events_heartbeat_after_idle():
 
         with unittest.mock.patch("asyncio.wait_for", side_effect=fast_timeout_then_sentinel):
             with unittest.mock.patch.object(stream_mod.time, "monotonic", side_effect=fake_mono):
-                async for chunk in stream_mod._stream_events(run, req):
+                async for chunk in stream_mod._stream_events(run, req, client_queue):
                     chunks.append(chunk)
                     if len(chunks) > 10:
                         break
@@ -957,10 +968,11 @@ def test_pump_process_none_streams_complete_without_lines() -> None:
         run = stream_mod._Run(
             run_id="ns-test", process=mock_proc, started=time.monotonic(), kind="test"
         )
+        run.queues.append(asyncio.Queue())
         await stream_mod._pump_process(run, {})
         events = []
-        while not run.queue.empty():
-            events.append(run.queue.get_nowait())
+        while not run.queues[0].empty():
+            events.append(run.queues[0].get_nowait())
         return run.finished, events
 
     finished, events = asyncio.run(_run())

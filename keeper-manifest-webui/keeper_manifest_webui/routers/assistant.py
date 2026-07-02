@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import logging
 import os
 import sys
 import urllib.error
@@ -19,6 +20,8 @@ try:
     import httpx  # type: ignore
 except Exception:  # pragma: no cover - stdlib fallback covers this path
     httpx = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
 
 
 ANTHROPIC_DEFAULT_MODEL = "claude-3-5-sonnet-latest"
@@ -142,10 +145,11 @@ def _import_mcp_symbol(module_name: str, symbol: str) -> Any:
 
 
 def _build_mcp_runtime() -> dict[str, Any]:
-    sibling = Path(__file__).resolve().parents[3] / "keeper-manifest-mcp-server"
-    sibling_str = str(sibling)
-    if sibling.exists() and sibling_str not in sys.path:
-        sys.path.insert(0, sibling_str)
+    if os.environ.get("KEEPER_MANIFEST_DEV_MONOREPO") == "1":
+        sibling = Path(__file__).resolve().parents[3] / "keeper-manifest-mcp-server"
+        sibling_str = str(sibling)
+        if sibling.exists() and sibling_str not in sys.path:
+            sys.path.insert(0, sibling_str)
 
     try:
         mcp_redact = _import_mcp_symbol("keeper_manifest_mcp_server.redact", "redact")
@@ -619,6 +623,12 @@ def _invoke_tool(
     if name in {"plan_manifest", "apply_manifest_dry"} and not call_args.get("provider"):
         call_args["provider"] = provider
 
+    allowed = set(spec.parameters.get("properties", {}).keys()) | {
+        "manifest_path",
+        "provider",
+    }
+    call_args = {k: v for k, v in call_args.items() if k in allowed}
+
     result = spec.func(**call_args)
     redacted = _redact_value(result)
     return redacted, _tool_result_summary(redacted)
@@ -746,9 +756,10 @@ def register_assistant_routes(app: FastAPI, auth: list[Any]) -> None:
 
         try:
             return _chat_with_tools(req)
-        except Exception as exc:
+        except Exception:
+            logger.exception("assistant chat failed")
             return {
                 "configured": bool(_env_key()),
-                "reply": f"Assistant request failed: {_sanitize_text(str(exc))}",
+                "reply": "Assistant request failed: internal error",
                 "tool_calls": [],
             }

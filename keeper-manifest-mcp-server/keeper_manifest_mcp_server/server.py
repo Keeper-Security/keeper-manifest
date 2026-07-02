@@ -108,7 +108,17 @@ def _annotations() -> Any:
     return ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
 
 
-app = create_server()
+_app = None
+
+
+def get_app():
+    global _app
+    if _app is None:
+        _app = create_server()
+    return _app
+
+
+app = get_app()
 
 
 async def list_tool_metadata() -> dict[str, Any]:
@@ -140,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.test_list_tools:
         print(json.dumps(redact(asyncio.run(list_tool_metadata())), indent=2, sort_keys=True))
         return 0
-    app.run(transport="stdio")
+    get_app().run(transport="stdio")
     return 0
 
 

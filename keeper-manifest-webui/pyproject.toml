@@ -43,6 +43,7 @@ dev = [
   "httpx",
 ]
 test = ["pytest>=7.0", "httpx"]
+mcp = ["keeper-manifest-mcp-server"]
 
 [project.scripts]
 keeper-manifest-webui = "keeper_manifest_webui.server:run"

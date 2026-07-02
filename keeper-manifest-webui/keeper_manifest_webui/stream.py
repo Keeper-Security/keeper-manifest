@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -68,6 +69,8 @@ from keeper_manifest_webui.providers import (
     provider_from_args,
     translate_provider_args,
 )
+
+logger = logging.getLogger(__name__)
 
 # --- P2-4 / P2-5 tunables -----------------------------------------------------
 
@@ -121,7 +124,6 @@ class _Run:
     # (gates exactly this run's SSE) and short-lived (lives only as long
     # as the _Run is in the registry).
     stream_token: str = ""
-    queue: asyncio.Queue[dict[str, Any] | None] = field(default_factory=asyncio.Queue)
     cancelled: bool = False
     finished: bool = False
     # v0.2.2 (P2-5): the semaphore permit acquired by /api/run. Released
@@ -131,11 +133,6 @@ class _Run:
     queues: list[asyncio.Queue[dict[str, Any] | None]] = field(default_factory=list)
     args: list[str] = field(default_factory=list)
     lines: list[dict[str, Any]] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        if not self.queues:
-            self.queues.append(self.queue)
-
 
 def _keeper_manifest_executable() -> list[str]:
     cli = shutil.which("keeper-manifest")
@@ -215,7 +212,7 @@ def _save_run_history(run: _Run, exit_code: int) -> None:
             if history_dir.parent.exists():
                 history_dir.parent.chmod(0o700)
         except Exception:
-            pass
+            logger.debug("history maintenance failed", exc_info=True)
 
         redacted_args = [_redact_string(arg) for arg in run.args]
 
@@ -265,10 +262,9 @@ def _save_run_history(run: _Run, exit_code: int) -> None:
                 try:
                     p.unlink()
                 except Exception:
-                    pass
+                    logger.debug("history maintenance failed", exc_info=True)
     except Exception:
-        # Best effort
-        pass
+        logger.debug("history maintenance failed", exc_info=True)
 
 
 async def _pump_process(run: _Run, registry: dict[str, Any] | None = None) -> None:
@@ -324,6 +320,7 @@ async def _pump_process(run: _Run, registry: dict[str, Any] | None = None) -> No
     # Wait for exit and emit result.
     exit_code = await loop.run_in_executor(None, run.process.wait)
     run.finished = True
+    run.stream_token = ""
 
     # Save run outcome on disk
     _save_run_history(run, exit_code)
@@ -410,7 +407,9 @@ def _start_run(args: list[str], kind: str, registry: dict[str, Any]) -> _Run:
 
 
 async def _stream_events(
-    run: _Run, request: Request, client_queue: asyncio.Queue[dict[str, Any] | None] | None = None
+    run: _Run,
+    request: Request,
+    client_queue: asyncio.Queue[dict[str, Any] | None],
 ) -> AsyncIterator[str]:
     """SSE generator. Sends an opening status, then drains client_queue, and
     cancels the subprocess if the client disconnects."""
@@ -419,9 +418,6 @@ async def _stream_events(
         "status",
         {"run_id": run.run_id, "kind": run.kind, "status": "started"},
     )
-
-    if client_queue is None:
-        client_queue = run.queue
 
     if client_queue not in run.queues:
         run.queues.append(client_queue)
@@ -561,6 +557,7 @@ def register_streaming_routes(
 
     @app.get("/api/run/{run_id}/stream")
     async def stream(run_id: str, request: Request) -> Any:
+        """Stream run output over SSE (per-run stream_token query param; see module doc)."""
         # SSE / EventSource cannot send custom headers in standard browsers,
         # so the stream connection is gated by a per-run token issued in
         # POST /api/run rather than the master bearer. This keeps the master
@@ -590,13 +587,7 @@ def register_streaming_routes(
 
         client_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
-        import inspect
-
-        sig = inspect.signature(_stream_events)
-        if len(sig.parameters) >= 3:
-            generator = _stream_events(run, request, client_queue)
-        else:
-            generator = _stream_events(run, request)  # type: ignore[call-arg]
+        generator = _stream_events(run, request, client_queue)
 
         return StreamingResponse(
             generator,
@@ -636,7 +627,7 @@ def register_streaming_routes(
                         }
                     )
                 except Exception:
-                    pass
+                    logger.debug("history maintenance failed", exc_info=True)
         runs.sort(key=lambda x: x.get("started") or 0.0, reverse=True)
         return {"runs": runs}
 

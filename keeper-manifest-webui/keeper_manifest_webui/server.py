@@ -44,7 +44,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import importlib.metadata
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -104,20 +106,6 @@ except ImportError as exc:  # pragma: no cover - import-time guard
         "or\n"
         "    pip install fastapi uvicorn"
     ) from exc
-
-_PUBLIC_IMPORT_COMPAT = (
-    read_text_limited,
-    CliExecuteRequest,
-    ManifestWriteRequest,
-    MigrateApplyRequest,
-    MigrateBridgeRequest,
-    MigrateInjectSdkRequest,
-    MigratePlanRequest,
-    MigrateScanRequest,
-    ReportRequest,
-    Query,
-    StaticFiles,
-)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -183,13 +171,22 @@ def _webui_command_json_max_depth() -> int:
     )
 
 
+def _webui_version() -> str:
+    try:
+        return importlib.metadata.version("keeper-manifest-webui")
+    except importlib.metadata.PackageNotFoundError:
+        return "0.0.0-dev"
+
+
 def _timeout_for(kind: str) -> int:
     override = os.environ.get(f"KEEPER_MANIFEST_WEBUI_TIMEOUT_{kind.upper()}")
     if override:
         try:
             return int(override)
         except ValueError:
-            pass
+            logging.getLogger(__name__).warning(
+                "ignoring invalid timeout override %r for %s", override, kind
+            )
     return _DEFAULT_TIMEOUTS.get(kind, 120)
 
 
@@ -210,12 +207,16 @@ def _check_rate_limit(
     now = time.monotonic()
     limit = pre_auth_max if pre_auth else max_requests
     with _rate_lock:
-        times = _rate_store[client_ip]
+        times = _rate_store.get(client_ip, [])
         cutoff = now - window
-        _rate_store[client_ip] = [t for t in times if t > cutoff]
-        if len(_rate_store[client_ip]) >= limit:
+        pruned = [t for t in times if t > cutoff]
+        if pruned:
+            _rate_store[client_ip] = pruned
+        elif client_ip in _rate_store:
+            del _rate_store[client_ip]
+        if len(_rate_store.get(client_ip, [])) >= limit:
             return False
-        _rate_store[client_ip].append(now)
+        _rate_store.setdefault(client_ip, []).append(now)
     return True
 
 
@@ -627,7 +628,7 @@ def create_app(
     _reset_rate_limit_store()
     app = FastAPI(
         title="Keeper Manifest web UI",
-        version="0.2.2",
+        version=_webui_version(),
         description=(
             "Keeper-inspired browser front-end for the keeper-manifest "
             "CLI. Mirrors the validate/plan/diff/apply/import/report flows."
@@ -925,3 +926,20 @@ def _is_loopback(host: str) -> bool:
 
 if __name__ == "__main__":  # pragma: no cover
     run()
+
+
+__all__ = [
+    "read_text_limited",
+    "CliExecuteRequest",
+    "ManifestWriteRequest",
+    "MigrateApplyRequest",
+    "MigrateBridgeRequest",
+    "MigrateInjectSdkRequest",
+    "MigratePlanRequest",
+    "MigrateScanRequest",
+    "ReportRequest",
+    "Query",
+    "StaticFiles",
+    "create_app",
+    "run",
+]

@@ -285,7 +285,7 @@ def test_watch_loop_one_iteration_then_interrupt() -> None:
         github_token="t",
     )
 
-    def plan_side_effect(path: str) -> DriftResult:
+    def plan_side_effect(path: str, *, repo_dir: str | None = None) -> DriftResult:
         if path == "bad.yaml":
             return DriftResult(manifest_path=path, has_drift=False, error="plan blew up")
         if path == "clean.yaml":
@@ -353,7 +353,7 @@ def test_watch_loop_dry_run_skips_open_github_pr() -> None:
 def test_watch_loop_inner_exception_is_logged_and_continues() -> None:
     cfg = WatchConfig(manifest_paths=["a.yaml", "b.yaml"], poll_interval_seconds=0)
 
-    def plan_side_effect(path: str) -> DriftResult:
+    def plan_side_effect(path: str, *, repo_dir: str | None = None) -> DriftResult:
         if path == "a.yaml":
             raise RuntimeError("boom")
         return DriftResult(

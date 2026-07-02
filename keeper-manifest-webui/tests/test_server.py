@@ -727,7 +727,7 @@ def test_module_app_is_lazy_proxy() -> None:
 
     assert isinstance(srv.app, srv._LazyApp)
     # Forwarded attribute access still works (e.g. uvicorn introspects this).
-    assert srv.app.version == "0.2.2"
+    assert srv.app.version == srv._webui_version()
 
 
 def test_concurrent_run_cap_returns_429(

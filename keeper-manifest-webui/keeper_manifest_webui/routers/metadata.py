@@ -7,7 +7,7 @@ import sys
 from importlib import metadata
 from typing import Any
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request
 
 from keeper_manifest_webui import server as srv
 from keeper_manifest_webui.models import CommandResult
@@ -15,13 +15,18 @@ from keeper_manifest_webui.models import CommandResult
 
 def register_metadata_routes(app: FastAPI, auth: list[Any]) -> None:
     @app.get("/api/health")
-    def health() -> dict[str, Any]:
+    def health(request: Request) -> dict[str, Any]:
+        token_configured = bool(os.environ.get("KEEPER_MANIFEST_WEBUI_TOKEN"))
+        if token_configured and not srv._has_valid_bearer(
+            request.headers.get("authorization")
+        ):
+            return {"ok": True, "auth_required": True, "version": app.version}
         workspace = srv._resolve_workspace()
         return {
             "ok": True,
             "workspace": str(workspace),
             "keeper_manifest_cmd": srv._keeper_manifest_executable(),
-            "auth_required": bool(os.environ.get("KEEPER_MANIFEST_WEBUI_TOKEN")),
+            "auth_required": token_configured,
             "version": app.version,
         }
 

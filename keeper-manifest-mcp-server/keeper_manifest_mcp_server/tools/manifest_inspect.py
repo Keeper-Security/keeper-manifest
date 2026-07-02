@@ -15,9 +15,8 @@ def list_records(
     offset: int = 0,
     manifest_path: str | None = None,
 ) -> dict[str, Any]:
-    """List manifest records without exposing secret values with token-budget aware pagination."""
-    if limit < 1 or limit > 1000:
-        limit = 50
+    """List manifest records without exposing secret values (limit clamped 1–500)."""
+    limit = max(1, min(limit, 500))
     if offset < 0:
         offset = 0
 
@@ -45,9 +44,8 @@ def inspect_record(record_uid: str, manifest_path: str | None = None) -> dict[st
 def list_principals(
     kind: str | None = None, limit: int = 50, offset: int = 0, manifest_path: str | None = None
 ) -> dict[str, Any]:
-    """List principals and grant counts with token-budget aware pagination."""
-    if limit < 1 or limit > 1000:
-        limit = 50
+    """List principals and grant counts (limit clamped 1–500)."""
+    limit = max(1, min(limit, 500))
     if offset < 0:
         offset = 0
 

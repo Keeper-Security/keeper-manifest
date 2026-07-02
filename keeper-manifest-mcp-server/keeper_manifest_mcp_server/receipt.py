@@ -31,18 +31,22 @@ def build_receipt(*, tool: str, inputs: dict[str, Any], plan: dict[str, Any]) ->
     """Build a SCITT-style signed or unsigned receipt for a proposed change."""
 
     ts = timestamp()
-    receipt_input = {
+    redacted_inputs = redact(inputs)
+    redacted_plan = redact(plan)
+    plan_sha256 = sha256_payload(redacted_plan)
+    receipt_core = {
         "tool": tool,
-        "inputs": redact(inputs),
-        "plan": redact(plan),
+        "inputs": redacted_inputs,
+        "plan_sha256": plan_sha256,
         "timestamp": ts,
     }
-    sha = sha256_payload(receipt_input)
+    sha = sha256_payload(receipt_core)
     receipt = {
         "sha256": sha,
         "timestamp": ts,
         "tool": tool,
-        "inputs": receipt_input["inputs"],
+        "inputs": redacted_inputs,
+        "plan_sha256": plan_sha256,
         "signed_by_server": False,
     }
     secret = os.environ.get("KEEPER_MANIFEST_MCP_SECRET")

@@ -31,11 +31,10 @@ class DriftResult:
     manifest_path: str
     has_drift: bool
     plan_summary: dict = field(default_factory=dict)
-    plan_json: str = ""
     error: str | None = None
 
 
-@dataclass
+@dataclass(init=False)
 class WatchConfig:
     manifest_paths: list[str]
     poll_interval_seconds: int = 300  # 5 minutes default
@@ -48,19 +47,65 @@ class WatchConfig:
     slack_channel: str | None = None  # Override channel (optional)
     # ServiceNow integration
     servicenow_instance: str | None = None  # e.g. "dev12345.service-now.com"
-    servicenow_api_key: str | None = None  # Basic auth or API key (user:password)
+    servicenow_basic_credentials: str | None = None  # must be 'user:password' for HTTP Basic auth
     servicenow_table: str = "incident"  # Target table
+    repo_dir: str | None = None
+
+    def __init__(
+        self,
+        manifest_paths: list[str],
+        poll_interval_seconds: int = 300,
+        github_repo: str | None = None,
+        github_token: str | None = None,
+        pr_base_branch: str = "main",
+        dry_run: bool = False,
+        slack_webhook_url: str | None = None,
+        slack_channel: str | None = None,
+        servicenow_instance: str | None = None,
+        servicenow_basic_credentials: str | None = None,
+        servicenow_api_key: str | None = None,
+        servicenow_table: str = "incident",
+        repo_dir: str | None = None,
+        **_: object,
+    ) -> None:
+        if servicenow_basic_credentials is None and servicenow_api_key is not None:
+            servicenow_basic_credentials = servicenow_api_key
+        self.manifest_paths = manifest_paths
+        self.poll_interval_seconds = poll_interval_seconds
+        self.github_repo = github_repo
+        self.github_token = github_token
+        self.pr_base_branch = pr_base_branch
+        self.dry_run = dry_run
+        self.slack_webhook_url = slack_webhook_url
+        self.slack_channel = slack_channel
+        self.servicenow_instance = servicenow_instance
+        self.servicenow_basic_credentials = servicenow_basic_credentials
+        self.servicenow_table = servicenow_table
+        self.repo_dir = repo_dir
+
+    @property
+    def servicenow_api_key(self) -> str | None:
+        return self.servicenow_basic_credentials
+
+    @servicenow_api_key.setter
+    def servicenow_api_key(self, value: str | None) -> None:
+        self.servicenow_basic_credentials = value
 
 
-def _run_keeper_manifest_plan(manifest_path: str) -> DriftResult:
+def _run_keeper_manifest_plan(manifest_path: str, *, repo_dir: str | None = None) -> DriftResult:
     """Run keeper-manifest plan --json and return structured result."""
     try:
+        run_kwargs: dict[str, object] = {
+            "capture_output": True,
+            "text": True,
+            "env": os.environ.copy(),
+            "timeout": _KEEPER_MANIFEST_PLAN_TIMEOUT_SECONDS,
+        }
+        if repo_dir:
+            run_kwargs["cwd"] = repo_dir
         result = subprocess.run(
             ["keeper-manifest", "plan", manifest_path, "--json"],
-            capture_output=True,
-            text=True,
-            env=os.environ.copy(),
-            timeout=_KEEPER_MANIFEST_PLAN_TIMEOUT_SECONDS,
+            **run_kwargs,
         )
         if result.returncode not in (0, 2):
             return DriftResult(
@@ -75,7 +120,6 @@ def _run_keeper_manifest_plan(manifest_path: str) -> DriftResult:
             manifest_path=manifest_path,
             has_drift=has_drift,
             plan_summary=summary,
-            plan_json=result.stdout,
         )
     except subprocess.TimeoutExpired:
         return DriftResult(
@@ -175,7 +219,8 @@ def _notify_slack(drift: DriftResult, config: WatchConfig) -> None:
             data=_json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
-        urllib.request.urlopen(req, timeout=10)  # nosec B310 — Slack webhook URL is user-configured and validated to https scheme
+        with urllib.request.urlopen(req, timeout=10):  # nosec B310 — Slack webhook URL is user-configured and validated to https scheme
+            pass
         logger.info("Slack drift alert sent for %s", drift.manifest_path)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Slack notification failed: %s", exc)
@@ -183,7 +228,7 @@ def _notify_slack(drift: DriftResult, config: WatchConfig) -> None:
 
 def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
     """Open a ServiceNow incident for a detected PAM drift."""
-    if not config.servicenow_instance or not config.servicenow_api_key:
+    if not config.servicenow_instance or not config.servicenow_basic_credentials:
         return None
     import base64 as _b64
     import json as _json
@@ -218,7 +263,7 @@ def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
     safe_table = _up.quote(config.servicenow_table, safe="")
     url = f"https://{instance_host}/api/now/table/{safe_table}"
     # API key as Basic auth header (ServiceNow pattern: user:password)
-    auth = _b64.b64encode(config.servicenow_api_key.encode()).decode()
+    auth = _b64.b64encode(config.servicenow_basic_credentials.encode()).decode()
     try:
         req = urllib.request.Request(
             url,
@@ -247,7 +292,14 @@ def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
         return None
 
 
-def _create_and_push_branch(branch_name: str, manifest_path: str, env: dict, base_branch: str) -> bool:
+def _create_and_push_branch(
+    branch_name: str,
+    manifest_path: str,
+    env: dict,
+    base_branch: str,
+    *,
+    repo_dir: str | None = None,
+) -> bool:
     """Create local branch, empty drift-marker commit, push to origin, then restore base branch."""
     manifest_stem = Path(manifest_path).stem
     commit_msg = f"chore(drift-watch): drift detected in {manifest_stem}"
@@ -259,15 +311,17 @@ def _create_and_push_branch(branch_name: str, manifest_path: str, env: dict, bas
         ["git", "commit", "--allow-empty", "-m", commit_msg],
         ["git", "push", "origin", branch_name],
     )
+    run_common: dict[str, object] = {
+        "capture_output": True,
+        "text": True,
+        "env": merged_env,
+        "timeout": _GIT_STEP_TIMEOUT_SECONDS,
+    }
+    if repo_dir:
+        run_common["cwd"] = repo_dir
     try:
         for argv in git_steps:
-            result = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                env=merged_env,
-                timeout=_GIT_STEP_TIMEOUT_SECONDS,
-            )
+            result = subprocess.run(argv, **run_common)
             if argv[:3] == ["git", "checkout", "-b"] and result.returncode == 0:
                 checked_out_branch = True
             if result.returncode != 0:
@@ -277,10 +331,7 @@ def _create_and_push_branch(branch_name: str, manifest_path: str, env: dict, bas
             if argv[:2] == ["git", "push"]:
                 restore = subprocess.run(
                     ["git", "checkout", base_branch],
-                    capture_output=True,
-                    text=True,
-                    env=merged_env,
-                    timeout=_GIT_STEP_TIMEOUT_SECONDS,
+                    **run_common,
                 )
                 checked_out_branch = restore.returncode != 0
                 if restore.returncode != 0:
@@ -296,10 +347,7 @@ def _create_and_push_branch(branch_name: str, manifest_path: str, env: dict, bas
             try:
                 restore = subprocess.run(
                     ["git", "checkout", base_branch],
-                    capture_output=True,
-                    text=True,
-                    env=merged_env,
-                    timeout=_GIT_STEP_TIMEOUT_SECONDS,
+                    **run_common,
                 )
                 if restore.returncode != 0:
                     detail = (restore.stderr or restore.stdout or "").strip()
@@ -324,10 +372,24 @@ def _open_github_pr(
     pr_body = _format_pr_body(drift)
     manifest_name = Path(drift.manifest_path).stem
 
-    if not _create_and_push_branch(branch_name, drift.manifest_path, env, config.pr_base_branch):
+    if not _create_and_push_branch(
+        branch_name,
+        drift.manifest_path,
+        env,
+        config.pr_base_branch,
+        repo_dir=config.repo_dir,
+    ):
         return None
 
     try:
+        gh_kwargs: dict[str, object] = {
+            "capture_output": True,
+            "text": True,
+            "env": env,
+            "timeout": _GH_PR_TIMEOUT_SECONDS,
+        }
+        if config.repo_dir:
+            gh_kwargs["cwd"] = config.repo_dir
         result = subprocess.run(
             [
                 "gh",
@@ -346,10 +408,7 @@ def _open_github_pr(
                 "--label",
                 "drift-remediation",
             ],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=_GH_PR_TIMEOUT_SECONDS,
+            **gh_kwargs,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.error("Failed to open PR: %s", exc)
@@ -377,7 +436,7 @@ def watch_loop(config: WatchConfig) -> None:
         drift_detected_in_loop = False
         for manifest_path in config.manifest_paths:
             try:
-                drift = _run_keeper_manifest_plan(manifest_path)
+                drift = _run_keeper_manifest_plan(manifest_path, repo_dir=config.repo_dir)
                 if drift.error:
                     logger.error("Plan error for %s: %s", manifest_path, drift.error)
                     continue
@@ -400,8 +459,8 @@ def watch_loop(config: WatchConfig) -> None:
                     _open_github_pr(drift, config, branch)
                 else:
                     logger.info("dry_run=True — skipping PR creation")
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Unexpected error watching %s: %s", manifest_path, exc)
+            except Exception:  # noqa: BLE001
+                logger.exception("Unexpected error watching %s", manifest_path)
 
         if drift_detected_in_loop:
             if current_interval != config.poll_interval_seconds:
