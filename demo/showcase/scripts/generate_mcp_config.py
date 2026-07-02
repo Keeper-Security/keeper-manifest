@@ -15,7 +15,6 @@ Run this once after applying demo/showcase/11-mcp-ksm.yaml to populate
 """
 from __future__ import annotations
 
-import json
 import os
 import sys
 from pathlib import Path
