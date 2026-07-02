@@ -12,6 +12,7 @@ MANIFEST_DIR="${1:-.}"
 DRY_RUN=""
 ALLOW_DELETE=""
 EXIT_CODE=0
+PROCESSED=0
 TICKET_GATE=""
 TICKET_SYSTEM="jira"
 TICKET_STATUS="Approved"
@@ -31,28 +32,17 @@ done
 
 echo "Keeper Manifest GitOps sync: scanning $MANIFEST_DIR"
 
-MANIFESTS=$(find "$MANIFEST_DIR" -name "*.yaml" -o -name "*.yml" -o -name "*.json" | \
-  grep -v "__pycache__" | grep -v ".keeper-manifest-lock" | grep -v ".keeper-manifest-checkpoint" | sort)
-
-if [[ -z "$MANIFESTS" ]]; then
-  echo "No manifests found in $MANIFEST_DIR"
-  exit 0
-fi
-
 # Ticket gate check
 if [[ -n "$TICKET_GATE" ]]; then
   echo "Ticket gate: verifying $TICKET_GATE ($TICKET_SYSTEM) is '$TICKET_STATUS'..."
-  if ! python3 -c "
-from keeper_manifest.integrations.ticket_gate import check_ticket
-check_ticket('$TICKET_GATE', '$TICKET_SYSTEM', '$TICKET_STATUS')
-print('  gate: PASS')
-" 2>&1; then
+  if ! python3 -c "import sys; from keeper_manifest.integrations.ticket_gate import check_ticket; check_ticket(sys.argv[1], sys.argv[2], sys.argv[3]); print('  gate: PASS')" "$TICKET_GATE" "$TICKET_SYSTEM" "$TICKET_STATUS" 2>&1; then
     echo "BLOCKED: ticket gate check failed — aborting apply"
     exit 3
   fi
 fi
 
-for MANIFEST in $MANIFESTS; do
+while IFS= read -r -d "" MANIFEST; do
+  PROCESSED=$((PROCESSED + 1))
   echo ""
   echo "── $MANIFEST ──"
   
@@ -86,7 +76,17 @@ for MANIFEST in $MANIFESTS; do
   
   echo "SKIP $MANIFEST (plan exit $PLAN_EXIT)"
   EXIT_CODE=1
-done
+done < <(find "$MANIFEST_DIR" \
+  \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" \) \
+  ! -path "*/__pycache__/*" \
+  ! -name ".keeper-manifest-lock" \
+  ! -name ".keeper-manifest-checkpoint" \
+  -print0 | sort -z)
+
+if [[ $PROCESSED -eq 0 ]]; then
+  echo "No manifests found in $MANIFEST_DIR"
+  exit 0
+fi
 
 echo ""
 echo "Keeper Manifest GitOps sync complete (exit $EXIT_CODE)"

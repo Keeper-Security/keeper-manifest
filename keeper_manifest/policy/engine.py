@@ -8,6 +8,7 @@ Validates Keeper Manifest manifests against OPA Rego or Cedar policies before ap
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -116,8 +117,9 @@ def validate_with_opa(
 
     input_data = _manifest_to_opa_input(manifest_data)
     input_file: str | None = None
+    work_dir = tempfile.mkdtemp(prefix=".km-policy-")
     try:
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=work_dir) as f:
             input_file = f.name
             json.dump(input_data, f)
 
@@ -177,6 +179,7 @@ def validate_with_opa(
     finally:
         if input_file is not None:
             Path(input_file).unlink(missing_ok=True)
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def validate_with_cedar(
@@ -212,11 +215,12 @@ def validate_with_cedar(
 
     entities_file: str | None = None
     request_file: str | None = None
+    work_dir = tempfile.mkdtemp(prefix=".km-policy-")
     try:
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=work_dir) as f:
             entities_file = f.name
             json.dump({"entities": [manifest_entity]}, f)
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=work_dir) as f:
             request_file = f.name
             json.dump(request, f)
 
@@ -296,6 +300,7 @@ def validate_with_cedar(
             Path(entities_file).unlink(missing_ok=True)
         if request_file is not None:
             Path(request_file).unlink(missing_ok=True)
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def _cedar_decision(output: str) -> str | None:

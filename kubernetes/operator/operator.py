@@ -151,12 +151,16 @@ def _run_keeper_manifest_apply(
 
         if not dry_run and result.returncode in (0, 2):
             try:
-                subprocess.run(
+                apply_result = subprocess.run(
                     ["keeper-manifest", "apply", manifest_path, "--auto-approve"],
                     env=env,
                     timeout=_operator_command_timeout_seconds(),
                     check=False,
+                    capture_output=True,
+                    text=True,
                 )
+                if apply_result.returncode not in (0, 2):
+                    return {"exit_code": apply_result.returncode, "summary": {"error": (apply_result.stderr or "")[:500]}}
             except subprocess.TimeoutExpired:
                 logger.warning("keeper-manifest apply timed out for %s", manifest_path)
 

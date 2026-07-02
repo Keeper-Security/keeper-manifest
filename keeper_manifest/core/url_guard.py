@@ -21,6 +21,7 @@ Public surface
 from __future__ import annotations
 
 import ipaddress
+import socket
 import urllib.parse
 
 # Scheme allow-list shared across all callers.
@@ -101,4 +102,16 @@ def require_safe_url(
             f"{context} resolves to a cloud IMDS / link-local address ({host!r}); "
             "requests to instance metadata endpoints are blocked (SSRF guard)"
         )
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except OSError:
+            infos = []
+        for info in infos:
+            if is_imds_host(str(info[4][0])):
+                raise ValueError(
+                    f"{context} host {host!r} resolves to a link-local/IMDS address (SSRF guard)"
+                )
     return url

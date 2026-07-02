@@ -9,6 +9,10 @@ set -euo pipefail
 GW_CONTAINER="${KEEPER_GW_CONTAINER:-keeper-gateway}"
 GW_IMAGE="${KEEPER_GW_IMAGE:-keepersecurity/keeper-gateway:latest}"
 VPC_DNS="${KEEPER_GW_DOCKER_DNS_PRIMARY:-REPLACE_WITH_VPC_DNS}"
+if [[ "$VPC_DNS" == "REPLACE_WITH_VPC_DNS" ]]; then
+  echo "ERROR: set KEEPER_GW_DOCKER_DNS_PRIMARY before running" >&2
+  exit 78
+fi
 DOCKER_DNS="$(printf '{"dns": ["%s", "1.1.1.1"]}' "$VPC_DNS")"
 LOG="/var/log/keeper-gw-selfheal.log"
 FIXED=0
@@ -26,12 +30,7 @@ log "--- selfheal run ---"
 DAEMON_JSON="/etc/docker/daemon.json"
 DNS_OK=false
 if [ -f "$DAEMON_JSON" ]; then
-  if python3 -c "
-import json,sys
-d=json.load(open('$DAEMON_JSON'))
-dns=d.get('dns',[])
-sys.exit(0 if '$VPC_DNS' in dns and '1.1.1.1' in dns else 1)
-" 2>/dev/null; then
+  if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); dns=d.get('dns', []); sys.exit(0 if sys.argv[2] in dns and '1.1.1.1' in dns else 1)" "$DAEMON_JSON" "$VPC_DNS" 2>/dev/null; then
     DNS_OK=true
   fi
 fi

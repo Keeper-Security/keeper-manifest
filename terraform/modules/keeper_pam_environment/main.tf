@@ -25,6 +25,11 @@ variable "provider_name" {
   description = "Keeper Manifest provider: commander|mock"
   type        = string
   default     = "commander"
+
+  validation {
+    condition     = can(regex("^(commander|mock)$", var.provider_name))
+    error_message = "provider_name must be one of: commander, mock."
+  }
 }
 
 # SECURITY: credentials are NOT declared as Terraform variables.
@@ -55,11 +60,13 @@ resource "null_resource" "keeper_manifest_apply" {
   provisioner "local-exec" {
     # Credentials come exclusively from the caller's environment; they are never
     # interpolated into the command string (avoids Terraform state + log leakage).
+    environment = {
+      KM_MANIFEST = var.manifest_path
+      KM_PROVIDER = var.provider_name
+    }
+
     command = <<-EOT
-      keeper-manifest apply "${var.manifest_path}" \
-        --provider "${var.provider_name}" \
-        ${var.auto_approve ? "--auto-approve" : ""} \
-        ${var.allow_delete ? "--allow-delete" : ""}
+      keeper-manifest apply "$KM_MANIFEST" --provider "$KM_PROVIDER" ${var.auto_approve ? "--auto-approve" : ""} ${var.allow_delete ? "--allow-delete" : ""}
     EOT
   }
 }

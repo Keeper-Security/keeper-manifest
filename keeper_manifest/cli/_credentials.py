@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -85,6 +86,7 @@ def resolve_credential_refs_to_tmpfile(runtime: ModuleType, manifest_path: Path)
     """Resolve credential refs into a protected temporary manifest when needed."""
     fd: int | None = None
     tmp_path_obj: Path | None = None
+    work_dir: str | None = None
     try:
         from keeper_manifest.core.credential_refs import (
             CredentialResolver,
@@ -100,10 +102,11 @@ def resolve_credential_refs_to_tmpfile(runtime: ModuleType, manifest_path: Path)
         resolved = resolve_manifest_credentials(raw, resolver)
 
         suffix = manifest_path.suffix or ".yaml"
+        work_dir = tempfile.mkdtemp(prefix=".km-resolved-")
         fd, tmp_path = tempfile.mkstemp(
-            prefix=".km-resolved-",
+            prefix="resolved-",
             suffix=suffix,
-            dir=tempfile.gettempdir(),
+            dir=work_dir,
         )
         tmp_path_obj = Path(tmp_path)
         os.chmod(tmp_path_obj, 0o600)
@@ -111,10 +114,11 @@ def resolve_credential_refs_to_tmpfile(runtime: ModuleType, manifest_path: Path)
             fd = None
             yaml.dump(resolved, fh, default_flow_style=False, sort_keys=False, allow_unicode=True)
 
-        atexit.register(tmp_path_obj.unlink, missing_ok=True)
+        if work_dir is not None:
+            atexit.register(shutil.rmtree, work_dir, True)
         ctx = click.get_current_context(silent=True)
-        if ctx is not None:
-            ctx.call_on_close(lambda path=tmp_path_obj: path.unlink(missing_ok=True))
+        if ctx is not None and work_dir is not None:
+            ctx.call_on_close(lambda path=work_dir: shutil.rmtree(path, ignore_errors=True))
 
         return tmp_path_obj
 
@@ -123,5 +127,7 @@ def resolve_credential_refs_to_tmpfile(runtime: ModuleType, manifest_path: Path)
             os.close(fd)
         if tmp_path_obj is not None:
             tmp_path_obj.unlink(missing_ok=True)
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
         click.echo(f"credential-ref resolution failed: {runtime.redact(str(exc))}", err=True)
         sys.exit(runtime.EXIT_GENERIC)

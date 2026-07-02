@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from keeper_manifest.core.url_guard import require_safe_url
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -79,6 +81,17 @@ def test_service_client_accepts_https() -> None:
 
     client = CommanderServiceClient(base_url="https://commander.example.com/", api_key="x")
     assert client.base_url == "https://commander.example.com"
+
+
+def test_require_safe_url_rejects_dns_rebinding_to_imds(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_getaddrinfo(host: str, port: object) -> list[tuple[object, object, object, object, tuple[str, int]]]:
+        assert host == "metadata-proxy.internal"
+        return [(0, 0, 0, "", ("169.254.169.254", 0))]
+
+    monkeypatch.setattr("socket.getaddrinfo", fake_getaddrinfo)
+
+    with pytest.raises(ValueError, match="resolves to a link-local/IMDS address"):
+        require_safe_url("https://metadata-proxy.internal/v1/secret", context="test")
 
 
 # ---------------------------------------------------------------------------

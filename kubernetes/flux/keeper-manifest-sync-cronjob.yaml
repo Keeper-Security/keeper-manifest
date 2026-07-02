@@ -27,6 +27,14 @@ spec:
                   git clone --depth 1 "$GIT_REPO_URL" /git-repo
                   cd /git-repo
                   bash /scripts/sync.sh manifests/ --dry-run
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: "1", memory: 512Mi}
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
               env:
                 - name: GIT_REPO_URL
                   valueFrom:

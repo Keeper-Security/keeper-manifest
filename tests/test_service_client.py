@@ -22,8 +22,8 @@ def test_client_default_construction() -> None:
 
 
 def test_client_custom_base_url_strips_trailing_slash() -> None:
-    c = CommanderServiceClient(base_url="http://srv:9090/")
-    assert c.base_url == "http://srv:9090"
+    c = CommanderServiceClient(base_url="https://srv:9090/")
+    assert c.base_url == "https://srv:9090"
 
 
 def test_decrypt_response_passthrough_without_ciphertext() -> None:
@@ -180,7 +180,7 @@ def test_get_result_non_encrypted_returns_payload() -> None:
 
 def test_get_result_encrypted_calls_decrypt() -> None:
     """_get_result calls _decrypt_response when encrypted=True."""
-    c = CommanderServiceClient(base_url="http://x", api_key="k", encrypted=True)
+    c = CommanderServiceClient(base_url="http://localhost", api_key="k", encrypted=True)
     raw = {"ciphertext": "abc", "nonce": "nonce"}
     with (
         patch.object(c, "_request_json", return_value=raw),
@@ -258,7 +258,7 @@ def test_request_json_429_retries_then_raises() -> None:
 def test_decrypt_response_no_ciphertext_returns_raw() -> None:
     """_decrypt_response returns payload as-is if no ciphertext field."""
     c = CommanderServiceClient(
-        base_url="http://x", api_key="k", encrypted=True, encryption_key=None
+        base_url="http://localhost", api_key="k", encrypted=True, encryption_key=None
     )
     payload = {"status": "ok"}
     result = c._decrypt_response(payload)
@@ -270,7 +270,7 @@ def test_decrypt_response_no_key_raises_capability() -> None:
     import base64
 
     c = CommanderServiceClient(
-        base_url="http://x", api_key="k", encrypted=True, encryption_key=None
+        base_url="http://localhost", api_key="k", encrypted=True, encryption_key=None
     )
     payload = {
         "ciphertext": base64.b64encode(b"data").decode(),

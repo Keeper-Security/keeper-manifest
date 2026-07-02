@@ -22,6 +22,14 @@ spec:
               pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@v0.1.0"  # pin to a release tag; prefer a prebuilt image in production
               keeper-manifest validate /manifests/environment.yaml
               keeper-manifest apply /manifests/environment.yaml --auto-approve
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
           env:
             - name: KEEPER_EMAIL
               valueFrom:

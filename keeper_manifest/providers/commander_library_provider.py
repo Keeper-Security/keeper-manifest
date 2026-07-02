@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -213,10 +214,12 @@ class _CommanderSdkAdapter:
         params = self._params_or_login()
         subcommand = project_subcommand or ("extend" if has_existing else "import")
         temp_path: Path | None = None
+        secure_dir: str | None = None
         try:
             if subcommand in {"import", "extend"}:
                 payload = to_pam_import_json(manifest_source)
-                with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as handle:
+                secure_dir = tempfile.mkdtemp(prefix=".km-pam-")
+                with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=secure_dir) as handle:
                     json.dump(payload, handle, indent=2)
                     temp_path = Path(handle.name)
                 if subcommand == "extend":
@@ -268,6 +271,8 @@ class _CommanderSdkAdapter:
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
+            if secure_dir is not None:
+                shutil.rmtree(secure_dir, ignore_errors=True)
 
     def _delete_record(self, keeper_uid: str) -> None:
         params = self._params_or_login()

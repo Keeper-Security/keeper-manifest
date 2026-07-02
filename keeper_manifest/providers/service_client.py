@@ -6,6 +6,7 @@ import base64
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -42,6 +43,12 @@ def _validate_base_url(base_url: str) -> str:
                 "file://, gopher://, ftp://, and cloud IMDS addresses are blocked"
             ),
         ) from exc
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise CapabilityError(
+            reason="http:// service-mode URLs are only allowed for localhost; use https:// for remote hosts",
+            next_action="switch KEEPER_SERVICE_URL to https:// or run the service locally",
+        )
     return base_url.rstrip("/")
 
 

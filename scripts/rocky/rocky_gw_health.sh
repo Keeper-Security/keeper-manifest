@@ -33,7 +33,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-SSH="ssh -o StrictHostKeyChecking=no -o ConnectTimeout=10 -o BatchMode=yes ${ROCKY_USER}@${ROCKY_HOST}"
+SSH="ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes ${ROCKY_USER}@${ROCKY_HOST}"
 
 log()  { echo "[$(date +%H:%M:%S)] $*"; }
 ok()   { echo "[$(date +%H:%M:%S)] ✓ $*"; }
@@ -66,14 +66,7 @@ fi
 # ── 3. Docker DNS config ───────────────────────────────────────────────────
 log "CHECK: Docker DNS (/etc/docker/daemon.json)"
 CURRENT_DNS=$($SSH "cat /etc/docker/daemon.json 2>/dev/null || echo '{}'" )
-if echo "$CURRENT_DNS" | python3 -c "
-import json,sys
-d = json.load(sys.stdin)
-dns = d.get('dns', [])
-if '$VPC_DNS' in dns and '1.1.1.1' in dns:
-    sys.exit(0)
-sys.exit(1)
-" 2>/dev/null; then
+if echo "$CURRENT_DNS" | python3 -c "import json,sys; d = json.load(sys.stdin); dns = d.get('dns', []); sys.exit(0 if sys.argv[1] in dns and '1.1.1.1' in dns else 1)" "$VPC_DNS" 2>/dev/null; then
   ok "Docker DNS configured (${VPC_DNS}, 1.1.1.1)"
 else
   warn "Docker DNS missing or wrong (got: ${CURRENT_DNS})"

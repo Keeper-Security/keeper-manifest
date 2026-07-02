@@ -674,6 +674,12 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
             reason=f"login helper path not found: {candidate}",
             next_action="correct KEEPER_MANIFEST_LOGIN_HELPER or drop it to use EnvLoginHelper",
         )
+    stat_result = candidate.stat()
+    if stat_result.st_mode & 0o022:
+        raise CapabilityError(
+            reason=f"login helper {candidate} is group/world-writable; refusing to execute",
+            next_action="chmod go-w the helper file",
+        )
     spec = importlib.util.spec_from_file_location("_keeper_manifest_user_helper", candidate)
     if spec is None or spec.loader is None:
         raise CapabilityError(

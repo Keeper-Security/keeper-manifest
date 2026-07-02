@@ -12,6 +12,7 @@ Private implementation module. Not a public API.
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -1061,7 +1062,8 @@ class PamCoreHandler:
                 if has_pam_configuration_create
                 else None
             )
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as handle:
+            secure_dir = tempfile.mkdtemp(prefix=".km-pam-")
+            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=secure_dir) as handle:
                 temp_path = Path(handle.name)
                 try:
                     cmd = [
@@ -1297,6 +1299,7 @@ class PamCoreHandler:
                     )
             finally:
                 temp_path.unlink(missing_ok=True)
+                shutil.rmtree(secure_dir, ignore_errors=True)
 
             if not dry_run:
                 try:

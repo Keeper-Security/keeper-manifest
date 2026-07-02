@@ -322,11 +322,11 @@ def test_service_client_post_async_serializes_filedata(monkeypatch: pytest.Monke
         "keeper_manifest.providers.service_client.urllib.request.urlopen", fake_urlopen
     )
 
-    client = CommanderServiceClient("http://svc", "token")
+    client = CommanderServiceClient("http://localhost", "token")
     request_id = client._post_async("pam project import --filename=FILEDATA", {"x": 1})
 
     assert request_id == "REQ1"
-    assert seen[0][0] == "http://svc/api/v2/executecommand-async"
+    assert seen[0][0] == "http://localhost/api/v2/executecommand-async"
     assert json.loads(seen[0][1]) == {
         "command": "pam project import --filename=FILEDATA",
         "filedata": {"x": 1},
@@ -353,7 +353,7 @@ def test_service_client_429_backs_off_and_retries(monkeypatch: pytest.MonkeyPatc
         calls += 1
         if calls == 1:
             raise urllib.error.HTTPError(
-                url="http://svc/api/v2/executecommand-async",
+                url="http://localhost/api/v2/executecommand-async",
                 code=429,
                 msg="rate limited",
                 hdrs={"Retry-After": "0.25"},
@@ -366,7 +366,7 @@ def test_service_client_429_backs_off_and_retries(monkeypatch: pytest.MonkeyPatc
     )
     monkeypatch.setattr("keeper_manifest.providers.service_client.time.sleep", sleeps.append)
 
-    client = CommanderServiceClient("http://svc", "token")
+    client = CommanderServiceClient("http://localhost", "token")
     assert client._post_async("pam project list --format=json") == "REQ2"
     assert calls == 2
     assert sleeps == [0.25]
@@ -375,7 +375,7 @@ def test_service_client_429_backs_off_and_retries(monkeypatch: pytest.MonkeyPatc
 def test_service_client_poll_status_until_completed(monkeypatch: pytest.MonkeyPatch) -> None:
     statuses = [{"status": "running"}, {"status": "completed"}]
     sleeps: list[float] = []
-    client = CommanderServiceClient("http://svc", "token", poll_interval=0.1)
+    client = CommanderServiceClient("http://localhost", "token", poll_interval=0.1)
 
     def fake_request(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         assert method == "GET"

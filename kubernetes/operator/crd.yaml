@@ -34,7 +34,7 @@ spec:
                   default: "5m"
                 dryRun:
                   type: boolean
-                  default: false
+                  default: true
                 allowDelete:
                   type: boolean
                   default: false

@@ -15,8 +15,8 @@ ROCKY_PORT="${ROCKY_PORT:-22}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/REPLACE_WITH_ROCKY_KEY}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-SSH="ssh -i $SSH_KEY -o StrictHostKeyChecking=no -o ConnectTimeout=15 -p $ROCKY_PORT ${ROCKY_USER}@${ROCKY_HOST}"
-SCP="scp -i $SSH_KEY -o StrictHostKeyChecking=no -P $ROCKY_PORT"
+SSH="ssh -i $SSH_KEY -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -p $ROCKY_PORT ${ROCKY_USER}@${ROCKY_HOST}"
+SCP="scp -i $SSH_KEY -o StrictHostKeyChecking=accept-new -P $ROCKY_PORT"
 
 echo "Deploying Keeper gateway self-heal to ${ROCKY_USER}@${ROCKY_HOST}:${ROCKY_PORT}"
 echo ""
