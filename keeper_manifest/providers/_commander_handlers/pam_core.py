@@ -1038,426 +1038,13 @@ class PamCoreHandler:
             )
 
         if pam_creates_updates:
-            _pam_database_db_proxy_apply_gate(
-                self._get_manifest_source(),
+            self._apply_pam_import_or_extend(
+                plan,
                 pam_creates_updates,
                 dry_run=dry_run,
+                checkpoint=checkpoint,
+                outcomes=outcomes,
             )
-            rotation_preview_argvs = (
-                _preview_rotation_argvs_by_ref(self._get_manifest_source())
-                if dry_run and self._rotation_apply_is_enabled()
-                else {}
-            )
-            payload = self._to_pam_import_json(self._get_manifest_source())
-            has_pam_configuration_create = any(
-                change.resource_type == "pam_configuration" and change.kind is ChangeKind.CREATE
-                for change in pam_creates_updates
-            )
-            all_gateways_reference_existing = self._all_gateways_reference_existing()
-            existing_gateway_for_create = (
-                self._existing_gateway_for_import_payload(
-                    payload,
-                    require_existing=all_gateways_reference_existing,
-                )
-                if has_pam_configuration_create
-                else None
-            )
-            secure_dir = tempfile.mkdtemp(prefix=".km-pam-")
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=secure_dir) as handle:
-                temp_path = Path(handle.name)
-                try:
-                    cmd = [
-                        "pam",
-                        "project",
-                        "import"
-                        if has_pam_configuration_create
-                        else "extend"
-                        if _has_existing(pam_creates_updates)
-                        else "import",
-                    ]
-                    synthetic_config = None
-                    created_reference_config = False
-                    if ref_pam_cfgs := _reference_existing_pam_configs(self._get_manifest_source()):
-                        # Direct keeper_uid reference: use pam project extend against the existing config.
-                        # Strip the reference_existing entry from the import payload so Commander
-                        # doesn't try to create a new PAM configuration.
-                        ref_cfg_info = self._resolve_pam_config_by_keeper_uid(
-                            ref_pam_cfgs[0]["keeper_uid"]
-                        )
-                        synthetic_config = ref_cfg_info
-                        payload.pop("pam_configuration", None)
-                        # Prefer the PAM config's EXISTING folder names (derived from pam config list)
-                        # over the manifest-name-based ones. Using the wrong folder names in
-                        # pam project extend causes resources to be created in an unlinked folder
-                        # that Commander cannot reconcile back to the PAM project.
-                        existing_res = ref_cfg_info.get("existing_resources_folder_title") or ""
-                        existing_usr = ref_cfg_info.get("existing_users_folder_title") or ""
-                        existing_res_uid = ref_cfg_info.get("existing_resources_folder_uid") or ""
-                        existing_usr_uid = ref_cfg_info.get("existing_users_folder_uid") or ""
-                        res_folder = existing_res or f"{plan.manifest_name} - Resources"
-                        usr_folder = existing_usr or f"{plan.manifest_name} - Users"
-                        if not dry_run:
-                            if existing_res_uid and existing_usr_uid:
-                                self._set_folder_uid(existing_res_uid)
-                                self._set_last_resolved_folder_uid(existing_res_uid)
-                                self._set_resolved_resources_folder_uid(existing_res_uid)
-                                self._set_last_resolved_users_folder_uid(existing_usr_uid)
-                                payload = _payload_for_extend(
-                                    payload,
-                                    resources_folder_name=res_folder,
-                                    users_folder_name=usr_folder,
-                                )
-                            else:
-                                scaffold = self._ensure_reference_project_scaffold(
-                                    project_name=plan.manifest_name,
-                                    gateway_app_uid=ref_cfg_info["app_uid"],
-                                    existing_resources_folder_name=existing_res or None,
-                                    existing_users_folder_name=existing_usr or None,
-                                )
-                                self._invalidate_keeper_params()
-                                self._set_folder_uid(scaffold["resources_uid"])
-                                self._set_last_resolved_folder_uid(scaffold["resources_uid"])
-                                self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
-                                payload = _payload_for_extend(
-                                    payload,
-                                    resources_folder_name=scaffold["resources_name"],
-                                    users_folder_name=scaffold["users_name"],
-                                )
-                        else:
-                            payload = _payload_for_extend(
-                                payload,
-                                resources_folder_name=res_folder,
-                                users_folder_name=usr_folder,
-                            )
-                        cmd = [
-                            "pam",
-                            "project",
-                            "extend",
-                            "--config",
-                            ref_cfg_info["config_name"],
-                            "--file",
-                        ]
-                    elif (
-                        _uses_reference_existing(self._get_manifest_source())
-                        or existing_gateway_for_create is not None
-                    ):
-                        try:
-                            synthetic_config = self._resolve_reference_configuration(payload)
-                        except CapabilityError:
-                            if not has_pam_configuration_create:
-                                raise
-                            config_name = self._extend_config_name_for_create(payload)
-                            if not dry_run:
-                                gateway_row = (
-                                    existing_gateway_for_create
-                                    or self._resolve_reference_gateway(payload)
-                                )
-                                scaffold = self._ensure_reference_project_scaffold(
-                                    project_name=plan.manifest_name,
-                                    gateway_app_uid=gateway_row["app_uid"],
-                                )
-                                self._invalidate_keeper_params()
-                                self._set_folder_uid(scaffold["resources_uid"])
-                                self._set_last_resolved_folder_uid(scaffold["resources_uid"])
-                                self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
-                                self._create_pam_configuration_for_existing_gateway(
-                                    gateway=gateway_row,
-                                    shared_folder_uid=scaffold["resources_uid"],
-                                )
-                                self._clear_pam_config_rows_cache()
-                                synthetic_config = self._resolve_reference_configuration(payload)
-                                created_reference_config = True
-                                payload = _payload_for_extend(
-                                    payload,
-                                    resources_folder_name=scaffold["resources_name"],
-                                    users_folder_name=scaffold["users_name"],
-                                )
-                                cmd = [
-                                    "pam",
-                                    "project",
-                                    "extend",
-                                    "--config",
-                                    synthetic_config["config_name"],
-                                    "--file",
-                                ]
-                            else:
-                                payload = _payload_for_extend(
-                                    payload,
-                                    resources_folder_name=f"{plan.manifest_name} - Resources",
-                                    users_folder_name=f"{plan.manifest_name} - Users",
-                                )
-                                synthetic_config = None
-                                cmd = [
-                                    "pam",
-                                    "project",
-                                    "extend",
-                                    "--config",
-                                    config_name,
-                                    "--file",
-                                ]
-                        if synthetic_config is not None and not created_reference_config:
-                            if not dry_run:
-                                scaffold = self._ensure_reference_project_scaffold(
-                                    project_name=plan.manifest_name,
-                                    gateway_app_uid=synthetic_config["app_uid"],
-                                )
-                                # Scaffold uses subprocess `keeper` while earlier stage-5
-                                # work may have warmed in-process KeeperParams. Idle or
-                                # alternate sessions can leave cached params stale for the
-                                # graph-heavy `pam project extend` call (session_token_expired).
-                                self._invalidate_keeper_params()
-                                self._set_folder_uid(scaffold["resources_uid"])
-                                self._set_last_resolved_folder_uid(scaffold["resources_uid"])
-                                self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
-                                payload = _payload_for_extend(
-                                    payload,
-                                    resources_folder_name=scaffold["resources_name"],
-                                    users_folder_name=scaffold["users_name"],
-                                )
-                            else:
-                                payload = _payload_for_extend(
-                                    payload,
-                                    resources_folder_name=f"{plan.manifest_name} - Resources",
-                                    users_folder_name=f"{plan.manifest_name} - Users",
-                                )
-                            cmd = [
-                                "pam",
-                                "project",
-                                "extend",
-                                "--config",
-                                synthetic_config["config_name"],
-                                "--file",
-                            ]
-                    json.dump(payload, handle, indent=2)
-                except Exception:
-                    temp_path.unlink(missing_ok=True)
-                    raise
-            try:
-                if cmd[:3] == ["pam", "project", "import"]:
-                    cmd += ["--file", str(temp_path)]
-                    cmd += ["--name", plan.manifest_name]
-                else:
-                    cmd.append(str(temp_path))
-                if dry_run:
-                    cmd.append("--dry-run")
-                self._run_cmd(cmd)
-                if not dry_run:
-                    for _tunnel_argv in _db_proxy_post_import_argvs(
-                        self._get_manifest_source(), pam_creates_updates, dry_run=False
-                    ):
-                        self._run_cmd(_tunnel_argv)
-                if not dry_run and not synthetic_config:
-                    self._resolve_project_resources_folder(plan.manifest_name)
-                if not dry_run:
-                    # Wire `shared_folders.{resources,users}.permissions[]`
-                    # through to `share-folder grant`. Schema-defined since
-                    # the v1 PAM manifest shipped but provider had no caller —
-                    # the array round-tripped through the Pydantic model and
-                    # disappeared. Closing the gap here means a single apply
-                    # of `02-pam-environment.yaml` (or any pam-env manifest
-                    # with declared per-user grants) reaches a steady state
-                    # without an out-of-band `keeper share-folder grant` step.
-                    self._pam_apply_manifest_shared_folder_permissions(
-                        resources_uid=self._get_last_resolved_folder_uid(),
-                        users_uid=self._get_last_resolved_users_folder_uid(),
-                    )
-                if created_reference_config:
-                    synthetic_config = None
-                for change in pam_creates_updates:
-                    _keeper_uid = ""
-                    if synthetic_config and change.resource_type == "pam_configuration":
-                        _keeper_uid = synthetic_config["config_uid"]
-                    details: dict[str, Any] = {"dry_run": dry_run}
-                    if dry_run:
-                        preview_argvs = _preview_post_import_tuning_argvs(
-                            change, self._get_manifest_source()
-                        )
-                        if preview_argvs:
-                            details["post_import_tuning_argvs"] = preview_argvs
-                            details["post_import_tuning_dry_run"] = True
-                        rotation_argvs = rotation_preview_argvs.get(change.uid_ref or change.title)
-                        if rotation_argvs:
-                            details["rotation_argvs"] = rotation_argvs
-                            details["rotation_dry_run"] = True
-                        if change.resource_type == "pamDatabase":
-                            _ts = _db_proxy_tunnel_settings_for_uid_ref(
-                                self._get_manifest_source(), change.uid_ref or ""
-                            )
-                            if _ts and _ts.get("db_proxy_enabled"):
-                                details["db_proxy_note"] = (
-                                    "tunnel_settings.db_proxy_enabled=True; "
-                                    "after apply run: pam tunnel edit "
-                                    "<tunnel-record-uid> --keeper-db-proxy on"
-                                )
-                    outcomes.append(
-                        outcome(
-                            change,
-                            change.kind.value,
-                            details,
-                            keeper_uid=_keeper_uid or change.keeper_uid or "",
-                        )
-                    )
-            finally:
-                temp_path.unlink(missing_ok=True)
-                shutil.rmtree(secure_dir, ignore_errors=True)
-
-            if not dry_run:
-                try:
-                    live_records = self._discover()
-                except CapabilityError as exc:
-                    raise CapabilityError.from_command(
-                        family="pam-environment.v1",
-                        exc=exc,
-                        reason=f"discover() after pam import/extend failed: {exc.reason}",
-                        next_action=exc.next_action,
-                        context={**exc.context, "partial_outcomes": list(outcomes)},
-                    ) from exc
-                live_by_key, live_by_title = _index_live_records_for_title_matching(live_records)
-
-                now = self._utc_timestamp()
-                # outcomes is built by iterating creates_updates in the same
-                # order above, so lengths must match — strict=True turns any
-                # future drift into a loud failure rather than a silent
-                # mis-association of markers to changes.
-                pam_outcomes = outcomes[-len(pam_creates_updates) :]
-                for change, _apc_outcome in zip(pam_creates_updates, pam_outcomes, strict=True):
-                    try:
-                        if synthetic_config and change.resource_type == "pam_configuration":
-                            _apc_outcome.details.update(
-                                {
-                                    "marker_written": True,
-                                    "keeper_uid": synthetic_config["config_uid"],
-                                    "verified": True,
-                                    "reused_existing": True,
-                                }
-                            )
-                            continue
-                        exact_matches = live_by_key.get((change.resource_type, change.title), [])
-                        matches = exact_matches or _live_matches_by_identity(
-                            live_by_key=live_by_key,
-                            live_by_title=live_by_title,
-                            resource_type=change.resource_type,
-                            title=change.title,
-                        )
-                        if len(matches) > 1:
-                            match_label = (
-                                f"{change.resource_type} records" if exact_matches else "records"
-                            )
-                            raise CollisionError(
-                                reason=(
-                                    f"live tenant has {len(matches)} {match_label} titled "
-                                    f"'{change.title}' after apply"
-                                ),
-                                uid_ref=change.uid_ref,
-                                resource_type=change.resource_type,
-                                next_action=(
-                                    "rename duplicates or add ownership markers so matching "
-                                    "is unambiguous"
-                                ),
-                                context={"live_identifiers": [live.keeper_uid for live in matches]},
-                            )
-                        if not matches:
-                            _apc_outcome.details.update(
-                                {
-                                    "marker_written": False,
-                                    "reason": "record not found after apply",
-                                }
-                            )
-                            continue
-
-                        live = matches[0]
-                        post_import_argvs = _resolve_post_import_tuning_argvs(
-                            self._get_manifest_source(),
-                            plan=plan,
-                            live_records=live_records,
-                            changes=[change],
-                        ).get(change.uid_ref or "", [])
-                        for argv in post_import_argvs:
-                            if len(argv) >= 2 and argv[0] == "pam" and argv[1] == "workflow":
-                                _ensure_pam_workflow_config_commands_available()
-                            self._run_cmd(argv)
-                        marker = encode_marker(
-                            uid_ref=change.uid_ref or change.title,
-                            manifest=plan.manifest_name,
-                            resource_type=change.resource_type,
-                            last_applied_at=now,
-                        )
-                        self._write_marker(live.keeper_uid, marker)
-                        _apc_outcome.details.update(
-                            {
-                                "marker_written": True,
-                                "keeper_uid": live.keeper_uid,
-                            }
-                        )
-                        if post_import_argvs:
-                            _apc_outcome.details["post_import_tuning_argvs"] = post_import_argvs
-                            _apc_outcome.details["post_import_tuning_executed"] = True
-                        drift = _field_drift(change.after or {}, live.payload)
-                        if drift:
-                            _apc_outcome.details["field_drift"] = drift
-                        else:
-                            _apc_outcome.details["verified"] = True
-                    except CapabilityError as exc:
-                        _apc_outcome.details["apply_failed"] = True
-                        _apc_outcome.details["apply_failure_reason"] = exc.reason
-                        if exc.next_action:
-                            _apc_outcome.details["apply_failure_next_action"] = exc.next_action
-                        raise CapabilityError.from_command(
-                            family="pam-environment.v1",
-                            exc=exc,
-                            reason=(
-                                f"apply stopped mid-batch while processing "
-                                f"{change.resource_type} uid_ref={change.uid_ref!r}: {exc.reason}"
-                            ),
-                            uid_ref=change.uid_ref,
-                            resource_type=change.resource_type,
-                            next_action=exc.next_action,
-                            context={**exc.context, "partial_outcomes": list(outcomes)},
-                        ) from exc
-
-                try:
-                    outcomes.extend(self._apply_rotation_settings(plan, live_records))
-                except CapabilityError as exc:
-                    raise CapabilityError.from_command(
-                        family="pam-environment.v1",
-                        exc=exc,
-                        reason=f"rotation apply failed after resource writes: {exc.reason}",
-                        next_action=exc.next_action,
-                        context={**exc.context, "partial_outcomes": list(outcomes)},
-                    ) from exc
-
-                try:
-                    outcomes.extend(self._apply_rotation_scripts(live_records))
-                except CapabilityError as exc:
-                    raise CapabilityError.from_command(
-                        family="pam-environment.v1",
-                        exc=exc,
-                        reason=f"rotation script attach failed: {exc.reason}",
-                        next_action=exc.next_action,
-                        context={**exc.context, "partial_outcomes": list(outcomes)},
-                    ) from exc
-
-                try:
-                    outcomes.extend(self._apply_resource_attachments(live_records))
-                except CapabilityError as exc:
-                    raise CapabilityError.from_command(
-                        family="pam-environment.v1",
-                        exc=exc,
-                        reason=f"resource attachment upload failed: {exc.reason}",
-                        next_action=exc.next_action,
-                        context={**exc.context, "partial_outcomes": list(outcomes)},
-                    ) from exc
-
-                try:
-                    outcomes.extend(self._apply_pam_user_saas_plugins(plan, live_records))
-                except CapabilityError as exc:
-                    raise CapabilityError.from_command(
-                        family="pam-environment.v1",
-                        exc=exc,
-                        reason=f"pamUser saas_plugins apply failed: {exc.reason}",
-                        next_action=exc.next_action,
-                        context={**exc.context, "partial_outcomes": list(outcomes)},
-                    ) from exc
 
         if gateway_deletes:
             outcomes.extend(
@@ -1535,6 +1122,437 @@ class PamCoreHandler:
         return outcomes
 
     # ── APPLY: PAM PROJECT SCAFFOLD ─────────────────────────────────────────────
+
+    def _apply_pam_import_or_extend(
+        self,
+        plan: Plan,
+        pam_creates_updates: list[Change],
+        *,
+        dry_run: bool,
+        checkpoint: ApplyCheckpoint | None,
+        outcomes: list[ApplyOutcome],
+    ) -> None:
+        _pam_database_db_proxy_apply_gate(
+            self._get_manifest_source(),
+            pam_creates_updates,
+            dry_run=dry_run,
+        )
+        rotation_preview_argvs = (
+            _preview_rotation_argvs_by_ref(self._get_manifest_source())
+            if dry_run and self._rotation_apply_is_enabled()
+            else {}
+        )
+        payload = self._to_pam_import_json(self._get_manifest_source())
+        has_pam_configuration_create = any(
+            change.resource_type == "pam_configuration" and change.kind is ChangeKind.CREATE
+            for change in pam_creates_updates
+        )
+        all_gateways_reference_existing = self._all_gateways_reference_existing()
+        existing_gateway_for_create = (
+            self._existing_gateway_for_import_payload(
+                payload,
+                require_existing=all_gateways_reference_existing,
+            )
+            if has_pam_configuration_create
+            else None
+        )
+        secure_dir = tempfile.mkdtemp(prefix=".km-pam-")
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=secure_dir) as handle:
+            temp_path = Path(handle.name)
+            try:
+                cmd = [
+                    "pam",
+                    "project",
+                    "import"
+                    if has_pam_configuration_create
+                    else "extend"
+                    if _has_existing(pam_creates_updates)
+                    else "import",
+                ]
+                synthetic_config = None
+                created_reference_config = False
+                if ref_pam_cfgs := _reference_existing_pam_configs(self._get_manifest_source()):
+                    # Direct keeper_uid reference: use pam project extend against the existing config.
+                    # Strip the reference_existing entry from the import payload so Commander
+                    # doesn't try to create a new PAM configuration.
+                    ref_cfg_info = self._resolve_pam_config_by_keeper_uid(
+                        ref_pam_cfgs[0]["keeper_uid"]
+                    )
+                    synthetic_config = ref_cfg_info
+                    payload.pop("pam_configuration", None)
+                    # Prefer the PAM config's EXISTING folder names (derived from pam config list)
+                    # over the manifest-name-based ones. Using the wrong folder names in
+                    # pam project extend causes resources to be created in an unlinked folder
+                    # that Commander cannot reconcile back to the PAM project.
+                    existing_res = ref_cfg_info.get("existing_resources_folder_title") or ""
+                    existing_usr = ref_cfg_info.get("existing_users_folder_title") or ""
+                    existing_res_uid = ref_cfg_info.get("existing_resources_folder_uid") or ""
+                    existing_usr_uid = ref_cfg_info.get("existing_users_folder_uid") or ""
+                    res_folder = existing_res or f"{plan.manifest_name} - Resources"
+                    usr_folder = existing_usr or f"{plan.manifest_name} - Users"
+                    if not dry_run:
+                        if existing_res_uid and existing_usr_uid:
+                            self._set_folder_uid(existing_res_uid)
+                            self._set_last_resolved_folder_uid(existing_res_uid)
+                            self._set_resolved_resources_folder_uid(existing_res_uid)
+                            self._set_last_resolved_users_folder_uid(existing_usr_uid)
+                            payload = _payload_for_extend(
+                                payload,
+                                resources_folder_name=res_folder,
+                                users_folder_name=usr_folder,
+                            )
+                        else:
+                            scaffold = self._ensure_reference_project_scaffold(
+                                project_name=plan.manifest_name,
+                                gateway_app_uid=ref_cfg_info["app_uid"],
+                                existing_resources_folder_name=existing_res or None,
+                                existing_users_folder_name=existing_usr or None,
+                            )
+                            self._invalidate_keeper_params()
+                            self._set_folder_uid(scaffold["resources_uid"])
+                            self._set_last_resolved_folder_uid(scaffold["resources_uid"])
+                            self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
+                            payload = _payload_for_extend(
+                                payload,
+                                resources_folder_name=scaffold["resources_name"],
+                                users_folder_name=scaffold["users_name"],
+                            )
+                    else:
+                        payload = _payload_for_extend(
+                            payload,
+                            resources_folder_name=res_folder,
+                            users_folder_name=usr_folder,
+                        )
+                    cmd = [
+                        "pam",
+                        "project",
+                        "extend",
+                        "--config",
+                        ref_cfg_info["config_name"],
+                        "--file",
+                    ]
+                elif (
+                    _uses_reference_existing(self._get_manifest_source())
+                    or existing_gateway_for_create is not None
+                ):
+                    try:
+                        synthetic_config = self._resolve_reference_configuration(payload)
+                    except CapabilityError:
+                        if not has_pam_configuration_create:
+                            raise
+                        config_name = self._extend_config_name_for_create(payload)
+                        if not dry_run:
+                            gateway_row = (
+                                existing_gateway_for_create
+                                or self._resolve_reference_gateway(payload)
+                            )
+                            scaffold = self._ensure_reference_project_scaffold(
+                                project_name=plan.manifest_name,
+                                gateway_app_uid=gateway_row["app_uid"],
+                            )
+                            self._invalidate_keeper_params()
+                            self._set_folder_uid(scaffold["resources_uid"])
+                            self._set_last_resolved_folder_uid(scaffold["resources_uid"])
+                            self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
+                            self._create_pam_configuration_for_existing_gateway(
+                                gateway=gateway_row,
+                                shared_folder_uid=scaffold["resources_uid"],
+                            )
+                            self._clear_pam_config_rows_cache()
+                            synthetic_config = self._resolve_reference_configuration(payload)
+                            created_reference_config = True
+                            payload = _payload_for_extend(
+                                payload,
+                                resources_folder_name=scaffold["resources_name"],
+                                users_folder_name=scaffold["users_name"],
+                            )
+                            cmd = [
+                                "pam",
+                                "project",
+                                "extend",
+                                "--config",
+                                synthetic_config["config_name"],
+                                "--file",
+                            ]
+                        else:
+                            payload = _payload_for_extend(
+                                payload,
+                                resources_folder_name=f"{plan.manifest_name} - Resources",
+                                users_folder_name=f"{plan.manifest_name} - Users",
+                            )
+                            synthetic_config = None
+                            cmd = [
+                                "pam",
+                                "project",
+                                "extend",
+                                "--config",
+                                config_name,
+                                "--file",
+                            ]
+                    if synthetic_config is not None and not created_reference_config:
+                        if not dry_run:
+                            scaffold = self._ensure_reference_project_scaffold(
+                                project_name=plan.manifest_name,
+                                gateway_app_uid=synthetic_config["app_uid"],
+                            )
+                            # Scaffold uses subprocess `keeper` while earlier stage-5
+                            # work may have warmed in-process KeeperParams. Idle or
+                            # alternate sessions can leave cached params stale for the
+                            # graph-heavy `pam project extend` call (session_token_expired).
+                            self._invalidate_keeper_params()
+                            self._set_folder_uid(scaffold["resources_uid"])
+                            self._set_last_resolved_folder_uid(scaffold["resources_uid"])
+                            self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
+                            payload = _payload_for_extend(
+                                payload,
+                                resources_folder_name=scaffold["resources_name"],
+                                users_folder_name=scaffold["users_name"],
+                            )
+                        else:
+                            payload = _payload_for_extend(
+                                payload,
+                                resources_folder_name=f"{plan.manifest_name} - Resources",
+                                users_folder_name=f"{plan.manifest_name} - Users",
+                            )
+                        cmd = [
+                            "pam",
+                            "project",
+                            "extend",
+                            "--config",
+                            synthetic_config["config_name"],
+                            "--file",
+                        ]
+                json.dump(payload, handle, indent=2)
+            except Exception:
+                temp_path.unlink(missing_ok=True)
+                raise
+        try:
+            if cmd[:3] == ["pam", "project", "import"]:
+                cmd += ["--file", str(temp_path)]
+                cmd += ["--name", plan.manifest_name]
+            else:
+                cmd.append(str(temp_path))
+            if dry_run:
+                cmd.append("--dry-run")
+            self._run_cmd(cmd)
+            if not dry_run:
+                for _tunnel_argv in _db_proxy_post_import_argvs(
+                    self._get_manifest_source(), pam_creates_updates, dry_run=False
+                ):
+                    self._run_cmd(_tunnel_argv)
+            if not dry_run and not synthetic_config:
+                self._resolve_project_resources_folder(plan.manifest_name)
+            if not dry_run:
+                # Wire `shared_folders.{resources,users}.permissions[]`
+                # through to `share-folder grant`. Schema-defined since
+                # the v1 PAM manifest shipped but provider had no caller —
+                # the array round-tripped through the Pydantic model and
+                # disappeared. Closing the gap here means a single apply
+                # of `02-pam-environment.yaml` (or any pam-env manifest
+                # with declared per-user grants) reaches a steady state
+                # without an out-of-band `keeper share-folder grant` step.
+                self._pam_apply_manifest_shared_folder_permissions(
+                    resources_uid=self._get_last_resolved_folder_uid(),
+                    users_uid=self._get_last_resolved_users_folder_uid(),
+                )
+            if created_reference_config:
+                synthetic_config = None
+            for change in pam_creates_updates:
+                _keeper_uid = ""
+                if synthetic_config and change.resource_type == "pam_configuration":
+                    _keeper_uid = synthetic_config["config_uid"]
+                details: dict[str, Any] = {"dry_run": dry_run}
+                if dry_run:
+                    preview_argvs = _preview_post_import_tuning_argvs(
+                        change, self._get_manifest_source()
+                    )
+                    if preview_argvs:
+                        details["post_import_tuning_argvs"] = preview_argvs
+                        details["post_import_tuning_dry_run"] = True
+                    rotation_argvs = rotation_preview_argvs.get(change.uid_ref or change.title)
+                    if rotation_argvs:
+                        details["rotation_argvs"] = rotation_argvs
+                        details["rotation_dry_run"] = True
+                    if change.resource_type == "pamDatabase":
+                        _ts = _db_proxy_tunnel_settings_for_uid_ref(
+                            self._get_manifest_source(), change.uid_ref or ""
+                        )
+                        if _ts and _ts.get("db_proxy_enabled"):
+                            details["db_proxy_note"] = (
+                                "tunnel_settings.db_proxy_enabled=True; "
+                                "after apply run: pam tunnel edit "
+                                "<tunnel-record-uid> --keeper-db-proxy on"
+                            )
+                outcomes.append(
+                    outcome(
+                        change,
+                        change.kind.value,
+                        details,
+                        keeper_uid=_keeper_uid or change.keeper_uid or "",
+                    )
+                )
+        finally:
+            temp_path.unlink(missing_ok=True)
+            shutil.rmtree(secure_dir, ignore_errors=True)
+
+        if not dry_run:
+            try:
+                live_records = self._discover()
+            except CapabilityError as exc:
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    exc=exc,
+                    reason=f"discover() after pam import/extend failed: {exc.reason}",
+                    next_action=exc.next_action,
+                    context={**exc.context, "partial_outcomes": list(outcomes)},
+                ) from exc
+            live_by_key, live_by_title = _index_live_records_for_title_matching(live_records)
+
+            now = self._utc_timestamp()
+            # outcomes is built by iterating creates_updates in the same
+            # order above, so lengths must match — strict=True turns any
+            # future drift into a loud failure rather than a silent
+            # mis-association of markers to changes.
+            pam_outcomes = outcomes[-len(pam_creates_updates) :]
+            for change, _apc_outcome in zip(pam_creates_updates, pam_outcomes, strict=True):
+                try:
+                    if synthetic_config and change.resource_type == "pam_configuration":
+                        _apc_outcome.details.update(
+                            {
+                                "marker_written": True,
+                                "keeper_uid": synthetic_config["config_uid"],
+                                "verified": True,
+                                "reused_existing": True,
+                            }
+                        )
+                        continue
+                    exact_matches = live_by_key.get((change.resource_type, change.title), [])
+                    matches = exact_matches or _live_matches_by_identity(
+                        live_by_key=live_by_key,
+                        live_by_title=live_by_title,
+                        resource_type=change.resource_type,
+                        title=change.title,
+                    )
+                    if len(matches) > 1:
+                        match_label = (
+                            f"{change.resource_type} records" if exact_matches else "records"
+                        )
+                        raise CollisionError(
+                            reason=(
+                                f"live tenant has {len(matches)} {match_label} titled "
+                                f"'{change.title}' after apply"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action=(
+                                "rename duplicates or add ownership markers so matching "
+                                "is unambiguous"
+                            ),
+                            context={"live_identifiers": [live.keeper_uid for live in matches]},
+                        )
+                    if not matches:
+                        _apc_outcome.details.update(
+                            {
+                                "marker_written": False,
+                                "reason": "record not found after apply",
+                            }
+                        )
+                        continue
+
+                    live = matches[0]
+                    post_import_argvs = _resolve_post_import_tuning_argvs(
+                        self._get_manifest_source(),
+                        plan=plan,
+                        live_records=live_records,
+                        changes=[change],
+                    ).get(change.uid_ref or "", [])
+                    for argv in post_import_argvs:
+                        if len(argv) >= 2 and argv[0] == "pam" and argv[1] == "workflow":
+                            _ensure_pam_workflow_config_commands_available()
+                        self._run_cmd(argv)
+                    marker = encode_marker(
+                        uid_ref=change.uid_ref or change.title,
+                        manifest=plan.manifest_name,
+                        resource_type=change.resource_type,
+                        last_applied_at=now,
+                    )
+                    self._write_marker(live.keeper_uid, marker)
+                    _apc_outcome.details.update(
+                        {
+                            "marker_written": True,
+                            "keeper_uid": live.keeper_uid,
+                        }
+                    )
+                    if post_import_argvs:
+                        _apc_outcome.details["post_import_tuning_argvs"] = post_import_argvs
+                        _apc_outcome.details["post_import_tuning_executed"] = True
+                    drift = _field_drift(change.after or {}, live.payload)
+                    if drift:
+                        _apc_outcome.details["field_drift"] = drift
+                    else:
+                        _apc_outcome.details["verified"] = True
+                except CapabilityError as exc:
+                    _apc_outcome.details["apply_failed"] = True
+                    _apc_outcome.details["apply_failure_reason"] = exc.reason
+                    if exc.next_action:
+                        _apc_outcome.details["apply_failure_next_action"] = exc.next_action
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
+                        reason=(
+                            f"apply stopped mid-batch while processing "
+                            f"{change.resource_type} uid_ref={change.uid_ref!r}: {exc.reason}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action=exc.next_action,
+                        context={**exc.context, "partial_outcomes": list(outcomes)},
+                    ) from exc
+
+            try:
+                outcomes.extend(self._apply_rotation_settings(plan, live_records))
+            except CapabilityError as exc:
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    exc=exc,
+                    reason=f"rotation apply failed after resource writes: {exc.reason}",
+                    next_action=exc.next_action,
+                    context={**exc.context, "partial_outcomes": list(outcomes)},
+                ) from exc
+
+            try:
+                outcomes.extend(self._apply_rotation_scripts(live_records))
+            except CapabilityError as exc:
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    exc=exc,
+                    reason=f"rotation script attach failed: {exc.reason}",
+                    next_action=exc.next_action,
+                    context={**exc.context, "partial_outcomes": list(outcomes)},
+                ) from exc
+
+            try:
+                outcomes.extend(self._apply_resource_attachments(live_records))
+            except CapabilityError as exc:
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    exc=exc,
+                    reason=f"resource attachment upload failed: {exc.reason}",
+                    next_action=exc.next_action,
+                    context={**exc.context, "partial_outcomes": list(outcomes)},
+                ) from exc
+
+            try:
+                outcomes.extend(self._apply_pam_user_saas_plugins(plan, live_records))
+            except CapabilityError as exc:
+                raise CapabilityError.from_command(
+                    family="pam-environment.v1",
+                    exc=exc,
+                    reason=f"pamUser saas_plugins apply failed: {exc.reason}",
+                    next_action=exc.next_action,
+                    context={**exc.context, "partial_outcomes": list(outcomes)},
+                ) from exc
+
     def ensure_reference_project_scaffold(
         self,
         *,
