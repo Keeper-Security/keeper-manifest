@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 try:
     import httpx  # type: ignore
@@ -30,13 +30,27 @@ MCP_MANIFEST_PLACEHOLDER = "__ACTIVE_MANIFEST_PATH__"
 
 class AssistantMessage(BaseModel):
     role: str
-    content: str
+    content: str = Field(max_length=16000)
 
 
 class AssistantChatRequest(BaseModel):
     messages: list[AssistantMessage] = Field(default_factory=list)
-    manifest: str | None = None
+    manifest: str | None = Field(default=None, max_length=512)
     provider: str = "mock"
+
+    @field_validator("messages")
+    @classmethod
+    def _validate_message_count(cls, value: list[AssistantMessage]) -> list[AssistantMessage]:
+        if len(value) > 50:
+            raise ValueError("request too large: send 50 or fewer messages")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_total_content(self) -> AssistantChatRequest:
+        total_chars = sum(len(message.content) for message in self.messages)
+        if total_chars > 64000:
+            raise ValueError("request too large: combined message content exceeds 64000 characters")
+        return self
 
 
 @dataclass(frozen=True)
@@ -220,19 +234,19 @@ def _build_mcp_runtime() -> dict[str, Any]:
         "refusal_explain": _ToolSpec(
             name="refusal_explain",
             description="Explain refusal-pack failures for a manifest.",
-            parameters=_json_params({"manifest_path": {"type": "string"}}, ["manifest_path"]),
+            parameters=_json_params({}),
             func=refusal_explain,
         ),
         "policy_check": _ToolSpec(
             name="policy_check",
             description="Run aggregate offline policy checks for a manifest.",
-            parameters=_json_params({"manifest_path": {"type": "string"}}, ["manifest_path"]),
+            parameters=_json_params({}),
             func=policy_check,
         ),
         "validate_manifest": _ToolSpec(
             name="validate_manifest",
             description="Validate a keeper-manifest YAML file.",
-            parameters=_json_params({"manifest_path": {"type": "string"}}, ["manifest_path"]),
+            parameters=_json_params({}),
             func=km_validate,
         ),
         "plan_manifest": _ToolSpec(
@@ -240,10 +254,8 @@ def _build_mcp_runtime() -> dict[str, Any]:
             description="Run keeper-manifest plan against a YAML file.",
             parameters=_json_params(
                 {
-                    "manifest_path": {"type": "string"},
                     "provider": {"type": "string", "enum": ["mock", "commander"]},
-                },
-                ["manifest_path"],
+                }
             ),
             func=km_plan,
         ),
@@ -252,10 +264,8 @@ def _build_mcp_runtime() -> dict[str, Any]:
             description="Dry-run apply only. Shows proposed changes and never mutates.",
             parameters=_json_params(
                 {
-                    "manifest_path": {"type": "string"},
                     "provider": {"type": "string", "enum": ["mock", "commander"]},
-                },
-                ["manifest_path"],
+                }
             ),
             func=km_apply_dry,
         ),
@@ -296,13 +306,32 @@ def _sanitize_text(text: str) -> str:
     return sanitized
 
 
+def _strip_workspace_paths(value: Any, root: Path | None) -> Any:
+    if root is None:
+        return value
+
+    root_text = str(root.resolve())
+    prefix = root_text + os.sep
+
+    if isinstance(value, str):
+        if value == root_text:
+            return "."
+        return value.replace(prefix, "./")
+    if isinstance(value, list):
+        return [_strip_workspace_paths(item, root) for item in value]
+    if isinstance(value, dict):
+        return {key: _strip_workspace_paths(item, root) for key, item in value.items()}
+    return value
+
+
 def _redact_value(value: Any) -> Any:
     runtime = _load_mcp_runtime()
     redactor = runtime.get("redact") or (lambda item: item)
     try:
-        return redactor(value)
+        redacted = redactor(value)
     except Exception:
-        return value
+        redacted = value
+    return _strip_workspace_paths(redacted, _workspace_root())
 
 
 def _assistant_status_payload() -> dict[str, Any]:
@@ -323,7 +352,10 @@ def _assistant_status_payload() -> dict[str, Any]:
         "provider": provider,
         "model": _env_model(provider),
         "mcp_available": bool(runtime.get("available")),
-        "tools": runtime.get("tool_metadata", []),
+        "tools": [
+            {"name": spec.name, "description": spec.description}
+            for spec in _assistant_tool_specs().values()
+        ],
         "mcp_client_config": config,
     }
 
@@ -558,6 +590,17 @@ def _manifest_required(tool_name: str) -> bool:
     }
 
 
+def _assistant_manifest_scoped(tool_name: str) -> bool:
+    return tool_name in {"list_records", "inspect_record", "list_principals", "blast_radius"}
+
+
+def _tool_history_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    history_args = dict(args)
+    if _manifest_required(tool_name) or _assistant_manifest_scoped(tool_name):
+        history_args.pop("manifest_path", None)
+    return _redact_value(history_args)
+
+
 def _invoke_tool(
     name: str, args: dict[str, Any], *, manifest_path: str | None, provider: str
 ) -> tuple[Any, str]:
@@ -568,10 +611,11 @@ def _invoke_tool(
 
     call_args = dict(args)
     if _manifest_required(name):
-        if not call_args.get("manifest_path"):
-            if not manifest_path:
-                raise ValueError("Pick a manifest first for manifest-specific assistant actions.")
-            call_args["manifest_path"] = manifest_path
+        if not manifest_path:
+            raise ValueError("Pick a manifest first for manifest-specific assistant actions.")
+        call_args["manifest_path"] = manifest_path
+    elif manifest_path and _assistant_manifest_scoped(name):
+        call_args["manifest_path"] = manifest_path
     if name in {"plan_manifest", "apply_manifest_dry"} and not call_args.get("provider"):
         call_args["provider"] = provider
 
@@ -595,6 +639,8 @@ def _tool_result_summary(result: Any) -> str:
 
 
 def _chat_with_tools(req: AssistantChatRequest) -> dict[str, Any]:
+    os.environ["KEEPER_MANIFEST_WORKSPACE_ROOT"] = str(_workspace_root())
+
     if not _env_key():
         return {
             "configured": False,
@@ -657,7 +703,7 @@ def _chat_with_tools(req: AssistantChatRequest) -> dict[str, Any]:
             tool_history.append(
                 {
                     "tool": call.get("name") or "",
-                    "args": _redact_value(call.get("input") or {}),
+                    "args": _tool_history_args(call.get("name") or "", call.get("input") or {}),
                     "result_summary": _sanitize_text(summary),
                 }
             )
@@ -678,12 +724,28 @@ def _chat_with_tools(req: AssistantChatRequest) -> dict[str, Any]:
 
 
 def register_assistant_routes(app: FastAPI, auth: list[Any]) -> None:
+    os.environ["KEEPER_MANIFEST_WORKSPACE_ROOT"] = str(_workspace_root())
+
     @app.get("/api/assistant/status", dependencies=auth)
     def assistant_status() -> dict[str, Any]:
         return _assistant_status_payload()
 
     @app.post("/api/assistant/chat", dependencies=auth)
-    def assistant_chat(req: AssistantChatRequest) -> dict[str, Any]:
+    def assistant_chat(payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            req = AssistantChatRequest.model_validate(payload)
+        except ValidationError as exc:
+            message = (
+                exc.errors()[0].get("msg", "request too large")
+                if exc.errors()
+                else "request too large"
+            )
+            return {
+                "configured": bool(_env_key()),
+                "reply": _sanitize_text(message),
+                "tool_calls": [],
+            }
+
         try:
             return _chat_with_tools(req)
         except Exception as exc:

@@ -68,10 +68,11 @@ def test_history_filters_by_days() -> None:
 
 
 def test_history_json_output_structure(monkeypatch) -> None:
+    current_event = _event(datetime.now(UTC).isoformat().replace("+00:00", "Z"))
     monkeypatch.setattr(
         cmd_history,
         "_run_audit_log_report",
-        lambda: [_event("2026-05-17T13:45:00Z")],
+        lambda: [current_event],
     )
 
     result = CliRunner().invoke(

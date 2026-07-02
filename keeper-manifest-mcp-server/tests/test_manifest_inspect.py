@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
 from helpers import call_tool
+
+
+@pytest.fixture(autouse=True)
+def _clear_workspace_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
 
 
 def test_list_records_returns_redacted_summaries() -> None:

@@ -621,8 +621,12 @@ def test_commander_library_sdk_apply_pam_project_create_extend_and_failure(
 
     assert kcm_import_result == {"record_uid": "KCM_IMPORT_UID"}
     assert kcm_cleanup_result == {"record_uid": "KCM_CLEANUP_UID"}
-    assert any(call.get("command") == "kcm-import" and call["project_name"] == "project" for call in calls)
-    assert any(call.get("command") == "kcm-cleanup" and call["config_uid"] == "CFG_UID" for call in calls)
+    assert any(
+        call.get("command") == "kcm-import" and call["project_name"] == "project" for call in calls
+    )
+    assert any(
+        call.get("command") == "kcm-cleanup" and call["config_uid"] == "CFG_UID" for call in calls
+    )
 
 
 def test_commander_library_sdk_delete_record_base_fallback_and_missing_command(

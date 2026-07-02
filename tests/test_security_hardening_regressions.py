@@ -8,6 +8,7 @@ severity (CRITICAL → HIGH → MEDIUM).
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -585,3 +586,19 @@ def test_drift_watch_missing_daemon_module_yields_clean_error(monkeypatch, tmp_p
         assert "Traceback" not in combined, (
             f"drift-watch leaked a raw traceback instead of a clean error: {combined!r}"
         )
+
+
+def test_km_exe_falls_back_to_python_module(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from keeper_manifest.cli._live import runbook
+
+    monkeypatch.setattr(runbook.shutil, "which", lambda _name: None)
+
+    assert runbook._km_exe() == [sys.executable, "-m", "keeper_manifest"]
+
+
+def test_km_exe_prefers_installed_console_script(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from keeper_manifest.cli._live import runbook
+
+    monkeypatch.setattr(runbook.shutil, "which", lambda _name: "/tmp/keeper-manifest")
+
+    assert runbook._km_exe() == ["/tmp/keeper-manifest"]

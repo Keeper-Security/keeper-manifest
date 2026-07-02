@@ -29,6 +29,9 @@ exclude_docs: |
   SECURITY_BLUE_TEAM_REPORT.md
   SECURITY_RED_TEAM_REPORT.md
 
+not_in_nav: |
+  live-proof/2026-07-01-commander-18.0.9-*.md
+
 theme:
   name: material
   features:
@@ -85,6 +88,7 @@ nav:
       - KM direct vs upstream: capabilities/KM_DIRECT_VS_UPSTREAM_PLAN.md
       - Apply envelope findings: capabilities/APPLY_ENVELOPE_FINDINGS.md
       - Universal Secrets Sync findings: capabilities/UNIVERSAL_SECRETS_SYNC_FINDINGS.md
+      - KCM import findings: capabilities/KCM_IMPORT_FINDINGS.md
       - Live test results: capabilities/LIVE_TEST_RESULTS.md
       - Roadmap: capabilities/ROADMAP.md
 
@@ -248,6 +252,11 @@ nav:
           - MSP proof 2026-06-03: live-proof/2026-06-03-msp-live-proof.md
           - MSP showcase proof 2026-06-05: live-proof/2026-06-05-msp-showcase-live-proof.md
           - Service Mode transport smoke 2026-06-11: live-proof/2026-06-11-service-mode-transport-smoke.md
+          - Commander 18.0.9 AI proof 2026-07-01: live-proof/2026-07-01-commander-18.0.9-ai.md
+          - Commander 18.0.9 machine proof 2026-07-01: live-proof/2026-07-01-commander-18.0.9-machine.md
+          - Commander 18.0.9 RBI proof 2026-07-01: live-proof/2026-07-01-commander-18.0.9-rbi.md
+          - Commander 18.0.9 vault labels proof 2026-07-01: live-proof/2026-07-01-commander-18.0.9-vault-labels.md
+          - Commander 18.0.9 workflow proof 2026-07-01: live-proof/2026-07-01-commander-18.0.9-workflow.md
 
   - Upstream:
       - Issue 001 — pam project list Invalid JSON: upstream/issue-001-pam-project-list-invalid-json.md

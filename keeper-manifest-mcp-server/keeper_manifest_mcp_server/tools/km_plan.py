@@ -13,15 +13,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest_mcp_server.paths import resolve_safe_manifest_path
 from keeper_manifest_mcp_server.redact import redact, redact_text
 
 _SAFE_PROVIDERS = {"mock"}
 _LIVE_PROVIDERS = {"commander", "service"}
 _LIVE_PROVIDER_TRUE_VALUES = {"1"}
 _LIVE_PROVIDER_OPT_IN = "KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS"
-_WORKSPACE_ROOT = "KEEPER_MANIFEST_WORKSPACE_ROOT"
-_MANIFEST_SUFFIXES = {".yaml", ".yml", ".json", ".toml"}
-_MAX_MANIFEST_BYTES = 1_048_576
 
 
 def km_plan(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
@@ -122,31 +120,10 @@ def _provider_error(provider: str) -> dict[str, str] | None:
 
 
 def _resolve_manifest_path(manifest_path: str) -> tuple[Path, dict[str, Any] | None]:
-    raw_path = Path(manifest_path)
     try:
-        resolved = raw_path.resolve()
-    except (OSError, RuntimeError):
-        return raw_path, _path_error("invalid manifest path")
-
-    workspace_root = os.environ.get(_WORKSPACE_ROOT)
-    if workspace_root:
-        workspace = Path(workspace_root).resolve()
-        try:
-            resolved.relative_to(workspace)
-        except ValueError:
-            return resolved, _path_error("path outside workspace root")
-
-    if raw_path.is_symlink():
-        return resolved, _path_error("symlink manifest path not allowed")
-    if resolved.suffix.lower() not in _MANIFEST_SUFFIXES:
-        return resolved, _path_error("unsupported manifest suffix")
-    if not resolved.exists():
-        return resolved, _path_error("File not found", exit_code=1, changes=[])
-    if not resolved.is_file():
-        return resolved, _path_error("manifest path is not a file")
-    if resolved.stat().st_size > _MAX_MANIFEST_BYTES:
-        return resolved, _path_error("manifest too large")
-    return resolved, None
+        return resolve_safe_manifest_path(manifest_path), None
+    except ValueError as exc:
+        return Path(manifest_path), _path_error(str(exc), exit_code=1, changes=[])
 
 
 def _path_error(message: str, **extra: Any) -> dict[str, Any]:

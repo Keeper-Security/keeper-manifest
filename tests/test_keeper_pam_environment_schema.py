@@ -58,18 +58,14 @@ def test_pam_environment_schema_additional_properties_false() -> None:
     assert schema.get("additionalProperties") is False
 
 
-
 def test_pam_remote_browser_schema_exposes_rbi_file_transfer_and_persistence_fields() -> None:
-    connection = (
-        _schema()["$defs"]["pam_remote_browser"]["properties"]["pam_settings"]["properties"][
-            "connection"
-        ]["properties"]
-    )
+    connection = _schema()["$defs"]["pam_remote_browser"]["properties"]["pam_settings"][
+        "properties"
+    ]["connection"]["properties"]
 
     assert "allow_file_uploads" in connection
     assert "allow_file_downloads" in connection
     assert connection["session_persistence"]["enum"] == ["none", "user", "resource"]
-
 
 
 def test_connection_base_schema_exposes_scrollback_rotate_and_clear_launch_user() -> None:
@@ -80,7 +76,6 @@ def test_connection_base_schema_exposes_scrollback_rotate_and_clear_launch_user(
     assert "rotate_on_termination" in connection
     assert connection["scrollback"]["type"] == "integer"
     assert connection["scrollback"]["minimum"] == 1
-
 
 
 def test_connection_ai_schema_is_guarded_and_exposed() -> None:

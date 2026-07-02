@@ -9,9 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
+
+from keeper_manifest_mcp_server.paths import manifest_max_bytes, resolve_safe_manifest_path
 
 DEFAULT_MANIFEST = Path(__file__).resolve().with_name("sample.yaml")
 GRANT_FIELDS = ("users", "roles", "teams")
+_MAX_MANIFEST_BYTES_ENV = "KEEPER_MANIFEST_MCP_MAX_MANIFEST_BYTES"
 
 
 class MockProvider:
@@ -69,13 +73,12 @@ class MockProvider:
             principal_kind = str(principal.get("kind") or "user")
             if kind and principal_kind != kind:
                 continue
-            uid = str(principal.get("uid") or principal.get("id") or principal.get("name"))
             rows.append(
                 {
-                    "uid": uid,
-                    "name": str(principal.get("name") or uid),
+                    "uid": str(principal.get("uid") or principal.get("name") or "principal"),
+                    "name": str(principal.get("name") or principal.get("uid") or "principal"),
                     "kind": principal_kind,
-                    "grants_count": self._grant_count(uid),
+                    "grants_count": self._grant_count(str(principal.get("uid") or principal.get("name") or "")),
                 }
             )
         return rows
@@ -83,51 +86,92 @@ class MockProvider:
     def blast_radius(self, record_uid: str) -> dict[str, Any]:
         record = self._record(record_uid)
         principals = _principal_grants(record)
-        downstream_records = [
-            _record_uid(item)
-            for item in self.records
-            if _record_uid(item) != record_uid and set(_principal_grants(item)).intersection(principals)
+        related_records = [
+            _record_uid(other)
+            for other in self.records
+            if _record_uid(other) != record_uid and set(principals) & set(_principal_grants(other))
         ]
         return {
-            "record": self.inspect_record(record_uid),
-            "downstream_principals": principals,
-            "downstream_records": downstream_records,
-            "dependency_graph": {
-                "nodes": [{"id": record_uid, "kind": "record"}]
-                + [{"id": p, "kind": "principal"} for p in principals]
-                + [{"id": uid, "kind": "record"} for uid in downstream_records],
-                "edges": [{"from": record_uid, "to": p, "relationship": "grants"} for p in principals],
+            "record": {
+                "uid": _record_uid(record),
+                "title": str(record.get("title") or record.get("name") or _record_uid(record)),
+                "kind": str(record.get("kind") or record.get("type") or "credential"),
             },
+            "downstream_principals": principals,
+            "downstream_records": related_records,
+            "dependency_graph": {
+                "nodes": [record_uid, *principals, *related_records],
+                "edges": [{"from": record_uid, "to": principal, "kind": "grant"} for principal in principals]
+                + [
+                    {"from": principal, "to": related, "kind": "access"}
+                    for principal in principals
+                    for related in related_records
+                ],
+            },
+            "redacted": True,
         }
 
-    def propose_rotation(self, *, record_uid: str, reason: str) -> dict[str, Any]:
+    def propose_share(self, record_uid: str, principal_uid: str, mode: str = "grant") -> dict[str, Any]:
         record = self._record(record_uid)
         return {
-            "kind": "keeper-manifest.rotation-plan.v1",
+            "kind": "keeper-manifest.proposal.share.v1",
             "provider": self.provider_name,
             "applied": False,
-            "reason": reason,
-            "changes": [{"op": "rotate", "record_uid": record_uid, "title": record.get("title", record_uid)}],
-            "next_action": "Review and counter-sign receipt before any separate keeper-manifest apply command.",
+            "record_uid": _record_uid(record),
+            "principal_uid": principal_uid,
+            "mode": mode,
+            "changes": [
+                {
+                    "op": "grant_record_access",
+                    "record_uid": _record_uid(record),
+                    "principal_uid": principal_uid,
+                    "mode": mode,
+                }
+            ],
+            "next_action": "Review plan, then apply with keeper-manifest CLI outside MCP if approved.",
         }
 
-    def propose_revoke(self, *, principal_uid: str, reason: str) -> dict[str, Any]:
-        changes = []
-        for record in self.records:
-            remove = _matching_grants(record, principal_uid)
-            if remove:
-                changes.append({"op": "revoke", "record_uid": _record_uid(record), "remove": remove})
+    def propose_rotation(self, record_uid: str, reason: str) -> dict[str, Any]:
+        record = self._record(record_uid)
         return {
-            "kind": "keeper-manifest.revoke-plan.v1",
+            "kind": "keeper-manifest.proposal.rotation.v1",
+            "provider": self.provider_name,
+            "applied": False,
+            "record_uid": _record_uid(record),
+            "reason": reason,
+            "changes": [
+                {
+                    "op": "rotate_record",
+                    "record_uid": _record_uid(record),
+                    "reason": reason,
+                }
+            ],
+            "next_action": "Review plan, then execute rotation with keeper-manifest outside MCP if approved.",
+        }
+
+    def propose_revoke(self, principal_uid: str, reason: str = "deprovision") -> dict[str, Any]:
+        impacted = []
+        for record in self.records:
+            if principal_uid in _principal_grants(record):
+                impacted.append(
+                    {
+                        "op": "revoke_record_access",
+                        "record_uid": _record_uid(record),
+                        "principal_uid": principal_uid,
+                        "reason": reason,
+                    }
+                )
+        return {
+            "kind": "keeper-manifest.proposal.revoke.v1",
             "provider": self.provider_name,
             "applied": False,
             "principal_uid": principal_uid,
-            "reason": reason,
-            "changes": changes,
-            "next_action": "Review and counter-sign receipt before any separate keeper-manifest apply command.",
+            "changes": impacted,
+            "receipt_required": True,
+            "next_action": "Collect approval receipt and remove grants with keeper-manifest outside MCP.",
         }
 
-    def propose_offboard(self, *, principal_uid: str) -> dict[str, Any]:
+    def propose_offboard(self, principal_uid: str) -> dict[str, Any]:
         revoke_plan = self.propose_revoke(principal_uid=principal_uid, reason=f"offboard {principal_uid}")
         return {
             "kind": "keeper-manifest.offboard-plan.v1",
@@ -150,11 +194,21 @@ class MockProvider:
 
 def load_manifest(manifest_path: str | Path | None = None) -> tuple[dict[str, Any], Path]:
     """Load a YAML manifest from an explicit path, env override, or bundled sample."""
-    path = Path(manifest_path or os.environ.get("KEEPER_MANIFEST_MCP_MANIFEST") or DEFAULT_MANIFEST)
-    data = path.read_bytes()
-    manifest = yaml.safe_load(data) or {}
+    candidate = manifest_path or os.environ.get("KEEPER_MANIFEST_MCP_MANIFEST") or DEFAULT_MANIFEST
+    path = resolve_safe_manifest_path(candidate)
+    try:
+        text = read_text_limited(
+            path,
+            max_bytes=manifest_max_bytes(),
+            label="manifest",
+            limit_name=_MAX_MANIFEST_BYTES_ENV,
+        )
+    except ResourceLimitError as exc:
+        raise ValueError(str(exc)) from exc
+    data = text.encode("utf-8")
+    manifest = yaml.safe_load(text) or {}
     if not isinstance(manifest, dict):
-        raise ValueError(f"manifest must be a mapping: {path}")
+        raise ValueError("manifest must be a mapping")
     manifest["_manifest_sha256"] = hashlib.sha256(data).hexdigest()
     return manifest, path
 
@@ -175,54 +229,34 @@ def _records(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _principals(manifest: dict[str, Any], records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     principals = manifest.get("principals", [])
-    rows: list[dict[str, Any]] = []
     if isinstance(principals, dict):
-        rows.extend(copy.deepcopy(item) for item in principals.values() if isinstance(item, dict))
+        base = [copy.deepcopy(p) for p in principals.values() if isinstance(p, dict)]
     elif isinstance(principals, list):
-        rows.extend(copy.deepcopy(item) for item in principals if isinstance(item, dict))
-    known = {str(item.get("uid") or item.get("id") or item.get("name")) for item in rows}
+        base = [copy.deepcopy(p) for p in principals if isinstance(p, dict)]
+    else:
+        base = []
+
+    known = {str(p.get("uid") or p.get("name") or "") for p in base}
     for record in records:
-        for p in _principal_grants(record):
-            if p not in known:
-                rows.append({"uid": p, "name": p, "kind": "user"})
-                known.add(p)
-    return rows
-
-
-def _record_uid(record: dict[str, Any]) -> str:
-    return str(record.get("uid") or record.get("record_uid") or record.get("id"))
+        for uid in _principal_grants(record):
+            if uid and uid not in known:
+                base.append({"uid": uid, "name": uid, "kind": "unknown"})
+                known.add(uid)
+    return base
 
 
 def _principal_grants(record: dict[str, Any]) -> list[str]:
     grants = record.get("grants") or {}
-    principals: list[str] = []
+    values: list[str] = []
     if isinstance(grants, dict):
         for field in GRANT_FIELDS:
-            principals.extend(_as_list(grants.get(field)))
-    elif isinstance(grants, list):
-        for item in grants:
-            if isinstance(item, dict):
-                principals.extend(_as_list(item.get("principal") or item.get("uid")))
-            else:
-                principals.extend(_as_list(item))
-    return sorted(set(principals))
+            grant_value = grants.get(field) or []
+            if isinstance(grant_value, list):
+                values.extend(str(item) for item in grant_value if item)
+            elif grant_value:
+                values.append(str(grant_value))
+    return values
 
 
-def _matching_grants(record: dict[str, Any], principal_uid: str) -> dict[str, list[str]]:
-    grants = record.get("grants") or {}
-    if not isinstance(grants, dict):
-        return {}
-    remove: dict[str, list[str]] = {}
-    for field in GRANT_FIELDS:
-        values = _as_list(grants.get(field))
-        if principal_uid in values:
-            remove[field] = [principal_uid]
-    return remove
-
-
-def _as_list(value: Any) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return [str(item) for item in value if item]
-    return [str(value)] if value else []
+def _record_uid(record: dict[str, Any]) -> str:
+    return str(record.get("uid") or record.get("name") or record.get("title") or "record")

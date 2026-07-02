@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import yaml
+from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
 
+from keeper_manifest_mcp_server.paths import manifest_max_bytes, resolve_safe_manifest_path
 from keeper_manifest_mcp_server.safety import tool_response
+
+_MAX_MANIFEST_BYTES_ENV = "KEEPER_MANIFEST_MCP_MAX_MANIFEST_BYTES"
 
 
 def refusal_explain(manifest_path: str) -> dict[str, Any]:
@@ -31,7 +34,7 @@ def policy_check(manifest_path: str) -> dict[str, Any]:
 
 
 def _refusal_rows(manifest_path: str) -> list[dict[str, str]]:
-    manifest = _load_manifest(Path(manifest_path))
+    manifest = _load_manifest(manifest_path)
     return _fallback_validate(manifest)
 
 
@@ -60,10 +63,20 @@ def _fallback_validate(manifest: dict[str, Any]) -> list[dict[str, str]]:
     return rows
 
 
-def _load_manifest(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+def _load_manifest(manifest_path: str) -> dict[str, Any]:
+    path = resolve_safe_manifest_path(manifest_path)
+    try:
+        raw = read_text_limited(
+            path,
+            max_bytes=manifest_max_bytes(),
+            label="manifest",
+            limit_name=_MAX_MANIFEST_BYTES_ENV,
+        )
+    except ResourceLimitError as exc:
+        raise ValueError(str(exc)) from exc
+    data = yaml.safe_load(raw) or {}
     if not isinstance(data, dict):
-        raise ValueError(f"manifest must be a mapping: {path}")
+        raise ValueError("manifest must be a mapping")
     return data
 
 

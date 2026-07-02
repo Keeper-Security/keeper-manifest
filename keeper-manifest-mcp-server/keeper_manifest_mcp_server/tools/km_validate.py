@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any
 
+from keeper_manifest_mcp_server.paths import resolve_safe_manifest_path
 from keeper_manifest_mcp_server.redact import redact_text
 
 
@@ -30,24 +30,24 @@ def km_validate(manifest_path: str) -> dict[str, Any]:
         dict with: valid (bool), family (str if detected), errors (list),
                    exit_code (int). All text fields are redacted. redacted=True.
     """
-    path = Path(manifest_path)
-    if not path.exists():
-        return {"valid": False, "error": f"File not found: {manifest_path}", "exit_code": 1, "redacted": True}
+    try:
+        path = resolve_safe_manifest_path(manifest_path)
+    except ValueError as exc:
+        return {"valid": False, "error": str(exc), "exit_code": 1, "redacted": True}
 
     try:
         result = subprocess.run(
             [sys.executable, "-m", "keeper_manifest.cli", "validate", str(path)],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=60,
         )
         return {
             "valid": result.returncode == 0,
             "exit_code": result.returncode,
-            # Redact stdout/stderr: validation error messages may echo manifest content
             "stdout": redact_text(result.stdout.strip()),
             "stderr": redact_text(result.stderr.strip()),
-            "manifest_path": manifest_path,
+            "manifest_filename": path.name,
             "redacted": True,
         }
     except subprocess.TimeoutExpired:

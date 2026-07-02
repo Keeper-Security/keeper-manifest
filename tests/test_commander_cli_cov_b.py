@@ -865,7 +865,6 @@ def test_vault_add_login_record_rejects_empty_uid(
     assert "record-add" in (exc_info.value.next_action or "")
 
 
-
 def test_vault_add_login_record_passes_labels_to_record_add(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

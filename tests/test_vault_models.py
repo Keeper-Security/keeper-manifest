@@ -160,7 +160,6 @@ def test_load_declarative_manifest_string_vault() -> None:
     assert m.records == []
 
 
-
 def test_vault_record_accepts_labels_toggle() -> None:
     r = VaultRecord(uid_ref="r1", type="login", title="t", labels=True)
     assert r.labels is True

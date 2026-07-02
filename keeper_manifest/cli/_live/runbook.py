@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -22,6 +24,11 @@ from pathlib import Path
 from .transcript import Phase
 
 DEFAULT_PHASES = ("bootstrap", "login", "apply", "diff", "cleanup")
+
+
+def _km_exe() -> list[str]:
+    found = shutil.which("keeper-manifest")
+    return [found] if found else [sys.executable, "-m", "keeper_manifest"]
 
 
 def _run(
@@ -72,7 +79,7 @@ def phase_bootstrap(
     )
     helper = login_helper or os.environ.get("KEEPER_LIVE_BOOTSTRAP_LOGIN_HELPER") or "commander"
     cmd = [
-        "keeper-manifest",
+        *_km_exe(),
         "bootstrap-ksm",
         "--app-name",
         name,
@@ -105,7 +112,7 @@ def phase_login(*, helper_path: Path, workdir: Path) -> Phase:
     """
     started = time.monotonic()
     rc, stdout, stderr = _run(
-        ["keeper-manifest", "validate", "--online", str(workdir / "_smoke_empty.yml")],
+        [*_km_exe(), "validate", "--online", str(workdir / "_smoke_empty.yml")],
         cwd=workdir,
     )
     elapsed = int((time.monotonic() - started) * 1000)
@@ -125,7 +132,7 @@ def phase_apply(*, manifest_path: Path, workdir: Path) -> Phase:
     """Run `keeper-manifest apply` on the smoke manifest."""
     started = time.monotonic()
     rc, stdout, stderr = _run(
-        ["keeper-manifest", "apply", str(manifest_path), "--yes"],
+        [*_km_exe(), "apply", str(manifest_path), "--yes"],
         cwd=workdir,
         timeout=300,
     )
@@ -144,7 +151,7 @@ def phase_diff(*, manifest_path: Path, workdir: Path) -> Phase:
     """Re-plan the same manifest. Clean re-plan == 0 changes."""
     started = time.monotonic()
     rc, stdout, stderr = _run(
-        ["keeper-manifest", "diff", str(manifest_path)],
+        [*_km_exe(), "diff", str(manifest_path)],
         cwd=workdir,
     )
     elapsed = int((time.monotonic() - started) * 1000)

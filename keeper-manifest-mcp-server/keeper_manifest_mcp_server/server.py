@@ -61,7 +61,7 @@ class FastMCPStub:
         self.instructions = instructions
         self._tools: dict[str, Any] = {}
 
-    def tool(self, *, name: str, description: str, annotations: Any = None, meta: Any = None):
+    def tool(self, *, name: str, description: str, annotations: Any = None, meta: Any = None) -> Any:
         def _register(func: Any) -> Any:
             self._tools[name] = {
                 "name": name,
