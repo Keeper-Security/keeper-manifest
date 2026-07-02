@@ -166,13 +166,34 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "T201"]
-ignore = ["E501"]
+ignore = [
+    "E501",
+    # Extended-lint triage 2026-07-02
+    "PLC0415",  # lazy imports for heavy/optional deps
+    "SLF001",  # intra-package private member access by design
+    "S603",  # subprocess: argv-list calls triaged in SEC review
+    "S607",  # partial executable path: triaged in SEC review
+    "S310",  # urlopen: triaged; real fix tracked as SEC-003
+    "S108",  # hardcoded tmp paths in tests/tooling
+    "S105",  # dict field names, not secrets (bandit B105 overlap)
+    "S110",  # try/except/pass: triaged per COR/SEC
+    "S112",  # try/except/continue: triaged per COR/SEC
+    "ARG001",  # handler/interface signature placeholders
+    "ARG002",  # handler/interface signature placeholders
+    "C901",  # complexity: Phase 5 refactors
+    "PLR0912",  # branches: Phase 5 refactors
+    "PLR0915",  # statements: Phase 5 refactors
+    "PLR0911",  # returns: Phase 5 refactors
+    "PLR0913",  # arguments: Phase 5 refactors
+]
+
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["T201"]
 ".internal/tests-hygiene/**/*.py" = ["T201"]
 "examples/**/*.py" = ["T201"]
 "scripts/**/*.py" = ["T201"]
+"demo/**/*.py" = ["T201"]
 
 [tool.bandit]
 exclude_dirs = ["tests", "build", "site", "htmlcov"]
