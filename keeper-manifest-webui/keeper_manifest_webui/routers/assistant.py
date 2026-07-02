@@ -639,8 +639,6 @@ def _tool_result_summary(result: Any) -> str:
 
 
 def _chat_with_tools(req: AssistantChatRequest) -> dict[str, Any]:
-    os.environ["KEEPER_MANIFEST_WORKSPACE_ROOT"] = str(_workspace_root())
-
     if not _env_key():
         return {
             "configured": False,
@@ -724,7 +722,7 @@ def _chat_with_tools(req: AssistantChatRequest) -> dict[str, Any]:
 
 
 def register_assistant_routes(app: FastAPI, auth: list[Any]) -> None:
-    os.environ["KEEPER_MANIFEST_WORKSPACE_ROOT"] = str(_workspace_root())
+    os.environ.setdefault("KEEPER_MANIFEST_WORKSPACE_ROOT", str(_workspace_root()))
 
     @app.get("/api/assistant/status", dependencies=auth)
     def assistant_status() -> dict[str, Any]:

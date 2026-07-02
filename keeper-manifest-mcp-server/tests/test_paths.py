@@ -68,11 +68,25 @@ def test_resolve_safe_manifest_path_accepts_workspace_manifest(monkeypatch: pyte
     assert resolved == manifest.resolve()
 
 
-def test_resolve_safe_manifest_path_allows_standalone_without_workspace_root(
+def test_resolve_safe_manifest_path_defaults_to_cwd_workspace_fence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    manifest = _write_manifest(tmp_path / "standalone.yaml")
+    monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.chdir(workspace)
+
+    with pytest.raises(ValueError, match="path outside workspace root"):
+        resolve_safe_manifest_path(str(manifest))
+
+
+def test_resolve_safe_manifest_path_allows_any_path_opt_out(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     manifest = _write_manifest(tmp_path / "standalone.yaml")
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")
 
     resolved = resolve_safe_manifest_path(str(manifest))
 
@@ -82,6 +96,7 @@ def test_resolve_safe_manifest_path_allows_standalone_without_workspace_root(
 def test_manifest_inspect_uses_explicit_manifest_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     manifest = _write_manifest(tmp_path / "inspect.yaml", uid="rec.inspect")
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")
 
     payload = list_records(manifest_path=str(manifest))
 
@@ -91,6 +106,7 @@ def test_manifest_inspect_uses_explicit_manifest_path(monkeypatch: pytest.Monkey
 def test_blast_radius_uses_explicit_manifest_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     manifest = _write_manifest(tmp_path / "blast.yaml", uid="rec.blast")
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")
 
     payload = blast_radius("rec.blast", manifest_path=str(manifest))
 

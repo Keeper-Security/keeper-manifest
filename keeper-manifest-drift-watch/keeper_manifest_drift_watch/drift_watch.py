@@ -129,7 +129,7 @@ def _format_pr_body(drift: DriftResult) -> str:
     return "\n".join(lines)
 
 
-_ALLOWED_HTTP_SCHEMES: frozenset[str] = frozenset({"http", "https"})
+_ALLOWED_HTTP_SCHEMES: frozenset[str] = frozenset({"https"})
 
 
 def _require_http_url(url: str, *, label: str) -> str:
@@ -137,8 +137,11 @@ def _require_http_url(url: str, *, label: str) -> str:
     import urllib.parse as _up
 
     parsed = _up.urlparse(url)
-    if parsed.scheme.lower() not in _ALLOWED_HTTP_SCHEMES or not parsed.netloc:
-        raise ValueError(f"{label} must be an http(s):// URL with a host; got {url!r}")
+    scheme = parsed.scheme.lower()
+    hostname = (parsed.hostname or "").lower()
+    allow_http = scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}
+    if ((scheme not in _ALLOWED_HTTP_SCHEMES and not allow_http) or not parsed.netloc):
+        raise ValueError(f"{label} must be an https:// URL with a host; http:// is only allowed for localhost; got {url!r}")
     return url
 
 
@@ -244,19 +247,20 @@ def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
         return None
 
 
-def _create_and_push_branch(branch_name: str, manifest_path: str, env: dict) -> bool:
-    """Create local branch, empty drift-marker commit, push to origin. Returns False on any failure."""
+def _create_and_push_branch(branch_name: str, manifest_path: str, env: dict, base_branch: str) -> bool:
+    """Create local branch, empty drift-marker commit, push to origin, then restore base branch."""
     manifest_stem = Path(manifest_path).stem
     commit_msg = f"chore(drift-watch): drift detected in {manifest_stem}"
     merged_env = os.environ.copy()
     merged_env.update(env)
+    checked_out_branch = False
     git_steps = (
         ["git", "checkout", "-b", branch_name],
         ["git", "commit", "--allow-empty", "-m", commit_msg],
         ["git", "push", "origin", branch_name],
     )
-    for argv in git_steps:
-        try:
+    try:
+        for argv in git_steps:
             result = subprocess.run(
                 argv,
                 capture_output=True,
@@ -264,14 +268,44 @@ def _create_and_push_branch(branch_name: str, manifest_path: str, env: dict) -> 
                 env=merged_env,
                 timeout=_GIT_STEP_TIMEOUT_SECONDS,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            logger.error("git step failed (%s): %s", argv, exc)
-            return False
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout or "").strip()
-            logger.error("git step failed (%s): %s", argv, detail[:500])
-            return False
-    return True
+            if argv[:3] == ["git", "checkout", "-b"] and result.returncode == 0:
+                checked_out_branch = True
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or "").strip()
+                logger.error("git step failed (%s): %s", argv, detail[:500])
+                return False
+            if argv[:2] == ["git", "push"]:
+                restore = subprocess.run(
+                    ["git", "checkout", base_branch],
+                    capture_output=True,
+                    text=True,
+                    env=merged_env,
+                    timeout=_GIT_STEP_TIMEOUT_SECONDS,
+                )
+                checked_out_branch = restore.returncode != 0
+                if restore.returncode != 0:
+                    detail = (restore.stderr or restore.stdout or "").strip()
+                    logger.error("git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500])
+                    return False
+        return True
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.error("git step failed: %s", exc)
+        return False
+    finally:
+        if checked_out_branch:
+            try:
+                restore = subprocess.run(
+                    ["git", "checkout", base_branch],
+                    capture_output=True,
+                    text=True,
+                    env=merged_env,
+                    timeout=_GIT_STEP_TIMEOUT_SECONDS,
+                )
+                if restore.returncode != 0:
+                    detail = (restore.stderr or restore.stdout or "").strip()
+                    logger.error("git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500])
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                logger.error("git checkout restore failed (%s): %s", base_branch, exc)
 
 
 def _open_github_pr(
@@ -290,7 +324,7 @@ def _open_github_pr(
     pr_body = _format_pr_body(drift)
     manifest_name = Path(drift.manifest_path).stem
 
-    if not _create_and_push_branch(branch_name, drift.manifest_path, env):
+    if not _create_and_push_branch(branch_name, drift.manifest_path, env, config.pr_base_branch):
         return None
 
     try:

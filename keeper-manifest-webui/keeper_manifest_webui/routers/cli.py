@@ -87,13 +87,24 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
                     detail=f"Security violation: Prohibited execution or shell-spawning parameter detected: '{token}'",
                 )
 
+        value_flags = {"--provider", "--folder-uid", "--target-mc", "--config"}
+
+        def _first_subcommand(tokens: list[str]) -> str | None:
+            skip_next = False
+            for token in tokens:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if token in value_flags:
+                    skip_next = True
+                    continue
+                if not token.startswith("-"):
+                    return token
+            return None
+
         # Enforce strict subcommand allowlist
         if exe == "keeper-manifest":
-            subcommand = None
-            for token in args:
-                if not token.startswith("-"):
-                    subcommand = token
-                    break
+            subcommand = _first_subcommand(args)
 
             allowed_subcommands = {
                 "plan",
@@ -125,11 +136,7 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
                     detail="Security violation: 'run' subcommand/passthrough is strictly prohibited.",
                 )
         else:  # exe == "keeper"
-            subcommand = None
-            for token in args:
-                if not token.startswith("-"):
-                    subcommand = token
-                    break
+            subcommand = _first_subcommand(args)
 
             allowed_keeper_subcommands = {"whoami", "version", "status", "pam", "ls", "sync-down"}
             if subcommand is not None and subcommand not in allowed_keeper_subcommands:

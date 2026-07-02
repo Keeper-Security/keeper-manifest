@@ -70,7 +70,7 @@ def test_create_and_push_branch_failure_returns_false() -> None:
 
     with patch("subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=1, stderr="git error")
-        result = _create_and_push_branch("test-branch", "manifest.yaml", {})
+        result = _create_and_push_branch("test-branch", "manifest.yaml", {}, "main")
     assert result is False
 
 

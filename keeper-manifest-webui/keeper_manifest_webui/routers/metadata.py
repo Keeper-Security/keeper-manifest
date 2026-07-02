@@ -7,7 +7,7 @@ import sys
 from importlib import metadata
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 
 from keeper_manifest_webui import server as srv
 from keeper_manifest_webui.models import CommandResult
@@ -118,8 +118,8 @@ def register_metadata_routes(app: FastAPI, auth: list[Any]) -> None:
         return {"ok": ok, "rows": rows}
 
     @app.get("/api/history", dependencies=auth)
-    def history(days: int = 30, manifest: str | None = None) -> CommandResult:
+    def history(days: int = Query(default=30, ge=1, le=3650), manifest: str | None = None) -> CommandResult:
         args = ["history", "--json", "--days", str(days)]
         if manifest:
-            args += ["--manifest", manifest]
+            args += ["--manifest", str(srv._resolve_manifest(manifest))]
         return srv._run_keeper_manifest(args, timeout=srv._timeout_for("history"))

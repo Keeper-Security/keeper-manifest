@@ -15,6 +15,7 @@ from keeper_manifest_drift_watch.drift_watch import (  # noqa: E402
     _notify_servicenow,
     _notify_slack,
     _open_github_pr,
+    _require_http_url,
     _run_keeper_manifest_plan,
     watch_loop,
 )
@@ -149,6 +150,15 @@ def test_notify_servicenow_success_uses_unknown_when_number_missing() -> None:
     assert ticket == "unknown"
 
 
+def test_require_http_url_allows_localhost_http() -> None:
+    assert _require_http_url("http://localhost:8765/hook", label="hook") == "http://localhost:8765/hook"
+
+
+def test_require_http_url_rejects_remote_http() -> None:
+    with pytest.raises(ValueError, match="https://"):
+        _require_http_url("http://example.com/hook", label="hook")
+
+
 def test_notify_servicenow_request_failure_returns_none() -> None:
     """HTTP or parse errors must return None and not raise."""
     drift = DriftResult(manifest_path="m.yaml", has_drift=True, plan_summary={})
@@ -164,7 +174,7 @@ def test_notify_servicenow_request_failure_returns_none() -> None:
 def test_create_and_push_branch_oserror_returns_false() -> None:
     """OSError from subprocess.run must short-circuit with False."""
     with patch("subprocess.run", side_effect=OSError("no git")):
-        ok = _create_and_push_branch("b", "manifest.yaml", {})
+        ok = _create_and_push_branch("b", "manifest.yaml", {}, "main")
     assert ok is False
 
 
@@ -172,7 +182,7 @@ def test_create_and_push_branch_nonzero_exit_returns_false() -> None:
     """Non-zero git step must return False (after try block, not OSError)."""
     fail = MagicMock(returncode=1, stderr="rejected", stdout="")
     with patch("subprocess.run", return_value=fail):
-        ok = _create_and_push_branch("b", "manifest.yaml", {})
+        ok = _create_and_push_branch("b", "manifest.yaml", {}, "main")
     assert ok is False
 
 
@@ -180,9 +190,9 @@ def test_create_and_push_branch_all_git_steps_succeed() -> None:
     """All three git commands succeeding must return True."""
     ok_result = MagicMock(returncode=0, stderr="", stdout="")
     with patch("subprocess.run", return_value=ok_result) as mock_run:
-        ok = _create_and_push_branch("feature/x", "dir/manifest.yaml", {"GIT": "1"})
+        ok = _create_and_push_branch("feature/x", "dir/manifest.yaml", {"GIT": "1"}, "main")
     assert ok is True
-    assert mock_run.call_count == 3
+    assert mock_run.call_count == 4
 
 
 def test_open_github_pr_warns_and_skips_without_credentials() -> None:
@@ -234,7 +244,7 @@ def test_open_github_pr_returns_none_when_gh_fails() -> None:
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, gh_fail],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, gh_fail],
     ):
         assert _open_github_pr(drift, cfg, "br") is None
 
@@ -259,7 +269,7 @@ def test_open_github_pr_returns_url_when_gh_succeeds() -> None:
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, gh_ok],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, gh_ok],
     ):
         url = _open_github_pr(drift, cfg, "br")
     assert url == "https://github.com/o/r/pull/99"

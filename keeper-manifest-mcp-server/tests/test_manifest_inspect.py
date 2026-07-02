@@ -9,6 +9,7 @@ from helpers import call_tool
 @pytest.fixture(autouse=True)
 def _clear_workspace_root(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", raising=False)
 
 
 def test_list_records_returns_redacted_summaries() -> None:
@@ -79,6 +80,7 @@ def test_list_records_inline_yaml(tmp_path, monkeypatch) -> None:
     manifest_path = tmp_path / "inline.yaml"
     manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     monkeypatch.setenv("KEEPER_MANIFEST_MCP_MANIFEST", str(manifest_path))
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")
     payload = call_tool("keeper-manifest.list_records", {})
     assert payload["redacted"] is True
     assert len(payload["records"]) == 1

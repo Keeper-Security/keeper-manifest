@@ -25,12 +25,12 @@ def register_manifest_routes(app: FastAPI, auth: list[Any]) -> None:
         effective_root = root
         if effective_root == "" and (workspace / "examples").is_dir():
             effective_root = "examples"
-        base = (workspace / effective_root).resolve()
         root = effective_root
-        try:
-            base.relative_to(workspace)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="root escapes workspace") from exc
+        base = srv._resolve_workspace_dir(
+            effective_root,
+            must_exist=False,
+            escape_detail="root escapes workspace",
+        )
         if not base.exists():
             return {"workspace": str(workspace), "root": root, "files": []}
 

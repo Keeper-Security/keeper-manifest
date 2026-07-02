@@ -15,6 +15,7 @@ def test_km_validate_subprocess_uses_cli_module_not_main(monkeypatch, tmp_path) 
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")
     monkeypatch.setattr(subprocess, "run", fake_run)
     mf = tmp_path / "minimal.yaml"
     mf.write_text("schema: keeper-vault.v1\nrecords: []\n")
@@ -37,6 +38,7 @@ def test_km_plan_subprocess_uses_cli_module_not_main(monkeypatch, tmp_path) -> N
         return SimpleNamespace(returncode=0, stdout="[]", stderr="")
 
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")
     monkeypatch.setattr(subprocess, "run", fake_run)
     mf = tmp_path / "minimal.yaml"
     mf.write_text("schema: keeper-vault.v1\nrecords: []\n")
@@ -59,6 +61,7 @@ def test_km_apply_dry_subprocess_uses_cli_module_not_main(monkeypatch, tmp_path)
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")
     monkeypatch.setattr(subprocess, "run", fake_run)
     mf = tmp_path / "minimal.yaml"
     mf.write_text("schema: keeper-vault.v1\nrecords: []\n")

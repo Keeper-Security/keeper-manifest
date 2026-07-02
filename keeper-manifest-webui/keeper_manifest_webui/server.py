@@ -252,25 +252,39 @@ def _resolve_workspace() -> Path:
 def _resolve_manifest(rel_path: str, *, must_exist: bool = True) -> Path:
     if not rel_path:
         raise HTTPException(status_code=400, detail="manifest path required")
-    workspace = _resolve_workspace()
-    candidate = (workspace / rel_path).resolve()
-    try:
-        candidate.relative_to(workspace)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"manifest path escapes workspace: {rel_path}",
-        ) from exc
-    if must_exist:
-        if not candidate.exists():
-            raise HTTPException(status_code=404, detail=f"manifest not found: {rel_path}")
-        if not candidate.is_file():
-            raise HTTPException(status_code=400, detail=f"not a file: {rel_path}")
+    candidate = _resolve_workspace_dir(
+        rel_path,
+        must_exist=must_exist,
+        escape_detail=f"manifest path escapes workspace: {rel_path}",
+        missing_detail=f"manifest not found: {rel_path}",
+        not_file_detail=f"not a file: {rel_path}",
+    )
     if candidate.suffix.lower() not in {".yaml", ".yml", ".json"}:
         raise HTTPException(
             status_code=400,
             detail="only .yaml / .yml / .json paths are addressable",
         )
+    return candidate
+
+
+def _resolve_workspace_dir(
+    rel: str,
+    *,
+    must_exist: bool = True,
+    escape_detail: str = "path must be within workspace",
+    missing_detail: str | None = None,
+    not_file_detail: str | None = None,
+) -> Path:
+    workspace = _resolve_workspace()
+    candidate = (workspace / rel).resolve()
+    try:
+        candidate.relative_to(workspace)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=escape_detail) from exc
+    if must_exist and not candidate.exists():
+        raise HTTPException(status_code=404, detail=missing_detail or f"path not found: {rel}")
+    if must_exist and not_file_detail is not None and not candidate.is_file():
+        raise HTTPException(status_code=400, detail=not_file_detail)
     return candidate
 
 
@@ -402,6 +416,7 @@ class _CachedPlan:
 
 
 _plan_cache: dict[str, _CachedPlan] = {}
+_plan_cache_lock = Lock()
 
 
 def _plan_cache_key(req: RunRequest, manifest: Path) -> str:
@@ -417,19 +432,32 @@ def _plan_cache_key(req: RunRequest, manifest: Path) -> str:
 
 
 def _cache_get(key: str) -> CommandResult | None:
-    entry = _plan_cache.get(key)
-    if entry is None:
-        return None
-    if (time.monotonic() - entry.timestamp) > _PLAN_TTL_SECONDS:
-        _plan_cache.pop(key, None)
-        return None
-    cached = entry.result.model_copy()
+    with _plan_cache_lock:
+        entry = _plan_cache.get(key)
+        if entry is None:
+            return None
+        if (time.monotonic() - entry.timestamp) > _PLAN_TTL_SECONDS:
+            _plan_cache.pop(key, None)
+            return None
+        cached = entry.result.model_copy()
     cached.cached = True
     return cached
 
 
 def _cache_put(key: str, result: CommandResult) -> None:
-    _plan_cache[key] = _CachedPlan(timestamp=time.monotonic(), result=result)
+    now = time.monotonic()
+    with _plan_cache_lock:
+        stale_keys = [
+            cache_key
+            for cache_key, entry in _plan_cache.items()
+            if (now - entry.timestamp) > _PLAN_TTL_SECONDS
+        ]
+        for stale_key in stale_keys:
+            _plan_cache.pop(stale_key, None)
+        _plan_cache[key] = _CachedPlan(timestamp=now, result=result)
+        while len(_plan_cache) > 128:
+            oldest_key = min(_plan_cache.items(), key=lambda item: item[1].timestamp)[0]
+            _plan_cache.pop(oldest_key, None)
 
 
 # ---------------------------------------------------------------------------
@@ -655,6 +683,7 @@ def create_app(
         # means a downstream proxy can still override any of these if needed.
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         return response
 

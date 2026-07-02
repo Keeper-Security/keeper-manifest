@@ -981,12 +981,11 @@ def test_webui_history_endpoints(client) -> None:
     # Set up some dummy run files in a temporary location
     import json
     import tempfile
-    from pathlib import Path
 
     with tempfile.TemporaryDirectory():
         try:
             # Create dummy run logs
-            Path(".keeper-manifest-webui/history").mkdir(parents=True, exist_ok=True)
+            stream_mod._history_dir().mkdir(parents=True, exist_ok=True)
             run_data = {
                 "run_id": "test-run-123",
                 "kind": "plan",
@@ -997,7 +996,7 @@ def test_webui_history_endpoints(client) -> None:
                 "command": ["keeper-manifest", "plan"],
                 "lines": [{"stream": "stdout", "text": "Plan successful", "ts": 1716200001.0}],
             }
-            (Path(".keeper-manifest-webui/history") / "test-run-123.json").write_text(
+            (stream_mod._history_dir() / "test-run-123.json").write_text(
                 json.dumps(run_data), encoding="utf-8"
             )
 
@@ -1017,7 +1016,7 @@ def test_webui_history_endpoints(client) -> None:
             assert res_404.status_code == 404
         finally:
             # Clean up dummy run files
-            (Path(".keeper-manifest-webui/history") / "test-run-123.json").unlink(missing_ok=True)
+            (stream_mod._history_dir() / "test-run-123.json").unlink(missing_ok=True)
 
 
 def test_sse_multiplexing_and_deduplication(client, monkeypatch) -> None:

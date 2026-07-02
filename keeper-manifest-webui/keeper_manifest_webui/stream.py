@@ -191,14 +191,22 @@ def _schedule_registry_reap(run: _Run, registry: dict[str, Any]) -> None:
     loop.call_later(_REGISTRY_TTL_SECONDS, _reap)
 
 
+def _history_dir() -> Path:
+    import keeper_manifest_webui.server as webui_server
+
+    try:
+        workspace = webui_server._resolve_workspace()
+    except Exception:
+        workspace = Path(os.getcwd()).resolve()
+    return workspace / ".keeper-manifest-webui" / "history"
+
+
 def _save_run_history(run: _Run, exit_code: int) -> None:
     """Auto-archive past run outcomes to a local cache directory with secure permissions and redaction."""
-    import os
-    from pathlib import Path
 
     from keeper_manifest.core.redact import _redact_string
 
-    history_dir = Path(".keeper-manifest-webui/history")
+    history_dir = _history_dir()
     try:
         # Secure directory permissions (0700)
         history_dir.mkdir(parents=True, exist_ok=True)
@@ -412,15 +420,16 @@ async def _stream_events(
         {"run_id": run.run_id, "kind": run.kind, "status": "started"},
     )
 
-    # Multiplexing Catch-up: send previously captured logs first
-    for line_data in list(run.lines):
-        yield _format_sse("line", line_data)
-
     if client_queue is None:
         client_queue = run.queue
 
     if client_queue not in run.queues:
         run.queues.append(client_queue)
+
+    # Multiplexing Catch-up: register queue, snapshot current lines, then replay once.
+    n = len(run.lines)
+    for line_data in run.lines[:n]:
+        yield _format_sse("line", line_data)
 
     last_heartbeat = time.monotonic()
     while True:
@@ -580,7 +589,6 @@ def register_streaming_routes(
         from fastapi.responses import StreamingResponse
 
         client_queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        run.queues.append(client_queue)
 
         import inspect
 
@@ -610,9 +618,7 @@ def register_streaming_routes(
 
     @app.get("/api/webui/history", dependencies=auth)
     def webui_history() -> dict[str, Any]:
-        from pathlib import Path
-
-        history_dir = Path(".keeper-manifest-webui/history")
+        history_dir = _history_dir()
         runs = []
         if history_dir.exists():
             for f in history_dir.glob("*.json"):
@@ -637,7 +643,6 @@ def register_streaming_routes(
     @app.get("/api/webui/history/{run_id}", dependencies=auth)
     def webui_history_detail(run_id: str) -> dict[str, Any]:
         import re
-        from pathlib import Path
 
         from fastapi import HTTPException
 
@@ -645,7 +650,7 @@ def register_streaming_routes(
         if not re.match(r"^[a-zA-Z0-9\-_]+$", run_id):
             raise HTTPException(status_code=400, detail="Invalid run_id format")
 
-        base_dir = Path(".keeper-manifest-webui/history").resolve()
+        base_dir = _history_dir().resolve()
         record_file = (base_dir / f"{run_id}.json").resolve()
 
         try:

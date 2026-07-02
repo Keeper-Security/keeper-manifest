@@ -91,6 +91,14 @@ def test_index_html_served(client: TestClient) -> None:
     assert "themeToggle" in res.text
 
 
+def test_index_html_sets_csp_header(client: TestClient) -> None:
+    res = client.get("/")
+    assert res.headers["content-security-policy"] == (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'"
+    )
+
+
 def test_index_uses_public_provider_defaults_only(client: TestClient) -> None:
     res = client.get("/")
 
@@ -884,6 +892,31 @@ def test_resolve_manifest_directory_with_yaml_extension(
 # ---------------------------------------------------------------------------
 # _run_keeper_manifest error paths
 # ---------------------------------------------------------------------------
+
+
+def test_cache_put_evicts_stale_and_oldest_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 5000.0
+    monkeypatch.setattr(srv.time, "monotonic", lambda: now)
+    srv._plan_cache.clear()
+    stale = srv.CommandResult(command=["keeper-manifest", "plan"], exit_code=0, stdout="", stderr="", duration_ms=1)
+    fresh = srv.CommandResult(command=["keeper-manifest", "plan"], exit_code=0, stdout="", stderr="", duration_ms=1)
+    srv._plan_cache["stale"] = srv._CachedPlan(timestamp=now - srv._PLAN_TTL_SECONDS - 1, result=stale)
+    for idx in range(128):
+        srv._plan_cache[f"keep-{idx}"] = srv._CachedPlan(timestamp=now + idx, result=fresh)
+    srv._cache_put("new", fresh)
+    assert "stale" not in srv._plan_cache
+    assert len(srv._plan_cache) == 128
+    assert "keep-0" not in srv._plan_cache
+    assert "new" in srv._plan_cache
+
+
+def test_resolve_workspace_dir_reuses_workspace_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE", str(tmp_path))
+    target = tmp_path / "examples"
+    target.mkdir()
+    assert srv._resolve_workspace_dir("examples") == target.resolve()
+    with pytest.raises(Exception, match="path must be within workspace"):
+        srv._resolve_workspace_dir("../escape")
 
 
 def test_run_keeper_manifest_file_not_found_returns_500(
@@ -2036,12 +2069,15 @@ def test_cli_execute_security_and_routing(
     # 2. keeper-manifest routing
     res = client.post(
         "/api/cli/execute",
-        json={"command": "keeper-manifest validate examples/fake.yaml", "provider": "mock"},
+        json={"command": "keeper-manifest --provider mock validate examples/fake.yaml", "provider": "mock"},
     )
     assert res.status_code == 200
     # keeper-manifest internally runs _run_keeper_manifest (which was mocked in some way, or uses real subprocess.run)
     # The return should carry structured CommandResult fields
     assert "exit_code" in res.json()
+    assert captured_cmd[-2:] == ["validate", "examples/fake.yaml"]
+    assert "--provider" in captured_cmd
+    assert "mock" in captured_cmd
 
     # 3. keeper command routing with configured custom provider environment
     monkeypatch.setattr(

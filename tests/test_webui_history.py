@@ -40,6 +40,11 @@ def test_history_endpoint_exists_and_returns_200(
             duration_ms=1,
         )
 
+    manifest = tmp_path / "manifests" / "prod.yaml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("""schema: keeper-vault.v1
+records: []
+""", encoding="utf-8")
     monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
     client = _client(monkeypatch, tmp_path)
 
@@ -56,7 +61,7 @@ def test_history_endpoint_exists_and_returns_200(
         "--days",
         "7",
         "--manifest",
-        "manifests/prod.yaml",
+        str(manifest.resolve()),
     ]
     assert captured["timeout"] > 0
 
