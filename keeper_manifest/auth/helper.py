@@ -15,6 +15,7 @@ from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.resource_limits import positive_int_env, read_json_file_limited
+from keeper_manifest.auth._config_probe import discover_commander_config
 from keeper_manifest.secrets import KSM_CONFIG_ENV, load_keeper_login_from_ksm
 
 logger = logging.getLogger(__name__)
@@ -386,41 +387,7 @@ class EnvLoginHelper:
     """
 
     def load_keeper_creds(self) -> dict[str, str]:
-        config_path = os.environ.get("KEEPER_CONFIG")
-        config_dict: dict[str, Any] = {}
-        if config_path:
-            config_file = Path(config_path)
-            if config_file.exists():
-                try:
-                    import json
-
-                    config_dict = json.loads(config_file.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-                    logger.warning("skipping unreadable Commander config %s: %s", config_file, exc)
-        elif os.environ.get("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "1").lower() not in (
-            "0",
-            "false",
-        ):
-            # Fall back to standard defaults if no explicit KEEPER_CONFIG is provided.
-            for default_name in (
-                "config.json",
-                "commander-config.json",
-                "lab-commander-config.json",
-                "msp-commander-config.json",
-            ):
-                default_file = Path.home() / ".keeper" / default_name
-                if default_file.exists():
-                    try:
-                        import json
-
-                        tmp_dict = json.loads(default_file.read_text(encoding="utf-8"))
-                        if isinstance(tmp_dict, dict):
-                            config_path = str(default_file)
-                            config_dict = tmp_dict
-                            logger.info("using autodiscovered Commander config %s", default_file)
-                            break
-                    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-                        logger.warning("skipping unreadable Commander config %s: %s", default_file, exc)
+        config_path, config_dict = discover_commander_config()
 
         has_pre_auth = (
             isinstance(config_dict, dict)
