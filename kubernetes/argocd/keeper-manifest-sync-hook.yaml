@@ -19,7 +19,7 @@ spec:
             - /bin/sh
             - -c
             - |
-              pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@main"
+              pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@v0.1.0"  # pin to a release tag; prefer a prebuilt image in production
               keeper-manifest validate /manifests/environment.yaml
               keeper-manifest apply /manifests/environment.yaml --auto-approve
           env:
@@ -45,7 +45,7 @@ spec:
         - name: manifests
           configMap:
             name: keeper-manifest-manifests
----
+# ---
 # Kubernetes Secret for Keeper credentials (populate from KSM or external secret)
 # apiVersion: v1
 # kind: Secret

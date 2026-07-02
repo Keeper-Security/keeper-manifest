@@ -15,6 +15,7 @@ import pytest
 # load time; enable preview by default for the test suite and let
 # individual tests clear the variable when they assert the gate.
 os.environ.setdefault("KEEPER_MANIFEST_PREVIEW", "1")
+os.environ.setdefault("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "0")
 
 # Point integration tests at the committed demo run-dir fixture so
 # test_e2e_synthetic.py works without requiring an external checkout.

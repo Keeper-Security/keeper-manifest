@@ -37,6 +37,8 @@ from keeper_manifest.providers.commander_cli import (
 if TYPE_CHECKING:
     pass
 
+logger = logging.getLogger(__name__)
+
 # Named operational constants — avoid magic numbers scattered through the module.
 _ENTERPRISE_INFO_TIMEOUT_SECONDS = 60
 _COMMAND_RETRY_ATTEMPTS = 2
@@ -1318,29 +1320,29 @@ class _TransportMixin(_ServiceModeTransportMixin):
             if config_file.exists():
                 try:
                     config_dict = json.loads(config_file.read_text(encoding="utf-8"))
-                except Exception:
-                    pass
-        else:
-            # Fall back to standard defaults if no explicit KEEPER_CONFIG is provided
-            import sys
-
-            is_real_home = str(Path.home()) == os.path.expanduser("~")
-            if "pytest" not in sys.modules or not is_real_home:
-                for default_name in (
-                    "config.json",
-                    "commander-config.json",
-                    "lab-commander-config.json",
-                    "msp-commander-config.json",
-                ):
-                    default_file = Path.home() / ".keeper" / default_name
-                    if default_file.exists():
-                        try:
-                            tmp_dict = json.loads(default_file.read_text(encoding="utf-8"))
-                            if isinstance(tmp_dict, dict):
-                                config_dict = tmp_dict
-                                break
-                        except Exception:
-                            pass
+                except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    logger.warning("skipping unreadable Commander config %s: %s", config_file, exc)
+        elif os.environ.get("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "1").lower() not in (
+            "0",
+            "false",
+        ):
+            # Fall back to standard defaults if no explicit KEEPER_CONFIG is provided.
+            for default_name in (
+                "config.json",
+                "commander-config.json",
+                "lab-commander-config.json",
+                "msp-commander-config.json",
+            ):
+                default_file = Path.home() / ".keeper" / default_name
+                if default_file.exists():
+                    try:
+                        tmp_dict = json.loads(default_file.read_text(encoding="utf-8"))
+                        if isinstance(tmp_dict, dict):
+                            config_dict = tmp_dict
+                            logger.info("using autodiscovered Commander config %s", default_file)
+                            break
+                    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+                        logger.warning("skipping unreadable Commander config %s: %s", default_file, exc)
 
         if (
             isinstance(config_dict, dict)

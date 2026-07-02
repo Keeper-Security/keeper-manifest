@@ -64,8 +64,8 @@ for MANIFEST in $MANIFESTS; do
   fi
   
   # Plan
-  PLAN_OUTPUT=$(keeper-manifest plan "$MANIFEST" --json 2>&1)
-  PLAN_EXIT=$?
+  PLAN_EXIT=0
+  PLAN_OUTPUT=$(keeper-manifest plan "$MANIFEST" --json 2>&1) || PLAN_EXIT=$?
   
   if [[ $PLAN_EXIT -eq 0 ]]; then
     echo "  no changes"

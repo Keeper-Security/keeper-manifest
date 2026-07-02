@@ -50,6 +50,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -562,6 +563,33 @@ def _host_allowed(host_header: str | None, port: int | None = None) -> bool:
     return False
 
 
+def _origin_allowed(origin: str | None) -> bool:
+    if not origin:
+        return True
+    try:
+        parsed = urllib.parse.urlparse(origin)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    host = parsed.hostname or ""
+    if not host:
+        return False
+    raw_host = host.lower()
+    bracketed_host = f"[{raw_host}]" if ":" in raw_host else raw_host
+    if raw_host in _LOOPBACK_HOSTS_BASE or bracketed_host in _LOOPBACK_HOSTS_BASE:
+        return True
+    extra = _host_allowlist_from_env()
+    if raw_host in extra or bracketed_host in extra:
+        return True
+    cors_raw = os.environ.get("KEEPER_MANIFEST_WEBUI_CORS_ORIGINS", "").strip()
+    if cors_raw:
+        allowed_origins = {o.strip().lower() for o in cors_raw.split(",") if o.strip()}
+        if origin.strip().lower() in allowed_origins:
+            return True
+    return False
+
+
 def create_app(
     *,
     rate_limit_window: int = _RATE_LIMIT_WINDOW,
@@ -596,6 +624,13 @@ def create_app(
                     )
                 },
                 status_code=421,
+            )
+        if request.method.upper() not in {"GET", "HEAD", "OPTIONS"} and not _origin_allowed(
+            request.headers.get("origin")
+        ):
+            return JSONResponse(
+                {"detail": "cross-origin state-changing requests are forbidden"},
+                status_code=403,
             )
         client_ip = request.client.host if request.client else "unknown"
         pre_auth = not _has_valid_bearer(request.headers.get("authorization"))

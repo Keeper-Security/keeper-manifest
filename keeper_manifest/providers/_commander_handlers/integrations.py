@@ -29,6 +29,7 @@ from keeper_manifest.core.outcome_helpers import (
     reason_conflict_outcome,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.url_guard import require_safe_url
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
 )
@@ -953,9 +954,25 @@ def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path,
     parsed = urlparse(metadata_url)
     if parsed.scheme in {"http", "https"}:
         try:
-            request = Request(metadata_url, headers={"User-Agent": "keeper-manifest"})
+            safe_url = require_safe_url(
+                metadata_url,
+                context="keeper-integrations-identity.v1 sso-cloud metadata_url",
+            )
+            request = Request(safe_url, headers={"User-Agent": "keeper-manifest"})
             with urlopen(request, timeout=20) as response:
-                data = response.read()
+                data = response.read(5 * 1024 * 1024 + 1)
+            if len(data) > 5 * 1024 * 1024:
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="SsoCloudUploadMetadataCommand",
+                    reason=(
+                        "keeper-integrations-identity.v1 sso-cloud metadata download exceeded "
+                        "5 MiB limit"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="host smaller metadata at metadata_url or use a local file path",
+                )
         except (URLError, OSError, ValueError) as exc:
             raise CapabilityError.from_command(
                 family="integrations-identity.v1",

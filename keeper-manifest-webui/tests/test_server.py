@@ -588,6 +588,15 @@ def test_streaming_unknown_kind_rejected(client: TestClient) -> None:
     assert res.status_code == 400
 
 
+def test_cross_origin_apply_rejected(client: TestClient) -> None:
+    res = client.post(
+        "/api/apply",
+        headers={"Origin": "https://evil.example"},
+        json={"manifest": "examples/fake.yaml", "provider": "mock", "dry_run": True},
+    )
+    assert res.status_code == 403
+
+
 def test_apply_invalidates_plan_cache(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     calls = {"n": 0}
 

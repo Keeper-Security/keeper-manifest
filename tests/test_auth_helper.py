@@ -297,6 +297,7 @@ def test_env_login_helper_falls_back_to_keeper_directory_config(
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.delenv("KEEPER_CONFIG", raising=False)
+    monkeypatch.setenv("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "1")
 
     creds = EnvLoginHelper().load_keeper_creds()
 
