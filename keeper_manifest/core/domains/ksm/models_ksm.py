@@ -56,8 +56,8 @@ class KsmApp(_KsmModel):
     uid_ref: UidRef
     name: NonEmptyString
     owner_user_uid_ref: str | None = None
-    scopes: list[NonEmptyString] = Field(default_factory=list)
-    allowed_ips: list[NonEmptyString] = Field(default_factory=list)
+    scopes: list[NonEmptyString] = Field(default_factory=lambda: list())
+    allowed_ips: list[NonEmptyString] = Field(default_factory=lambda: list())
 
 
 class KsmToken(_KsmModel):
@@ -76,7 +76,7 @@ class KsmClient(_KsmModel):
     uid_ref: UidRef
     app_uid_ref: AppRef
     name: NonEmptyString | None = None
-    allowed_ips: list[NonEmptyString] = Field(default_factory=list)
+    allowed_ips: list[NonEmptyString] = Field(default_factory=lambda: list())
     count: int = Field(default=1, ge=1)
     unlock_ip: bool = False
     first_access_expires_in_min: int = Field(default=60, ge=1, le=1440)
@@ -127,12 +127,12 @@ class KsmManifestV1(_KsmModel):
 
     ksm_schema: Literal["keeper-ksm.v1"] = Field(default=KSM_FAMILY, alias="schema")
     target_mc: str | int | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
-    apps: list[KsmApp] = Field(default_factory=list)
-    tokens: list[KsmToken] = Field(default_factory=list)
-    clients: list[KsmClient] = Field(default_factory=list)
-    record_shares: list[KsmRecordShare] = Field(default_factory=list)
-    config_outputs: list[KsmConfigOutput] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=lambda: dict())
+    apps: list[KsmApp] = Field(default_factory=lambda: list())
+    tokens: list[KsmToken] = Field(default_factory=lambda: list())
+    clients: list[KsmClient] = Field(default_factory=lambda: list())
+    record_shares: list[KsmRecordShare] = Field(default_factory=lambda: list())
+    config_outputs: list[KsmConfigOutput] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _identity_keys_are_unique(self) -> KsmManifestV1:

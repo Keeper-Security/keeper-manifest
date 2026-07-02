@@ -108,7 +108,7 @@ class AiActProfileManifestV1(BaseModel):
     risk_tier: AiActRiskTier = AiActRiskTier.high_risk
     annex_iii_category: AiActAnnexIiiCategory | None = None
     enforcement_deadline: str = "2026-08-02"
-    logging_requirements: list[AiActLoggingRequirement] = Field(default_factory=list)
-    oversight_gates: list[AiActOversightGate] = Field(default_factory=list)
-    controls: list[AiActControlMapping] = Field(default_factory=list)
+    logging_requirements: list[AiActLoggingRequirement] = Field(default_factory=lambda: list())
+    oversight_gates: list[AiActOversightGate] = Field(default_factory=lambda: list())
+    controls: list[AiActControlMapping] = Field(default_factory=lambda: list())
     evidence_output_dir: str = "ai-act-evidence/"

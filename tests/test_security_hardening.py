@@ -84,7 +84,9 @@ def test_service_client_accepts_https() -> None:
 
 
 def test_require_safe_url_rejects_dns_rebinding_to_imds(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_getaddrinfo(host: str, port: object) -> list[tuple[object, object, object, object, tuple[str, int]]]:
+    def fake_getaddrinfo(
+        host: str, port: object
+    ) -> list[tuple[object, object, object, object, tuple[str, int]]]:
         assert host == "metadata-proxy.internal"
         return [(0, 0, 0, "", ("169.254.169.254", 0))]
 

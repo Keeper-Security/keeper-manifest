@@ -1270,7 +1270,9 @@ class VaultHandler:
                         ),
                     ) from exc
 
-                def _run_set(kwargs: Any = kwargs, saas_set_command_cls: Any = saas_set_command_cls) -> Any:
+                def _run_set(
+                    kwargs: Any = kwargs, saas_set_command_cls: Any = saas_set_command_cls
+                ) -> Any:
                     return saas_set_command_cls().execute(self._get_keeper_params(), **kwargs)
 
                 try:
@@ -1336,7 +1338,9 @@ class VaultHandler:
                     ),
                 ) from exc
 
-            def _run_remove(kwargs: Any = kwargs, saas_remove_command_cls: Any = saas_remove_command_cls) -> Any:
+            def _run_remove(
+                kwargs: Any = kwargs, saas_remove_command_cls: Any = saas_remove_command_cls
+            ) -> Any:
                 return saas_remove_command_cls().execute(self._get_keeper_params(), **kwargs)
 
             try:

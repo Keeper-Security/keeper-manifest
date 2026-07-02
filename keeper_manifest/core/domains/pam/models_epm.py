@@ -51,7 +51,7 @@ class EpmWatchlist(_EpmModel):
     name: NonEmptyString
     description: str = ""
     policy_type: Literal["allowlist", "blocklist"]
-    entries: list[NonEmptyString] = Field(default_factory=list)
+    entries: list[NonEmptyString] = Field(default_factory=lambda: list())
 
 
 class EpmElevationPolicy(_EpmModel):
@@ -60,9 +60,9 @@ class EpmElevationPolicy(_EpmModel):
     uid_ref: UidRef
     name: NonEmptyString
     elevation_type: Literal["auto", "approval", "denied"]
-    target_users: list[NonEmptyString] = Field(default_factory=list)
-    target_groups: list[NonEmptyString] = Field(default_factory=list)
-    application_patterns: list[NonEmptyString] = Field(default_factory=list)
+    target_users: list[NonEmptyString] = Field(default_factory=lambda: list())
+    target_groups: list[NonEmptyString] = Field(default_factory=lambda: list())
+    application_patterns: list[NonEmptyString] = Field(default_factory=lambda: list())
 
 
 class EpmApprover(_EpmModel):
@@ -71,7 +71,7 @@ class EpmApprover(_EpmModel):
     uid_ref: UidRef
     name: NonEmptyString
     email: EmailString
-    scope_uid_refs: list[UidRef] = Field(default_factory=list)
+    scope_uid_refs: list[UidRef] = Field(default_factory=lambda: list())
 
 
 class EpmAuditConfig(_EpmModel):
@@ -86,9 +86,9 @@ class EpmManifestV1(_EpmModel):
     """Top-level ``keeper-epm.v1`` manifest."""
 
     epm_schema: Literal["keeper-epm.v1"] = Field(default=EPM_FAMILY, alias="schema")
-    watchlists: list[EpmWatchlist] = Field(default_factory=list)
-    policies: list[EpmElevationPolicy] = Field(default_factory=list)
-    approvers: list[EpmApprover] = Field(default_factory=list)
+    watchlists: list[EpmWatchlist] = Field(default_factory=lambda: list())
+    policies: list[EpmElevationPolicy] = Field(default_factory=lambda: list())
+    approvers: list[EpmApprover] = Field(default_factory=lambda: list())
     audit_config: EpmAuditConfig | None = None
 
     @model_validator(mode="after")
@@ -197,14 +197,14 @@ class EpmPolicy(BaseModel):
     # Commander PedmPolicyAddCommand fields (previously dropped by extra="ignore").
     policy_type: Literal["elevation", "file_access", "command", "least_privilege"] = "elevation"
     status: Literal["enforce", "monitor", "monitor_and_notify"] | None = None
-    control: list[str] = Field(default_factory=list)
+    control: list[str] = Field(default_factory=lambda: list())
     enable: Literal["on", "off"] | None = None
     default_policy_category: DefaultPolicyCategory | None = None
     applies_to_groups: list[str] = Field(
         default_factory=list,
         description="Keeper group names or UIDs this policy applies to",
     )
-    rules: list[EpmApplicationRule] = Field(default_factory=list)
+    rules: list[EpmApplicationRule] = Field(default_factory=lambda: list())
     default_effect: EpmRuleEffect = Field(
         EpmRuleEffect.audit,
         description="Effect for applications not matched by any rule",
@@ -227,7 +227,7 @@ class EpmPolicyManifestV1(BaseModel):
             "Admin Console default policy categories to enable in bulk (17.8.1 built-ins)"
         ),
     )
-    policies: list[EpmPolicy] = Field(default_factory=list)
+    policies: list[EpmPolicy] = Field(default_factory=lambda: list())
 
 
 def load_epm_policy_manifest(document: dict[str, Any]) -> EpmPolicyManifestV1:

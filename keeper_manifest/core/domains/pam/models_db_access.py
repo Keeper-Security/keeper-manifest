@@ -58,7 +58,7 @@ class DbAccessRule(BaseModel):
         description="Keeper user emails or uid_refs permitted to open sessions",
     )
     sql_assist: SqlAssistMode = SqlAssistMode.disabled
-    audit: DbSessionAudit = Field(default_factory=DbSessionAudit)  # type: ignore[call-arg]
+    audit: DbSessionAudit = Field(default_factory=lambda: DbSessionAudit())  # type: ignore[call-arg]
     max_concurrent_sessions: int | None = Field(None, ge=1)
 
     # KeeperDB Proxy settings (Gateway v1.8.0+, March 2026)
@@ -93,5 +93,5 @@ class DbAccessPolicyManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    rules: list[DbAccessRule] = Field(default_factory=list)
-    default_audit: DbSessionAudit = Field(default_factory=DbSessionAudit)  # type: ignore[call-arg]
+    rules: list[DbAccessRule] = Field(default_factory=lambda: list())
+    default_audit: DbSessionAudit = Field(default_factory=lambda: DbSessionAudit())  # type: ignore[call-arg]

@@ -42,9 +42,12 @@ def test_history_endpoint_exists_and_returns_200(
 
     manifest = tmp_path / "manifests" / "prod.yaml"
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text("""schema: keeper-vault.v1
+    manifest.write_text(
+        """schema: keeper-vault.v1
 records: []
-""", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
     client = _client(monkeypatch, tmp_path)
 

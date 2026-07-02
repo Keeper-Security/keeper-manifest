@@ -31,7 +31,7 @@ class SpiffeIdentityRule(BaseModel):
     )
     match: SpiffeMatchMode = SpiffeMatchMode.exact
     trust_domain: str = Field(..., description="SPIFFE trust domain, e.g. acme.com")
-    resources: list[SpiffeResourceBinding] = Field(default_factory=list)
+    resources: list[SpiffeResourceBinding] = Field(default_factory=lambda: list())
     allow_jit: bool = Field(
         False,
         description="If true, binding triggers JIT access window rather than standing grant",
@@ -60,4 +60,4 @@ class SpiffeBindingManifestV1(BaseModel):
             "(not recommended for production)."
         ),
     )
-    rules: list[SpiffeIdentityRule] = Field(default_factory=list)
+    rules: list[SpiffeIdentityRule] = Field(default_factory=lambda: list())

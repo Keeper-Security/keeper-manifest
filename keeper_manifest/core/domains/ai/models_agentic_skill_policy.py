@@ -45,11 +45,11 @@ class SkillEntry(_AgenticSkillPolicyModel):
     approved_by: str | None = None
     approved_at: str | None = None
     risk_level: Literal["low", "medium", "high", "critical"] = "medium"
-    allowed_operations: list[str] = Field(default_factory=list)
-    denied_operations: list[str] = Field(default_factory=list)
+    allowed_operations: list[str] = Field(default_factory=lambda: list())
+    denied_operations: list[str] = Field(default_factory=lambda: list())
     requires_human_approval: bool = False
     audit_log_enabled: bool = True
-    tags: dict[str, str] = Field(default_factory=dict)
+    tags: dict[str, str] = Field(default_factory=lambda: dict())
 
 
 class AgentRolePolicy(_AgenticSkillPolicyModel):
@@ -57,7 +57,7 @@ class AgentRolePolicy(_AgenticSkillPolicyModel):
 
     uid_ref: UidRef
     role_name: NonEmptyString
-    allowed_skill_refs: list[str] = Field(default_factory=list)
+    allowed_skill_refs: list[str] = Field(default_factory=lambda: list())
     deny_unlisted: bool = True
     max_concurrent_skills: int | None = None
     session_timeout_minutes: int | None = None
@@ -71,8 +71,8 @@ class AgenticSkillPolicyManifest(_AgenticSkillPolicyModel):
         alias="schema",
     )
     name: NonEmptyString
-    skills: list[SkillEntry] = Field(default_factory=list)
-    role_policies: list[AgentRolePolicy] = Field(default_factory=list)
+    skills: list[SkillEntry] = Field(default_factory=lambda: list())
+    role_policies: list[AgentRolePolicy] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _uid_refs_and_skill_refs(self) -> AgenticSkillPolicyManifest:

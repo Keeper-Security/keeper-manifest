@@ -134,6 +134,7 @@ class _Run:
     args: list[str] = field(default_factory=list)
     lines: list[dict[str, Any]] = field(default_factory=list)
 
+
 def _keeper_manifest_executable() -> list[str]:
     cli = shutil.which("keeper-manifest")
     if cli:

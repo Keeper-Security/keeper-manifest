@@ -77,4 +77,3 @@ def km_apply_dry(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
         return {"applied": False, "error": "apply --dry-run timed out", "exit_code": -1, "redacted": True}
     except Exception as exc:
         return {"applied": False, "error": redact_text(str(exc)), "exit_code": -1, "redacted": True}
-

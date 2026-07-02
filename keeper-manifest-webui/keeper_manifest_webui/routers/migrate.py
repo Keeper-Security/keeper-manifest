@@ -21,7 +21,9 @@ def register_migrate_routes(app: FastAPI, auth: list[Any]) -> None:
     @app.post("/api/migrate/scan", dependencies=auth)
     def migrate_scan(req: MigrateScanRequest) -> CommandResult:
         """Run keeper-manifest migrate scan --json and return structured findings."""
-        scan_path = srv._resolve_workspace_dir(req.path, missing_detail=f"path not found: {req.path}")
+        scan_path = srv._resolve_workspace_dir(
+            req.path, missing_detail=f"path not found: {req.path}"
+        )
 
         args = [
             "migrate",
@@ -49,7 +51,9 @@ def register_migrate_routes(app: FastAPI, auth: list[Any]) -> None:
     @app.post("/api/migrate/plan", dependencies=auth)
     def migrate_plan(req: MigratePlanRequest) -> CommandResult:
         """Run keeper-manifest migrate plan and return the plan output."""
-        scan_path = srv._resolve_workspace_dir(req.path, missing_detail=f"path not found: {req.path}")
+        scan_path = srv._resolve_workspace_dir(
+            req.path, missing_detail=f"path not found: {req.path}"
+        )
 
         output_dir = srv._resolve_workspace_dir(
             req.output_dir,
@@ -98,7 +102,9 @@ def register_migrate_routes(app: FastAPI, auth: list[Any]) -> None:
     @app.post("/api/migrate/inject-sdk", dependencies=auth)
     def migrate_inject_sdk(req: MigrateInjectSdkRequest) -> CommandResult:
         """Inject KSM SDK bootstrap files into a project directory."""
-        target_path = srv._resolve_workspace_dir(req.path, missing_detail=f"path not found: {req.path}")
+        target_path = srv._resolve_workspace_dir(
+            req.path, missing_detail=f"path not found: {req.path}"
+        )
 
         args = ["migrate", "inject-sdk", str(target_path), "--language", req.language]
         return srv._run_keeper_manifest(args, timeout=srv._timeout_for("apply"))

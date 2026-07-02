@@ -21,8 +21,8 @@ class ScimUser(BaseModel):
     uid_ref: str
     email: str
     display_name: str | None = None
-    role_uid_refs: list[str] = Field(default_factory=list)
-    team_uid_refs: list[str] = Field(default_factory=list)
+    role_uid_refs: list[str] = Field(default_factory=lambda: list())
+    team_uid_refs: list[str] = Field(default_factory=lambda: list())
     node_uid_ref: str | None = None
 
 
@@ -32,7 +32,7 @@ class ScimTeam(BaseModel):
     uid_ref: str
     name: str
     node_uid_ref: str | None = None
-    member_uid_refs: list[str] = Field(default_factory=list)
+    member_uid_refs: list[str] = Field(default_factory=lambda: list())
     restrict_edit: bool = False
     restrict_share: bool = False
     restrict_view: bool = False
@@ -101,10 +101,10 @@ class ScimManifestV1(BaseModel):
     family: str = Field(default="keeper-scim.v1", alias="schema")
     name: str
     description: str | None = None
-    nodes: list[ScimNode] = Field(default_factory=list)
-    roles: list[ScimRole] = Field(default_factory=list)
-    teams: list[ScimTeam] = Field(default_factory=list)
-    users: list[ScimUser] = Field(default_factory=list)
+    nodes: list[ScimNode] = Field(default_factory=lambda: list())
+    roles: list[ScimRole] = Field(default_factory=lambda: list())
+    teams: list[ScimTeam] = Field(default_factory=lambda: list())
+    users: list[ScimUser] = Field(default_factory=lambda: list())
     endpoints: list[ScimEndpointSpec] = Field(
         default_factory=list,
         description="Declarative SCIM push targets (Commander ScimPushCommand)",

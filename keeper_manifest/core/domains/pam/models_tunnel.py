@@ -62,9 +62,9 @@ class TunnelManifestV1(_TunnelModel):
     """Top-level ``keeper-tunnel.v1`` manifest."""
 
     tunnel_schema: Literal["keeper-tunnel.v1"] = Field(default=TUNNEL_FAMILY, alias="schema")
-    tunnels: list[TunnelConfig] = Field(default_factory=list)
-    gateway_bindings: list[TunnelGatewayBinding] = Field(default_factory=list)
-    host_mappings: list[TunnelHostMapping] = Field(default_factory=list)
+    tunnels: list[TunnelConfig] = Field(default_factory=lambda: list())
+    gateway_bindings: list[TunnelGatewayBinding] = Field(default_factory=lambda: list())
+    host_mappings: list[TunnelHostMapping] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_consistent(self) -> TunnelManifestV1:

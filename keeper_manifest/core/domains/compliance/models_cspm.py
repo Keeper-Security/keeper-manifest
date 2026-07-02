@@ -64,7 +64,7 @@ class CspmWebhookConfig(BaseModel):
         "CSPM_WEBHOOK_SECRET",
         description="Env var name containing webhook HMAC secret",
     )
-    finding_rules: list[CspmFindingRule] = Field(default_factory=list)
+    finding_rules: list[CspmFindingRule] = Field(default_factory=lambda: list())
 
 
 class CspmRemediationManifestV1(BaseModel):
@@ -76,4 +76,4 @@ class CspmRemediationManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    webhook: CspmWebhookConfig = Field(default_factory=CspmWebhookConfig)  # type: ignore[call-arg]
+    webhook: CspmWebhookConfig = Field(default_factory=lambda: CspmWebhookConfig())  # type: ignore[call-arg]

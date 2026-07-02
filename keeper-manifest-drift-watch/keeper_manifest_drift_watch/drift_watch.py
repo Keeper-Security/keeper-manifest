@@ -106,7 +106,7 @@ def _run_keeper_manifest_plan(manifest_path: str, *, repo_dir: str | None = None
         result = subprocess.run(
             ["keeper-manifest", "plan", manifest_path, "--json"],
             **run_kwargs,
-        check=False,
+            check=False,
         )
         if result.returncode not in (0, 2):
             return DriftResult(
@@ -185,8 +185,10 @@ def _require_http_url(url: str, *, label: str) -> str:
     scheme = parsed.scheme.lower()
     hostname = (parsed.hostname or "").lower()
     allow_http = scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}
-    if ((scheme not in _ALLOWED_HTTP_SCHEMES and not allow_http) or not parsed.netloc):
-        raise ValueError(f"{label} must be an https:// URL with a host; http:// is only allowed for localhost; got {url!r}")
+    if (scheme not in _ALLOWED_HTTP_SCHEMES and not allow_http) or not parsed.netloc:
+        raise ValueError(
+            f"{label} must be an https:// URL with a host; http:// is only allowed for localhost; got {url!r}"
+        )
     return url
 
 
@@ -333,12 +335,14 @@ def _create_and_push_branch(
                 restore = subprocess.run(
                     ["git", "checkout", base_branch],
                     **run_common,
-                check=False,
+                    check=False,
                 )
                 checked_out_branch = restore.returncode != 0
                 if restore.returncode != 0:
                     detail = (restore.stderr or restore.stdout or "").strip()
-                    logger.error("git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500])
+                    logger.error(
+                        "git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500]
+                    )
                     return False
         return True
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -350,11 +354,13 @@ def _create_and_push_branch(
                 restore = subprocess.run(
                     ["git", "checkout", base_branch],
                     **run_common,
-                check=False,
+                    check=False,
                 )
                 if restore.returncode != 0:
                     detail = (restore.stderr or restore.stdout or "").strip()
-                    logger.error("git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500])
+                    logger.error(
+                        "git step failed (%s): %s", ["git", "checkout", base_branch], detail[:500]
+                    )
             except (OSError, subprocess.TimeoutExpired) as exc:
                 logger.error("git checkout restore failed (%s): %s", base_branch, exc)
 
@@ -412,7 +418,7 @@ def _open_github_pr(
                 "drift-remediation",
             ],
             **gh_kwargs,
-        check=False,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.error("Failed to open PR: %s", exc)

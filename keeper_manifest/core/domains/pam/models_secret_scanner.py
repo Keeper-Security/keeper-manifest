@@ -66,8 +66,8 @@ class SecretScannerBridgeManifestV1(BaseModel):
     repos: list[str] = Field(
         default_factory=list, description="GitHub org/repo slugs to watch, e.g. ['acme/backend']"
     )
-    mappings: list[AlertPatternMapping] = Field(default_factory=list)
-    webhook: WebhookConfig = Field(default_factory=WebhookConfig)  # type: ignore[call-arg]
+    mappings: list[AlertPatternMapping] = Field(default_factory=lambda: list())
+    webhook: WebhookConfig = Field(default_factory=lambda: WebhookConfig())  # type: ignore[call-arg]
     dry_run_mode: bool = Field(
         False, description="Log alerts without triggering rotation (testing)"
     )

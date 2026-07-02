@@ -118,7 +118,7 @@ class NhiManifestV1(BaseModel):
     family: str = Field(default="nhi-agent.v1")
     name: str
     description: str | None = None
-    agents: list[NhiAgent] = Field(default_factory=list)
+    agents: list[NhiAgent] = Field(default_factory=lambda: list())
 
 
 # --- Packaged JSON Schema family: ``schema`` + ``resources`` (tests, MCP, manifest loader) ---
@@ -145,11 +145,11 @@ class NhiAgentResource(_NhiSchemaModel):
     name: NonEmptyString
     type: NhiAgentType
     purpose: str = ""
-    scope: list[NonEmptyString] = Field(default_factory=list)
-    allowed_tools: list[NonEmptyString] = Field(default_factory=list)
+    scope: list[NonEmptyString] = Field(default_factory=lambda: list())
+    allowed_tools: list[NonEmptyString] = Field(default_factory=lambda: list())
     expiration: str | None = None
     credential_ref: str | None = None
-    tags: dict[str, str] = Field(default_factory=dict)
+    tags: dict[str, str] = Field(default_factory=lambda: dict())
     # Audit policy fields — OWASP A1 excessive agency guard + NHI governance
     max_rotation_age_days: int | None = (
         None  # alert if credential older than N days (None = no limit)
@@ -175,7 +175,7 @@ class NhiAgentManifest(_NhiSchemaModel):
     """Top-level ``nhi-agent.v1`` manifest (JSON Schema shape)."""
 
     nhi_schema: Literal["nhi-agent.v1"] = Field(default=NHI_FAMILY, alias="schema")
-    resources: list[NhiAgentResource] = Field(default_factory=list)
+    resources: list[NhiAgentResource] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> NhiAgentManifest:

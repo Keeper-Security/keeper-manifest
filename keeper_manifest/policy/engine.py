@@ -138,7 +138,7 @@ def validate_with_opa(
             capture_output=True,
             text=True,
             timeout=POLICY_EVAL_TIMEOUT_SECONDS,
-        check=False,
+            check=False,
         )
         if result.returncode != 0:
             return PolicyResult(
@@ -241,7 +241,7 @@ def validate_with_cedar(
             capture_output=True,
             text=True,
             timeout=POLICY_EVAL_TIMEOUT_SECONDS,
-        check=False,
+            check=False,
         )
         if result.returncode != 0:
             return PolicyResult(

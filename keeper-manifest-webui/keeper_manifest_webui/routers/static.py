@@ -23,9 +23,7 @@ def register_static_routes(app: FastAPI) -> None:
 
         def _render_index(demo_mode: bool) -> HTMLResponse:
             html = (srv._STATIC_DIR / "index.html").read_text(encoding="utf-8")
-            demo_snippet = (
-                f"<script>window.__KEEPER_MANIFEST_WEBUI_DEMO={'true' if demo_mode else 'false'};</script>"
-            )
+            demo_snippet = f"<script>window.__KEEPER_MANIFEST_WEBUI_DEMO={'true' if demo_mode else 'false'};</script>"
             html = html.replace("</head>", demo_snippet + "\n</head>", 1)
             return HTMLResponse(html)
 

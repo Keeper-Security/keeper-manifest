@@ -91,7 +91,7 @@ class OutboundEmailManifestV1(_EmailModel):
     name: NonEmptyString
     version: str = "1"
     manager: str = "keeper_manifest"
-    configs: list[OutboundEmailConfig] = Field(default_factory=list)
+    configs: list[OutboundEmailConfig] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_unique(self) -> OutboundEmailManifestV1:

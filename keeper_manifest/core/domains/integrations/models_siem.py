@@ -40,7 +40,7 @@ class _SiemModel(BaseModel):
 class SiemFilter(_SiemModel):
     """Event filter applied before a sink receives audit events."""
 
-    event_types: list[NonEmptyString] = Field(default_factory=list)
+    event_types: list[NonEmptyString] = Field(default_factory=lambda: list())
     severity_min: SiemSeverity | None = None
 
     @model_validator(mode="after")
@@ -111,9 +111,9 @@ class SiemAlertRule(_SiemModel):
     uid_ref: UidRef
     name: NonEmptyString
     frequency: NonEmptyString = "1:event"
-    audit_events: list[NonEmptyString] = Field(default_factory=list)
+    audit_events: list[NonEmptyString] = Field(default_factory=lambda: list())
     active: bool = True
-    recipients: list[SiemRecipient] = Field(default_factory=list)
+    recipients: list[SiemRecipient] = Field(default_factory=lambda: list())
 
 
 class SiemManifestV1(_SiemModel):
@@ -121,9 +121,9 @@ class SiemManifestV1(_SiemModel):
 
     siem_schema: Literal["keeper-siem.v1"] = Field(default=SIEM_FAMILY, alias="schema")
     name: NonEmptyString
-    sinks: list[SiemSink] = Field(default_factory=list)
-    routes: list[SiemRoute] = Field(default_factory=list)
-    alerts: list[SiemAlertRule] = Field(default_factory=list)
+    sinks: list[SiemSink] = Field(default_factory=lambda: list())
+    routes: list[SiemRoute] = Field(default_factory=lambda: list())
+    alerts: list[SiemAlertRule] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_consistent(self) -> SiemManifestV1:

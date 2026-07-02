@@ -43,7 +43,7 @@ class PamExtendedGatewayConfig(_PamExtendedModel):
 
     gateway_uid_ref: UidRef
     network_segment: NonEmptyString
-    allowed_ports: list[PortNumber] = Field(default_factory=list)
+    allowed_ports: list[PortNumber] = Field(default_factory=lambda: list())
     health_check_interval_s: Annotated[int, Field(ge=1)]
 
 
@@ -53,8 +53,8 @@ class PamExtendedRotationSchedule(_PamExtendedModel):
     name: NonEmptyString
     uid_ref: UidRef
     cron_expr: Annotated[str, StringConstraints(min_length=5)]
-    resource_uid_refs: list[UidRef] = Field(default_factory=list)
-    notify_emails: list[EmailString] = Field(default_factory=list)
+    resource_uid_refs: list[UidRef] = Field(default_factory=lambda: list())
+    notify_emails: list[EmailString] = Field(default_factory=lambda: list())
 
 
 class PamExtendedDiscoveryRule(_PamExtendedModel):
@@ -110,7 +110,7 @@ class PamExtendedResource(_PamExtendedModel):
     gateway_ref: UidRef | None = None
     rotation_policy: dict[str, Any] | None = None
     jit_policy: dict[str, Any] | None = None
-    tags: dict[str, str] = Field(default_factory=dict)
+    tags: dict[str, str] = Field(default_factory=lambda: dict())
 
 
 class PamExtendedManifestV1(_PamExtendedModel):
@@ -120,11 +120,11 @@ class PamExtendedManifestV1(_PamExtendedModel):
         default=PAM_EXTENDED_FAMILY,
         alias="schema",
     )
-    resources: list[PamExtendedResource] = Field(default_factory=list)
-    gateway_configs: list[PamExtendedGatewayConfig] = Field(default_factory=list)
-    rotation_schedules: list[PamExtendedRotationSchedule] = Field(default_factory=list)
-    discovery_rules: list[PamExtendedDiscoveryRule] = Field(default_factory=list)
-    service_mappings: list[PamExtendedServiceMapping] = Field(default_factory=list)
+    resources: list[PamExtendedResource] = Field(default_factory=lambda: list())
+    gateway_configs: list[PamExtendedGatewayConfig] = Field(default_factory=lambda: list())
+    rotation_schedules: list[PamExtendedRotationSchedule] = Field(default_factory=lambda: list())
+    discovery_rules: list[PamExtendedDiscoveryRule] = Field(default_factory=lambda: list())
+    service_mappings: list[PamExtendedServiceMapping] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _object_refs_are_unique(self) -> PamExtendedManifestV1:

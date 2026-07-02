@@ -48,6 +48,7 @@ class WatchConfig:
     slack_channel: str | None = None
     servicenow_instance: str | None = None
     servicenow_api_key: str | None = None
+    on_drift: Callable[[WatchConfig], None] | None = None
 
 
 def _build_watch_config(options: _DriftWatchOptions) -> WatchConfig:

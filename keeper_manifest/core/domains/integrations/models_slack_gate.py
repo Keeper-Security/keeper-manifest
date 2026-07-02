@@ -36,7 +36,7 @@ class SlackApprovalGate(BaseModel):
         None,
         description="Jinja2 template for the approval request message",
     )
-    approvers: list[SlackApprover] = Field(default_factory=list)
+    approvers: list[SlackApprover] = Field(default_factory=lambda: list())
     mode: SlackApprovalMode = SlackApprovalMode.any_approver
     timeout_minutes: int = Field(30, ge=1, le=10080)
     on_timeout: SlackEscalationAction = SlackEscalationAction.block
@@ -72,7 +72,7 @@ class SlackApprovalGateManifestV1(BaseModel):
     version: str = "1"
     manager: str = "keeper_manifest"
     slack_workspace_id: str | None = None
-    gates: list[SlackApprovalGate] = Field(default_factory=list)
+    gates: list[SlackApprovalGate] = Field(default_factory=lambda: list())
     default_gate: str | None = Field(
         None,
         description="Name of gate to apply when no specific gate matches",

@@ -96,7 +96,7 @@ class KeeperManifestSpecManifestV1(BaseModel):
     name: str | None = None
     version: Literal["1"] = "1"
     manager: str = "keeper_manifest"
-    specs: list[KeeperManifestSpecEntry] = Field(default_factory=list)
+    specs: list[KeeperManifestSpecEntry] = Field(default_factory=lambda: list())
 
     @field_validator("specs")
     @classmethod

@@ -15,7 +15,7 @@ class AutomatorEntry(BaseModel):
     node_id: int
     url: str | None = None
     enabled: bool = True
-    skills: list[Literal["device", "team", "team_for_user"]] = Field(default_factory=list)
+    skills: list[Literal["device", "team", "team_for_user"]] = Field(default_factory=lambda: list())
 
 
 class AutomatorManifestV1(BaseModel):
@@ -23,7 +23,7 @@ class AutomatorManifestV1(BaseModel):
         default="keeper-automator.v1",
         alias="schema",
     )
-    automators: list[AutomatorEntry] = Field(default_factory=list)
+    automators: list[AutomatorEntry] = Field(default_factory=lambda: list())
 
     model_config = {"populate_by_name": True}
 

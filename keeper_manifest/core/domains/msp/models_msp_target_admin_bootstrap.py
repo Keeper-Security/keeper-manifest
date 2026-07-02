@@ -153,7 +153,7 @@ class MspTargetAdminBootstrapManifestV1(_Model):
             "keeper-enterprise.v1 target_mc."
         ),
     )
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=lambda: dict())
     admin_bootstraps: list[MspTargetAdminBootstrapRow] = Field(
         min_length=1,
         description=(

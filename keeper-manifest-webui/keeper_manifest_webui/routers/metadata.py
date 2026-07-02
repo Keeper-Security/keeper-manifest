@@ -17,9 +17,7 @@ def register_metadata_routes(app: FastAPI, auth: list[Any]) -> None:
     @app.get("/api/health")
     def health(request: Request) -> dict[str, Any]:
         token_configured = bool(os.environ.get("KEEPER_MANIFEST_WEBUI_TOKEN"))
-        if token_configured and not srv._has_valid_bearer(
-            request.headers.get("authorization")
-        ):
+        if token_configured and not srv._has_valid_bearer(request.headers.get("authorization")):
             return {"ok": True, "auth_required": True, "version": app.version}
         workspace = srv._resolve_workspace()
         return {
@@ -123,7 +121,9 @@ def register_metadata_routes(app: FastAPI, auth: list[Any]) -> None:
         return {"ok": ok, "rows": rows}
 
     @app.get("/api/history", dependencies=auth)
-    def history(days: int = Query(default=30, ge=1, le=3650), manifest: str | None = None) -> CommandResult:
+    def history(
+        days: int = Query(default=30, ge=1, le=3650), manifest: str | None = None
+    ) -> CommandResult:
         args = ["history", "--json", "--days", str(days)]
         if manifest:
             args += ["--manifest", str(srv._resolve_manifest(manifest))]

@@ -40,7 +40,7 @@ class WorkflowApprover(BaseModel):
 
 class WorkflowStep(BaseModel):
     name: str
-    approvers: list[WorkflowApprover] = Field(default_factory=list)
+    approvers: list[WorkflowApprover] = Field(default_factory=lambda: list())
     approval_type: WorkflowApprovalType = WorkflowApprovalType.any_approver
     timeout_minutes: int = Field(
         60,
@@ -92,7 +92,7 @@ class WorkflowGateManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    workflows: list[WorkflowGate] = Field(default_factory=list)
+    workflows: list[WorkflowGate] = Field(default_factory=lambda: list())
 
 
 WORKFLOW_GATE_FAMILY: str = "workflow-gate.v1"

@@ -151,7 +151,10 @@ def test_notify_servicenow_success_uses_unknown_when_number_missing() -> None:
 
 
 def test_require_http_url_allows_localhost_http() -> None:
-    assert _require_http_url("http://localhost:8765/hook", label="hook") == "http://localhost:8765/hook"
+    assert (
+        _require_http_url("http://localhost:8765/hook", label="hook")
+        == "http://localhost:8765/hook"
+    )
 
 
 def test_require_http_url_rejects_remote_http() -> None:

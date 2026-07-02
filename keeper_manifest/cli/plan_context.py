@@ -140,9 +140,9 @@ except ImportError:
 
 
 if not hasattr(MockProvider, "adopt_managed_companies"):
-    MockProvider.adopt_managed_companies = _mock_adopt_managed_companies
+    setattr(MockProvider, "adopt_managed_companies", _mock_adopt_managed_companies)
 if not hasattr(CommanderCliProvider, "adopt_managed_companies"):
-    CommanderCliProvider.adopt_managed_companies = _commander_adopt_managed_companies
+    setattr(CommanderCliProvider, "adopt_managed_companies", _commander_adopt_managed_companies)
 
 
 @dataclass
@@ -245,8 +245,6 @@ class PlanLoadBundle:
     live_admin_bootstrap_users: list[dict[str, Any]] = field(default_factory=list)
 
 
-
-
 def _load_admin_bootstrap_context(
     ctx: click.Context,
     provider: Any,
@@ -275,6 +273,7 @@ def _load_admin_bootstrap_context(
     except CapabilityError as exc:
         _echo_capability_error("discovery failed", exc)
         sys.exit(EXIT_CAPABILITY)
+
 
 def _discover_optional_plan_state(
     provider: Any,

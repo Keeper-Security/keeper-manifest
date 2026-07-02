@@ -70,9 +70,9 @@ class KeeperDriveManifestV1(_KeeperDriveModel):
         default=KEEPER_DRIVE_FAMILY,
         alias="schema",
     )
-    folders: list[KeeperDriveFolder] = Field(default_factory=list)
-    files: list[KeeperDriveFile] = Field(default_factory=list)
-    shares: list[KeeperDriveShare] = Field(default_factory=list)
+    folders: list[KeeperDriveFolder] = Field(default_factory=lambda: list())
+    files: list[KeeperDriveFile] = Field(default_factory=lambda: list())
+    shares: list[KeeperDriveShare] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_consistent(self) -> KeeperDriveManifestV1:

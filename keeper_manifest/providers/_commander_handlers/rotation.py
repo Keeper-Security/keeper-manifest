@@ -231,7 +231,12 @@ class RotationHandler:
                     ) from exc
                 command_cls = PAMCreateRecordRotationCommand
 
-            def _run_rotation(change: Any = change, command_cls: Any = command_cls, kwargs: Any = kwargs, record_uid_ref: Any = record_uid_ref) -> Any:
+            def _run_rotation(
+                change: Any = change,
+                command_cls: Any = command_cls,
+                kwargs: Any = kwargs,
+                record_uid_ref: Any = record_uid_ref,
+            ) -> Any:
                 params = self._get_keeper_params()
                 _sync_down_with_rotation_cache_stash(params)
                 command = command_cls()

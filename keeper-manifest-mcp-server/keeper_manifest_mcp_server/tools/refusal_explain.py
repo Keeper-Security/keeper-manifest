@@ -78,4 +78,3 @@ def _load_manifest(manifest_path: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError("manifest must be a mapping")
     return data
-

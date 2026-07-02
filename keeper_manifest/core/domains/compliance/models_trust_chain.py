@@ -61,7 +61,7 @@ class AgentDelegationRule(BaseModel):
     )
     mode: DelegationMode = DelegationMode.attenuation
     attestation: AttestationRequirement = AttestationRequirement.signed_jwt
-    scope: DelegationScope = Field(default_factory=DelegationScope)  # type: ignore[call-arg]
+    scope: DelegationScope = Field(default_factory=lambda: DelegationScope())  # type: ignore[call-arg]
     audit_log: bool = Field(True)
     revoke_on_orchestrator_exit: bool = Field(
         True,
@@ -78,4 +78,4 @@ class TrustChainManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    rules: list[AgentDelegationRule] = Field(default_factory=list)
+    rules: list[AgentDelegationRule] = Field(default_factory=lambda: list())

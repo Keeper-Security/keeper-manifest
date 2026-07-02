@@ -66,7 +66,7 @@ class AttestationRecord(BaseModel):
         "keeper_compliance_attestation",
         description="Keeper record type to use once attestation vault writes are supported",
     )
-    evidence_files: list[str] = Field(default_factory=list)
+    evidence_files: list[str] = Field(default_factory=lambda: list())
     notes: str | None = None
 
 
@@ -97,9 +97,9 @@ class ComplianceBundleManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    frameworks: list[ComplianceFramework] = Field(default_factory=list)
-    scope: ComplianceBundleScope = Field(default_factory=ComplianceBundleScope)  # type: ignore[call-arg]
-    controls: list[ControlMapping] = Field(default_factory=list)
+    frameworks: list[ComplianceFramework] = Field(default_factory=lambda: list())
+    scope: ComplianceBundleScope = Field(default_factory=lambda: ComplianceBundleScope())  # type: ignore[call-arg]
+    controls: list[ControlMapping] = Field(default_factory=lambda: list())
     attestation_records: list[AttestationRecord] = Field(
         default_factory=list,
         description=(
@@ -112,6 +112,6 @@ class ComplianceBundleManifestV1(BaseModel):
         description="Directory to write evidence files",
     )
     state: ComplianceBundleState = Field(
-        default_factory=ComplianceBundleState,  # type: ignore[call-arg]
+        default_factory=lambda: ComplianceBundleState(),  # type: ignore[call-arg]
         description="Externally maintained evidence generation state",
     )

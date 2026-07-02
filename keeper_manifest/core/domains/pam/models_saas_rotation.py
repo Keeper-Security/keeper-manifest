@@ -72,8 +72,8 @@ class SaaSRotationManifestV1(_SaaSRotationModel):
         default=SAAS_ROTATION_FAMILY,
         alias="schema",
     )
-    rotations: list[SaaSRotationConfig] = Field(default_factory=list)
-    bindings: list[SaaSRotationBinding] = Field(default_factory=list)
+    rotations: list[SaaSRotationConfig] = Field(default_factory=lambda: list())
+    bindings: list[SaaSRotationBinding] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_consistent(self) -> SaaSRotationManifestV1:

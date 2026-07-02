@@ -1157,7 +1157,9 @@ class PamCoreHandler:
             else None
         )
         secure_dir = tempfile.mkdtemp(prefix=".km-pam-")
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, dir=secure_dir) as handle:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".json", delete=False, dir=secure_dir
+        ) as handle:
             temp_path = Path(handle.name)
             try:
                 cmd = [

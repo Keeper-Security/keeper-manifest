@@ -898,9 +898,15 @@ def test_cache_put_evicts_stale_and_oldest_entries(monkeypatch: pytest.MonkeyPat
     now = 5000.0
     monkeypatch.setattr(srv.time, "monotonic", lambda: now)
     srv._plan_cache.clear()
-    stale = srv.CommandResult(command=["keeper-manifest", "plan"], exit_code=0, stdout="", stderr="", duration_ms=1)
-    fresh = srv.CommandResult(command=["keeper-manifest", "plan"], exit_code=0, stdout="", stderr="", duration_ms=1)
-    srv._plan_cache["stale"] = srv._CachedPlan(timestamp=now - srv._PLAN_TTL_SECONDS - 1, result=stale)
+    stale = srv.CommandResult(
+        command=["keeper-manifest", "plan"], exit_code=0, stdout="", stderr="", duration_ms=1
+    )
+    fresh = srv.CommandResult(
+        command=["keeper-manifest", "plan"], exit_code=0, stdout="", stderr="", duration_ms=1
+    )
+    srv._plan_cache["stale"] = srv._CachedPlan(
+        timestamp=now - srv._PLAN_TTL_SECONDS - 1, result=stale
+    )
     for idx in range(128):
         srv._plan_cache[f"keep-{idx}"] = srv._CachedPlan(timestamp=now + idx, result=fresh)
     srv._cache_put("new", fresh)
@@ -910,7 +916,9 @@ def test_cache_put_evicts_stale_and_oldest_entries(monkeypatch: pytest.MonkeyPat
     assert "new" in srv._plan_cache
 
 
-def test_resolve_workspace_dir_reuses_workspace_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_resolve_workspace_dir_reuses_workspace_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE", str(tmp_path))
     target = tmp_path / "examples"
     target.mkdir()
@@ -2069,7 +2077,10 @@ def test_cli_execute_security_and_routing(
     # 2. keeper-manifest routing
     res = client.post(
         "/api/cli/execute",
-        json={"command": "keeper-manifest --provider mock validate examples/fake.yaml", "provider": "mock"},
+        json={
+            "command": "keeper-manifest --provider mock validate examples/fake.yaml",
+            "provider": "mock",
+        },
     )
     assert res.status_code == 200
     # keeper-manifest internally runs _run_keeper_manifest (which was mocked in some way, or uses real subprocess.run)

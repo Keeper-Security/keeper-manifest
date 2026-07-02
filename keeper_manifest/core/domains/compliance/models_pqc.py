@@ -60,11 +60,11 @@ class PqcPolicyManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    frameworks: list[PqcComplianceFramework] = Field(default_factory=list)
+    frameworks: list[PqcComplianceFramework] = Field(default_factory=lambda: list())
     default_algorithm: PqcAlgorithm = PqcAlgorithm.kyber_768
     migration_deadline: str | None = Field(
         None,
         description="Global deadline for all resources unless overridden per-resource",
     )
-    requirements: list[PqcResourceRequirement] = Field(default_factory=list)
+    requirements: list[PqcResourceRequirement] = Field(default_factory=lambda: list())
     audit_log: bool = Field(True)

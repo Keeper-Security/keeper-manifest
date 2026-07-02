@@ -81,9 +81,7 @@ def test_resolve_safe_manifest_path_defaults_to_cwd_workspace_fence(
         resolve_safe_manifest_path(str(manifest))
 
 
-def test_resolve_safe_manifest_path_allows_any_path_opt_out(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_resolve_safe_manifest_path_allows_any_path_opt_out(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     manifest = _write_manifest(tmp_path / "standalone.yaml")
     monkeypatch.delenv("KEEPER_MANIFEST_WORKSPACE_ROOT", raising=False)
     monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "1")

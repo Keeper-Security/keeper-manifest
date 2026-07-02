@@ -8,6 +8,7 @@ deletes run in reverse.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 
@@ -32,6 +33,10 @@ class Plan:
     manifest_name: str
     changes: list[Change] = field(default_factory=list)
     order: list[str] = field(default_factory=list)
+    allow_delete: bool | None = None
+    requires_allow_delete: bool | None = None
+    _k8s_eso_manifest: Any = field(default=None, repr=False)
+    _terraform_manifest: Any = field(default=None, repr=False)
 
     @property
     def creates(self) -> list[Change]:

@@ -66,4 +66,4 @@ class AgentKitManifestV1(BaseModel):
     schema_: str = Field("keeper-agent-kit.v1", alias="schema")
     name: str
     manager: str = "keeper_manifest"
-    policies: list[SakPolicy] = Field(default_factory=list)
+    policies: list[SakPolicy] = Field(default_factory=lambda: list())

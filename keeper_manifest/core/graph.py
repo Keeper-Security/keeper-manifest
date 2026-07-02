@@ -55,8 +55,6 @@ def _iter_refs(node: Any) -> Iterable[str]:
             yield from _iter_refs(item)
 
 
-
-
 def _register_manifest_uid_refs(graph: nx.DiGraph, manifest: Manifest) -> dict[str, str]:
     """Populate graph nodes from manifest uid_refs; raise on duplicates."""
     owners: dict[str, str] = {}

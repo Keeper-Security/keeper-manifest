@@ -399,7 +399,9 @@ class MspHandler:
                         next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPAddCommand",
                     ) from exc
 
-                def _run_create(change: Any = change, kwargs: Any = kwargs, name: Any = name) -> Any:
+                def _run_create(
+                    change: Any = change, kwargs: Any = kwargs, name: Any = name
+                ) -> Any:
                     params = self._get_keeper_params()
                     command = MSPAddCommand()
                     if not hasattr(command, "execute"):
@@ -482,7 +484,9 @@ class MspHandler:
                         next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPUpdateCommand",
                     ) from exc
 
-                def _run_update(change: Any = change, kwargs: Any = kwargs, name: Any = name) -> Any:
+                def _run_update(
+                    change: Any = change, kwargs: Any = kwargs, name: Any = name
+                ) -> Any:
                     params = self._get_keeper_params()
                     command = MSPUpdateCommand()
                     if not hasattr(command, "execute"):
@@ -557,7 +561,9 @@ class MspHandler:
                         next_action="upgrade keepercommander to a version that provides keepercommander.commands.msp.MSPRemoveCommand",
                     ) from exc
 
-                def _run_delete(change: Any = change, kwargs: Any = kwargs, name: Any = name) -> Any:
+                def _run_delete(
+                    change: Any = change, kwargs: Any = kwargs, name: Any = name
+                ) -> Any:
                     params = self._get_keeper_params()
                     command = MSPRemoveCommand()
                     if not hasattr(command, "execute"):

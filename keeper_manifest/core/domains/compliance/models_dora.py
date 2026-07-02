@@ -57,7 +57,7 @@ class DoraControlMapping(BaseModel):
         default_factory=list,
         description="Keeper Manifest uid_refs satisfying this control",
     )
-    evidence_types: list[DoraEvidenceType] = Field(default_factory=list)
+    evidence_types: list[DoraEvidenceType] = Field(default_factory=lambda: list())
     remediation_note: str | None = Field(
         None,
         description="Required when status=gap or status=partial",
@@ -91,8 +91,8 @@ class DoraProfileManifestV1(BaseModel):
         None,
         description="Legal Entity Identifier (LEI) for the regulated entity",
     )
-    controls: list[DoraControlMapping] = Field(default_factory=list)
-    reporting: DoraReportingConfig = Field(default_factory=DoraReportingConfig)  # type: ignore[call-arg]
+    controls: list[DoraControlMapping] = Field(default_factory=lambda: list())
+    reporting: DoraReportingConfig = Field(default_factory=lambda: DoraReportingConfig())  # type: ignore[call-arg]
     reviewed_by: str | None = None
     review_date: str | None = Field(
         None,

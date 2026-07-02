@@ -262,9 +262,12 @@ def _guard_vault_sharing_deletes(plan: Plan) -> None:
         ),
         None,
     )
-    if guarded_delete is None or not hasattr(plan, "allow_delete"):
+    if guarded_delete is None:
         return
-    if getattr(plan, "allow_delete", False) is True:
+    allow_delete = getattr(plan, "allow_delete", None)
+    if allow_delete is None:
+        return
+    if allow_delete is True:
         return
     raise CapabilityError(
         reason="keeper-vault-sharing delete requires --allow-delete",

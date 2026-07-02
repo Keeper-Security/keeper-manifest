@@ -47,7 +47,7 @@ class MemoryPolicyEntry(_AgentMemoryPolicyModel):
 
     uid_ref: UidRef
     name: NonEmptyString
-    applies_to_agent_refs: list[str] = Field(default_factory=list)
+    applies_to_agent_refs: list[str] = Field(default_factory=lambda: list())
     isolation_mode: MemoryIsolationMode = MemoryIsolationMode.session
     max_context_tokens: int | None = Field(default=None, ge=1)
     allow_cross_session_recall: bool = False
@@ -58,7 +58,7 @@ class MemoryPolicyEntry(_AgentMemoryPolicyModel):
     sanitize_markdown_links: bool = True
     goal_lock_enabled: bool = False
     max_instruction_depth: int | None = Field(default=None, ge=1)
-    tags: dict[str, str] = Field(default_factory=dict)
+    tags: dict[str, str] = Field(default_factory=lambda: dict())
 
 
 class AgentMemoryPolicyManifest(_AgentMemoryPolicyModel):
@@ -69,7 +69,7 @@ class AgentMemoryPolicyManifest(_AgentMemoryPolicyModel):
         alias="schema",
     )
     name: NonEmptyString
-    policies: list[MemoryPolicyEntry] = Field(default_factory=list)
+    policies: list[MemoryPolicyEntry] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> AgentMemoryPolicyManifest:

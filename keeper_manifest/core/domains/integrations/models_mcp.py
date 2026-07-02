@@ -69,7 +69,7 @@ class McpServerBinding(BaseModel):
         None,
         description="Path to the MCP config file (e.g. ~/.cursor/mcp.json)",
     )
-    credentials: list[McpServerCredential] = Field(default_factory=list)
+    credentials: list[McpServerCredential] = Field(default_factory=lambda: list())
     audit_log: bool = Field(True)
     alert_on_hardcoded: bool = Field(
         True,
@@ -88,4 +88,4 @@ class McpSecretsBindingManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    servers: list[McpServerBinding] = Field(default_factory=list)
+    servers: list[McpServerBinding] = Field(default_factory=lambda: list())

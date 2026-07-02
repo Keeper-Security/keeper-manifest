@@ -147,7 +147,7 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
                     env=env,
                     timeout=120,
                     cwd=srv._resolve_workspace(),
-                check=False,
+                    check=False,
                 )
                 duration_ms = int((time.monotonic() - started) * 1000)
                 return CommandResult(

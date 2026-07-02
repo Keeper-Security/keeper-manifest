@@ -46,7 +46,7 @@ class EventsAutomationRule(_EventsModel):
     trigger: Literal["record_create", "record_update", "share", "login"]
     action: Literal["webhook", "email", "slack"]
     endpoint_uid_ref: UidRef
-    filter_tags: list[str] = Field(default_factory=list)
+    filter_tags: list[str] = Field(default_factory=lambda: list())
 
 
 class EventsAuditAlert(_EventsModel):
@@ -64,9 +64,9 @@ class EventsApiKey(_EventsModel):
 
     uid_ref: UidRef
     name: NonEmptyString
-    scopes: list[str] = Field(default_factory=list)
+    scopes: list[str] = Field(default_factory=lambda: list())
     expiry_days: int | None = Field(default=None, ge=1)
-    ip_allowlist: list[str] = Field(default_factory=list)
+    ip_allowlist: list[str] = Field(default_factory=lambda: list())
     roles: list[EnterpriseApiKeyRole] = Field(
         default_factory=lambda: [EnterpriseApiKeyRole(name="SIEM", action="read")]
     )
@@ -78,7 +78,7 @@ class IntegrationEventRouteV1(_EventsModel):
 
     uid_ref: UidRef
     name: NonEmptyString
-    event_types: list[NonEmptyString] = Field(default_factory=list)
+    event_types: list[NonEmptyString] = Field(default_factory=lambda: list())
     webhook_url: NonEmptyString
     auth_header: NonEmptyString | None = None
     cert_errors: CertErrors = "enforce"
@@ -102,10 +102,10 @@ class EventsManifestV1(_EventsModel):
     )
     name: NonEmptyString
     manager: NonEmptyString | None = None
-    automation_rules: list[EventsAutomationRule] = Field(default_factory=list)
-    audit_alerts: list[EventsAuditAlert] = Field(default_factory=list)
-    api_keys: list[EventsApiKey] = Field(default_factory=list)
-    event_routes: list[IntegrationEventRouteV1] = Field(default_factory=list)
+    automation_rules: list[EventsAutomationRule] = Field(default_factory=lambda: list())
+    audit_alerts: list[EventsAuditAlert] = Field(default_factory=lambda: list())
+    api_keys: list[EventsApiKey] = Field(default_factory=lambda: list())
+    event_routes: list[IntegrationEventRouteV1] = Field(default_factory=lambda: list())
 
     @field_validator("automation_rules", "audit_alerts", "api_keys", "event_routes")
     @classmethod

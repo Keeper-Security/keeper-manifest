@@ -30,7 +30,7 @@ class EnterpriseApiKeyManifestV1(BaseModel):
         default="keeper-enterprise-api-key.v1",
         alias="schema",
     )
-    api_keys: list[EnterpriseApiKey] = Field(default_factory=list)
+    api_keys: list[EnterpriseApiKey] = Field(default_factory=lambda: list())
 
     model_config = {"populate_by_name": True}
 

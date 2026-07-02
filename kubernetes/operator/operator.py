@@ -160,7 +160,10 @@ def _run_keeper_manifest_apply(
                     text=True,
                 )
                 if apply_result.returncode not in (0, 2):
-                    return {"exit_code": apply_result.returncode, "summary": {"error": (apply_result.stderr or "")[:500]}}
+                    return {
+                        "exit_code": apply_result.returncode,
+                        "summary": {"error": (apply_result.stderr or "")[:500]},
+                    }
             except subprocess.TimeoutExpired:
                 logger.warning("keeper-manifest apply timed out for %s", manifest_path)
 

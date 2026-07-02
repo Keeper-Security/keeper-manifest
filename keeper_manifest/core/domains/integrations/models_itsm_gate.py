@@ -72,7 +72,7 @@ class ItsmApprovalGateManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    gates: list[ItsmApprovalGate] = Field(default_factory=list)
+    gates: list[ItsmApprovalGate] = Field(default_factory=lambda: list())
     default_gate: str | None = Field(
         None,
         description="Name of gate applied when no specific gate is requested",

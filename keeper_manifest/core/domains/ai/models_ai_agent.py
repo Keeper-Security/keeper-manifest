@@ -43,12 +43,12 @@ class AiAgentResource(_AiAgentModel):
     uid_ref: UidRef
     name: NonEmptyString
     purpose: NonEmptyString
-    scope: list[NonEmptyString] = Field(default_factory=list)
-    allowed_tools: list[NonEmptyString] = Field(default_factory=list)
+    scope: list[NonEmptyString] = Field(default_factory=lambda: list())
+    allowed_tools: list[NonEmptyString] = Field(default_factory=lambda: list())
     expiration: str | None = None
     guardian_policy: str | None = None
     credential_ref: str | None = None
-    tags: dict[str, str] = Field(default_factory=dict)
+    tags: dict[str, str] = Field(default_factory=lambda: dict())
     # Excessive-agency guard — OWASP Agentic Top 10 A1 + A2
     max_scope_count: int | None = None  # fail plan if scope list exceeds N
     allowed_mcp_server_refs: list[UidRef] = Field(
@@ -66,7 +66,7 @@ class AiAgentManifest(_AiAgentModel):
     """Top-level ``ai-agent.v1`` manifest."""
 
     ai_schema: Literal["ai-agent.v1"] = Field(default=AI_AGENT_FAMILY, alias="schema")
-    resources: list[AiAgentResource] = Field(default_factory=list)
+    resources: list[AiAgentResource] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> AiAgentManifest:

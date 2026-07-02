@@ -52,8 +52,8 @@ class WorkflowConfig(_WorkflowModel):
     name: NonEmptyString
     requires_approval: bool = True
     resource_uid_ref: str | None = None
-    approvers: list[NonEmptyString] = Field(default_factory=list)
-    approver_uid_refs: list[ApproverRef] = Field(default_factory=list)
+    approvers: list[NonEmptyString] = Field(default_factory=lambda: list())
+    approver_uid_refs: list[ApproverRef] = Field(default_factory=lambda: list())
     enabled: bool = True
 
 
@@ -81,10 +81,10 @@ class WorkflowManifestV1(_WorkflowModel):
         default=WORKFLOW_FAMILY,
         alias="schema",
     )
-    workflows: list[WorkflowConfig] = Field(default_factory=list)
-    approvers: list[WorkflowApprover] = Field(default_factory=list)
-    requests: list[WorkflowRequest] = Field(default_factory=list)
-    states: list[WorkflowState] = Field(default_factory=list)
+    workflows: list[WorkflowConfig] = Field(default_factory=lambda: list())
+    approvers: list[WorkflowApprover] = Field(default_factory=lambda: list())
+    requests: list[WorkflowRequest] = Field(default_factory=lambda: list())
+    states: list[WorkflowState] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_consistent(self) -> WorkflowManifestV1:

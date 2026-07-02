@@ -57,7 +57,7 @@ class PipelineEphemeralEnvironment(BaseModel):
         "*",
         description="Branch pattern (glob) for which to create environments",
     )
-    resources: list[EphemeralResourceSpec] = Field(default_factory=list)
+    resources: list[EphemeralResourceSpec] = Field(default_factory=lambda: list())
     max_lifetime_minutes: int = Field(
         60,
         ge=5,
@@ -87,4 +87,4 @@ class PipelineEphemeralManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    environments: list[PipelineEphemeralEnvironment] = Field(default_factory=list)
+    environments: list[PipelineEphemeralEnvironment] = Field(default_factory=lambda: list())

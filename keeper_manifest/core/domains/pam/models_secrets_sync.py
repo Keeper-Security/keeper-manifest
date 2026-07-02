@@ -43,7 +43,7 @@ class SecretsSyncConfig(_SecretsSyncModel):
     network_uid: NonEmptyString | None = None
     enabled: bool = True
     dry_run: bool = False
-    folders: list[NonEmptyString] = Field(default_factory=list)
+    folders: list[NonEmptyString] = Field(default_factory=lambda: list())
     sync_identity_uid: NonEmptyString | None = None
     vault_name: NonEmptyString | None = None
     run_after_apply: bool = False
@@ -65,7 +65,7 @@ class SecretsSyncManifestV1(_SecretsSyncModel):
         default=SECRETS_SYNC_FAMILY,
         alias="schema",
     )
-    sync_configs: list[SecretsSyncConfig] = Field(default_factory=list)
+    sync_configs: list[SecretsSyncConfig] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_unique(self) -> SecretsSyncManifestV1:

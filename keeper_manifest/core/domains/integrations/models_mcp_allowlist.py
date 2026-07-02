@@ -45,11 +45,11 @@ class McpServerEntry(_McpAllowlistModel):
     version_constraint: str | None = None
     approved_by: str | None = None
     approved_at: str | None = None
-    allowed_agents: list[str] = Field(default_factory=list)
-    allowed_tools: list[str] = Field(default_factory=list)
+    allowed_agents: list[str] = Field(default_factory=lambda: list())
+    allowed_tools: list[str] = Field(default_factory=lambda: list())
     credential_ref: str | None = None
     risk_level: Literal["low", "medium", "high", "critical"] = "medium"
-    tags: dict[str, str] = Field(default_factory=dict)
+    tags: dict[str, str] = Field(default_factory=lambda: dict())
 
 
 class McpAllowlistManifest(_McpAllowlistModel):
@@ -60,7 +60,7 @@ class McpAllowlistManifest(_McpAllowlistModel):
         alias="schema",
     )
     name: NonEmptyString
-    servers: list[McpServerEntry] = Field(default_factory=list)
+    servers: list[McpServerEntry] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> McpAllowlistManifest:

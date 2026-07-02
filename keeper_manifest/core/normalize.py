@@ -237,8 +237,6 @@ def to_pam_import_json(manifest: dict[str, Any]) -> dict[str, Any]:
 # pam_import JSON -> manifest
 
 
-
-
 def _pam_import_lift_shared_folders(
     doc: dict[str, Any], assign_ref: Callable[[str, str], str]
 ) -> dict[str, Any]:

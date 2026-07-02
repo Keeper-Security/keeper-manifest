@@ -98,4 +98,3 @@ def km_plan(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
         return {"error": "plan timed out", "exit_code": -1, "changes": [], "redacted": True}
     except Exception as exc:
         return {"error": redact_text(str(exc)), "exit_code": -1, "changes": [], "redacted": True}
-

@@ -72,7 +72,7 @@ class CloudJitManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    policies: list[CloudJitPolicy] = Field(default_factory=list)
+    policies: list[CloudJitPolicy] = Field(default_factory=lambda: list())
 
 
 CLOUD_JIT_FAMILY: str = "cloud-jit.v1"

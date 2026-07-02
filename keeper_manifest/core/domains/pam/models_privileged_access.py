@@ -85,9 +85,9 @@ class PrivilegedAccessManifestV1(_PrivilegedAccessModel):
         default=None,
         description="Default PAM config UID for all privileged users; canonical alias for pam_config_uid",
     )
-    users: list[PrivilegedUser] = Field(default_factory=list)
-    groups: list[PrivilegedGroup] = Field(default_factory=list)
-    group_memberships: list[PrivilegedGroupMembership] = Field(default_factory=list)
+    users: list[PrivilegedUser] = Field(default_factory=lambda: list())
+    groups: list[PrivilegedGroup] = Field(default_factory=lambda: list())
+    group_memberships: list[PrivilegedGroupMembership] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _refs_are_consistent(self) -> PrivilegedAccessManifestV1:

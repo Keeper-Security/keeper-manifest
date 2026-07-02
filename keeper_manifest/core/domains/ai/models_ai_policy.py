@@ -54,7 +54,7 @@ class AiSessionPolicy(BaseModel):
         True,
         description="Require session recording for all sessions under this policy",
     )
-    anomaly_rules: list[AnomalyRule] = Field(default_factory=list)
+    anomaly_rules: list[AnomalyRule] = Field(default_factory=lambda: list())
     baseline_window_days: int = Field(
         30,
         ge=7,
@@ -72,7 +72,7 @@ class AiPolicyManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    policies: list[AiSessionPolicy] = Field(default_factory=list)
+    policies: list[AiSessionPolicy] = Field(default_factory=lambda: list())
 
 
 AI_POLICY_FAMILY: str = "keeper-ai-policy.v1"

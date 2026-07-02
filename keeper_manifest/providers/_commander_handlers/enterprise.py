@@ -371,7 +371,11 @@ class EnterpriseHandler:
                         )
                 self._ensure_keepercommander_version_for_apply()
 
-                def _run_push(creds_record_uid: Any = creds_record_uid, node_id: Any = node_id, source: Any = source) -> Any:
+                def _run_push(
+                    creds_record_uid: Any = creds_record_uid,
+                    node_id: Any = node_id,
+                    source: Any = source,
+                ) -> Any:
                     scim_push_command_cls = scim_push_command_class()
 
                     params = self._get_keeper_params()
@@ -487,7 +491,12 @@ class EnterpriseHandler:
                 if parent_ref:
                     _scim_node_kwargs["parent"] = parent_ref
 
-                def _run_scim_node_op(_scim_node_kwargs: Any = _scim_node_kwargs, change: Any = change, enterprise_node_command_cls: Any = enterprise_node_command_cls, rt: Any = rt) -> Any:
+                def _run_scim_node_op(
+                    _scim_node_kwargs: Any = _scim_node_kwargs,
+                    change: Any = change,
+                    enterprise_node_command_cls: Any = enterprise_node_command_cls,
+                    rt: Any = rt,
+                ) -> Any:
                     _api_scim_node_qe = keeper_api_module()
 
                     _params = self._get_keeper_params()
@@ -701,7 +710,10 @@ class EnterpriseHandler:
                     if _new_user is not None:
                         _scim_role_kwargs["new_user"] = "on" if _new_user else "off"
 
-                def _run_scim_role_op(_scim_role_kwargs: Any = _scim_role_kwargs, enterprise_role_command_cls: Any = enterprise_role_command_cls) -> Any:
+                def _run_scim_role_op(
+                    _scim_role_kwargs: Any = _scim_role_kwargs,
+                    enterprise_role_command_cls: Any = enterprise_role_command_cls,
+                ) -> Any:
                     _params = self._get_keeper_params()
                     _cmd = enterprise_role_command_cls()
                     return _cmd.execute(_params, **_scim_role_kwargs)
@@ -818,7 +830,10 @@ class EnterpriseHandler:
                 if node_hint:
                     _scim_user_kwargs["node"] = node_hint
 
-                def _run_scim_user_invite(_scim_user_kwargs: Any = _scim_user_kwargs, enterprise_user_command_cls: Any = enterprise_user_command_cls) -> Any:
+                def _run_scim_user_invite(
+                    _scim_user_kwargs: Any = _scim_user_kwargs,
+                    enterprise_user_command_cls: Any = enterprise_user_command_cls,
+                ) -> Any:
                     _params = self._get_keeper_params()
                     _cmd = enterprise_user_command_cls()
                     return _cmd.execute(_params, **_scim_user_kwargs)
@@ -1109,7 +1124,10 @@ class EnterpriseHandler:
                     if job_title:
                         _user_create_kwargs["jobtitle"] = str(job_title)
 
-                    def _run_user_create(_user_create_kwargs: Any = _user_create_kwargs, enterprise_user_command_cls: Any = enterprise_user_command_cls) -> Any:
+                    def _run_user_create(
+                        _user_create_kwargs: Any = _user_create_kwargs,
+                        enterprise_user_command_cls: Any = enterprise_user_command_cls,
+                    ) -> Any:
                         _params = _active_params()
                         _cmd = enterprise_user_command_cls()
                         return _cmd.execute(_params, **_user_create_kwargs)
@@ -1177,7 +1195,10 @@ class EnterpriseHandler:
                 if payload_after.get("disable_2fa") and not payload_before.get("disable_2fa"):
                     _user_update_kwargs["disable_2fa"] = True
 
-                def _run_user_update(_user_update_kwargs: Any = _user_update_kwargs, enterprise_user_command_cls: Any = enterprise_user_command_cls) -> Any:
+                def _run_user_update(
+                    _user_update_kwargs: Any = _user_update_kwargs,
+                    enterprise_user_command_cls: Any = enterprise_user_command_cls,
+                ) -> Any:
                     _params = _active_params()
                     _cmd = enterprise_user_command_cls()
                     return _cmd.execute(_params, **_user_update_kwargs)
@@ -1290,7 +1311,10 @@ class EnterpriseHandler:
                     if _new_user is not None:
                         _role_kwargs["new_user"] = "on" if _new_user else "off"
 
-                def _run_role_op(_role_kwargs: Any = _role_kwargs, enterprise_role_command_cls: Any = enterprise_role_command_cls) -> Any:
+                def _run_role_op(
+                    _role_kwargs: Any = _role_kwargs,
+                    enterprise_role_command_cls: Any = enterprise_role_command_cls,
+                ) -> Any:
                     _params = _active_params()
                     _cmd = enterprise_role_command_cls()
                     return _cmd.execute(_params, **_role_kwargs)
@@ -1337,7 +1361,13 @@ class EnterpriseHandler:
                         _enf_role_name = role_name
                         _enf_flags_copy = list(_enforcement_flags)
 
-                        def _run_role_enf(_enf_flags_copy: Any = _enf_flags_copy, _enf_role_name: Any = _enf_role_name, change: Any = change, enterprise_role_command_cls: Any = enterprise_role_command_cls, rt: Any = rt) -> Any:
+                        def _run_role_enf(
+                            _enf_flags_copy: Any = _enf_flags_copy,
+                            _enf_role_name: Any = _enf_role_name,
+                            change: Any = change,
+                            enterprise_role_command_cls: Any = enterprise_role_command_cls,
+                            rt: Any = rt,
+                        ) -> Any:
                             _params = _active_params()
                             _ensure_enterprise_snapshot_for_role_enforcement(
                                 _params,
@@ -1445,7 +1475,10 @@ class EnterpriseHandler:
                 if parent_ref:
                     _node_kwargs["parent"] = parent_ref
 
-                def _run_node_op(_node_kwargs: Any = _node_kwargs, enterprise_node_command_cls: Any = enterprise_node_command_cls) -> Any:
+                def _run_node_op(
+                    _node_kwargs: Any = _node_kwargs,
+                    enterprise_node_command_cls: Any = enterprise_node_command_cls,
+                ) -> Any:
                     _params = _active_params()
                     _cmd = enterprise_node_command_cls()
                     return _cmd.execute(_params, **_node_kwargs)
@@ -1580,7 +1613,11 @@ class EnterpriseHandler:
                     ),
                 ) from exc
 
-            def _run_transfer(change: Any = change, share_record_command_cls: Any = share_record_command_cls, transfer: Any = transfer) -> Any:
+            def _run_transfer(
+                change: Any = change,
+                share_record_command_cls: Any = share_record_command_cls,
+                transfer: Any = transfer,
+            ) -> Any:
                 params = self._get_keeper_params()
                 command = share_record_command_cls()
                 if not hasattr(command, "execute"):

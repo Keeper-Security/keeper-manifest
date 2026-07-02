@@ -48,7 +48,7 @@ class DeviceApprovalManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    approvals: list[DeviceApprovalEntry] = Field(default_factory=list)
+    approvals: list[DeviceApprovalEntry] = Field(default_factory=lambda: list())
 
 
 __all__ = [

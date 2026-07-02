@@ -90,8 +90,8 @@ class CmmcProfileManifestV1(BaseModel):
         None,
         description="DoD CAGE code of the assessed organization",
     )
-    scope: CmmcScopeConfig = Field(default_factory=CmmcScopeConfig)  # type: ignore[call-arg]
-    controls: list[CmmcControlMapping] = Field(default_factory=list)
+    scope: CmmcScopeConfig = Field(default_factory=lambda: CmmcScopeConfig())  # type: ignore[call-arg]
+    controls: list[CmmcControlMapping] = Field(default_factory=lambda: list())
     evidence_output_dir: str = "cmmc-evidence/"
     mapping_report_only: bool = Field(
         True,

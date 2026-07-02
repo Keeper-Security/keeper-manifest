@@ -67,7 +67,7 @@ class AiCapabilityToken(BaseModel):
         ...,
         description="uid_ref of the AI agent identity resource that receives this token",
     )
-    resources: list[AiTokenResourceBinding] = Field(default_factory=list)
+    resources: list[AiTokenResourceBinding] = Field(default_factory=lambda: list())
     workload_identity: WorkloadIdentityBinding | None = None
     ttl_seconds: int = Field(
         900,
@@ -111,4 +111,4 @@ class AiTokenManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    tokens: list[AiCapabilityToken] = Field(default_factory=list)
+    tokens: list[AiCapabilityToken] = Field(default_factory=lambda: list())

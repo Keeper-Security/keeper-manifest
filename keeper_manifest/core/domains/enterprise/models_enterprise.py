@@ -85,9 +85,9 @@ class EnterpriseUser(_EnterpriseModel):
     node_uid_ref: NodeRef | None = None
     status: Literal["active", "invited", "disabled", "locked"] = "active"
     job_title: NonEmptyString | None = None
-    role_uid_refs: list[RoleRef] = Field(default_factory=list)
-    team_uid_refs: list[TeamRef] = Field(default_factory=list)
-    aliases: list[NonEmptyString] = Field(default_factory=list)
+    role_uid_refs: list[RoleRef] = Field(default_factory=lambda: list())
+    team_uid_refs: list[TeamRef] = Field(default_factory=lambda: list())
+    aliases: list[NonEmptyString] = Field(default_factory=lambda: list())
     hide_shared_folders: bool | None = None
     expire_master_password: bool | None = None
     disable_2fa: bool | None = None
@@ -101,11 +101,11 @@ class Role(_EnterpriseModel):
     uid_ref: UidRef
     name: NonEmptyString
     node_uid_ref: NodeRef
-    user_uid_refs: list[UserRef] = Field(default_factory=list)
-    team_uid_refs: list[TeamRef] = Field(default_factory=list)
-    managed_node_uid_refs: list[NodeRef] = Field(default_factory=list)
-    privileges: list[NonEmptyString] = Field(default_factory=list)
-    enforcements: dict[str, Any] = Field(default_factory=dict)
+    user_uid_refs: list[UserRef] = Field(default_factory=lambda: list())
+    team_uid_refs: list[TeamRef] = Field(default_factory=lambda: list())
+    managed_node_uid_refs: list[NodeRef] = Field(default_factory=lambda: list())
+    privileges: list[NonEmptyString] = Field(default_factory=lambda: list())
+    enforcements: dict[str, Any] = Field(default_factory=lambda: dict())
     cascade_node_management: bool | None = None
     visible_below: bool | None = None
     new_user_inherit: bool | None = None
@@ -130,8 +130,8 @@ class Team(_EnterpriseModel):
     uid_ref: UidRef
     name: NonEmptyString
     node_uid_ref: NodeRef
-    user_uid_refs: list[UserRef] = Field(default_factory=list)
-    role_uid_refs: list[RoleRef] = Field(default_factory=list)
+    user_uid_refs: list[UserRef] = Field(default_factory=lambda: list())
+    role_uid_refs: list[RoleRef] = Field(default_factory=lambda: list())
     hide_shared_folders: bool | None = None
     approve: bool | None = None
     restrict_edit: bool | None = None
@@ -200,13 +200,13 @@ class EnterpriseManifestV1(_EnterpriseModel):
             "name (case-insensitive) or numeric mc_enterprise_id."
         ),
     )
-    nodes: list[Node] = Field(default_factory=list)
-    users: list[EnterpriseUser] = Field(default_factory=list)
-    roles: list[Role] = Field(default_factory=list)
-    teams: list[Team] = Field(default_factory=list)
-    enforcements: list[Enforcement] = Field(default_factory=list)
-    aliases: list[Alias] = Field(default_factory=list)
-    role_assignments: list[RoleAssignment] = Field(default_factory=list)
+    nodes: list[Node] = Field(default_factory=lambda: list())
+    users: list[EnterpriseUser] = Field(default_factory=lambda: list())
+    roles: list[Role] = Field(default_factory=lambda: list())
+    teams: list[Team] = Field(default_factory=lambda: list())
+    enforcements: list[Enforcement] = Field(default_factory=lambda: list())
+    aliases: list[Alias] = Field(default_factory=lambda: list())
+    role_assignments: list[RoleAssignment] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> EnterpriseManifestV1:

@@ -64,7 +64,7 @@ class EvidenceStreamEntry(BaseModel):
             "risk-report, security-audit, or security-audit-report"
         ),
     )
-    report_args: list[str] = Field(default_factory=list)
+    report_args: list[str] = Field(default_factory=lambda: list())
     evidence_file_prefix: str = Field(
         ...,
         description=("Filename prefix; timestamp appended automatically: ac-2-{timestamp}.json"),
@@ -93,8 +93,8 @@ class ContinuousEvidenceStreamManifestV1(BaseModel):
         None,
         description="Cron expression (required when schedule=cron)",
     )
-    storage: EvidenceStorageConfig = Field(default_factory=EvidenceStorageConfig)  # type: ignore[call-arg]
-    entries: list[EvidenceStreamEntry] = Field(default_factory=list)
+    storage: EvidenceStorageConfig = Field(default_factory=lambda: EvidenceStorageConfig())  # type: ignore[call-arg]
+    entries: list[EvidenceStreamEntry] = Field(default_factory=lambda: list())
     alert_on_failure: bool = Field(
         True,
         description=("Alert via drift-watch Slack/SN channel if evidence collection fails"),

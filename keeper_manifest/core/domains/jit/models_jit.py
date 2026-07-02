@@ -90,9 +90,9 @@ class JitPolicy(BaseModel):
 
     name: str
     description: str | None = None
-    resources: list[JitResource] = Field(default_factory=list)
-    window: JitAccessWindow = Field(default_factory=JitAccessWindow)  # type: ignore[call-arg]
-    approval: JitApprovalGate = Field(default_factory=JitApprovalGate)  # type: ignore[call-arg]
+    resources: list[JitResource] = Field(default_factory=lambda: list())
+    window: JitAccessWindow = Field(default_factory=lambda: JitAccessWindow())  # type: ignore[call-arg]
+    approval: JitApprovalGate = Field(default_factory=lambda: JitApprovalGate())  # type: ignore[call-arg]
     audit_log: bool = Field(True, description="Write access events to Keeper audit log")
     auto_revoke: bool = Field(
         True,
@@ -117,7 +117,7 @@ class JitManifestV1(BaseModel):
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
-    policies: list[JitPolicy] = Field(default_factory=list)
+    policies: list[JitPolicy] = Field(default_factory=lambda: list())
 
 
 def load_jit_manifest(document: dict[str, Any]) -> JitManifestV1:

@@ -68,7 +68,9 @@ def _run_report(report_type: str, extra_args: list[str]) -> dict:
     report_type = REPORT_ALIASES.get(report_type, report_type)
     cmd = [sys.executable, "-m", "keeper_manifest.cli", "report", report_type, *extra_args]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=REPORT_TIMEOUT_SECONDS, check=False)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=REPORT_TIMEOUT_SECONDS, check=False
+        )
         if result.returncode not in (0, 1):
             return {
                 "error": f"report exit {result.returncode}",

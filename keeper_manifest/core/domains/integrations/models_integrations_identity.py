@@ -77,7 +77,7 @@ class IdentityAutomator(_IdentityModel):
     name: NonEmptyString
     node_id: NonEmptyString
     url: NonEmptyString | None = None
-    skills: list[Literal["device", "team", "team_for_user"]] = Field(default_factory=list)
+    skills: list[Literal["device", "team", "team_for_user"]] = Field(default_factory=lambda: list())
     enabled: bool | None = None
 
 
@@ -107,11 +107,11 @@ class IdentityManifestV1(_IdentityModel):
         default=IDENTITY_FAMILY,
         alias="schema",
     )
-    domains: list[IdentityDomain] = Field(default_factory=list)
-    scim: list[IdentityScimProvisioning] = Field(default_factory=list)
-    api_keys: list[EnterpriseApiKey] = Field(default_factory=list)
-    automators: list[IdentityAutomator] = Field(default_factory=list)
-    sso_providers: list[IdentitySsoProvider] = Field(default_factory=list)
+    domains: list[IdentityDomain] = Field(default_factory=lambda: list())
+    scim: list[IdentityScimProvisioning] = Field(default_factory=lambda: list())
+    api_keys: list[EnterpriseApiKey] = Field(default_factory=lambda: list())
+    automators: list[IdentityAutomator] = Field(default_factory=lambda: list())
+    sso_providers: list[IdentitySsoProvider] = Field(default_factory=lambda: list())
     outbound_email: IdentityOutboundEmail | None = None
 
     @model_validator(mode="after")

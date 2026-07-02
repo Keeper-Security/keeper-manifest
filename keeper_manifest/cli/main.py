@@ -163,9 +163,9 @@ def _build_envelope_plans(
 
 
 if not hasattr(MockProvider, "adopt_managed_companies"):
-    MockProvider.adopt_managed_companies = _mock_adopt_managed_companies
+    setattr(MockProvider, "adopt_managed_companies", _mock_adopt_managed_companies)
 if not hasattr(CommanderCliProvider, "adopt_managed_companies"):
-    CommanderCliProvider.adopt_managed_companies = _commander_adopt_managed_companies
+    setattr(CommanderCliProvider, "adopt_managed_companies", _commander_adopt_managed_companies)
 
 
 PlanLoadBundle = _plan_context.PlanLoadBundle
@@ -175,10 +175,10 @@ _vault_live_inputs = _plan_context._vault_live_inputs
 
 
 def _sync_plan_context_provider_globals() -> None:
-    _plan_context.MockProvider = MockProvider
-    _plan_context.KsmMockProvider = KsmMockProvider
-    _plan_context.CommanderCliProvider = CommanderCliProvider
-    _plan_context.CommanderServiceProvider = CommanderServiceProvider
+    setattr(_plan_context, "MockProvider", MockProvider)
+    setattr(_plan_context, "KsmMockProvider", KsmMockProvider)
+    setattr(_plan_context, "CommanderCliProvider", CommanderCliProvider)
+    setattr(_plan_context, "CommanderServiceProvider", CommanderServiceProvider)
 
 
 def _make_provider(*args: Any, **kwargs: Any) -> Any:
