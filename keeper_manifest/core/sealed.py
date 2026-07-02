@@ -57,7 +57,9 @@ _PAM_CREDENTIAL_KEYS = frozenset(
 )
 
 # Keeper vault record field types whose ``value`` is always sensitive.
-# This mirrors _SECRET_FIELD_TYPES in redact.py; kept in sync manually.
+# Canonical twin: ``keeper_manifest.core.redact._SECRET_FIELD_TYPES`` (exact type names).
+# Not the same concept as ``redact._SECRET_TOKENS`` (dict-key substring sweep for redaction).
+# Sealed scan uses ``_SAFE_VAULT_FIELD_TYPES`` allowlist; this set is documentation parity only.
 _SENSITIVE_VAULT_FIELD_TYPES = frozenset(
     {
         "password",

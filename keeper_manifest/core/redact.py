@@ -26,7 +26,9 @@ class Redacted(Generic[T]):
         return self._value
 
 
-# Field substrings that must never be rendered.
+# Field substrings that must never be rendered (dict *keys*, substring match).
+# Distinct from ``_SECRET_FIELD_TYPES`` (exact Keeper vault ``type`` strings) and
+# ``sealed._SENSITIVE_VAULT_FIELD_TYPES`` (parity doc set — see sealed.py).
 # Rule: any dict key whose .lower() contains one of these substrings is secret.
 # Keep sorted for readability.
 _SECRET_TOKENS = (
