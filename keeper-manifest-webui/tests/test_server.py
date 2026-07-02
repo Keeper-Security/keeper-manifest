@@ -1166,16 +1166,18 @@ def test_report_json_arg_selective(client: TestClient, monkeypatch: pytest.Monke
 # ---------------------------------------------------------------------------
 
 
-def test_index_html_injects_preseeded_token(
+def test_index_html_does_not_embed_bearer_token(
     workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When KEEPER_MANIFEST_WEBUI_TOKEN is set, the HTML must embed the token."""
+    """When KEEPER_MANIFEST_WEBUI_TOKEN is set, the HTML must not expose it."""
     monkeypatch.setenv("KEEPER_MANIFEST_WEBUI_TOKEN", "my-test-token")
     c = TestClient(srv.create_app(), base_url="http://localhost")
-    res = c.get("/")
-    assert res.status_code == 200
-    assert "my-test-token" in res.text
-    assert "__WEBUI_PRESEEDED_TOKEN" in res.text
+
+    for route in ("/", "/demo"):
+        res = c.get(route)
+        assert res.status_code == 200
+        assert "my-test-token" not in res.text
+        assert "window.__WEBUI_" not in res.text
 
 
 # ---------------------------------------------------------------------------

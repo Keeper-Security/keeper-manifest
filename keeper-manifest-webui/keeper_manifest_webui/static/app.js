@@ -187,16 +187,10 @@ const PUBLIC_PROVIDER_OPTIONS = [
 // opened later cannot inherit it. UX-affecting state (provider, folderUid,
 // manifest path, theme) stays in localStorage because losing those between
 // sessions is a real annoyance.
-// Seed the bearer token from the server-injected global (preferred — no URL
-// exposure) or from a ?token= query param (fallback for bookmarks / RBI
-// records that embed the token in the URL).  Both paths write to
-// sessionStorage so the rest of the app can read state.token normally.
+// Seed the bearer token from a ?token= query param when an RBI record or
+// bookmark launches the page with one. Write to sessionStorage so the rest of
+// the app can read state.token normally.
 (function seedTokenFromUrl() {
-  const injected = window.__WEBUI_PRESEEDED_TOKEN;
-  if (injected) {
-    sessionStorage.setItem(STORE_KEYS.token, injected);
-    return;
-  }
   const params = new URLSearchParams(window.location.search);
   const t = params.get("token");
   if (t) {

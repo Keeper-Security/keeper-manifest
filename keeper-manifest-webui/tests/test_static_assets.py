@@ -54,8 +54,8 @@ def test_css_keeper_theme_contract() -> None:
 def test_html_keeper_brand_and_accessibility_contract() -> None:
     html = read_asset("index.html")
 
-    assert "<title>Keeper Manifest · declarative IaC for Keeper Vault</title>" in html
-    assert 'content="Browser front-end for Keeper Manifest' in html
+    assert "<title>Keeper Manifest - Web UI</title>" in html
+    assert 'content="Keeper Manifest is a local-first web UI for declarative manifest management' in html
     assert 'aria-label="Keeper Manifest home"' in html
     assert '<div class="sidebar__brand-name">Keeper Manifest</div>' in html
     assert '<div class="sidebar__brand-sub">Declarative IaC</div>' in html

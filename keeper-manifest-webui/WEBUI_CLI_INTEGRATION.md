@@ -15,8 +15,9 @@ can do today and what requires a live Commander session.
 ## Bearer Token Flow
 
 The WebUI secures every `/api/*` endpoint with an optional bearer token. Configure
-it before launch; the server injects it directly into the HTML page so the browser
-never has to type or paste it.
+it before launch; operators then supply it through the login form, an
+`Authorization: Bearer ...` header, or an explicit `?token=` launch URL when an
+RBI flow needs per-launch bootstrap.
 
 ### Server-side setup (operator)
 
@@ -33,14 +34,13 @@ keeper-manifest webui \
 
 ### How the token reaches the browser
 
-When `KEEPER_MANIFEST_WEBUI_TOKEN` is set, the server injects it into the page at
-`GET /` as a JavaScript global before the `</head>` tag:
+When `KEEPER_MANIFEST_WEBUI_TOKEN` is set, the server requires bearer auth for
+protected `/api/*` endpoints but does **not** inject the master bearer into the
+HTML shell. Operators can enter the token in the login form, send it via an
+`Authorization: Bearer <token>` header, or use an explicit `?token=` launch URL
+when a tightly-scoped RBI bookmark must bootstrap the session.
 
-```html
-<script>window.__WEBUI_PRESEEDED_TOKEN="<token>";</script>
-```
-
-`app.js` reads this on page load and stores it in `sessionStorage` (not
+`app.js` stores any operator-supplied token in `sessionStorage` (not
 `localStorage`, so it never persists across sessions). Every subsequent
 `/api/*` fetch carries:
 
@@ -48,9 +48,9 @@ When `KEEPER_MANIFEST_WEBUI_TOKEN` is set, the server injects it into the page a
 Authorization: Bearer <token>
 ```
 
-The token never appears in any URL — not in the page address bar, not in access
-logs, not in browser history. The one exception is the SSE stream URL, which
-uses a separate per-run token (see below).
+The master bearer never appears in unauthenticated HTML. If a launch URL uses
+`?token=`, the app strips that query param from the address bar after it seeds
+`sessionStorage`. The SSE stream URL uses a separate per-run token (see below).
 
 ### Request flow
 

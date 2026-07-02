@@ -86,3 +86,5 @@ demo/
 # Local gate runner scripts — sandbox session helpers, not part of the repo
 .km_gates.sh
 .km_*.sh
+.commander-config-*.json
+*.commander-config.json
