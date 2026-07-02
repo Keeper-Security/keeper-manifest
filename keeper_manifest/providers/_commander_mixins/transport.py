@@ -13,7 +13,6 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Iterator
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.errors import CapabilityError

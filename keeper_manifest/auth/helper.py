@@ -13,9 +13,9 @@ from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, runtime_checkable
 
+from keeper_manifest.auth._config_probe import discover_commander_config
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.resource_limits import positive_int_env, read_json_file_limited
-from keeper_manifest.auth._config_probe import discover_commander_config
 from keeper_manifest.secrets import KSM_CONFIG_ENV, load_keeper_login_from_ksm
 
 logger = logging.getLogger(__name__)
