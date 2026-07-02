@@ -55,11 +55,10 @@ def _iter_refs(node: Any) -> Iterable[str]:
             yield from _iter_refs(item)
 
 
-def build_graph(manifest: Manifest) -> nx.DiGraph:
-    """Return a directed graph where ``A -> B`` means A depends on B."""
-    graph: nx.DiGraph = nx.DiGraph()
 
-    # track uid_ref -> kind for duplicate + missing checks
+
+def _register_manifest_uid_refs(graph: nx.DiGraph, manifest: Manifest) -> dict[str, str]:
+    """Populate graph nodes from manifest uid_refs; raise on duplicates."""
     owners: dict[str, str] = {}
     dup: list[str] = []
     for uid_ref, kind in manifest.iter_uid_refs():
@@ -78,6 +77,13 @@ def build_graph(manifest: Manifest) -> nx.DiGraph:
             ),
             next_action="rename duplicates so every uid_ref is unique",
         )
+    return owners
+
+
+def build_graph(manifest: Manifest) -> nx.DiGraph:
+    """Return a directed graph where ``A -> B`` means A depends on B."""
+    graph: nx.DiGraph = nx.DiGraph()
+    owners = _register_manifest_uid_refs(graph, manifest)
 
     data = manifest.model_dump(mode="python", exclude_none=True)
 

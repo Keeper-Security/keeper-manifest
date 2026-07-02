@@ -19,6 +19,7 @@ Commander shape and the older SDK-internal shape used by early offline tests.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from typing import Any
 
 # RBI connection fields that map to Commander repeated flags; manifest may use
@@ -236,6 +237,23 @@ def to_pam_import_json(manifest: dict[str, Any]) -> dict[str, Any]:
 # pam_import JSON -> manifest
 
 
+
+
+def _pam_import_lift_shared_folders(
+    doc: dict[str, Any], assign_ref: Callable[[str, str], str]
+) -> dict[str, Any]:
+    shared_folders: dict[str, Any] = {}
+    if isinstance(doc.get("shared_folder_resources"), dict):
+        item = dict(doc["shared_folder_resources"])
+        item.setdefault("uid_ref", assign_ref("resources", "sf"))
+        shared_folders["resources"] = item
+    if isinstance(doc.get("shared_folder_users"), dict):
+        item = dict(doc["shared_folder_users"])
+        item.setdefault("uid_ref", assign_ref("users", "sf"))
+        shared_folders["users"] = item
+    return shared_folders
+
+
 def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -> dict[str, Any]:
     """Lift a Commander export into a declarative manifest.
 
@@ -267,15 +285,7 @@ def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -
     if "shared_folders" in doc:
         out["shared_folders"] = doc["shared_folders"]
     else:
-        shared_folders: dict[str, Any] = {}
-        if isinstance(doc.get("shared_folder_resources"), dict):
-            item = dict(doc["shared_folder_resources"])
-            item.setdefault("uid_ref", assign_ref("resources", "sf"))
-            shared_folders["resources"] = item
-        if isinstance(doc.get("shared_folder_users"), dict):
-            item = dict(doc["shared_folder_users"])
-            item.setdefault("uid_ref", assign_ref("users", "sf"))
-            shared_folders["users"] = item
+        shared_folders = _pam_import_lift_shared_folders(doc, assign_ref)
         if shared_folders:
             out["shared_folders"] = shared_folders
 

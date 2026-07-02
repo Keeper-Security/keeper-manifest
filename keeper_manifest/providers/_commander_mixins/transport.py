@@ -253,13 +253,19 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 next_action="inspect the Commander output above and retry",
             ) from exc
 
-    def _run_cmd(self, args: list[str]) -> str:
+    def _enqueue_sharing_cmd_if_queued(self, args: list[str]) -> str | None:
         queued_cmds = getattr(self, "_queued_cmds", None)
         if queued_cmds is not None:
             # Only queue compatible mutating operations that do not return output
             if args and args[0] in {"share-folder", "share-record", "rm"}:
                 queued_cmds.append(args)
                 return ""
+        return None
+
+    def _run_cmd(self, args: list[str]) -> str:
+        queued = self._enqueue_sharing_cmd_if_queued(args)
+        if queued is not None:
+            return queued
 
         pace_before_commander_api()
         if self._service_mode:
