@@ -245,6 +245,37 @@ class PlanLoadBundle:
     live_admin_bootstrap_users: list[dict[str, Any]] = field(default_factory=list)
 
 
+
+
+def _load_admin_bootstrap_context(
+    ctx: click.Context,
+    provider: Any,
+    admin_bootstrap: MspTargetAdminBootstrapManifestV1,
+) -> list[dict[str, Any]]:
+    # Plan-time discover for msp-target-admin-bootstrap.v1 lives on the
+    # _MspTargetAdminBootstrapMixin (CommanderCliProvider) and also on
+    # MockProvider's shim wrapper. We delegate to discover_enterprise_for_target_mc
+    # via the mixin helper so the live snapshot reflects the target MC
+    # tenant (Phase E framing) — see
+    # keeper_manifest/providers/_commander_mixins/msp_target_admin_bootstrap.py.
+    discover_bootstrap_manifest = getattr(provider, "discover_msp_target_admin_bootstrap", None)
+    discover_bootstrap_users = getattr(provider, "discover_target_admin_bootstrap_users", None)
+    if discover_bootstrap_manifest is None and discover_bootstrap_users is None:
+        click.echo(
+            f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
+            f"has no {MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY} discovery support",
+            err=True,
+        )
+        sys.exit(EXIT_CAPABILITY)
+    try:
+        if discover_bootstrap_manifest is not None:
+            return discover_bootstrap_manifest(admin_bootstrap)
+        assert discover_bootstrap_users is not None
+        return discover_bootstrap_users(admin_bootstrap.target_mc)
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+
 def _discover_optional_plan_state(
     provider: Any,
     method_name: str,
@@ -860,30 +891,7 @@ def _load_plan_context(
     live_epm_policy_conflicts: list[Change] = []
     live_admin_bootstrap_users: list[dict[str, Any]] = []
     if admin_bootstrap is not None:
-        # Plan-time discover for msp-target-admin-bootstrap.v1 lives on the
-        # _MspTargetAdminBootstrapMixin (CommanderCliProvider) and also on
-        # MockProvider's shim wrapper. We delegate to discover_enterprise_for_target_mc
-        # via the mixin helper so the live snapshot reflects the target MC
-        # tenant (Phase E framing) — see
-        # keeper_manifest/providers/_commander_mixins/msp_target_admin_bootstrap.py.
-        discover_bootstrap_manifest = getattr(provider, "discover_msp_target_admin_bootstrap", None)
-        discover_bootstrap_users = getattr(provider, "discover_target_admin_bootstrap_users", None)
-        if discover_bootstrap_manifest is None and discover_bootstrap_users is None:
-            click.echo(
-                f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-                f"has no {MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY} discovery support",
-                err=True,
-            )
-            sys.exit(EXIT_CAPABILITY)
-        try:
-            if discover_bootstrap_manifest is not None:
-                live_admin_bootstrap_users = discover_bootstrap_manifest(admin_bootstrap)
-            else:
-                assert discover_bootstrap_users is not None
-                live_admin_bootstrap_users = discover_bootstrap_users(admin_bootstrap.target_mc)
-        except CapabilityError as exc:
-            _echo_capability_error("discovery failed", exc)
-            sys.exit(EXIT_CAPABILITY)
+        live_admin_bootstrap_users = _load_admin_bootstrap_context(ctx, provider, admin_bootstrap)
     elif identity is not None:
         live_identity_configuration = _discover_optional_plan_state(
             provider,
