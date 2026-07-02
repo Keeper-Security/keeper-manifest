@@ -87,7 +87,7 @@ class TunnelHandler:
 
             cls = _command_class(command_name, change)
 
-            def _run(cls=cls, kwargs=kwargs) -> Any:
+            def _run(cls: Any = cls, kwargs: Any = kwargs) -> Any:
                 return cls().execute(self._get_keeper_params(), **kwargs)
 
             try:
