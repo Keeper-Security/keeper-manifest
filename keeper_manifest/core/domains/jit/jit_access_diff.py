@@ -116,4 +116,4 @@ def compute_jit_access_diff(
     return changes
 
 
-__all__ = ["compute_jit_access_diff", "_ROTATION_ON_RELEASE_CONFLICT_REASON"]
+__all__ = ["_ROTATION_ON_RELEASE_CONFLICT_REASON", "compute_jit_access_diff"]

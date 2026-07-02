@@ -70,7 +70,7 @@ def _install_watch_callback(
     on_drift: Callable[[WatchConfig], None] | None,
 ) -> None:
     if on_drift is not None:
-        setattr(config, "on_drift", on_drift)
+        config.on_drift = on_drift
 
 
 def _build_watch_argv(options: _DriftWatchOptions) -> list[str]:

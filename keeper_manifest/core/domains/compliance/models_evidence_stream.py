@@ -93,7 +93,7 @@ class ContinuousEvidenceStreamManifestV1(BaseModel):
         None,
         description="Cron expression (required when schedule=cron)",
     )
-    storage: EvidenceStorageConfig = Field(default_factory=lambda: EvidenceStorageConfig())  # type: ignore[call-arg]
+    storage: EvidenceStorageConfig = Field(default_factory=EvidenceStorageConfig)  # type: ignore[call-arg]
     entries: list[EvidenceStreamEntry] = Field(default_factory=list)
     alert_on_failure: bool = Field(
         True,

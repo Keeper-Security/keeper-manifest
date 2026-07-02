@@ -19,7 +19,7 @@ from keeper_manifest.providers._commander_mixins._shared import (
 
 _EMAIL_COMMANDS_MODULE = "keepercommander.commands.email_commands"
 _EMAIL_LIST_ARGS = ["email-config", "list", "--format", "json"]
-_SECRET_REF_PREFIX = "keeper-vault:records:"
+_SECRET_REF_PREFIX = "keeper-vault:records:"  # nosec B105
 _RESOURCE_TYPE = "email_config"
 
 RunCommander = Callable[[list[str]], str]

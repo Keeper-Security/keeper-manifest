@@ -320,7 +320,7 @@ async def _pump_process(run: _Run, registry: dict[str, Any] | None = None) -> No
     # Wait for exit and emit result.
     exit_code = await loop.run_in_executor(None, run.process.wait)
     run.finished = True
-    run.stream_token = ""
+    run.stream_token = ""  # nosec B105
 
     # Save run outcome on disk
     _save_run_history(run, exit_code)
@@ -370,7 +370,7 @@ def _start_run(args: list[str], kind: str, registry: dict[str, Any]) -> _Run:
 
     cmd = [*_keeper_manifest_executable(), *translated_args]
     try:
-        proc = subprocess.Popen(  # noqa: S603 - argv constructed from validated payload
+        proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -571,7 +571,7 @@ def register_streaming_routes(
             # Back-compat: a master-bearer Authorization header in a fetch()
             # request is still honored (allows curl + reverse-proxy paths).
             auth_hdr = request.headers.get("authorization", "")
-            hdr_token = ""
+            hdr_token = ""  # nosec B105
             if auth_hdr.lower().startswith("bearer "):
                 hdr_token = auth_hdr.split(None, 1)[1].strip()
             master = os.environ.get("KEEPER_MANIFEST_WEBUI_TOKEN") or ""

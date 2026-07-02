@@ -1172,12 +1172,12 @@ def _sharing_missing_folder_error(exc: CapabilityError) -> bool:
 
 __all__ = [
     "SharingHandler",
-    "_sharing_delete_order",
-    "_require_payload_str",
     "_payload_bool",
-    "_sharing_grantee",
-    "_sharing_uid_ref_from_ref",
-    "_sharing_sidecar_title",
+    "_require_payload_str",
     "_share_folder_grantee_arg",
+    "_sharing_delete_order",
+    "_sharing_grantee",
     "_sharing_missing_folder_error",
+    "_sharing_sidecar_title",
+    "_sharing_uid_ref_from_ref",
 ]

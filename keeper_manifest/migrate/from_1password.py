@@ -241,7 +241,7 @@ def _category(item: dict[str, Any]) -> str:
     raw = raw.replace("-", "_").replace(" ", "_")
     aliases = {
         "login": "login",
-        "password": "password",
+        "password": "password",  # nosec B105
         "secure_note": "secure_note",
         "securenote": "secure_note",
         "credit_card": "credit_card",

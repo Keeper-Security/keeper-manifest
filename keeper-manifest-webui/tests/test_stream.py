@@ -256,7 +256,7 @@ def test_schedule_registry_reap_callback_removes_entry(monkeypatch: pytest.Monke
             captured["delay"] = delay
             captured["cb"] = cb
 
-    monkeypatch.setattr(_asyncio, "get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr(_asyncio, "get_running_loop", _FakeLoop)
     registry: dict[str, Any] = {"xyz": object()}
     fake_run = type("_R", (), {"run_id": "xyz", "_permit_released": False})()
     stream_mod._schedule_registry_reap(fake_run, registry)

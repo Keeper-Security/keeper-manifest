@@ -674,11 +674,11 @@ class RotationHandler:
 
 
 __all__ = [
-    "RotationHandler",
     "_SCHEDULE_ALIAS",
+    "RotationHandler",
     "_encode_router_uid",
-    "_rotation_readback_schedule_type",
-    "_rotation_readback_enabled",
     "_normalise_rotation_readback",
+    "_rotation_readback_enabled",
+    "_rotation_readback_schedule_type",
     "_sync_down_with_rotation_cache_stash",
 ]

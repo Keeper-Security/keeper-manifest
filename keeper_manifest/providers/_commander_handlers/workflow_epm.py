@@ -379,7 +379,7 @@ def _workflow_approver_post_pass_outcome(
 ) -> ApplyOutcome:
     details: dict[str, Any] = {
         "dry_run": dry_run,
-        "post_pass": "workflow_approvers",
+        "post_pass": "workflow_approvers",  # nosec B105
         "operation": operation,
         "kwargs": dict(kwargs),
     }

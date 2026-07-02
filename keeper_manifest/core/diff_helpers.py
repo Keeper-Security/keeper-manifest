@@ -23,7 +23,7 @@ def _normalise_value(value: Any) -> Any:
     if isinstance(value, list):
         normalised = [_normalise_value(item) for item in value]
         if all(not isinstance(item, dict | list) for item in normalised):
-            return sorted(normalised, key=lambda item: str(item))
+            return sorted(normalised, key=str)
         return sorted(normalised, key=lambda item: json.dumps(item, sort_keys=True))
     if isinstance(value, dict):
         return {key: _normalise_value(value[key]) for key in sorted(value)}
@@ -152,13 +152,13 @@ def _marker_value(value: Any) -> dict[str, Any] | None:
 
 
 __all__ = [
-    "_normalise_value",
-    "_field_delta",
-    "_duplicates",
-    "_live_rows",
     "_block_rows",
+    "_duplicates",
+    "_field_delta",
+    "_live_rows",
+    "_marker_value",
+    "_normalise_value",
+    "_payload_for_delta",
     "_role_action_from_readback",
     "_roles_from_readback",
-    "_payload_for_delta",
-    "_marker_value",
 ]

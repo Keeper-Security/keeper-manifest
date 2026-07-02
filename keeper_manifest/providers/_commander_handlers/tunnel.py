@@ -335,9 +335,9 @@ def _command_class(name: str, change: Change) -> type[Any]:
 
 
 __all__ = [
-    "TunnelHandler",
     "_TUNNEL_MODULE",
     "_TUNNEL_RESOURCE_TYPES",
+    "TunnelHandler",
     "_change_payload",
     "_command_class",
     "_connection_command_kwargs",

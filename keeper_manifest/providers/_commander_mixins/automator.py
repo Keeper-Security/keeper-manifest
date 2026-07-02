@@ -95,8 +95,8 @@ def _run_command(
 
 __all__ = [
     "_AUTOMATOR_MODULE",
-    "_AutomatorMixin",
     "_RESOURCE_TYPE",
+    "_AutomatorMixin",
     "_automator_plan_changes",
     "_ensure_keepercommander_version_for_apply",
     "_normalise_list_result",

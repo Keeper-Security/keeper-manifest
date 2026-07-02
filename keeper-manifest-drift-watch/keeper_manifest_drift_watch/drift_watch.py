@@ -222,7 +222,7 @@ def _notify_slack(drift: DriftResult, config: WatchConfig) -> None:
         with urllib.request.urlopen(req, timeout=10):  # nosec B310 — Slack webhook URL is user-configured and validated to https scheme
             pass
         logger.info("Slack drift alert sent for %s", drift.manifest_path)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Slack notification failed: %s", exc)
 
 
@@ -287,7 +287,7 @@ def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
                 drift.manifest_path,
             )
             return ticket
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("ServiceNow notification failed: %s", exc)
         return None
 
@@ -459,7 +459,7 @@ def watch_loop(config: WatchConfig) -> None:
                     _open_github_pr(drift, config, branch)
                 else:
                     logger.info("dry_run=True — skipping PR creation")
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("Unexpected error watching %s", manifest_path)
 
         if drift_detected_in_loop:

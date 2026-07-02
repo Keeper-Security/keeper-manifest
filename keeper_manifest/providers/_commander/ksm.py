@@ -36,12 +36,12 @@ _KSM_UPSTREAM_GAP_NEXT_ACTIONS = {
         "Commander 18.0.0 has no `secrets-manager access update --allowed-ip` or "
         "`secrets-manager access lock/unlock` verb; use the Secrets Manager console"
     ),
-    "ksm_secret_metadata": (
+    "ksm_secret_metadata": (  # nosec B105
         "Commander 18.0.0 has no `secrets-manager secret move` or "
         "`secrets-manager secret folder update` verb; manage vault folder placement "
         "through keeper-vault manifests or the Keeper UI"
     ),
-    "ksm_secret_folder_placement": (
+    "ksm_secret_folder_placement": (  # nosec B105
         "Commander 18.0.0 has no `secrets-manager secret move` or "
         "`secrets-manager secret folder update` verb; manage vault folder placement "
         "through keeper-vault manifests or the Keeper UI"

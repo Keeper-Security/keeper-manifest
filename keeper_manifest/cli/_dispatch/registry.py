@@ -244,7 +244,7 @@ _APPLY_DISPATCH: dict[str, str] = {
     "policy": "apply_policy_plan",
     "ai_act": "apply_ai_act_plan",
     "ai_policy": "apply_ai_policy_plan",
-    "ai_token": "apply_ai_token_plan",
+    "ai_token": "apply_ai_token_plan",  # nosec B105
     "cmmc": "apply_cmmc_plan",
     "dora": "apply_dora_plan",
     "pqc": "apply_pqc_plan",
@@ -263,7 +263,7 @@ _APPLY_DISPATCH: dict[str, str] = {
     "compliance_m": "apply_compliance_m_plan",
     "cspm": "apply_cspm_plan",
     "evidence_stream": "apply_evidence_stream_plan",
-    "secret_scanner": "apply_secret_scanner_plan",
+    "secret_scanner": "apply_secret_scanner_plan",  # nosec B105
     "device_approval": "apply_device_approval_plan",
     "automator": "apply_automator_plan",
     "keeper_drive_m": "apply_keeper_drive_m_plan",

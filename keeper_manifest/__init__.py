@@ -29,11 +29,11 @@ def _package_version() -> str:
 __version__ = _package_version()
 
 __all__ = [
-    "api",
-    "shim",
-    "VaultManifestV1",
-    "SharingManifestV1",
     "KsmManifestV1",
     "PolicyManifestV1",
+    "SharingManifestV1",
+    "VaultManifestV1",
     "__version__",
+    "api",
+    "shim",
 ]

@@ -24,7 +24,7 @@ class AttestationRequirement(StrEnum):
     none_ = "none"  # no attestation (low security)
     signed_jwt = "signed_jwt"  # sub-agent must present signed JWT from orchestrator
     spiffe = "spiffe"  # sub-agent must present SPIFFE SVID
-    ksm_token = "ksm_token"  # sub-agent must present KSM-issued capability token
+    ksm_token = "ksm_token"  # sub-agent must present KSM-issued capability token  # nosec B105
 
 
 class DelegationScope(BaseModel):
@@ -61,7 +61,7 @@ class AgentDelegationRule(BaseModel):
     )
     mode: DelegationMode = DelegationMode.attenuation
     attestation: AttestationRequirement = AttestationRequirement.signed_jwt
-    scope: DelegationScope = Field(default_factory=lambda: DelegationScope())  # type: ignore[call-arg]
+    scope: DelegationScope = Field(default_factory=DelegationScope)  # type: ignore[call-arg]
     audit_log: bool = Field(True)
     revoke_on_orchestrator_exit: bool = Field(
         True,

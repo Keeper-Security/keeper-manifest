@@ -673,7 +673,7 @@ class MspTargetAdminBootstrapHandler:
                 "totp_enrolled_server_side": False,
                 "totp_enrolment_required": True,
                 "totp_issuer": issuer,
-                "totp_secret_generation_failed": True,
+                "totp_secret_generation_failed": True,  # nosec B105
             }
 
         local_otpauth_uri = _build_otpauth_uri(
@@ -1127,8 +1127,8 @@ class MspTargetAdminBootstrapHandler:
 
 
 __all__ = [
-    "MspTargetAdminBootstrapHandler",
     "LOGGER",
+    "MspTargetAdminBootstrapHandler",
     "_TotpWriteSkipped",
     "_build_otpauth_uri",
     "_find_user_keeper_uid_by_email",

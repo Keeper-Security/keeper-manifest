@@ -35,7 +35,7 @@ class TerraformProvider(Provider):
         """Build a Terraform delivery plan for the manifest mappings."""
         if not (self.workdir / ".terraform").exists():
             plan = _create_plan(manifest)
-            setattr(plan, "_terraform_manifest", manifest)
+            plan._terraform_manifest = manifest
             return plan
 
         try:
@@ -72,7 +72,7 @@ class TerraformProvider(Provider):
             ChangeKind.UPDATE if has_changes else ChangeKind.NOOP,
             reason=None if has_changes else "terraform plan reported no changes",
         )
-        setattr(plan, "_terraform_manifest", manifest)
+        plan._terraform_manifest = manifest
         return plan
 
     def apply(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:

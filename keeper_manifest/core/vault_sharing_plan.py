@@ -75,7 +75,7 @@ def build_vault_sharing_plan(
         ),
         vault_sharing_apply_order(manifest),
     )
-    setattr(plan, "allow_delete", allow_delete)
+    plan.allow_delete = allow_delete
     return plan
 
 

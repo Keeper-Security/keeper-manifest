@@ -351,9 +351,9 @@ def _run_command(
 
 
 __all__ = [
-    "AutomatorHandler",
     "_AUTOMATOR_MODULE",
     "_RESOURCE_TYPE",
+    "AutomatorHandler",
     "_automator_plan_changes",
     "_normalise_list_result",
     "_normalise_row",

@@ -262,8 +262,8 @@ def load_enterprise_manifest(document: dict[str, Any]) -> EnterpriseManifestV1:
 
 
 __all__ = [
-    "ENTERPRISE_FAMILY",
     "ENTERPRISE_CONFIG_RESOURCE_TYPES",
+    "ENTERPRISE_FAMILY",
     "Alias",
     "Enforcement",
     "EnterpriseManifestV1",

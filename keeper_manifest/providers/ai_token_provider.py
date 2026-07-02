@@ -16,9 +16,9 @@ from keeper_manifest.providers.rest_provider_base import (
     plan_has_mutations,
 )
 
-AI_TOKEN_FAMILY = "ai-token.v1"
+AI_TOKEN_FAMILY = "ai-token.v1"  # nosec B105
 _BLOCKS = ("tokens",)
-_RESOURCE_TO_BLOCK = {"ai_capability_token": "tokens"}
+_RESOURCE_TO_BLOCK = {"ai_capability_token": "tokens"}  # nosec B105
 _NEXT_ACTION = (
     "Keeper needs to ship or document AI capability-token bundle REST verbs; "
     "until then set KEEPER_MANIFEST_KEEPER_AI_TOKEN_ENDPOINT_BASE or the read/write endpoint "

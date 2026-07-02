@@ -1293,8 +1293,8 @@ def compute_sharing_diff(
 __all__ = [
     "_RECORD_SHARE_RESOURCE",
     "_SHARED_FOLDER_RESOURCE",
-    "_SHARING_FOLDER_RESOURCE",
     "_SHARE_FOLDER_RESOURCE",
+    "_SHARING_FOLDER_RESOURCE",
     "_compute_folders_changes",
     "_compute_record_shares_changes",
     "_compute_share_folders_changes",

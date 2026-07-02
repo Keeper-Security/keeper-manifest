@@ -490,7 +490,7 @@ def _normalise_value(value: Any) -> Any:
     if isinstance(value, list):
         normalised = [_normalise_value(item) for item in value]
         if all(not isinstance(item, dict | list) for item in normalised):
-            return sorted(normalised, key=lambda item: str(item))
+            return sorted(normalised, key=str)
         return sorted(normalised, key=lambda item: json.dumps(item, sort_keys=True))
     if isinstance(value, dict):
         return {key: _normalise_value(value[key]) for key in sorted(value)}

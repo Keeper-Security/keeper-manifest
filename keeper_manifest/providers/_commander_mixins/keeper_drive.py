@@ -92,15 +92,15 @@ class _KeeperDriveMixin:
 
 
 __all__ = [
-    "KeeperDriveHandler",
-    "_KeeperDriveMixin",
-    "_KEEPER_DRIVE_FAMILY",
-    "_FOLDER_TYPE",
     "_FILE_TYPE",
-    "_SHARE_TYPE",
+    "_FOLDER_TYPE",
+    "_KEEPER_DRIVE_FAMILY",
     "_PERMISSION_ROLE_NAMES",
     "_PERMISSION_ROLE_TYPES",
     "_ROLE_TYPE_TO_PERMISSION",
+    "_SHARE_TYPE",
+    "KeeperDriveHandler",
+    "_KeeperDriveMixin",
     "_identifier_candidates",
     "_is_folder_key_missing_error",
     "_item_value",

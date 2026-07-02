@@ -21,7 +21,7 @@ from keeper_manifest.providers._commander_mixins._shared import (
 )
 
 _RESOURCE_TYPE = "enterprise_api_key"
-_TOKEN_REDACTED = "***REDACTED***"
+_TOKEN_REDACTED = "***REDACTED***"  # nosec B105
 
 GetKeeperParams = Callable[[], Any]
 SessionRefresh = Callable[[Callable[[], Any]], Any]
@@ -391,8 +391,8 @@ def _delete_token_id(change: Change) -> int:
 
 
 __all__ = [
-    "EnterpriseApiKeyHandler",
     "_TOKEN_REDACTED",
+    "EnterpriseApiKeyHandler",
     "_api_key_plan_changes",
     "_commander_roles",
     "_delete_token_id",

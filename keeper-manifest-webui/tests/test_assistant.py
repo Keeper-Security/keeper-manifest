@@ -57,7 +57,7 @@ def test_assistant_status_unconfigured_lists_bound_tools(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(assistant_routes, "_load_mcp_runtime", lambda: _fake_runtime())
+    monkeypatch.setattr(assistant_routes, "_load_mcp_runtime", _fake_runtime)
 
     res = client.get("/api/assistant/status")
 
@@ -79,7 +79,7 @@ def test_assistant_chat_without_key_returns_friendly_message(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(assistant_routes, "_load_mcp_runtime", lambda: _fake_runtime())
+    monkeypatch.setattr(assistant_routes, "_load_mcp_runtime", _fake_runtime)
 
     res = client.post(
         "/api/assistant/chat",
@@ -228,7 +228,7 @@ def test_invoke_tool_requires_active_manifest(monkeypatch: pytest.MonkeyPatch) -
 def test_chat_request_rejects_oversized_payloads_friendly(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(assistant_routes, "_load_mcp_runtime", lambda: _fake_runtime())
+    monkeypatch.setattr(assistant_routes, "_load_mcp_runtime", _fake_runtime)
 
     res = client.post(
         "/api/assistant/chat",

@@ -514,9 +514,9 @@ def _recipients_from_alert(recipients: Any) -> list[dict[str, Any]]:
 
 
 __all__ = [
-    "SiemHandler",
     "_AUDIT_ALERTS_MODULE",
     "_NEXT_ACTION",
+    "SiemHandler",
     "_alert_create_kwargs",
     "_alert_target",
     "_alert_update_kwargs",

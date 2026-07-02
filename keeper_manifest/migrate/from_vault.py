@@ -256,6 +256,6 @@ def _guide(count: int) -> str:
 
 def _mock_vault_secrets() -> list[VaultSecret]:
     return [
-        VaultSecret("secret/myapp/database", {"username": "app", "password": "mock-password"}),
+        VaultSecret("secret/myapp/database", {"username": "app", "password": "mock-password"}),  # nosec B105
         VaultSecret("secret/myapp/api", {"api_key": "mock-api-key"}),
     ]

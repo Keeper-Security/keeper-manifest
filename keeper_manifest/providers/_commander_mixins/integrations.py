@@ -156,6 +156,8 @@ __all__ = [
     "_IntegrationsMixin",
     "_boolish",
     "_discover_command_rows",
+    "_ensure_enterprise_loaded",
+    "_ensure_keepercommander_version_for_apply",
     "_event_types_from_readback",
     "_expiry_days_to_expires",
     "_find_desired_by_name",
@@ -169,6 +171,4 @@ __all__ = [
     "_roles_from_readback",
     "_run_command",
     "_string_or_none",
-    "_ensure_keepercommander_version_for_apply",
-    "_ensure_enterprise_loaded",
 ]

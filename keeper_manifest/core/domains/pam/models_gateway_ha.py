@@ -68,7 +68,7 @@ class GatewayHaCluster(BaseModel):
         default_factory=list,
         description="Gateway members in this cluster (min 2 for HA)",
     )
-    health_check: GatewayHaHealthCheck = Field(default_factory=lambda: GatewayHaHealthCheck())  # type: ignore[call-arg]
+    health_check: GatewayHaHealthCheck = Field(default_factory=GatewayHaHealthCheck)  # type: ignore[call-arg]
     failover_delay_seconds: int = Field(
         0,
         ge=0,

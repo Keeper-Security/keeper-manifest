@@ -19,14 +19,14 @@ from keeper_manifest.core.errors import SchemaError
 POLICY_FAMILY: Literal["keeper-policy.v1"] = "keeper-policy.v1"
 KEEPER_POLICY_FAMILY: Literal["keeper-policy.v1"] = POLICY_FAMILY
 
-PASSWORD_POLICY = "password_policy"
+PASSWORD_POLICY = "password_policy"  # nosec B105
 SHARING_POLICY = "sharing_policy"
 TWO_FA_POLICY = "two_fa_policy"
 IP_ALLOWLIST_POLICY = "ip_allowlist_policy"
 SESSION_TIMEOUT_POLICY = "session_timeout_policy"
 AUDIT_POLICY = "audit_policy"
 
-PASSWORD_POLICY_NAME = "password-policy"
+PASSWORD_POLICY_NAME = "password-policy"  # nosec B105
 SHARING_POLICY_NAME = "sharing-policy"
 TWO_FA_POLICY_NAME = "2FA-policy"
 IP_ALLOWLIST_POLICY_NAME = "ip-allowlist-policy"

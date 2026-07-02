@@ -159,10 +159,10 @@ class _EnterpriseMixin:
 
 
 __all__ = [
-    "EnterpriseHandler",
     "_ENTERPRISE_NODE_REF_PREFIX",
     "_ENTERPRISE_ROLE_REF_PREFIX",
     "_ENTERPRISE_TEAM_REF_PREFIX",
+    "EnterpriseHandler",
     "_EnterpriseMixin",
     "_ensure_enterprise_snapshot_for_role_enforcement",
     "_ensure_keepercommander_version_for_apply",

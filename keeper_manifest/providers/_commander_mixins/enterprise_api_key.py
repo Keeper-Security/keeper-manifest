@@ -78,8 +78,8 @@ class _EnterpriseApiKeyMixin:
 
 
 __all__ = [
-    "_EnterpriseApiKeyMixin",
     "_TOKEN_REDACTED",
+    "_EnterpriseApiKeyMixin",
     "_api_key_plan_changes",
     "_commander_roles",
     "_delete_token_id",

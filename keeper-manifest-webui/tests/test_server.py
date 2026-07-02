@@ -778,7 +778,7 @@ def test_registry_reap_helper_uses_call_later(
             captured["delay"] = delay
             captured["callback"] = callback
 
-    monkeypatch.setattr(asyncio, "get_running_loop", lambda: _FakeLoop())
+    monkeypatch.setattr(asyncio, "get_running_loop", _FakeLoop)
 
     registry: dict[str, object] = {}
     fake_run = type("_R", (), {"run_id": "abc", "_permit_released": False})()

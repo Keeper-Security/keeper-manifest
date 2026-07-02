@@ -31,7 +31,7 @@ ENTERPRISE_RESOURCE_BY_BLOCK = {
 KSM_BLOCKS = ("apps", "tokens", "clients", "record_shares", "config_outputs")
 KSM_BLOCK_BY_RESOURCE = {
     "ksm_app": "apps",
-    "ksm_token": "tokens",
+    "ksm_token": "tokens",  # nosec B105
     "ksm_client": "clients",
     "ksm_record_share": "record_shares",
     "ksm_config_output": "config_outputs",

@@ -1160,4 +1160,4 @@ def _field_diff(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     return sorted(changed)
 
 
-__all__ = ["Change", "ChangeKind", "compute_diff", "CollisionError", "ConflictError"]
+__all__ = ["Change", "ChangeKind", "CollisionError", "ConflictError", "compute_diff"]

@@ -43,4 +43,4 @@ def get_transformer(file_type: str) -> BaseTransformer:
     return _REGISTRY.get(file_type, _REGISTRY["unknown"])
 
 
-__all__ = ["get_transformer", "BaseTransformer"]
+__all__ = ["BaseTransformer", "get_transformer"]

@@ -79,8 +79,8 @@ class _MspMixin:
 
 
 __all__ = [
-    "MspHandler",
-    "_MspMixin",
     "_MSP_CONTEXT_LOCK",
     "_MSP_THREAD_LOCAL",
+    "MspHandler",
+    "_MspMixin",
 ]

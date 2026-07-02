@@ -140,9 +140,9 @@ except ImportError:
 
 
 if not hasattr(MockProvider, "adopt_managed_companies"):
-    setattr(MockProvider, "adopt_managed_companies", _mock_adopt_managed_companies)
+    MockProvider.adopt_managed_companies = _mock_adopt_managed_companies
 if not hasattr(CommanderCliProvider, "adopt_managed_companies"):
-    setattr(CommanderCliProvider, "adopt_managed_companies", _commander_adopt_managed_companies)
+    CommanderCliProvider.adopt_managed_companies = _commander_adopt_managed_companies
 
 
 @dataclass

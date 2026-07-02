@@ -44,11 +44,11 @@ def load_vault_sharing_manifest(document: dict[str, Any]) -> VaultSharingManifes
 
 
 __all__ = [
+    "SHARING_FAMILY",
+    "VAULT_SHARING_FAMILY",
     "FolderGranteePermissions",
     "Grantee",
     "RecordPermissions",
-    "SHARING_FAMILY",
-    "VAULT_SHARING_FAMILY",
     "VaultSharingFolder",
     "VaultSharingManifestV1",
     "VaultSharingRecordShare",

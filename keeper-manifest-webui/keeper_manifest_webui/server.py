@@ -320,7 +320,7 @@ def _run_keeper_manifest(
     cmd = [*_keeper_manifest_executable(), *translated_args]
     started = time.monotonic()
     try:
-        proc = subprocess.run(  # noqa: S603 - args validated above
+        proc = subprocess.run(
             cmd,
             capture_output=True,
             text=True,
@@ -929,7 +929,6 @@ if __name__ == "__main__":  # pragma: no cover
 
 
 __all__ = [
-    "read_text_limited",
     "CliExecuteRequest",
     "ManifestWriteRequest",
     "MigrateApplyRequest",
@@ -937,9 +936,10 @@ __all__ = [
     "MigrateInjectSdkRequest",
     "MigratePlanRequest",
     "MigrateScanRequest",
-    "ReportRequest",
     "Query",
+    "ReportRequest",
     "StaticFiles",
     "create_app",
+    "read_text_limited",
     "run",
 ]

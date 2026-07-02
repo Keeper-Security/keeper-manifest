@@ -174,8 +174,8 @@ def load_identity_manifest(document: dict[str, Any]) -> IdentityManifestV1:
 
 __all__ = [
     "IDENTITY_FAMILY",
-    "IdentityDomain",
     "IdentityAutomator",
+    "IdentityDomain",
     "IdentityManifestV1",
     "IdentityOutboundEmail",
     "IdentityScimProvisioning",

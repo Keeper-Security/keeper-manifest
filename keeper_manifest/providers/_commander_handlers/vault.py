@@ -568,7 +568,7 @@ class VaultHandler:
                 first_change = first_change or change
         if not removed_count:
             return
-        setattr(plan, "requires_allow_delete", True)
+        plan.requires_allow_delete = True
         if getattr(plan, "allow_delete", False) is True:
             return
         assert first_change is not None
@@ -636,7 +636,7 @@ class VaultHandler:
             old_current = getattr(params, "current_folder", None)
             had_current = hasattr(params, "current_folder")
             target_current = self._vault_shared_folder_create_parent(params)
-            setattr(params, "current_folder", target_current)
+            params.current_folder = target_current
             buf_out = io.StringIO()
             buf_err = io.StringIO()
             try:
@@ -654,7 +654,7 @@ class VaultHandler:
                     )
             finally:
                 if had_current:
-                    setattr(params, "current_folder", old_current)
+                    params.current_folder = old_current
                 elif hasattr(params, "current_folder"):
                     delattr(params, "current_folder")
             api.sync_down(params)

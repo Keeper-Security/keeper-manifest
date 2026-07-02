@@ -24,7 +24,7 @@ class ComplianceFramework(StrEnum):
 
 
 class ReportType(StrEnum):
-    password_report = "password-report"
+    password_report = "password-report"  # nosec B105
     compliance_report = "compliance-report"
     risk_report = "risk-report"
     security_audit = "security-audit"
@@ -98,7 +98,7 @@ class ComplianceBundleManifestV1(BaseModel):
     version: str = "1"
     manager: str = "keeper_manifest"
     frameworks: list[ComplianceFramework] = Field(default_factory=list)
-    scope: ComplianceBundleScope = Field(default_factory=lambda: ComplianceBundleScope())  # type: ignore[call-arg]
+    scope: ComplianceBundleScope = Field(default_factory=ComplianceBundleScope)  # type: ignore[call-arg]
     controls: list[ControlMapping] = Field(default_factory=list)
     attestation_records: list[AttestationRecord] = Field(
         default_factory=list,
@@ -112,6 +112,6 @@ class ComplianceBundleManifestV1(BaseModel):
         description="Directory to write evidence files",
     )
     state: ComplianceBundleState = Field(
-        default_factory=lambda: ComplianceBundleState(),  # type: ignore[call-arg]
+        default_factory=ComplianceBundleState,  # type: ignore[call-arg]
         description="Externally maintained evidence generation state",
     )

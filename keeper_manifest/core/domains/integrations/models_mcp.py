@@ -17,9 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field
 class McpCredentialSlot(StrEnum):
     api_key = "api_key"
     database_url = "database_url"
-    oauth_token = "oauth_token"
+    oauth_token = "oauth_token"  # nosec B105
     service_account = "service_account"
-    webhook_secret = "webhook_secret"
+    webhook_secret = "webhook_secret"  # nosec B105
     custom = "custom"
 
 

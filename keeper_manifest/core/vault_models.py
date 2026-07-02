@@ -70,7 +70,7 @@ _VAULT_COMMANDER_RECORD_TYPE_ALIASES = {
 }
 _VAULT_FIELD_TYPE_ALIASES = {
     "file_ref": "fileRef",
-    "secret_question": "securityQuestion",
+    "secret_question": "securityQuestion",  # nosec B105
 }
 _VAULT_L2_ALLOWED_FIELD_TYPES = {
     "bankAccount": frozenset(

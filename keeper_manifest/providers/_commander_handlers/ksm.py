@@ -1494,7 +1494,7 @@ class KsmHandler:
             {
                 "dry_run": False,
                 "command": argv,
-                "token_created": True,
+                "token_created": True,  # nosec B105
                 "otat_present": otat_present,
                 # stashed_uid is a SHA-256 prefix of the OTAT URL — traceability
                 # without URL exposure. Operator can match via Commander KSM token list.
@@ -2246,10 +2246,10 @@ class KsmHandler:
 
 
 __all__ = [
-    "KsmHandler",
     "_KSM_APP_LIST_AUTH_TOKENS",
     "_KSM_DISCOVER_BLOCKS",
     "_OTAT_URL_RE",
+    "KsmHandler",
     "_extract_otat_url",
     "_ksm_allowed_ips_for_client",
     "_ksm_app_list_error_is_empty_inventory",

@@ -53,11 +53,11 @@ def build_plan(
         )
 
     plan_obj = cast("Plan", runtime.core_build_plan(bundle.manifest_name, changes, bundle.order))
-    setattr(plan_obj, "allow_delete", allow_delete)
+    plan_obj.allow_delete = allow_delete
     if bundle.k8s_eso is not None:
-        setattr(plan_obj, "_k8s_eso_manifest", bundle.k8s_eso)
+        plan_obj._k8s_eso_manifest = bundle.k8s_eso
     elif bundle.terraform is not None:
-        setattr(plan_obj, "_terraform_manifest", bundle.terraform)
+        plan_obj._terraform_manifest = bundle.terraform
     enforce_lock_gate(runtime, ctx, plan_obj, manifest_path)
     return plan_obj
 

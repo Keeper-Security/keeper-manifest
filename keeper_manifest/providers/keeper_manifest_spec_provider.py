@@ -1072,16 +1072,16 @@ def spec_provider_for_cli(
 
 
 __all__ = [
-    "CommanderSpecBackend",
     "DEFAULT_SPECS_FOLDER_NAME",
     "ENV_FOLDER_NAME",
     "ENV_FOLDER_UID",
     "ENV_KSM_CONFIG",
+    "MANIFEST_YAML_LABEL",
+    "META_LABELS",
+    "CommanderSpecBackend",
     "InMemorySpecBackend",
     "KeeperManifestSpecProvider",
     "LiveSpecRecord",
-    "MANIFEST_YAML_LABEL",
-    "META_LABELS",
     "SpecRecordBackend",
     "make_mock_provider",
     "spec_provider_for_cli",

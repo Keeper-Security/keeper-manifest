@@ -49,7 +49,7 @@ AGENT_KIT_FAMILY = "keeper-agent-kit.v1"  # private: SAK policy governance
 CSPM_REMEDIATION_FAMILY = (
     "cspm-remediation.v1"  # private: CSPM → Keeper Manifest remediation bridge
 )
-SECRET_SCANNER_FAMILY = "secret-scanner-bridge.v1"  # private: GHAS secret scanning → PAM rotation
+SECRET_SCANNER_FAMILY = "secret-scanner-bridge.v1"  # private: GHAS secret scanning → PAM rotation  # nosec B105
 DEVICE_APPROVAL_FAMILY = (
     "device-approval.v1"  # wired: enterprise device auto-approval via approve_user_devices
 )
@@ -65,7 +65,7 @@ CONNECTION_PROFILE_FAMILY = (
 EPM_POLICY_FAMILY = "epm-policy.v1"  # semi-public: endpoint privilege application control rules
 SPIFFE_BINDING_FAMILY = "spiffe-binding.v1"  # private/preview: SPIFFE workload identity → PAM
 AI_TOKEN_FAMILY = (
-    "ai-token.v1"  # private/preview: short-lived scoped capability bundles for AI agents
+    "ai-token.v1"  # private/preview: short-lived scoped capability bundles for AI agents  # nosec B105
 )
 AI_POLICY_FAMILY = "keeper-ai-policy.v1"  # private/preview: AI-powered session governance policies
 AI_AGENT_FAMILY = "ai-agent.v1"

@@ -83,7 +83,7 @@ class K8sEsoProvider(Provider):
                 )
 
         plan = build_plan(manifest.k8s_eso_schema, changes, order)
-        setattr(plan, "_k8s_eso_manifest", manifest)
+        plan._k8s_eso_manifest = manifest
         return plan
 
     def apply(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
@@ -161,7 +161,7 @@ class K8sEsoProvider(Provider):
         ]
         order = [_resource_uid_ref(r) for r in desired]
         plan = build_plan(manifest.k8s_eso_schema, changes, order)
-        setattr(plan, "_k8s_eso_manifest", manifest)
+        plan._k8s_eso_manifest = manifest
         return plan
 
     def unsupported_capabilities(self, manifest: object = None) -> list[str]:  # noqa: ARG002

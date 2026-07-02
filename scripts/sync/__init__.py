@@ -18,17 +18,17 @@ from scripts.sync.snapshot import check_mode_detects_drift, main
 from scripts.sync.utils import _read_sync_text
 
 __all__ = [
-    "_read_sync_text",
     "ResourceLimitError",
+    "_read_sync_text",
     "build_local_baseline",
-    "check_local_baseline",
-    "run_local_baseline_audit",
-    "extract_argparse_flags",
-    "extract_enforcements",
-    "parse_readme_shapes",
     "build_snapshot",
-    "extract_commander_pin",
-    "render_markdown",
+    "check_local_baseline",
     "check_mode_detects_drift",
+    "extract_argparse_flags",
+    "extract_commander_pin",
+    "extract_enforcements",
     "main",
+    "parse_readme_shapes",
+    "render_markdown",
+    "run_local_baseline_audit",
 ]

@@ -596,4 +596,4 @@ class MspHandler:
         return outcomes
 
 
-__all__ = ["MspHandler", "_MSP_CONTEXT_LOCK", "_MSP_THREAD_LOCAL"]
+__all__ = ["_MSP_CONTEXT_LOCK", "_MSP_THREAD_LOCAL", "MspHandler"]

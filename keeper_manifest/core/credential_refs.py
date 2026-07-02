@@ -78,8 +78,8 @@ CREDENTIAL_REF_KEYS: frozenset[str] = frozenset(
 
 # Target field a ref resolves to (ref_key → manifest_field)
 _REF_TARGET: dict[str, str] = {
-    "password_ksm_ref": "password",
-    "password_env_ref": "password",
+    "password_ksm_ref": "password",  # nosec B105
+    "password_env_ref": "password",  # nosec B105
     "otp_ksm_ref": "otp",
     "otp_env_ref": "otp",
     "value_ksm_ref": "value",

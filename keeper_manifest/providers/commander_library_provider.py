@@ -419,4 +419,4 @@ class CommanderLibraryProvider(Provider):
         return []
 
 
-__all__ = ["CommanderLibraryProvider", "_PROMOTION_GATE_CONDITIONS"]
+__all__ = ["_PROMOTION_GATE_CONDITIONS", "CommanderLibraryProvider"]

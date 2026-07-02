@@ -41,7 +41,7 @@ _WILDCARD_SCOPE_REMEDIATION = "Replace wildcard scope with explicit permissions.
 _ROTATION_REMEDIATION = "Enable rotation_settings with an appropriate schedule."
 _BREACH_REMEDIATION = "Rotate immediately and remove breach indicators from notes."
 _ENV_VAR_REMEDIATION = "Use KSM record references instead of environment variable placeholders."
-_SECRET_CLASS_REMEDIATION = "Set secret_class on each resource for policy grouping."
+_SECRET_CLASS_REMEDIATION = "Set secret_class on each resource for policy grouping."  # nosec B105
 
 
 def refuse_shared_credential(doc: dict[str, Any]) -> list[RefusalViolation]:

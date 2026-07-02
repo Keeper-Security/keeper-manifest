@@ -26,12 +26,12 @@ from keeper_manifest.governance.proposals import (
 from keeper_manifest.governance.refusal import RefusalRow, evaluate_refusal_pack
 
 __all__ = [
+    "RefusalRow",
     "blast_radius",
+    "build_audit_entry",
+    "evaluate_refusal_pack",
     "policy_check",
     "propose_offboard",
     "propose_revoke",
     "propose_rotation",
-    "RefusalRow",
-    "evaluate_refusal_pack",
-    "build_audit_entry",
 ]

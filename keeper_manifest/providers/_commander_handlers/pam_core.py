@@ -865,7 +865,7 @@ class PamCoreHandler:
                         {
                             "dry_run": False,
                             "manager_marker": "not-applicable",
-                            "one_time_token_returned": True,
+                            "one_time_token_returned": True,  # nosec B105
                             "manifest": plan.manifest_name,
                         },
                     )
@@ -1732,10 +1732,10 @@ class PamCoreHandler:
             "network_cidr": "--network-cidr",
             "aws_id": "--aws-id",
             "aws_access_key_id": "--access-key-id",
-            "aws_secret_access_key": "--access-secret-key",
+            "aws_secret_access_key": "--access-secret-key",  # nosec B105
             "az_entra_id": "--azure-id",
             "az_client_id": "--client-id",
-            "az_client_secret": "--client-secret",
+            "az_client_secret": "--client-secret",  # nosec B105
             "az_subscription_id": "--subscription_id",
             "az_tenant_id": "--tenant-id",
             "dom_domain_id": "--domain-id",
@@ -1823,7 +1823,7 @@ class PamCoreHandler:
         if target_mc:
             rows = self._with_mc_context(
                 target_mc,
-                lambda mc_params: self._pam_gateway_rows_with_params(mc_params),
+                self._pam_gateway_rows_with_params,
             )
             self._set_provider_attr(cache_attr, rows)
             return rows  # type: ignore[no-any-return]

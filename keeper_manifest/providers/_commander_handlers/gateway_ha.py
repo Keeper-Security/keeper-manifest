@@ -286,10 +286,10 @@ def _argv(gateway: str, max_instances: int) -> list[str]:
 
 
 __all__ = [
-    "GatewayHaHandler",
     "_COMMAND",
-    "_UPGRADE_NEXT_ACTION",
     "_UNSUPPORTED_NEXT_ACTION",
+    "_UPGRADE_NEXT_ACTION",
+    "GatewayHaHandler",
     "_argv",
     "_change_payload",
     "_gateway_selector",

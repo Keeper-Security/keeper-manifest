@@ -82,9 +82,9 @@ class RotationPolicy(BaseModel):
         default_factory=list,
         description="List of Keeper Manifest uid_refs this policy applies to",
     )
-    schedule: RotationSchedule = Field(default_factory=lambda: RotationSchedule())  # type: ignore[call-arg]
-    password: RotationPasswordPolicy = Field(default_factory=lambda: RotationPasswordPolicy())  # type: ignore[call-arg]
-    notification: RotationNotification = Field(default_factory=lambda: RotationNotification())  # type: ignore[call-arg]
+    schedule: RotationSchedule = Field(default_factory=RotationSchedule)  # type: ignore[call-arg]
+    password: RotationPasswordPolicy = Field(default_factory=RotationPasswordPolicy)  # type: ignore[call-arg]
+    notification: RotationNotification = Field(default_factory=RotationNotification)  # type: ignore[call-arg]
     rotation_profile: str | None = Field(
         None,
         pattern=r"^(general|iam_user|scripts_only)$",

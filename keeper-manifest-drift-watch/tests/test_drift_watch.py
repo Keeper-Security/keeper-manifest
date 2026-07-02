@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 pytest.importorskip("keeper_manifest_drift_watch.drift_watch")
-from keeper_manifest_drift_watch.drift_watch import (  # noqa: E402
+from keeper_manifest_drift_watch.drift_watch import (
     DriftResult,
     WatchConfig,
     _format_pr_body,

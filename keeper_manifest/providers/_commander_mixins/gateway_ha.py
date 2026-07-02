@@ -54,9 +54,9 @@ class _GatewayHaMixin:
 
 __all__ = [
     "_COMMAND",
-    "_GatewayHaMixin",
     "_UNSUPPORTED_NEXT_ACTION",
     "_UPGRADE_NEXT_ACTION",
+    "_GatewayHaMixin",
     "_argv",
     "_change_payload",
     "_ensure_keepercommander_version_for_apply",

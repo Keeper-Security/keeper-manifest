@@ -92,7 +92,7 @@ class DoraProfileManifestV1(BaseModel):
         description="Legal Entity Identifier (LEI) for the regulated entity",
     )
     controls: list[DoraControlMapping] = Field(default_factory=list)
-    reporting: DoraReportingConfig = Field(default_factory=lambda: DoraReportingConfig())  # type: ignore[call-arg]
+    reporting: DoraReportingConfig = Field(default_factory=DoraReportingConfig)  # type: ignore[call-arg]
     reviewed_by: str | None = None
     review_date: str | None = Field(
         None,

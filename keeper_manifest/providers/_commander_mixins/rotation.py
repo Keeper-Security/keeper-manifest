@@ -94,13 +94,13 @@ class _RotationMixin:
 
 
 __all__ = [
+    "_SCHEDULE_ALIAS",
     "RotationHandler",
     "_RotationMixin",
+    "_encode_router_uid",
     "_ensure_keepercommander_version_for_apply",
     "_normalise_rotation_readback",
-    "_SCHEDULE_ALIAS",
-    "_encode_router_uid",
-    "_rotation_readback_schedule_type",
     "_rotation_readback_enabled",
+    "_rotation_readback_schedule_type",
     "_sync_down_with_rotation_cache_stash",
 ]
