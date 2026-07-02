@@ -54,6 +54,7 @@ def _run_discover(resource_type: str, *, timeout: int = 8) -> list[dict[str, Any
             capture_output=True,
             text=True,
             timeout=timeout,
+        check=False,
         )
         if result.returncode != 0:
             return []

@@ -104,7 +104,7 @@ def require_safe_url(
         )
     try:
         ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
+    except ValueError as exc:
         try:
             infos = socket.getaddrinfo(host, None)
         except OSError:
@@ -113,5 +113,5 @@ def require_safe_url(
             if is_imds_host(str(info[4][0])):
                 raise ValueError(
                     f"{context} host {host!r} resolves to a link-local/IMDS address (SSRF guard)"
-                )
+                ) from exc
     return url

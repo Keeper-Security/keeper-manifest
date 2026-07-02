@@ -59,7 +59,7 @@ def km_plan(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
             str(path),
             "--json",
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=_TIMEOUT)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=_TIMEOUT, check=False)
         changes: list[Any] = []
         summary: dict[str, Any] = {}
         manifest_name: str = ""

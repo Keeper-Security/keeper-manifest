@@ -654,7 +654,7 @@ def register_streaming_routes(
         try:
             return json.loads(record_file.read_text(encoding="utf-8"))
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc))
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 def _consteq(a: str, b: str) -> bool:

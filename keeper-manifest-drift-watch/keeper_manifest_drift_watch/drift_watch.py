@@ -106,6 +106,7 @@ def _run_keeper_manifest_plan(manifest_path: str, *, repo_dir: str | None = None
         result = subprocess.run(
             ["keeper-manifest", "plan", manifest_path, "--json"],
             **run_kwargs,
+        check=False,
         )
         if result.returncode not in (0, 2):
             return DriftResult(
@@ -321,7 +322,7 @@ def _create_and_push_branch(
         run_common["cwd"] = repo_dir
     try:
         for argv in git_steps:
-            result = subprocess.run(argv, **run_common)
+            result = subprocess.run(argv, **run_common, check=False)
             if argv[:3] == ["git", "checkout", "-b"] and result.returncode == 0:
                 checked_out_branch = True
             if result.returncode != 0:
@@ -332,6 +333,7 @@ def _create_and_push_branch(
                 restore = subprocess.run(
                     ["git", "checkout", base_branch],
                     **run_common,
+                check=False,
                 )
                 checked_out_branch = restore.returncode != 0
                 if restore.returncode != 0:
@@ -348,6 +350,7 @@ def _create_and_push_branch(
                 restore = subprocess.run(
                     ["git", "checkout", base_branch],
                     **run_common,
+                check=False,
                 )
                 if restore.returncode != 0:
                     detail = (restore.stderr or restore.stdout or "").strip()
@@ -409,6 +412,7 @@ def _open_github_pr(
                 "drift-remediation",
             ],
             **gh_kwargs,
+        check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.error("Failed to open PR: %s", exc)

@@ -36,7 +36,7 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
         except ValueError as exc:
             raise HTTPException(
                 status_code=400, detail=f"Invalid command string or unmatched quotes: {exc}"
-            )
+            ) from exc
 
         if not tokens:
             raise HTTPException(status_code=400, detail="Command cannot be empty")
@@ -58,7 +58,7 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=str(exc),
-            )
+            ) from exc
 
         # The executable + subcommand allowlist is the security boundary.
 
@@ -147,6 +147,7 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
                     env=env,
                     timeout=120,
                     cwd=srv._resolve_workspace(),
+                check=False,
                 )
                 duration_ms = int((time.monotonic() - started) * 1000)
                 return CommandResult(

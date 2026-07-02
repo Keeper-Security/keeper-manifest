@@ -76,6 +76,7 @@ def _git_working_tree_is_clean(cwd: str | None = None) -> bool:
             text=True,
             timeout=10,
             cwd=cwd,
+        check=False,
         )
         if result.returncode != 0:
             return True

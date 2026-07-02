@@ -123,6 +123,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
             text=True,
             env=env,
             timeout=_COMMANDER_TIMEOUT_SECONDS,
+        check=False,
         )
     except subprocess.TimeoutExpired:
         logger.warning(

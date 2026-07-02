@@ -42,6 +42,7 @@ def km_validate(manifest_path: str) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=_TIMEOUT,
+        check=False,
         )
         return {
             "valid": result.returncode == 0,

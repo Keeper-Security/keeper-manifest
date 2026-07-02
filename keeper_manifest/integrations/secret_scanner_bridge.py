@@ -101,7 +101,7 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
         manifest_path,
     ]
     log.info("Triggering rotation for uid_ref=%r manifest=%r", uid_ref, manifest_path)
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         log.warning(
             "trigger_rotation: apply exited %d for uid_ref=%r stderr=%r",

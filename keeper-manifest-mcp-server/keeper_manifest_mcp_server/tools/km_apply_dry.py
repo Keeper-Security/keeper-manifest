@@ -61,7 +61,7 @@ def km_apply_dry(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
             str(path),
             "--dry-run",
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=_TIMEOUT)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=_TIMEOUT, check=False)
         return {
             "applied": False,
             "exit_code": result.returncode,

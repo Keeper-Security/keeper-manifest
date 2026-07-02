@@ -243,7 +243,7 @@ def _totp_guarded(secret_b32: str) -> str:
     try:
         import pyotp
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
 
     remaining = 30 - int(time.time()) % 30
     if remaining < 6:
@@ -305,7 +305,7 @@ def _login_user(
         from keepercommander.config_storage.loader import load_config_properties
         from keepercommander.params import KeeperParams
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("HOME", str(SDK_ROOT))
@@ -327,7 +327,7 @@ def _login_user(
         try:
             import pyotp
         except ImportError as exc:
-            raise _dependency_error(exc)
+            raise _dependency_error(exc) from exc
         totp_obj = pyotp.TOTP(totp_secret)
 
     class AutoUI(LoginUi):
@@ -395,7 +395,7 @@ def _retry_totp_login(
     try:
         from keepercommander.error import KeeperApiError
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
 
     last_exc: Exception | None = None
     for attempt in range(1, attempts + 1):
@@ -424,7 +424,7 @@ def _enroll_totp(params, profile: SmokeProfile | None = None) -> tuple[str, str,
         from keepercommander import api, utils
         from keepercommander.proto import APIRequest_pb2
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
 
     rs = api.communicate_rest(
         params,
@@ -478,7 +478,7 @@ def _upsert_admin_record(
     try:
         from keepercommander import api, cli, utils
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
 
     existing_uid = _find_admin_record_uid(params, smoke_profile.sdk_test_login_record_title)
     if existing_uid:
@@ -580,7 +580,7 @@ def _admin_creds_from_ksm(smoke_profile: SmokeProfile) -> tuple[str, str, str]:
     try:
         from keeper_manifest.secrets import load_keeper_login_from_ksm
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
     creds = load_keeper_login_from_ksm(
         smoke_profile.default_admin_record_uid,
         config_path=smoke_profile.ksm_config,
@@ -641,7 +641,7 @@ def admin_login(profile: SmokeProfile | None = None):
     try:
         from keepercommander import api
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
 
     email, password, totp_secret = load_admin_creds(smoke_profile)
     params = _login_user(
@@ -690,7 +690,7 @@ def ensure_sdktest_identity(
     try:
         from keepercommander import api, cli
     except ImportError as exc:
-        raise _dependency_error(exc)
+        raise _dependency_error(exc) from exc
 
     log.info("=== admin login (KSM-backed) ===")
     admin_params = admin_login(profile=smoke_profile)

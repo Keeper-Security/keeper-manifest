@@ -49,6 +49,7 @@ def _run_pam_list(resource_type: str) -> list[dict]:
             capture_output=True,
             text=True,
             timeout=KEEPER_PAM_LIST_TIMEOUT_SECONDS,
+        check=False,
         )
         if result.returncode != 0:
             return []

@@ -185,7 +185,7 @@ def _parse_json(raw: str) -> Any:
     text = (raw or "").strip()
     try:
         return json.loads(text)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
         decoder = json.JSONDecoder()
         for index, char in enumerate(text):
             if char not in "[{":
@@ -199,7 +199,7 @@ def _parse_json(raw: str) -> Any:
             reason="KSM app list returned non-JSON stdout",
             context={"head": text[:400]},
             next_action="run `keeper secrets-manager app list --format json` manually",
-        )
+        ) from exc
 
 
 def _normalise_app_row(row: Mapping[str, Any]) -> dict[str, Any]:

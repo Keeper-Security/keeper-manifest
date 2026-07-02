@@ -143,7 +143,7 @@ class GatewayHaHandler:
             command_cls = self._command_class(change)
             kwargs = {"gateway": gateway, "max_instances": max_instances}
 
-            def _run() -> Any:
+            def _run(command_cls=command_cls, kwargs=kwargs) -> Any:
                 return command_cls().execute(self._get_keeper_params(), **kwargs)
 
             try:

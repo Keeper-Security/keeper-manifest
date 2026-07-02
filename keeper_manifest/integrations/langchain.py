@@ -81,6 +81,7 @@ class KeeperManifestValidateTool(BaseTool):
                 capture_output=True,
                 text=True,
                 timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
+            check=False,
             )
         except subprocess.TimeoutExpired:
             return f"INVALID: keeper-manifest validate timed out after {_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS}s"
@@ -119,6 +120,7 @@ class KeeperManifestPlanTool(BaseTool):
                 text=True,
                 env={**os.environ},
                 timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
+            check=False,
             )
         except subprocess.TimeoutExpired:
             return f"PLAN ERROR: keeper-manifest plan timed out after {_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS}s"
@@ -192,6 +194,7 @@ class KeeperManifestApplyTool(BaseTool):
                 text=True,
                 env={**os.environ},
                 timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
+            check=False,
             )
         except subprocess.TimeoutExpired:
             return f"APPLY ERROR: keeper-manifest apply timed out after {_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS}s"

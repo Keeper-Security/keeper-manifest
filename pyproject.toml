@@ -185,6 +185,16 @@ ignore = [
     "PLR0915",  # statements: Phase 5 refactors
     "PLR0911",  # returns: Phase 5 refactors
     "PLR0913",  # arguments: Phase 5 refactors
+    "PLW0108",  # bound-method lambdas in _commander_mixins; conversion breaks tests
+    "N806",  # names mirror external Keeper API payload field casing
+    "N802",  # names mirror external Keeper API payload field casing
+    "N815",  # names mirror external Keeper API payload field casing
+    "TRY003",  # stylistic; not in project select
+    "TRY300",  # stylistic; not in project select
+    "TRY301",  # stylistic; not in project select
+    "TRY004",  # stylistic; not in project select
+    "SIM114",  # stylistic; not in project select
+    "FURB167",  # stylistic; not in project select
 ]
 
 
