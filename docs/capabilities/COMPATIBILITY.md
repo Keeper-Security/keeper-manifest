@@ -26,11 +26,11 @@ Python 3.10 or older will raise a resolver error before any SDK code runs.
 
 | Commander version | Keeper Manifest v2.0.0 | Notes |
 |------------------|-----------|-------|
-| 18.0.0 | yes Tested (floor) | Minimum supported; `CommanderCliProvider.apply_plan()` reads `importlib.metadata.version("keepercommander")` and raises `CapabilityError` if installed wheel is below this floor |
-| 17.2.x (>16) | yes Expected | Same API surface as 18.0.0; no known breaking changes on the `release` branch |
-| 17.3.x | warning Untested | Candidate-compatible; report issues. Review `keepercommander/commands/pam_import/` and `commands/discoveryrotation.py` diffs before upgrading |
-| <18.0.0 | no Not supported | Missing `pam gateway list --format json`, `pam config list --format json`, and in-process `PAMProjectImportCommand` signatures required by the SDK |
-| 18.x | no Blocked | Hard upper ceiling `<18` in `pyproject.toml`; expect in-process class renames on major bump |
+| 18.0.10 (pinned) | yes Tested | Exact pin in `pyproject.toml`; required for `pam connection ai` probe |
+| 18.0.3 – 18.0.9 | yes Expected | Base floor 18.0.0 gate passes; rotation-info JSON, token add, native project export all present from 18.0.3 |
+| 18.0.0 – 18.0.2 | warning Degraded | Runtime probes disable rotation-info JSON readback, `secrets-manager token add`, native `pam project export` |
+| <18.0.0 (all 17.x) | no Not supported | Missing `pam gateway list --format json`, `pam config list --format json`, in-process `PAMProjectImportCommand` signatures |
+| 19.x | no Blocked | `<19` ceiling per lockstep policy in COMMANDER.md; expect in-process class renames on major bump |
 
 ### Commander features required by Keeper Manifest
 
@@ -64,10 +64,10 @@ full capability breakdown and `P3.1` readback bucket definitions.
 
 | Gap | Status | Workaround |
 |-----|--------|-----------|
-| `pam rotation info --format=json` | Not available in any 17.x release | Use `keeper pam rotation info` (human-readable); schedule rotation via admin console |
+| ~~pam rotation info --format=json~~ | **Resolved** — ships in Commander 18.0.3 (PR #2003); runtime probe supports_rotation_info_json() enables JSON readback automatically | — |
 | Standalone JIT edit | No dedicated `pam jit edit` in Commander | Use manifest import/extend lifecycle for supported PAM resources |
 | MSP apply (MC create/update/delete) | Requires tenant `msp_permits.allowed_mc_products` | Run `keeper-manifest plan --json`; apply via Keeper admin console |
-| KSM token/new-share/config-output/app-metadata update | No stable programmatic Commander surface | Use Secrets Manager console |
+| KSM config-output redemption | Console-owned by design; token add (18.0.3+, PR #2004), app create/update/delete, and share update are wired and probe-gated | Use Secrets Manager console for config-output redemption |
 
 See `docs/COMMANDER.md` for the complete gap table and Commander pin-churn policy.
 
@@ -112,7 +112,7 @@ See `docs/COMMANDER.md` for the complete gap table and Commander pin-churn polic
 
 | Package | Minimum | Ceiling | Notes |
 |---------|---------|---------|-------|
-| `keepercommander` | 18.0.0 | <18 | Hard gate; enforced at runtime by `CommanderCliProvider` |
+| `keepercommander` | 18.0.0 | <19 (pinned ==18.0.10) | Exact pin in pyproject.toml; runtime gate in CommanderCliProvider; 18.0.10+ required for pam connection ai |
 | `click` | 8.1 | — | CLI framework |
 | `pydantic` | 2.0 | — | Manifest models |
 | `networkx` | 3.0 | — | DAG / graph operations |
@@ -129,7 +129,12 @@ See `docs/COMMANDER.md` for the complete gap table and Commander pin-churn polic
 Short list; see `docs/COMMANDER.md` § "Known Commander gaps affecting Keeper Manifest" for the
 authoritative table with workarounds.
 
-- `pam rotation info --format=json` — not available in any Commander 17.x
+- `pam rotation info --format=json` — resolved in Commander 18.0.3; probe-gated (17.x installs keep the human-readable fallback)
 - MSP apply — requires tenant MSP product permit
 - KSM config-output redemption — token and share operations are wired where Commander exposes native commands; config-output redemption remains console-owned
 - `pam project export` — native on Commander 18.0.3; Keeper Manifest synthesises via `get` + `ls` on older installs
+
+- Standalone JIT policy lifecycle — no Commander writer/readback contract (as of 18.0.9)
+- `pam connection edit` flag for `allow_supply_user`; RBI protocol tunability — no flags in 18.0.9
+- `pam config list` drops seconds from 6-part Quartz CRON (upstream bug KC-1342) — SDK normalizes before diff (see CMP-103)
+- Upcoming: `pam cnapp` command tree (KC-1290, in progress upstream) — candidate future manifest family
