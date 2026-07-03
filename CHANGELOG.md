@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`keeper-vault-sharing.v1` share expiration (CMP-107):** `expires_at` now
+  applies on shared-folder grantee and record-member ACL rows via
+  `share-folder --expire-at`, lifts Commander `expiration` epoch-ms on ACL
+  discover readback, and normalizes ISO vs epoch in `sharing_diff.py`.
+  Record-level `share-record --expire-at` behaviour is unchanged.
 - **`keeper-secrets-sync.v1` (Universal Secrets Sync):** New manifest family that
   declaratively manages Keeper Commander's Universal Secrets Sync configs. Maps to
   `pam universal-sync-config` (alias `usc`) `add`/`edit`/`remove` plus optional

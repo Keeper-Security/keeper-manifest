@@ -590,6 +590,7 @@ class SharingHandler:
                 identifier=identifier,
                 manage_records=_payload_bool(payload, "manage_records", False),
                 manage_users=_payload_bool(payload, "manage_users", False),
+                expiration_iso=_payload_expiration_iso(payload),
             )
             return
         if kind == "record":
@@ -601,6 +602,7 @@ class SharingHandler:
                 record_uid=record_uid,
                 can_edit=bool(permissions.get("can_edit", False)),
                 can_share=bool(permissions.get("can_share", False)),
+                expiration_iso=_payload_expiration_iso(payload),
             )
             return
         if kind == "default":
@@ -723,26 +725,28 @@ class SharingHandler:
         identifier: str | None = None,
         manage_records: bool,
         manage_users: bool,
+        expiration_iso: str | None = None,
     ) -> None:
         grantee = _share_folder_grantee_arg(
             grantee_kind=grantee_kind,
             identifier=identifier,
         )
-        self._run_cmd(
-            [
-                "share-folder",
-                "-a",
-                "grant",
-                "-e",
-                grantee,
-                "-f",
-                "-p",
-                _commander_on_off(manage_records),
-                "-o",
-                _commander_on_off(manage_users),
-                shared_folder_uid,
-            ]
-        )
+        args = [
+            "share-folder",
+            "-a",
+            "grant",
+            "-e",
+            grantee,
+            "-f",
+            "-p",
+            _commander_on_off(manage_records),
+            "-o",
+            _commander_on_off(manage_users),
+        ]
+        if expiration_iso is not None:
+            args.extend(["--expire-at", expiration_iso])
+        args.append(shared_folder_uid)
+        self._run_cmd(args)
 
     def _revoke_folder_grantee(
         self,
@@ -764,22 +768,24 @@ class SharingHandler:
         record_uid: str,
         can_edit: bool,
         can_share: bool,
+        expiration_iso: str | None = None,
     ) -> None:
-        self._run_cmd(
-            [
-                "share-folder",
-                "-a",
-                "grant",
-                "-r",
-                record_uid,
-                "-f",
-                "-d",
-                _commander_on_off(can_edit),
-                "-s",
-                _commander_on_off(can_share),
-                shared_folder_uid,
-            ]
-        )
+        args = [
+            "share-folder",
+            "-a",
+            "grant",
+            "-r",
+            record_uid,
+            "-f",
+            "-d",
+            _commander_on_off(can_edit),
+            "-s",
+            _commander_on_off(can_share),
+        ]
+        if expiration_iso is not None:
+            args.extend(["--expire-at", expiration_iso])
+        args.append(shared_folder_uid)
+        self._run_cmd(args)
 
     def _set_shared_folder_default_record_share(
         self,
@@ -839,14 +845,17 @@ class SharingHandler:
 
     def _discover_share_folder_acl_rows(self, sidecars: list[LiveRecord]) -> list[LiveRecord]:
         """Synthesize ``sharing_share_folder`` rows from live shared-folder ACLs."""
+        from keeper_manifest.core.sharing_diff import (  # noqa: PLC0415
+            _normalize_expires_at,
+            _share_folder_key,
+        )
+
         existing_keys: set[tuple[str, str, str]] = set()
         for row in sidecars:
             if row.resource_type != "sharing_share_folder":
                 continue
             payload = dict(row.payload)
             try:
-                from keeper_manifest.core.sharing_diff import _share_folder_key  # noqa: PLC0415
-
                 existing_keys.add(_share_folder_key(payload))
             except ValueError:
                 continue
@@ -879,9 +888,10 @@ class SharingHandler:
                     "manage_records": bool(user.get("manage_records", False)),
                     "manage_users": bool(user.get("manage_users", False)),
                 }
+                expires_at = _normalize_expires_at(user.get("expiration"))
+                if expires_at is not None:
+                    payload["expires_at"] = expires_at
                 try:
-                    from keeper_manifest.core.sharing_diff import _share_folder_key  # noqa: PLC0415
-
                     key = _share_folder_key(payload)
                 except ValueError:
                     continue
@@ -1115,6 +1125,23 @@ def _require_payload_str(payload: Mapping[str, Any], key: str, change: Change) -
 def _payload_bool(payload: Mapping[str, Any], key: str, default: bool) -> bool:
     value = payload.get(key)
     return default if value is None else bool(value)
+
+
+def _payload_expiration_iso(payload: Mapping[str, Any]) -> str | None:
+    from keeper_manifest.core.sharing_diff import _normalize_expires_at  # noqa: PLC0415
+
+    raw = payload.get("expires_at")
+    if raw is None:
+        permissions = payload.get("permissions")
+        if isinstance(permissions, Mapping):
+            raw = permissions.get("expires_at")
+    normalized = _normalize_expires_at(raw)
+    if normalized is None:
+        return None
+    if "T" in normalized:
+        date_part, time_part = normalized.split("T", 1)
+        return f"{date_part} {time_part.rstrip('Z')}"
+    return normalized
 
 
 def _sharing_grantee(

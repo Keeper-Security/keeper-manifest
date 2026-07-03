@@ -1,32 +1,39 @@
-# Share-folder expiration — proposal (not implemented)
+# Share-folder expiration — implemented
 
-## Scope
+## Status
 
-Extend `keeper-vault-sharing.v1` (or adjacent vault-sharing diff) so manifests can declare share-folder expiration metadata that Commander 17.2.11+ exposes on `share folder` records.
+**Implemented** (CMP-107). Manifest field is `expires_at` (ISO-8601 UTC) on
+`share_records[]`, `share_folders[]` grantee rows, and shared-folder record
+member rows — aligned with the existing `keeper-vault-sharing.v1` schema.
 
-## Manifest fields (proposed)
+## Manifest field
 
 | Field | Type | Semantics |
 |-------|------|-----------|
-| `expiration` | ISO-8601 datetime or relative duration token | When the share link/folder access expires |
-| `user_id` | string (optional) | Target user for per-user share expiration when distinct from folder default |
-| `path` | string (optional) | Sub-path within shared folder when expiration is path-scoped |
+| `expires_at` | ISO-8601 datetime (UTC) | When the share or ACL grant expires |
 
-## Diff semantics
+Optional proposal fields `user_id` and `path` were **not** added; per-user
+scope is already expressed by grantee identity (`user_email` / `team_uid_ref`)
+and record member rows use `record_uid_ref`.
 
-- **CREATE**: emit expiration on initial `share folder` / `share update` when Commander argv supports it.
-- **UPDATE**: compare normalized UTC expiration; drift when live readback differs from desired.
-- **DELETE**: clear expiration only when manifest explicitly sets `expiration: null` (fail-closed otherwise).
+## Apply (Commander)
 
-## Commander argv (expected)
+- `share-record --expire-at` — record-level user shares (existing; unchanged).
+- `share-folder --expire-at` — grantee ACL rows (`kind: grantee`) and record
+  member rows (`kind: record`) within a shared folder.
 
-- Primary: `keeper share folder update` / enterprise share verbs with expiration flags (exact flag names to be confirmed against pinned Commander matrix at implementation time).
-- Readback: `keeper get <share_folder_uid> --format json` plus enterprise share list payloads.
+## Discover readback
 
-## Readback source
+When `KEEPER_MANIFEST_SHARING_DISCOVER_ACL=1`, synthesized `sharing_share_folder`
+grantee rows lift Commander `users[].expiration` (epoch ms) into manifest
+`expires_at` (normalized ISO UTC).
 
-- Typed JSON from `get` on shared-folder records; merge in `sharing_diff.py` alongside existing permission ACL diff.
+## Diff
 
-## Out of scope for this proposal
+`sharing_diff.py` compares `expires_at` with normalization so Commander epoch-ms
+readback and manifest ISO strings do not false-positive as drift.
 
-- Implementation, schema registration, and live proof — requires maintainer sign-off (CMP-107).
+## Out of scope
+
+- Path-scoped expiration (Commander 17.2.11+ `path` on share-folder records).
+- Live tenant proof — use mock plan/apply tests and lab smoke when creds available.

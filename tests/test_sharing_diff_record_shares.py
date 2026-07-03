@@ -127,6 +127,17 @@ def test_record_shares_same_fields_no_changes() -> None:
     assert changes == []
 
 
+def test_record_shares_expires_at_epoch_ms_matches_iso_desired() -> None:
+    iso = "2026-12-31T23:59:59Z"
+    epoch_ms = 1798761599000
+    changes = compute_sharing_diff(
+        _manifest(_record_share(expires_at=iso)),
+        live_share_records=[_live_record_share(expires_at=str(epoch_ms))],
+    )
+
+    assert changes == []
+
+
 @pytest.mark.parametrize(
     ("field", "manifest_value", "live_value"),
     [("can_edit", False, True), ("can_share", True, False)],

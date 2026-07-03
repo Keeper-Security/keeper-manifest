@@ -197,6 +197,29 @@ def test_share_folders_same_fields_no_changes() -> None:
     assert changes == []
 
 
+def test_share_folders_expires_at_epoch_ms_matches_iso_desired() -> None:
+    iso = "2026-12-31T23:59:59Z"
+    epoch_ms = 179_876_159_9000
+    changes = compute_sharing_diff(
+        _manifest(_grantee_share(expires_at=iso)),
+        live_share_folders=[_live_share_folder(_grantee_share(expires_at=str(epoch_ms)))],
+    )
+
+    assert changes == []
+
+
+def test_share_folders_expires_at_drift_updates() -> None:
+    changes = compute_sharing_diff(
+        _manifest(_grantee_share(expires_at="2026-12-31T23:59:59Z")),
+        live_share_folders=[_live_share_folder(_grantee_share(expires_at="2027-01-01T00:00:00Z"))],
+    )
+
+    assert len(changes) == 1
+    assert changes[0].kind is ChangeKind.UPDATE
+    assert changes[0].before["expires_at"] == "2027-01-01T00:00:00Z"
+    assert changes[0].after["expires_at"] == "2026-12-31T23:59:59Z"
+
+
 def test_share_folders_live_unmanaged_skips() -> None:
     live = _live_share_folder(
         _grantee_share(),

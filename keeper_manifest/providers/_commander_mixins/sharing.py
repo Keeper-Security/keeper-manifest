@@ -328,6 +328,7 @@ class _SharingMixin:
         identifier: str | None = None,
         manage_records: bool,
         manage_users: bool,
+        expiration_iso: str | None = None,
     ) -> None:
         return self._sharing_handler()._share_folder_to_grantee(
             shared_folder_uid=shared_folder_uid,
@@ -335,6 +336,7 @@ class _SharingMixin:
             identifier=identifier,
             manage_records=manage_records,
             manage_users=manage_users,
+            expiration_iso=expiration_iso,
         )
 
     def _revoke_folder_grantee(
@@ -367,12 +369,14 @@ class _SharingMixin:
         record_uid: str,
         can_edit: bool,
         can_share: bool,
+        expiration_iso: str | None = None,
     ) -> None:
         return self._sharing_handler()._share_record_to_shared_folder(
             shared_folder_uid=shared_folder_uid,
             record_uid=record_uid,
             can_edit=can_edit,
             can_share=can_share,
+            expiration_iso=expiration_iso,
         )
 
     def _set_shared_folder_default_record_share(

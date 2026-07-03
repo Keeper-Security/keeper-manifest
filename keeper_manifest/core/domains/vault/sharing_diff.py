@@ -10,6 +10,7 @@ Diff coverage includes ``$defs.folder``, ``$defs.shared_folder``,
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -442,6 +443,47 @@ def _normalise_email(value: Any) -> str:
     return str(value).strip().casefold()
 
 
+def _normalize_expires_at(value: Any) -> str | None:
+    """Normalize Commander epoch-ms or ISO strings to UTC ``YYYY-MM-DDTHH:MM:SSZ``."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() == "never":
+            return None
+        if text.isdigit():
+            return _normalize_expires_at(int(text))
+        normalized = text.replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(normalized)
+        except ValueError:
+            try:
+                dt = datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
+            except ValueError:
+                return text
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        else:
+            dt = dt.astimezone(UTC)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if isinstance(value, (int, float)):
+        ms = int(value)
+        if ms <= 0:
+            return None
+        if ms < 1_000_000_000_000:
+            ms *= 1000
+        dt = datetime.fromtimestamp(ms / 1000, tz=UTC)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
+
+
+def _lift_expires_at(payload: dict[str, Any]) -> None:
+    if payload.get("expires_at") is None and payload.get("expiration") is not None:
+        payload["expires_at"] = _normalize_expires_at(payload.get("expiration"))
+    elif payload.get("expires_at") is not None:
+        payload["expires_at"] = _normalize_expires_at(payload.get("expires_at"))
+
+
 def _diff_fields(
     live_payload: dict[str, Any],
     desired_payload: dict[str, Any],
@@ -451,7 +493,12 @@ def _diff_fields(
     for field in fields:
         if field not in live_payload and field not in desired_payload:
             continue
-        if live_payload.get(field) != desired_payload.get(field):
+        live_val = live_payload.get(field)
+        desired_val = desired_payload.get(field)
+        if field == "expires_at":
+            if _normalize_expires_at(live_val) != _normalize_expires_at(desired_val):
+                changed.append(field)
+        elif live_val != desired_val:
             changed.append(field)
     return changed
 
@@ -715,6 +762,9 @@ def _record_share_payload(raw: dict[str, Any]) -> dict[str, Any]:
     for field in ("can_edit", "can_share"):
         if field not in payload and field in permissions:
             payload[field] = permissions[field]
+    if payload.get("expires_at") is None and isinstance(permissions, dict):
+        payload["expires_at"] = permissions.get("expires_at")
+    _lift_expires_at(payload)
 
     grantee_kind, grantee_identifier = _grantee_parts(payload)
     if grantee_kind == "user" and grantee_identifier is not None:
@@ -984,6 +1034,9 @@ def _share_folder_payload(raw: dict[str, Any]) -> dict[str, Any]:
     for field in ("manage_records", "manage_users", "can_edit", "can_share"):
         if field not in payload and field in permissions:
             payload[field] = permissions[field]
+    if payload.get("expires_at") is None and isinstance(permissions, dict):
+        payload["expires_at"] = permissions.get("expires_at")
+    _lift_expires_at(payload)
 
     grantee_kind, grantee_identifier = _grantee_parts(payload)
     if grantee_kind == "user" and grantee_identifier is not None:
@@ -1299,5 +1352,6 @@ __all__ = [
     "_compute_record_shares_changes",
     "_compute_share_folders_changes",
     "_compute_shared_folders_changes",
+    "_normalize_expires_at",
     "compute_sharing_diff",
 ]

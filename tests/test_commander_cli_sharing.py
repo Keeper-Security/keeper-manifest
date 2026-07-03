@@ -228,6 +228,37 @@ def test_share_folder_to_user_grantee_sets_manage_flags(monkeypatch: pytest.Monk
     ]
 
 
+def test_share_folder_to_user_grantee_passes_expiration(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, calls = _provider(monkeypatch)
+
+    provider._share_folder_to_grantee(
+        shared_folder_uid="SF_UID",
+        grantee_kind="user",
+        identifier="user@example.com",
+        manage_records=True,
+        manage_users=False,
+        expiration_iso="2026-05-01 12:00:00",
+    )
+
+    assert calls == [
+        [
+            "share-folder",
+            "-a",
+            "grant",
+            "-e",
+            "user@example.com",
+            "-f",
+            "-p",
+            "on",
+            "-o",
+            "off",
+            "--expire-at",
+            "2026-05-01 12:00:00",
+            "SF_UID",
+        ]
+    ]
+
+
 def test_share_folder_to_team_grantee_uses_email_parser_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -442,6 +473,36 @@ def test_share_record_to_shared_folder_sets_record_permissions(
     ]
 
 
+def test_share_record_to_shared_folder_passes_expiration(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, calls = _provider(monkeypatch)
+
+    provider._share_record_to_shared_folder(
+        shared_folder_uid="SF_UID",
+        record_uid="REC_UID",
+        can_edit=True,
+        can_share=False,
+        expiration_iso="2026-05-01 12:00:00",
+    )
+
+    assert calls == [
+        [
+            "share-folder",
+            "-a",
+            "grant",
+            "-r",
+            "REC_UID",
+            "-f",
+            "-d",
+            "on",
+            "-s",
+            "off",
+            "--expire-at",
+            "2026-05-01 12:00:00",
+            "SF_UID",
+        ]
+    ]
+
+
 def test_set_shared_folder_default_record_share_uses_star_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -554,6 +615,7 @@ def test_discover_share_folder_acl_rows_merges_live_grants(
                         "username": "admin@example.com",
                         "manage_records": True,
                         "manage_users": True,
+                        "expiration": 1798761599000,
                     }
                 ],
                 "teams": [],
@@ -582,6 +644,7 @@ def test_discover_share_folder_acl_rows_merges_live_grants(
     assert len(merged) == 1
     assert merged[0].resource_type == "sharing_share_folder"
     assert merged[0].payload["grantee"]["user_email"] == "admin@example.com"
+    assert merged[0].payload["expires_at"] == "2026-12-31T23:59:59Z"
 
 
 def test_in_process_share_command_flags_unresolved_grantee_warning() -> None:
