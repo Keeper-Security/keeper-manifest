@@ -447,6 +447,13 @@ def _normalize_rotation_enabled(val: Any) -> str | None:
     return s
 
 
+def _normalize_cron(expr: str) -> str:
+    parts = expr.split()
+    if len(parts) == 6 and parts[0] in {"0", "*"}:
+        parts = parts[1:]
+    return " ".join(parts)
+
+
 def _normalize_rotation_schedule_tuple(sched: Any) -> tuple[Any, ...]:
     if sched is None:
         return ("",)
@@ -459,7 +466,7 @@ def _normalize_rotation_schedule_tuple(sched: Any) -> tuple[Any, ...]:
         cron = sched.get("cron")
         if cron is None:
             cron = sched.get("expression")
-        return ("CRON", str(cron or "").strip())
+        return ("CRON", _normalize_cron(str(cron or "").strip()))
     rest = {k: v for k, v in sched.items() if k != "type"}
     return (slug or st_s, json.dumps(rest, sort_keys=True) if rest else "")
 

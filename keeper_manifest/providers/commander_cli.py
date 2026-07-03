@@ -1042,6 +1042,16 @@ def _build_pam_rbi_edit_argv(
     _append_option(argv, "--allow-copy", _inverse_on_off(connection.get("disable_copy")))
     _append_option(argv, "--allow-paste", _inverse_on_off(connection.get("disable_paste")))
     _append_option(argv, "--ignore-server-cert", _on_off(connection.get("ignore_server_cert")))
+    _append_option(argv, "--disable-audio", _on_off(connection.get("disable_audio")))
+    bit_depth = connection.get("audio_bit_depth")
+    if bit_depth is None:
+        bit_depth = connection.get("audio_bps")
+    if bit_depth is not None:
+        argv.extend(["--audio-bit-depth", str(bit_depth)])
+    if connection.get("audio_channels") is not None:
+        argv.extend(["--audio-channels", str(connection.get("audio_channels"))])
+    if connection.get("audio_sample_rate") is not None:
+        argv.extend(["--audio-sample-rate", str(connection.get("audio_sample_rate"))])
 
     if len(argv) == 5:
         return None
@@ -1067,10 +1077,6 @@ _RBI_UPSTREAM_GAP_OPTION_FIELDS = frozenset(
 _RBI_UPSTREAM_GAP_CONNECTION_FIELDS = frozenset(
     {
         "recording_include_keys",
-        "disable_audio",
-        "audio_channels",
-        "audio_bps",
-        "audio_sample_rate",
     }
 )
 

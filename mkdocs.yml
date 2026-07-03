@@ -106,6 +106,7 @@ nav:
       - JIT / rotation link: families/JIT_ROTATION_LINK.md
       - Gateway create design: families/GATEWAY_CREATE_DESIGN.md
       - RBI readback design: families/RBI_READBACK_DESIGN.md
+      - Share expiration proposal: families/SHARE_EXPIRATION_PROPOSAL.md
       - Discovery: families/DISCOVERY.md
       - DB access policy: families/DB_ACCESS_POLICY.md
       - EPM policy: families/EPM_POLICY.md

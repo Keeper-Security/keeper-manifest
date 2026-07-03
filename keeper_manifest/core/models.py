@@ -251,6 +251,10 @@ class RbiConnection(_Model):
     disable_copy: bool | None = None
     disable_paste: bool | None = None
     ignore_server_cert: bool | None = None
+    disable_audio: bool | None = None
+    audio_bit_depth: int | None = None
+    audio_channels: int | None = None
+    audio_sample_rate: int | None = None
 
     @field_validator(
         "autofill_targets",
@@ -261,6 +265,14 @@ class RbiConnection(_Model):
     @classmethod
     def _coerce_rbi_repeatable_lists(cls, v: Any) -> list[str] | None:
         return normalize_rbi_repeatable_connection_list(v)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _alias_audio_bps(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "audio_bps" in data and "audio_bit_depth" not in data:
+            data = dict(data)
+            data["audio_bit_depth"] = data.pop("audio_bps")
+        return data
 
 
 class PamSettings(_Model):

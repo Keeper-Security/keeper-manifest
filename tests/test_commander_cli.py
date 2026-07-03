@@ -4174,3 +4174,45 @@ def test_vault_apply_plan_update_body_then_marker(monkeypatch: pytest.MonkeyPatc
     assert marker_calls == [{"keeper_uid": "UID1", "uid_ref": "r1"}]
     assert outcomes[0].details.get("record_updated") is True
     assert outcomes[0].details.get("marker_written") is True
+
+
+def test_build_post_import_tuning_argvs_for_rbi_audio_controls() -> None:
+    resource = {
+        "type": "pamRemoteBrowser",
+        "pam_configuration_uid_ref": "cfg.local",
+        "pam_settings": {
+            "connection": {
+                "protocol": "http",
+                "disable_audio": True,
+                "audio_bit_depth": 16,
+                "audio_channels": 2,
+                "audio_sample_rate": 44100,
+            },
+        },
+    }
+
+    argvs = build_post_import_tuning_argvs(
+        "RBI_UID",
+        resource,
+        resolved_refs={"cfg.local": "CFG_UID"},
+    )
+
+    assert argvs == [
+        [
+            "pam",
+            "rbi",
+            "edit",
+            "--record",
+            "RBI_UID",
+            "--configuration",
+            "CFG_UID",
+            "--disable-audio",
+            "on",
+            "--audio-bit-depth",
+            "16",
+            "--audio-channels",
+            "2",
+            "--audio-sample-rate",
+            "44100",
+        ]
+    ]

@@ -1482,6 +1482,11 @@
                   "minimum": 1,
                   "maximum": 2
                 },
+                "audio_bit_depth": {
+                  "type": "integer",
+                  "minimum": 8,
+                  "maximum": 32
+                },
                 "audio_bps": {
                   "type": "integer",
                   "minimum": 8,

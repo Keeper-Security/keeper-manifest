@@ -152,3 +152,14 @@ def test_write_only_ssl_verification_none_live_payload_replans_as_noop() -> None
     changes = compute_diff(manifest, [live])
 
     assert [c.kind for c in changes if c.uid_ref == "res.machine"] == [ChangeKind.NOOP]
+
+
+def test_rbi_repeatable_lists_equivalent_when_live_matches_two_elements() -> None:
+    lists = {
+        "autofill_targets": ["#a", "#b"],
+        "allowed_url_patterns": ["https://one/*", "https://two/*"],
+        "allowed_resource_url_patterns": ["res://a", "res://b"],
+    }
+    live_ps = {"connection": {"protocol": "http", **lists}}
+    desired_ps = {"connection": {"protocol": "http", **lists}}
+    assert _pam_remote_browser_settings_equivalent(live_ps, desired_ps) is True

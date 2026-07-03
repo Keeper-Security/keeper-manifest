@@ -42,10 +42,6 @@ resources:
       connection:
         protocol: http
         recording_include_keys: true
-        disable_audio: true
-        audio_channels: 2
-        audio_bps: 16
-        audio_sample_rate: 44100
 """.lstrip(),
         encoding="utf-8",
     )
@@ -132,7 +128,6 @@ def test_rbi_unsupported_fields_plan_as_upstream_gap_conflict(
     reason = conflicts[0]["reason"]
     assert "upstream-gap" in reason
     assert "recording_include_keys" in reason
-    assert "disable_audio" in reason
     assert "pam rbi" in reason
 
 
@@ -149,4 +144,3 @@ def test_rbi_unsupported_fields_emit_clear_message_without_crashing(
     payload = json.loads(result.output)
     reason = payload["changes"][0]["reason"]
     assert "unsupported RBI field(s)" in reason
-    assert "audio_sample_rate" in reason

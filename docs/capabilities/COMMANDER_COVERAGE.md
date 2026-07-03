@@ -159,11 +159,10 @@ config list commands; non-gateway delete uses `rm --force`.
 | `resources[].users[].rotation_settings` | experimental — `KEEPER_MANIFEST_EXPERIMENTAL_ROTATION_APPLY=1` | `pam rotation edit` |
 
 **Rotation scheduling** is gated behind `KEEPER_MANIFEST_EXPERIMENTAL_ROTATION_APPLY=1`.
-`pam rotation info --format=json` does not exist in Commander `18.0.0` — but
-**[PR #2003](https://github.com/Keeper-Security/Commander/pull/2003)** is merged
-into the Commander `release` branch and ships in the next Commander tag. Keeper Manifest
-will silently lift the rotation-script readback warning once that release lands.
-Until then, readback uses the human-readable form and is partial.
+`pam rotation info --format=json` ships in Commander **18.0.3+**
+(**[PR #2003](https://github.com/Keeper-Security/Commander/pull/2003)**). Keeper Manifest
+probe ``supports_rotation_info_json()`` enables JSON readback automatically on capable
+installs; older 18.0.0–18.0.2 and all 17.x keep the human-readable fallback path.
 
 ---
 
