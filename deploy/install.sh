@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeper Manifest + Commander 18.0.9 lockstep installer
+# Keeper Manifest + Commander 18.0.10 lockstep installer
 # Pins all transitive deps from deploy/requirements-pinned.txt
 set -euo pipefail
 PYTHON_BIN="${PYTHON_BIN:-python3.11}"
@@ -19,4 +19,4 @@ pip install -e "$SCRIPT_DIR/.." # install keeper-manifest itself in editable mod
 
 keeper-manifest --version || true
 python -c "import keepercommander; print('commander', keepercommander.__version__)"
-echo "Keeper Manifest + Commander 18.0.9 ready. activate via: source $VENV_DIR/bin/activate"
+echo "Keeper Manifest + Commander 18.0.10 ready. activate via: source $VENV_DIR/bin/activate"
