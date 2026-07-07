@@ -1,12 +1,26 @@
+---
+description: Plain-language definitions for Keeper Manifest terms.
+---
+
 # Glossary
 
-New to Keeper Manifest jargon? Three terms unlock 80% of the docs:
+* **Manifest** — a YAML or JSON file that declares the Keeper state you want.
+* **Provider** — the backend Keeper Manifest runs against, such as `mock`, `commander`, or `service`.
+* **Plan** — a preview of the exact changes Keeper Manifest would make.
+* **Apply** — the step that executes the approved plan against a live target.
+* **Ownership marker** — a hidden field Keeper Manifest stamps on records it creates or adopts; it enforces **no marker, no edit**; `import` adds it to bring a record under management; removing management removes the marker.
+* **`uid_ref`** — a stable manifest-side identifier used to connect resources across files and families.
+* **Family / schema** — the manifest type named by `schema:`, such as `keeper-vault.v1` or `pam-environment.v1`.
+* **KSM app** — a Keeper Secrets Manager application that reads shared records at runtime.
+* **Commander** — Keeper's CLI and SDK backend that Keeper Manifest uses for live changes.
+* **Service Mode** — a long-lived Commander daemon that Keeper Manifest reaches through the `service` provider.
+* **Node** — a folder-like branch in the Keeper enterprise tree used to organize users and roles.
+* **Sealed field** — a field that carries a one-time secret value and requires explicit acknowledgment before apply.
+* **MSP / managed company** — a parent-provider model where one MSP tenant manages separate customer companies.
 
-- **Plan** — the JSON diff Keeper Manifest produces before any change. You read it; you decide if `apply` runs.
-- **Ownership marker** — the field on every record that says "Keeper Manifest manages this row." No marker → `apply` won't touch it.
-- **Run-dir** — the on-disk audit artifact left by `apply` (manifests, logs, SHA256 sums). This is what you commit to your evidence repo.
+## Extended reference
 
-Everything else is alphabetical backup below.
+The terms below are maintainer-oriented backup definitions.
 
 ## Audit log
 

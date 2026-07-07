@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Docs aligned with GitBook CR #2404:** Customer-facing mkdocs pages (home,
+  concepts, use cases, ongoing operations, integrations, CLI reference, quick
+  start, vault sharing) synced from the public GitBook change request; extended
+  persona and maintainer pages retained under separate nav groups.
 - **`keeper-vault-sharing.v1` share expiration follow-up (CMP-107):** UPDATE rows
   without `expires_at` emit `--expire-at never` (Commander clear path); argv
   uses offset-aware ISO (`+00:00`) so UTC is not misread as local time; record

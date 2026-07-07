@@ -1,0 +1,66 @@
+---
+description: Choose the backend Keeper Manifest runs against.
+---
+
+# Provider Modes
+
+## Provider modes — where your changes run
+
+Every Keeper Manifest command runs against a **provider**. Same manifest, different backend. Choose with `--provider` or the `KEEPER_MANIFEST_PROVIDER` environment variable.
+
+Read [Mental Model](mental-model) first if you want the bigger picture.
+
+### Happy path
+
+#### `mock` (default) — safe sandbox
+
+Simulates a Keeper tenant entirely in memory. No network, no credentials, nothing touched.
+
+```bash
+keeper-manifest plan my-setup.yaml --provider mock
+keeper-manifest apply my-setup.yaml --provider mock
+```
+
+Use it for learning, writing manifests, and CI checks that do not need the real tenant. If a command works in `mock`, your YAML is structurally sound.
+
+#### `commander` — your real tenant
+
+Wraps [Keeper Commander](https://docs.keeper.io/en/keeperpam/commander-cli) to make real changes. Requires a logged-in Keeper session.
+
+```bash
+keeper-manifest plan my-setup.yaml --provider commander
+keeper-manifest apply my-setup.yaml --provider commander --auto-approve
+```
+
+Use it for real applies from your desktop. Start with [Authentication](../installation-and-setup/authentication).
+
+### Advanced: Service Mode
+
+`service` talks to a running Commander Service Mode daemon over HTTP. Same capability set as `commander`.
+
+```bash
+export KEEPER_MANIFEST_PROVIDER=service
+keeper-manifest plan my-pam.yaml
+```
+
+Use it only when that daemon is already part of your setup.
+
+> Service mode uses one API key against one session. It is not a multi-tenant control plane, and per-customer credential scoping is not available today.
+
+Authentication for service mode lives with the daemon. For CI and headless login patterns, see [Advanced Authentication (CI / headless)](../installation-and-setup/advanced-authentication-ci-headless).
+
+### Which do I pick?
+
+```
+Just trying it / CI structural check?  → mock
+Making real changes from my machine?    → commander
+A Commander daemon is already running?  → service
+```
+
+### Gotchas
+
+* `mock` is the default. If a real apply did nothing, check `--provider commander`.
+* Not every family is fully writable through Commander yet.
+* Unsupported capabilities show up as **conflicts** in the plan instead of failing silently.
+
+Next: use [Quick Start](../quick-start) for a first run, or go to [CI/CD Integration](../ci-cd-integration) for automation.

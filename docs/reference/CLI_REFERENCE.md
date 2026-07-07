@@ -1,133 +1,103 @@
-# CLI reference
-
-This page lists the visible top-level `keeper-manifest` commands. Run
-`keeper-manifest <command> --help` for command-specific flags and examples.
-
-For deeper references, see [`MIGRATE.md`](./MIGRATE.md) for `migrate` and
-`ksm-ref`, [`VALIDATION_STAGES.md`](./VALIDATION_STAGES.md) for validation
-exit semantics, and [`EXAMPLES.md`](./EXAMPLES.md) for manifest examples.
-
-Provider choices at the CLI are `mock`, `commander`, and `service`. Custom
-operator aliases belong to the WebUI provider config, not the public CLI.
-
+---
+title: CLI reference
+description: Complete Keeper Manifest command reference (aligned with docs.keeper.io).
 ---
 
-## Core lifecycle
+# All Commands
 
-| Command | What it does | Notes |
-|---|---|---|
-| `validate PATH` | Validate JSON Schema and cross-references for a manifest. | Exit 0 clean, 2 schema/business-rule invalid, 3 unresolved reference. |
-| `plan PATH` | Compute an execution plan against the selected provider. | Exit 0 no changes, 2 changes present, 4 conflict, 5 provider error. |
-| `diff PATH` | Show field-level plan differences with redaction. | Same clean/changes/conflict shape as `plan`. |
-| `apply PATH` | Apply a manifest through the selected provider. | Mutating verb. Use `--provider commander` for live Keeper writes. |
-| `import PATH` | Adopt unmanaged live records that match import selectors. | Mutating verb. Review the generated plan before applying. |
-| `export PATH` | Lift Commander-shaped PAM project JSON into a manifest shape. | Useful when moving from existing Commander project data. |
-| `discover` | List unmanaged PAM resources with no Keeper Manifest ownership marker. | Read-only. |
-| `pull` | Read `keeper-manifest-spec.v1` manifests stored as Keeper vault records back to disk. | Read-only unless writing local files. |
+## Command reference — the complete verb list
 
-## Adoption and migration
+Every Keeper Manifest command, grouped by what you're trying to do.
 
-| Command | What it does |
-|---|---|
-| `adopt PATH` | Adopt legacy migrated records under Keeper Manifest ownership. |
-| `migrate` | Migrate hardcoded secrets to KSM with scan, plan, apply, and SDK injection flows. |
-| `ksm-ref` | List, inspect, scan, and inject KSM reference strings without printing secret values. |
-| `scan` | Surface unmanaged identities and candidate manifest resources. |
+Run any command with `--help` for its full options.
 
-## Authoring and CI
+Global flags: `--provider {mock,commander,service}` or `KEEPER_MANIFEST_PROVIDER`.
 
-| Command | What it does |
-|---|---|
-| `pre-commit` | Install or run the git pre-commit secret intercept. |
-| `ci-check PATH` | Run a plan and exit 2 when drift is detected. |
-| `generate-workflow` | Generate a CI workflow file for Keeper Manifest checks. |
-| `generate-compose` | Generate Docker Compose support for local Keeper Manifest flows. |
-| `generate-k8s-externalsecret` | Generate an ExternalSecret CRD mapping for the Keeper ESO provider. |
-| `refusal PATH` | Run refusal-policy checks on a manifest. |
+### Core lifecycle
 
-## Secret lifecycle
+| Command    | What it does                                                                               | Exit codes                                              |
+| ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `validate` | Schema, cross-reference, and offline business-rule checks. Add `--online` for live checks. | `0` ok / `2` schema / `3` unresolved ref / `4` conflict |
+| `plan`     | Compute the delta between your manifest and the live tenant.                               | `0` no changes / `2` changes / `4` conflict             |
+| `apply`    | Execute the plan. Idempotent. Writes ownership markers.                                    | `0` ok / `5` provider error                             |
+| `diff`     | Field-level side-by-side diff with redaction.                                              | `0` / `2`                                               |
 
-| Command | What it does |
-|---|---|
-| `env PATH` | Print KSM-backed environment mappings for a manifest without resolving secret values. |
-| `audit-refs PATH` | Scan a codebase for KSM refs and validate the references. |
-| `orphan-detect` | Find live Keeper resources absent from committed manifests. |
-| `rotation-coverage` | Report PAM resources with and without rotation coverage. |
-| `staleness-report` | Report resources whose latest rotation is older than policy. |
-| `panic-revoke UID_REF [UID_REF...]` | Mark matched resources for emergency revocation follow-up. |
+### Adopt an existing tenant
 
-## Reporting and evidence
+See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md.md).
 
-| Command | What it does |
-|---|---|
-| `report KIND` | Run read-only Commander reports and print JSON-friendly output. |
-| `history` | Show keeper-manifest activity from the local audit log. |
-| `audit` | Inspect audit log records and forensics details. |
-| `verify PATH` | Verify legacy migration run-directory integrity. |
-| `snapshot` | Generate a compliance evidence snapshot, including SPDX or CycloneDX output. |
-| `bundle PATH` | Generate a compliance evidence bundle from a `compliance-bundle.v1` manifest. |
+| Command    | What it does                                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `export`   | Reverse-engineer a Commander PAM JSON into a manifest. Credentials become `generate: true`. Use `--split-sealed` for a one-time seed. |
+| `discover` | Find unmanaged live PAM resources and emit manifest stubs. Runs offline and skips managed UIDs.                                       |
+| `import`   | Adopt unmanaged live records matching the manifest and write ownership markers. Supports `--dry-run` and `--auto-approve`.            |
+| `adopt`    | Ingest an external tenant-migration tool run directory. Distinct from `import`.                                                       |
+| `snapshot` | Capture current live state as a point-in-time snapshot.                                                                               |
 
-## Runtimes and integrations
+### Ongoing operations
 
-| Command | What it does |
-|---|---|
-| `webui` | Launch the browser-based Keeper Manifest dashboard. |
-| `mcp` | Run the Keeper Manifest MCP server or list MCP tools. |
-| `run` | Resolve an `ai-token.v1` identity, inject scoped environment, audit, and exec a child command. |
-| `drift-watch` | Run the autonomous PAM drift detection loop. |
-| `keeper-run` | Run an arbitrary Commander command through the Keeper Manifest launcher. |
-| `live-smoke` | Run the opt-in live tenant smoke loop and write sanitized output. |
-| `spiffe-verify` | Verify a JWT-SVID against a `spiffe-binding.v1` manifest. |
+| Command       | What it does                                                                              | Guide                                                          |
+| ------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `drift-watch` | Detect drift and open a PR, post to Slack, or file ServiceNow. Preview-gated.             | [Drift Watch](../operations/drift-watch.md.md)               |
+| `orient`      | Print a one-screen orientation for new operators.                                         | [Orient](../operations/orient.md.md)                         |
+| `doctor`      | Check Python, `keepercommander`, version, and environment.                                | —                                                              |
+| `report`      | Run read-only Commander reports for passwords, compliance, security audit, and KSM usage. | [Reports](../operations/reports.md.md)                       |
+| `bundle`      | Render a `compliance-bundle.v1` into an evidence directory.                               | [Compliance Bundles](../operations/compliance-bundles.md.md) |
+| `audit`       | Explain the hash-chained apply or migration audit log.                                    | [Audit & Verify](../operations/audit-and-verify.md.md)       |
+| `verify`      | Verify a migration run directory's integrity. Read-only.                                  | [Audit & Verify](../operations/audit-and-verify.md.md)       |
+| `history`     | Show change history.                                                                      | —                                                              |
 
-## Diagnostics and bootstrap
+### Secret lifecycle and hygiene
 
-| Command | What it does |
-|---|---|
-| `doctor` | Check Python, `keepercommander`, package version, and safe environment hints. |
-| `orient` | Print a short orientation for agents and operators. |
-| `shim-info` | Emit the Keeper Manifest shim descriptor and Commander compatibility info. |
-| `bootstrap-ksm` | Provision a KSM application and admin credential record for automation. |
+| Command             | What it does                                                                                                                                 |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `migrate`           | Find hardcoded secrets in code, move them into KSM, and rewrite files. Includes `scan`, `plan`, `apply`, `inject-sdk`, and `from-*` bridges. |
+| `ksm-ref`           | Scan for and inject `ksm://` references.                                                                                                     |
+| `scan`              | Surface unmanaged or drifted identities.                                                                                                     |
+| `pre-commit`        | Install a git hook that blocks hardcoded secrets.                                                                                            |
+| `staleness-report`  | Report stale credentials.                                                                                                                    |
+| `orphan-detect`     | Find records that drifted out of management.                                                                                                 |
+| `audit-refs`        | Audit reference usage.                                                                                                                       |
+| `rotation-coverage` | Report rotation coverage.                                                                                                                    |
 
----
+### Integrations
 
-## Exit codes
+| Command                       | What it does                                                                                       | Guide                                                             |
+| ----------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `run`                         | Inject scoped `ksm://` or `ai-token.v1` credentials into a child process. Fail-closed and audited. | [Agent Broker (`run`)](../integrations/agent-broker-run.md)          |
+| `mcp serve`                   | Start the MCP stdio server with read and plan tools. No `apply`.                                   | [AI Assistant Integration](../use-cases/ai-assistant-integration.md) |
+| `webui`                       | Launch the browser UI. Loopback by default.                                                        | [Web UI](../integrations/web-ui.md)                                  |
+| `generate-workflow`           | Emit CI workflow snippets.                                                                         | [Platform / DevOps](../use-cases/platform-devops.md)                 |
+| `generate-compose`            | Emit Docker Compose secret wiring.                                                                 | —                                                                 |
+| `generate-k8s-externalsecret` | Emit a Kubernetes ExternalSecret.                                                                  | —                                                                 |
 
-| Code | Meaning |
-|------|---------|
-| 0 | Success or clean plan. |
-| 1 | Unexpected/internal error. |
-| 2 | Schema invalid for `validate`; changes present for `plan` / `diff`. |
-| 3 | Reference error or dependency cycle. |
-| 4 | Plan conflict. |
-| 5 | Provider/capability error. |
-| 130 | Interrupted by SIGINT. |
+### Advanced and operator
 
-`validate` treats exit 2 as failure. `plan` and `diff` use exit 2 as an
-informational "changes present" signal, so CI must branch on the command as
-well as the integer code.
+| Command             | What it does                                              |
+| ------------------- | --------------------------------------------------------- |
+| `bundle` / `report` | See Ongoing Operations.                                   |
+| `spiffe-verify`     | Verify a JWT-SVID against a `spiffe-binding.v1` manifest. |
+| `panic-revoke`      | Emergency credential revocation.                          |
+| `refusal`           | Refusal-policy checks.                                    |
+| `env`               | Environment helpers.                                      |
+| `shim-info`         | Show shim, Commander pin, and build metadata.             |
+| `live-smoke`        | Live tenant proof loop for development.                   |
+| `ci-check`          | CI convenience wrapper.                                   |
+| `keeper-run`        | Thin Commander pass-through. Legacy convenience.          |
 
----
+### Exit codes
 
-## Global flags
+| Code | Meaning                                                                  |
+| ---- | ------------------------------------------------------------------------ |
+| `0`  | Success or clean plan with no changes.                                   |
+| `1`  | Unexpected error.                                                        |
+| `2`  | Invalid schema for `validate`, or changes present for `plan` and `diff`. |
+| `3`  | Unresolved `uid_ref` or dependency cycle.                                |
+| `4`  | Plan has conflicts.                                                      |
+| `5`  | Provider or capability error.                                            |
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--provider [mock|commander|service]` | `mock` | Provider implementation. `mock` is offline, `commander` uses Keeper Commander locally, and `service` calls a remote service. |
-| `--folder-uid TEXT` | none | Keeper shared-folder UID scope for the Commander provider. |
-| `--ksm-creds-record-uid TEXT` | none | Load Commander admin credentials from a KSM record for headless CI or agent runs. |
-| `--version` | none | Print the installed version and exit. |
-| `-h, --help` | none | Print command-specific help and exit. |
+`mock` is the default provider.
 
-Many commands also support command-local flags such as `--json`, `--output`,
-`--dry-run`, or `--auto-approve`. Run `keeper-manifest <command> --help` for
-the exact contract before scripting a command.
+Live writes require `--provider commander` or `service`.
 
----
-
-## Related references
-
-- [`MIGRATE.md`](./MIGRATE.md) - full `migrate` and `ksm-ref` command reference.
-- [`VALIDATION_STAGES.md`](./VALIDATION_STAGES.md) - per-family validation pipeline.
-- [`EXAMPLES.md`](./EXAMPLES.md) - example manifest index, grouped by goal.
-- [`LIBRARY_API.md`](./LIBRARY_API.md) - Python library API surfaces.
-- [`docs/api/stability.md`](../api/stability.md) - JSON envelope stability tiers.
+See [Provider Modes](../concepts/provider-modes.md).

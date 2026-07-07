@@ -59,15 +59,45 @@ nav:
   - Getting started:
       - Quick start: start/QUICK_START.md
       - Installation: start/INSTALLATION.md
+      - Authentication: start/LOGIN.md
       - Hands-on demo: start/DEMO.md
       - Modes (CLI · Web UI · MCP · run): start/MODES.md
       - Engineer onboarding: start/onboarding.md
       - Agent runbook: start/AGENT_RUNBOOK.md
-      - Commander login helper: start/LOGIN.md
       - Migrating a legacy codebase: start/MIGRATION.md
       - Snapshot an existing tenant: start/snapshot-existing-tenant.md
       - Migrating from raw migration tool: integrations/migration-from-raw-migrate.md
+
+  - Concepts:
+      - Mental model: concepts/mental-model.md
+      - Provider modes: concepts/provider-modes.md
       - Glossary: glossary.md
+
+  - Use cases:
+      - Overview: use-cases/README.md
+      - MSP — managed companies: use-cases/msp-managed-companies.md
+      - PAM administrator: use-cases/pam-administrator.md
+      - Platform / DevOps (CI/CD): use-cases/platform-devops-cicd.md
+      - Security & compliance: use-cases/security-and-compliance.md
+      - Secrets / KSM owner: use-cases/secrets-ksm-owner.md
+      - AI assistant integration: use-cases/ai-assistant-mcp.md
+      - Extended personas:
+          - MSP showcase walkthrough: use-cases/SHOWCASE.md
+          - MSP administrator (extended): use-cases/msp-administrator.md
+          - Vault records admin: use-cases/vault-records-admin.md
+          - KSM owner / DevSecOps (extended): use-cases/ksm-owner.md
+          - Identity / compliance: use-cases/identity-compliance.md
+          - AI agent platform (extended): use-cases/ai-agent-platform.md
+          - Security architect: use-cases/security-architect.md
+          - Compliance engineer: use-cases/compliance-engineer.md
+
+  - Ongoing operations:
+      - Adopt an existing tenant: operations/adopt-existing-tenant.md
+      - Drift watch: operations/drift-watch.md
+      - Orient: operations/orient.md
+      - Reports: operations/reports.md
+      - Compliance bundles: operations/compliance-bundles.md
+      - Audit & verify: operations/audit-and-verify.md
 
   - Capabilities:
       - Capability tour: capabilities/TOUR.md
@@ -93,6 +123,7 @@ nav:
       - Roadmap: capabilities/ROADMAP.md
 
   - Manifest families:
+      - Vault sharing (customer): families/vault-sharing.md
       - keeper-manifest-spec.v1 (manifests-in-vault): families/keeper-manifest-spec.v1.md
       - MSP family design: families/MSP_FAMILY_DESIGN.md
       - KSM integration: families/KSM_INTEGRATION.md
@@ -117,20 +148,10 @@ nav:
       - Multi-context apply envelope: families/MULTI_CONTEXT_APPLY_ENVELOPE.md
       - keeper-manifest run broker: families/KEEPER_MANIFEST_RUN.md
 
-  - Use cases:
-      - Overview: use-cases/README.md
-      - MSP showcase walkthrough: use-cases/SHOWCASE.md
-      - Showcase manifests (examples/showcase): https://github.com/Keeper-Security/keeper-manifest/tree/main/examples/showcase
-      - PAM administrator: use-cases/pam-administrator.md
-      - MSP administrator: use-cases/msp-administrator.md
-      - Vault records admin: use-cases/vault-records-admin.md
-      - KSM owner / DevSecOps: use-cases/ksm-owner.md
-      - Identity / compliance: use-cases/identity-compliance.md
-      - AI agent platform: use-cases/ai-agent-platform.md
-      - Security architect: use-cases/security-architect.md
-      - Compliance engineer: use-cases/compliance-engineer.md
-
   - Integrations:
+      - Agent broker (run): integrations/agent-broker-run.md
+      - Pre-commit hook: integrations/pre-commit-hook.md
+      - Web UI: integrations/web-ui.md
       - Integration roadmap: integrations/INTEGRATION_ROADMAP.md
       - Which tool when: integrations/WHICH_TOOL_WHEN.md
       - Terraform: integrations/TERRAFORM_INTEGRATION.md
@@ -199,7 +220,7 @@ nav:
       - keeper-migrate shim design: architecture/keeper-migrate-shim-design.md
 
   - Reference:
-      - CLI reference: reference/CLI_REFERENCE.md
+      - CLI reference (all commands): reference/CLI_REFERENCE.md
       - Library API (Python): reference/LIBRARY_API.md
       - Validation stages: reference/VALIDATION_STAGES.md
       - Migrate reference: reference/MIGRATE.md
@@ -207,7 +228,7 @@ nav:
       - API stability tiers: api/stability.md
       - Auth contexts: guides/AUTH_CONTEXTS.md
 
-  - Operations:
+  - Maintainer operations:
       - Releasing: operations/RELEASING.md
       - Release checklist: operations/RELEASE_CHECKLIST.md
       - Publishing: operations/publishing.md

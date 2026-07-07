@@ -1,170 +1,78 @@
-# Quick start
-
-No Keeper login, no shared folder UID, no surprises.
-
-In five minutes you'll run the same three commands CI uses — `validate`, `plan`, `apply --dry-run` — against a fake tenant that behaves like production semantics. Everything below is real CLI; no mocks in the docs, only the `--provider mock` flag at runtime.
-
+---
+title: Quick start
+description: Get Keeper Manifest running in under five minutes.
 ---
 
-## 1. Install
+# Quick Start
+
+Get Keeper Manifest running in under 5 minutes.
+
+Need installation or login details first? See [Installation and Setup](INSTALLATION.md) and [Authentication](LOGIN.md).
+
+### 1: Install
 
 ```bash
-pip install -e ".[dev]"  # from git clone
+pip install keeper-manifest
 ```
 
-Install from source before the v0.1.0 GA release. PyPI publication is part of that release step.
+PyPI publication status needs human confirmation before this step ships. If `keeper-manifest` is not yet published, replace this command with the supported install path and note its current availability.
 
-See [`INSTALLATION.md`](INSTALLATION.md) for Python pins and extras.
+Verify:
 
----
+```bash
+keeper-manifest doctor
+```
 
-## 2. Write a minimal PAM manifest
+All rows should show **✓ ok**.
 
-Save as `pam-minimal.yaml`:
+### 2: Log in to your Keeper account
+
+```bash
+keeper shell
+```
+
+Log in with your email and master password, then type `quit`.
+
+### 3: Write your first manifest
+
+Create a file called `my-first-manifest.yaml`:
 
 ```yaml
-schema: pam-environment.v1
-version: "1"
-name: acme-quickstart
-gateways:
-  - uid_ref: gw.lab
-    name: Quickstart Gateway
-    mode: reference_existing
-pam_configurations:
-  - uid_ref: cfg.lab
-    environment: local
-    title: Quickstart Config
-    gateway_uid_ref: gw.lab
-resources:
-  - uid_ref: res.lab
-    type: pamMachine
-    title: quickstart-host
-    pam_configuration_uid_ref: cfg.lab
-    host: 10.0.0.10
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.my-first-secret
+    type: login
+    title: "My First Secret"
+    fields:
+      - type: login
+        value: ["admin@example.com"]
+      - type: password
+        generate: true
 ```
 
-> **Vault record fields format**
->
-> Vault records use `fields[]` entries. Each field declares `type` and a list
-> `value`. Root-level shortcuts such as `login: admin` or `password: secret`
-> are **invalid**.
->
-> ```yaml
-> records:
->   - uid_ref: my-record
->     title: "My Server Login"
->     type: login
->     fields:
->       - type: login
->         value: ["admin"]
->       - type: password
->         value: ["s3cr3t"]
->       - type: url
->         value: ["https://server.example.com"]
-> ```
+`generate: true` means Keeper creates a strong password at apply time. Nothing sensitive goes in the file.
 
----
-
-## 3. Validate (offline)
+### 4: Preview the changes
 
 ```bash
-keeper-manifest --provider mock validate pam-minimal.yaml
+keeper-manifest plan my-first-manifest.yaml --provider mock
 ```
 
-Expect exit **0** when schema and references are sound.
+You will see a table showing what would be created. Nothing has changed yet. Note: with `--provider mock` the plan runs against an empty in-memory tenant, so it always shows creates. The apply step in the next section shows the real diff against your live tenant.
 
----
+`mock` is the safe default. It validates structure without touching your tenant. See [Provider Modes](../concepts/provider-modes.md).
 
-## 4. Plan (offline)
+### 5: Apply to your account
 
 ```bash
-keeper-manifest --provider mock plan pam-minimal.yaml --json
+keeper-manifest apply my-first-manifest.yaml --provider commander
 ```
 
-Against an empty mock tenant this typically reports **creates** (exit **2** means “changes present,” which is normal for `plan` — see [`VALIDATION_STAGES.md`](../reference/VALIDATION_STAGES.md)).
+Review the plan and type `yes` to confirm. Open your Keeper Vault. "My First Secret" is now there.
 
----
+### Next steps
 
-## 5. Apply (mock)
-
-```bash
-keeper-manifest --provider mock apply pam-minimal.yaml --auto-approve
-```
-
-Mock apply mutates only the in-process provider state—no Keeper tenant calls.
-
----
-
-## Example output (redacted)
-
-```text
-$ keeper-manifest --provider mock validate pam-minimal.yaml
-ok: acme-quickstart (3 uid_refs)
-
-$ keeper-manifest --provider mock plan pam-minimal.yaml
-summary  create=3 update=0 delete=0 conflict=0 noop=0
-...
-
-$ keeper-manifest --provider mock apply pam-minimal.yaml --auto-approve
- outcomes ...
- uid_ref      action   keeper_uid
- gw.lab       create   MOCK…RED…ACTED
- cfg.lab      create   MOCK…RED…ACTED
- res.lab      create   MOCK…RED…ACTED
-```
-
-Exact summaries depend on manifest shape and Commander/mock version.
-
----
-
-## Advancing to live (Commander)
-
-1. Install matching **keepercommander** (`pip show keepercommander`).
-2. Export credentials (never commit these):
-
-   ```bash
-   export KEEPER_EMAIL='you@example.com'
-   export KEEPER_PASSWORD='…'
-   export KEEPER_TOTP_SECRET='BASE32SECRET'   # not the 6-digit code
-   ```
-
-3. Run the same commands with `--provider commander` for live tenant writes:
-
-   ```bash
-   keeper-manifest --provider commander validate pam-minimal.yaml --online   # optional binding checks
-   keeper-manifest --provider commander plan pam-minimal.yaml
-   keeper-manifest --provider commander apply pam-minimal.yaml --auto-approve
-   ```
-
-Full login options (KSM helper, config file paths): [`LOGIN.md`](LOGIN.md). Live harness and cleanup rules: [`LIVE_TEST_RUNBOOK.md`](../operations/LIVE_TEST_RUNBOOK.md).
-
----
-
-## Already have a codebase with hardcoded secrets?
-
-`keeper-manifest migrate` automates the move to KSM. Four commands, dry-run by default, `.ksm-backup` on every rewrite:
-
-```bash
-keeper-manifest migrate scan ./my-app/                      # find credentials (4-char previews only)
-keeper-manifest migrate plan ./my-app/ --output ./ksm-migration/
-keeper-manifest apply ./ksm-migration/vault-import.yaml     # create KSM records (Tier 0 generate: true)
-keeper-manifest migrate apply ./ksm-migration/ --no-dry-run # rewrite source files
-```
-
-Full walkthrough: [`MIGRATION.md`](MIGRATION.md). Reference: [`MIGRATE.md`](../reference/MIGRATE.md).
-
----
-
-## Next steps
-
-| Next | Link |
-|------|------|
-| Exit codes & validation stages | [`VALIDATION_STAGES.md`](../reference/VALIDATION_STAGES.md) |
-| Commander verbs & gaps | [`COMMANDER_COVERAGE.md`](../capabilities/COMMANDER_COVERAGE.md) |
-| Supported vs preview vs upstream-gap | [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) |
-| CI / GitHub Actions | [`GITHUB_ACTIONS.md`](../integrations/GITHUB_ACTIONS.md) |
-| Agents & JSON plan shape | [`AGENT_RUNBOOK.md`](AGENT_RUNBOOK.md) |
-| Credential model (3 tiers) | [`credential-handling.md`](../security/credential-handling.md) |
-| Migrate legacy codebase to KSM | [`MIGRATION.md`](MIGRATION.md) |
-
-**Next:** open the [WebUI](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-webui/README.md#what-you-see-right-after-boot) to run the same loop in a browser, or jump to [DEMO_BUNDLE.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/DEMO_BUNDLE.md) for the reviewer-grade walkthrough.
+* Learn the model in [Concepts](../concepts/mental-model.md).
+* Pick a path in [Use Cases](../use-cases/README.md).
+* Explore supported layouts in the [Capability tour](../capabilities/TOUR.md).

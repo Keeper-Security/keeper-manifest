@@ -236,7 +236,13 @@ manifests + capability docs (`docs/capabilities/CAPABILITY_STATUS.md`,
 `docs/msp/target-admin-provisioning.md`) rather than brittle evidence paths when
 automating workflows.
 
-## Where to look first
+## Documentation alignment
+
+Customer-facing pages under `docs/` (home, concepts, use cases, ongoing operations,
+integrations, CLI reference, quick start) are synced from GitBook CR #2404
+(`docs.keeper.io/keeperpam/keeper-manifest/`). Maintainer-only pages (capabilities
+matrix, ADRs, live-proof) stay repo-native.
+
 
 | Question | Read |
 |---|---|
