@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`keeper-vault-sharing.v1` share expiration follow-up (CMP-107):** UPDATE rows
+  without `expires_at` emit `--expire-at never` (Commander clear path); argv
+  uses offset-aware ISO (`+00:00`) so UTC is not misread as local time; record
+  share apply uses the same normalization path as share-folder ACL rows.
 - **`keeper-vault-sharing.v1` share expiration (CMP-107):** `expires_at` now
   applies on shared-folder grantee and record-member ACL rows via
   `share-folder --expire-at`, lifts Commander `expiration` epoch-ms on ACL

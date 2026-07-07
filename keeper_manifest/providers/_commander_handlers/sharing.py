@@ -590,7 +590,7 @@ class SharingHandler:
                 identifier=identifier,
                 manage_records=_payload_bool(payload, "manage_records", False),
                 manage_users=_payload_bool(payload, "manage_users", False),
-                expiration_iso=_payload_expiration_iso(payload),
+                expiration_iso=_payload_expiration_argv(payload, change=change),
             )
             return
         if kind == "record":
@@ -602,7 +602,7 @@ class SharingHandler:
                 record_uid=record_uid,
                 can_edit=bool(permissions.get("can_edit", False)),
                 can_share=bool(permissions.get("can_share", False)),
-                expiration_iso=_payload_expiration_iso(payload),
+                expiration_iso=_payload_expiration_argv(payload, change=change),
             )
             return
         if kind == "default":
@@ -672,9 +672,7 @@ class SharingHandler:
             can_share=_payload_bool(payload, "can_share", False),
             contacts_only=_payload_bool(payload, "contacts_only", False),
             recursive=_payload_bool(payload, "recursive", False),
-            expiration_iso=payload.get("expires_at")
-            if isinstance(payload.get("expires_at"), str)
-            else None,
+            expiration_iso=_payload_expiration_argv(payload, change=change),
         )
 
     def _sharing_revoke_record_share(self, payload: dict[str, Any], *, change: Change) -> None:
@@ -1138,10 +1136,31 @@ def _payload_expiration_iso(payload: Mapping[str, Any]) -> str | None:
     normalized = _normalize_expires_at(raw)
     if normalized is None:
         return None
-    if "T" in normalized:
-        date_part, time_part = normalized.split("T", 1)
-        return f"{date_part} {time_part.rstrip('Z')}"
+    # Commander parses --expire-at with datetime.fromisoformat() and calls
+    # .timestamp() on the result, so a NAIVE value is interpreted as *local*
+    # time. Keep the value offset-aware: rewrite the trailing "Z" produced by
+    # _normalize_expires_at into "+00:00" (accepted by fromisoformat on every
+    # supported Python) and never strip the offset.
+    if normalized.endswith("Z"):
+        return normalized[:-1] + "+00:00"
     return normalized
+
+
+def _payload_expiration_argv(payload: Mapping[str, Any], *, change: Change) -> str | None:
+    """Return the ``--expire-at`` value for a share grant, or ``None`` to omit it.
+
+    Commander only clears a live ACL expiration when explicitly told
+    ``--expire-at never`` (mapped to ``-1`` in ``get_share_expiration``);
+    omitting the flag leaves the live expiration in place. So on UPDATE rows
+    whose desired state carries no expiration, emit ``"never"`` to converge
+    the tenant with the manifest instead of silently keeping the old value.
+    """
+    iso = _payload_expiration_iso(payload)
+    if iso is not None:
+        return iso
+    if change.kind == ChangeKind.UPDATE:
+        return "never"
+    return None
 
 
 def _sharing_grantee(

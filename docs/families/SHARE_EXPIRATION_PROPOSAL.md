@@ -18,9 +18,25 @@ and record member rows use `record_uid_ref`.
 
 ## Apply (Commander)
 
-- `share-record --expire-at` — record-level user shares (existing; unchanged).
+Commander 18.0.10 maps `--expire-at` through `get_share_expiration` in
+`keepercommander/commands/register.py`:
+
+- Literal `never` → `-1` (clears live ACL expiration).
+- Omitting `--expire-at` leaves an existing expiration unchanged.
+- Offset-aware ISO values (for example `2026-12-31T23:59:59+00:00`) parse as
+  UTC; naive datetimes are interpreted as **local** time by
+  `datetime.fromisoformat(...).timestamp()`.
+
+Keeper Manifest behaviour:
+
+- `share-record --expire-at` — record-level user shares.
 - `share-folder --expire-at` — grantee ACL rows (`kind: grantee`) and record
   member rows (`kind: record`) within a shared folder.
+- **UPDATE** rows whose desired state drops `expires_at` emit `--expire-at never`
+  so the tenant converges with the manifest (CREATE rows omit the flag when
+  unset).
+- Manifest ISO UTC values are rewritten to `+00:00` on the wire (never naive
+  `YYYY-MM-DD HH:MM:SS`).
 
 ## Discover readback
 

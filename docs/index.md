@@ -5,6 +5,8 @@ description: Keeper Manifest. Describe your Keeper tenant in YAML, plan changes,
 
 # Keeper Manifest
 
+Manage your Keeper setup as code — write a file, preview the change, apply it.
+
 ## What this is
 
 Describe your Keeper tenant once, in YAML.
@@ -18,6 +20,17 @@ That is the same loop Kubernetes uses for workloads, GitOps uses for deployment,
 Ten demo identities work easily by hand. Past that you need a declarative layer. Every identity vendor that scaled has had to build one: Okta lifecycle management, Entra access packages, SailPoint policies, AWS IAM with CloudFormation. The declarative substrate is table stakes for identity at scale, not a feature.
 
 PAM is ready for this model. PAM sells to security teams. Declarative tooling sells to platform teams. The agent era is pushing those teams together, and Keeper Manifest gives Keeper customers a single lane for both.
+
+## How it fits with other Keeper tools
+
+Keeper Manifest is a component of KeeperPAM. It wraps Commander; it does not replace it.
+
+| Tool | What it does |
+| --- | --- |
+| Keeper Admin Console | Interactive web UI for day-to-day administration |
+| Keeper Commander | Imperative CLI and automation toolkit |
+| Keeper Terraform Provider | Read-only secret retrieval in Terraform plans |
+| Keeper Manifest | Declarative GitOps layer over Commander: write YAML, review plans, apply reproducibly |
 
 ## The three commands
 

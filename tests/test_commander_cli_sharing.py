@@ -670,3 +670,141 @@ def test_in_process_share_command_ignores_remove_warning() -> None:
         ["share-folder", "-a", "remove", "-e", "labshare@example.com"],
         stderr="User labshare@example.com not found",
     )
+
+
+# ---------------------------------------------------------------------------
+# CMP-107 follow-up (Codex review of 4811b08): --expire-at wire semantics
+# ---------------------------------------------------------------------------
+
+
+def _acl_change(kind: ChangeKind) -> Change:
+    return Change(
+        kind=kind,
+        uid_ref="acl.row",
+        resource_type="sharing_share_folder_acl",
+        title="acl row",
+    )
+
+
+def test_payload_expiration_iso_keeps_utc_offset() -> None:
+    """UTC manifest values must stay offset-aware on the wire.
+
+    Commander parses --expire-at with datetime.fromisoformat() and calls
+    .timestamp(); a naive value would be interpreted as *local* time.
+    """
+    from keeper_manifest.providers._commander_handlers.sharing import (
+        _payload_expiration_iso,
+    )
+
+    assert (
+        _payload_expiration_iso({"expires_at": "2026-12-31T23:59:59Z"})
+        == "2026-12-31T23:59:59+00:00"
+    )
+
+
+def test_payload_expiration_iso_epoch_ms_is_offset_aware() -> None:
+    from keeper_manifest.providers._commander_handlers.sharing import (
+        _payload_expiration_iso,
+    )
+
+    iso = _payload_expiration_iso({"expires_at": 1798761599000})
+    assert iso is not None
+    assert iso.endswith("+00:00")
+
+
+def test_payload_expiration_argv_update_without_expiry_emits_never() -> None:
+    """Dropping expires_at from the manifest must CLEAR the live expiration.
+
+    Omitting --expire-at leaves the live ACL expiration untouched; Commander
+    only clears it for the literal value "never" (get_share_expiration -> -1).
+    """
+    from keeper_manifest.providers._commander_handlers.sharing import (
+        _payload_expiration_argv,
+    )
+
+    assert _payload_expiration_argv({}, change=_acl_change(ChangeKind.UPDATE)) == "never"
+
+
+def test_payload_expiration_argv_create_without_expiry_omits_flag() -> None:
+    from keeper_manifest.providers._commander_handlers.sharing import (
+        _payload_expiration_argv,
+    )
+
+    assert _payload_expiration_argv({}, change=_acl_change(ChangeKind.CREATE)) is None
+
+
+def test_payload_expiration_argv_update_with_expiry_passes_offset_aware_iso() -> None:
+    from keeper_manifest.providers._commander_handlers.sharing import (
+        _payload_expiration_argv,
+    )
+
+    assert (
+        _payload_expiration_argv(
+            {"expires_at": "2026-12-31T23:59:59Z"},
+            change=_acl_change(ChangeKind.UPDATE),
+        )
+        == "2026-12-31T23:59:59+00:00"
+    )
+
+
+def test_apply_share_folder_acl_update_clears_expiration_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E2E: UPDATE grantee row without expires_at emits --expire-at never."""
+    provider, calls = _provider(monkeypatch)
+    monkeypatch.setattr(
+        CommanderCliProvider,
+        "_sharing_resolve_ref",
+        lambda self, ref, expected_resource_type=None: "SF_UID",
+    )
+
+    payload = {
+        "kind": "grantee",
+        "shared_folder_uid_ref": "sf.customers",
+        "grantee": {"kind": "user", "user_email": "user@example.com"},
+        "manage_records": True,
+        "manage_users": False,
+    }
+    provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.UPDATE))
+
+    assert calls == [
+        [
+            "share-folder",
+            "-a",
+            "grant",
+            "-e",
+            "user@example.com",
+            "-f",
+            "-p",
+            "on",
+            "-o",
+            "off",
+            "--expire-at",
+            "never",
+            "SF_UID",
+        ]
+    ]
+
+
+def test_apply_share_folder_acl_passes_manifest_iso_to_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E2E: manifest ISO expires_at reaches argv offset-aware."""
+    provider, calls = _provider(monkeypatch)
+    monkeypatch.setattr(
+        CommanderCliProvider,
+        "_sharing_resolve_ref",
+        lambda self, ref, expected_resource_type=None: "SF_UID",
+    )
+
+    payload = {
+        "kind": "grantee",
+        "shared_folder_uid_ref": "sf.customers",
+        "grantee": {"kind": "user", "user_email": "user@example.com"},
+        "manage_records": False,
+        "manage_users": False,
+        "expires_at": "2026-12-31T23:59:59Z",
+    }
+    provider._sharing_apply_share_folder_acl(payload, change=_acl_change(ChangeKind.CREATE))
+
+    assert calls[-1][-3:] == ["--expire-at", "2026-12-31T23:59:59+00:00", "SF_UID"]
