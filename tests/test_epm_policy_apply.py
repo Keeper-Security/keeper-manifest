@@ -29,7 +29,7 @@ def _plan(*changes: Change) -> Plan:
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> tuple[CommanderCliProvider, object]:
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = object()
+    params = types.SimpleNamespace(enterprise={"nodes": []})
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
@@ -300,6 +300,103 @@ def test_discover_epm_policies_empty_list(monkeypatch: pytest.MonkeyPatch) -> No
     live = provider.discover_epm_policies(EpmManifestV1.model_validate({"schema": "keeper-epm.v1"}))
 
     assert live == {"policies": []}
+
+
+def test_discover_epm_policies_hydrates_enterprise_before_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, params = _provider(monkeypatch)
+    hydrated: list[object] = []
+
+    class FakeParams:
+        enterprise = None
+
+    fake_params = FakeParams()
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: fake_params)
+
+    class FakePedmPolicyListCommand:
+        def execute(self, params_arg: object, **_kwargs: Any) -> str:
+            assert params_arg is fake_params
+            assert getattr(params_arg, "enterprise", None) is not None
+            return "[]"
+
+    _install_pedm_module(monkeypatch, list_command=FakePedmPolicyListCommand)
+
+    api_module = types.ModuleType("keepercommander.api")
+
+    def _query_enterprise(params_arg: object) -> None:
+        hydrated.append(params_arg)
+        setattr(params_arg, "enterprise", {"nodes": []})
+
+    api_module.query_enterprise = _query_enterprise  # type: ignore[attr-defined]
+    keepercommander_module = sys.modules.get("keepercommander")
+    if keepercommander_module is None:
+        keepercommander_module = types.ModuleType("keepercommander")
+        setattr(keepercommander_module, "__path__", [])
+        monkeypatch.setitem(sys.modules, "keepercommander", keepercommander_module)
+    setattr(keepercommander_module, "api", api_module)
+    monkeypatch.setitem(sys.modules, "keepercommander.api", api_module)
+
+    live = provider.discover_epm_policies(EpmManifestV1.model_validate({"schema": "keeper-epm.v1"}))
+
+    assert live == {"policies": []}
+    assert hydrated == [fake_params]
+
+
+def test_epm_policy_add_hydrates_enterprise_before_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _provider(monkeypatch)
+    hydrated: list[object] = []
+
+    class FakeParams:
+        enterprise = None
+
+    fake_params = FakeParams()
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: fake_params)
+
+    class FakePedmPolicyAddCommand:
+        def execute(self, params_arg: object, **kwargs: Any) -> None:
+            assert params_arg is fake_params
+            assert getattr(params_arg, "enterprise", None) is not None
+            assert kwargs["policy_name"] == "allow-tools"
+
+    _install_pedm_module(monkeypatch, add_command=FakePedmPolicyAddCommand)
+
+    api_module = types.ModuleType("keepercommander.api")
+
+    def _query_enterprise(params_arg: object) -> None:
+        hydrated.append(params_arg)
+        setattr(params_arg, "enterprise", {"nodes": []})
+
+    api_module.query_enterprise = _query_enterprise  # type: ignore[attr-defined]
+    keepercommander_module = sys.modules.get("keepercommander")
+    if keepercommander_module is None:
+        keepercommander_module = types.ModuleType("keepercommander")
+        setattr(keepercommander_module, "__path__", [])
+        monkeypatch.setitem(sys.modules, "keepercommander", keepercommander_module)
+    setattr(keepercommander_module, "api", api_module)
+    monkeypatch.setitem(sys.modules, "keepercommander.api", api_module)
+
+    create = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="allow-tools",
+        resource_type="epm_policy_rule",
+        title="Allow Tools",
+        after={
+            "name": "allow-tools",
+            "policy_type": "elevation",
+            "control": ["audit"],
+            "status": "monitor",
+            "enable": False,
+            "user_filter": ["*"],
+            "machine_filter": ["*"],
+            "app_filter": ["*"],
+        },
+    )
+    outcomes = provider.apply_epm_policy_plan(_plan(create))
+    assert [outcome.action for outcome in outcomes] == ["create"]
+    assert hydrated == [fake_params]
 
 
 def test_discover_epm_policies_malformed_json_raises(

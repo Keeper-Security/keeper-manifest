@@ -32,3 +32,5 @@ land against the released CI tenant.
 |---|---|
 | [`2026-06-03-lab-live-proof.md`](./2026-06-03-lab-live-proof.md) | Lab tenant evidence for vault-record-types plan, live test surfaces, enterprise online validate, workflow create/delete, and the SaaS rotation PAM-user gap. |
 | [`2026-06-03-msp-live-proof.md`](./2026-06-03-msp-live-proof.md) | MSP tenant apply-level evidence for `msp-environment.v1` create/verify/surgical teardown, plus plan-level evidence for `msp-target-admin-bootstrap.v1`. |
+| [`2026-07-08-commander-18.0.11-pedm-lab-smoke.md`](./2026-07-08-commander-18.0.11-pedm-lab-smoke.md) | PEDM / `epm-policy.v1` live add-list-delete pytest on msawczyn+lab; Commander 18.0.11; auth-path split (KSM apply vs password plan discovery). |
+| [`2026-07-08-commander-18.0.11-uss-policy-smoke.md`](./2026-07-08-commander-18.0.11-uss-policy-smoke.md) | Plan-only smoke for `keeper-policy.v1` and `keeper-secrets-sync.v1` example manifests on Commander 18.0.11. |

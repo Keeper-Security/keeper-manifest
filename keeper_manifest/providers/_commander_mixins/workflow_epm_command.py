@@ -51,7 +51,14 @@ def _run_commander_verb(
     cls = cache[cache_key]
 
     def _run() -> Any:
-        return cls().execute(get_params_fn(), **kwargs)
+        params = get_params_fn()
+        if command_module.endswith("pedm.pedm_admin"):
+            from keeper_manifest.providers._commander_mixins.workflow_epm_epm import (
+                _hydrate_pedm_session,
+            )
+
+            _hydrate_pedm_session(params)
+        return cls().execute(params, **kwargs)
 
     try:
         return session_refresh_fn(_run)

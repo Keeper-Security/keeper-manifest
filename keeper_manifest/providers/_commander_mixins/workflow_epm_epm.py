@@ -35,6 +35,15 @@ _UPGRADE_KEEPERCOMMANDER = (
 )
 
 
+def _hydrate_pedm_session(params: Any) -> None:
+    """Ensure ``params.enterprise`` is loaded before PEDM admin commands."""
+    if getattr(params, "enterprise", None):
+        return
+    from keepercommander import api
+
+    api.query_enterprise(params)
+
+
 def _epm_policy_rows_from_output(result: Any, stdout: str) -> list[dict[str, Any]]:
     raw = stdout.strip()
     if not raw and result is not None:
@@ -230,6 +239,7 @@ def discover_epm_policies(
 
     def _run() -> dict[str, list[dict[str, Any]]]:
         params = params_override if params_override is not None else provider._get_keeper_params()
+        _hydrate_pedm_session(params)
         buf_out = io.StringIO()
         with contextlib.redirect_stdout(buf_out):
             result = cls().execute(params, format="json")

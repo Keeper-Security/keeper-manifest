@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **EPM/PEDM discovery and apply (Commander 18.0.11 lab):** hydrate
+  `params.enterprise` via `api.query_enterprise` before PEDM admin commands so
+  `keeper-manifest plan` / apply work on password sessions without relying on
+  the live-pytest conftest warmup. Fixes `Not an enterprise admin` on
+  `discover_epm_policies` while `keeper pedm policy list` succeeded. Live
+  proof: [`docs/live-proof/2026-07-08-commander-18.0.11-pedm-lab-smoke.md`](docs/live-proof/2026-07-08-commander-18.0.11-pedm-lab-smoke.md).
+
 ### Added
 - **Docs fix pass (Craig feedback):** landing page restructured around PAM-as-code,
   safe adoption, and AI-safe planning; family maturity tiers (Supported / Preview /
