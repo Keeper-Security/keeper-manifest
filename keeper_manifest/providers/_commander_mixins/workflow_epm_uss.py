@@ -7,6 +7,7 @@ by a module-presence capability check so older pins fail closed with an upgrade 
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
@@ -33,6 +34,33 @@ _UPGRADE_KEEPERCOMMANDER = (
     "upgrade keepercommander to 18.0.5+ (pam universal-sync-config) "
     "or use --provider mock for offline planning"
 )
+_USS_EMPTY_LIST_HINT = "No Universal Sync configurations found"
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _uss_list_rows_from_output(result: Any, stdout: str) -> list[dict[str, Any]]:
+    """Normalize Commander USS list output into row dicts."""
+    import json
+
+    if isinstance(result, list):
+        return [dict(row) for row in result if isinstance(row, dict)]
+
+    raw = _ANSI_ESCAPE_RE.sub("", stdout.strip())
+    if not raw or _USS_EMPTY_LIST_HINT in raw:
+        return []
+    if not raw.startswith(("[", "{")):
+        return []
+    try:
+        rows = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(rows, list):
+        return [dict(row) for row in rows if isinstance(row, dict)]
+    if isinstance(rows, dict):
+        nested = rows.get("sync_configs") or rows.get("configs") or rows.get("rows")
+        if isinstance(nested, list):
+            return [dict(row) for row in nested if isinstance(row, dict)]
+    return []
 
 
 def _ensure_uss_available() -> None:
@@ -206,13 +234,13 @@ def discover_secrets_sync(provider: Any, manifest_source: Any) -> dict[str, Any]
     import contextlib
     import importlib
     import io
-    import json
 
     try:
-        params = provider._get_keeper_params()
         _ensure_uss_available()
-        mod = importlib.import_module(_USS_COMMAND_MODULE)
-        cmd = mod.PAMUniversalSyncConfigListCommand()
+        cls = getattr(
+            importlib.import_module(_USS_COMMAND_MODULE),
+            "PAMUniversalSyncConfigListCommand",
+        )
     except CapabilityError:
         raise
     except (ImportError, AttributeError) as exc:
@@ -220,38 +248,28 @@ def discover_secrets_sync(provider: Any, manifest_source: Any) -> dict[str, Any]
             reason=f"Commander USS discovery is unavailable: {exc}",
             next_action=_UPGRADE_KEEPERCOMMANDER,
         ) from exc
-    except Exception as exc:
-        raise CapabilityError(
-            reason=(
-                f"Commander session unavailable for USS discovery: {type(exc).__name__}: {exc}"
-            ),
-            next_action="run keeper login or provide a valid Commander/KSM login helper",
-        ) from exc
 
     _ = manifest_source
-    buffer = io.StringIO()
-    try:
+
+    def _run() -> dict[str, Any]:
+        params = provider._get_keeper_params()
+        buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
-            cmd.execute(params, format="json")
+            result = cls().execute(params, format="json")
+        rows = _uss_list_rows_from_output(result, buffer.getvalue())
+        return {
+            str(row["record_uid"]): row for row in rows if isinstance(row.get("record_uid"), str)
+        }
+
+    try:
+        return provider._with_keeper_session_refresh(_run)
+    except CapabilityError:
+        raise
     except Exception as exc:
         raise CapabilityError(
             reason=f"Commander USS discovery failed: {type(exc).__name__}: {exc}",
             next_action="verify Commander can list universal sync configs",
         ) from exc
-
-    text = buffer.getvalue().strip()
-    if not text:
-        return {}
-    try:
-        rows = json.loads(text)
-    except json.JSONDecodeError:
-        return {}
-    result: dict[str, Any] = {}
-    if isinstance(rows, list):
-        for row in rows:
-            if isinstance(row, dict) and row.get("record_uid"):
-                result[str(row["record_uid"])] = row
-    return result
 
 
 __all__ = ["apply_secrets_sync_plan", "discover_secrets_sync"]

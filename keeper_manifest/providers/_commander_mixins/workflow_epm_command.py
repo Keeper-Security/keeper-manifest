@@ -53,11 +53,11 @@ def _run_commander_verb(
     def _run() -> Any:
         params = get_params_fn()
         if command_module.endswith("pedm.pedm_admin"):
-            from keeper_manifest.providers._commander_mixins.workflow_epm_epm import (
-                _hydrate_pedm_session,
+            from keeper_manifest.providers._commander_mixins._shared import (
+                _hydrate_enterprise_session,
             )
 
-            _hydrate_pedm_session(params)
+            _hydrate_enterprise_session(params)
         return cls().execute(params, **kwargs)
 
     try:

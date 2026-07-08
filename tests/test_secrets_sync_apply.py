@@ -50,7 +50,7 @@ def _plan(*changes: Change) -> Plan:
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> tuple[CommanderCliProvider, object]:
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = object()
+    params = types.SimpleNamespace(enterprise={"nodes": []})
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
@@ -235,4 +235,35 @@ def test_commander_discover_parses_list_json(monkeypatch: pytest.MonkeyPatch) ->
     _install_uss_module(monkeypatch, PAMUniversalSyncConfigListCommand=FakeList)
     live = provider.discover_secrets_sync(_manifest())
     assert set(live) == {"pam.aws.prod"}
+    assert live["pam.aws.prod"]["vault_name"] == "acme-prod"
+
+
+def test_discover_secrets_sync_empty_human_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, _params = _provider(monkeypatch)
+
+    class FakeList:
+        def execute(self, params_arg: object, **kwargs: Any) -> None:
+            print("\x1b[33mNo Universal Sync configurations found\x1b[0m")
+
+    _install_uss_module(monkeypatch, PAMUniversalSyncConfigListCommand=FakeList)
+    assert provider.discover_secrets_sync(_manifest()) == {}
+
+
+def test_discover_secrets_sync_uses_execute_return_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _provider(monkeypatch)
+
+    class FakeList:
+        def execute(self, params_arg: object, **kwargs: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "record_uid": "pam.aws.prod",
+                    "enabled": True,
+                    "vault_name": "acme-prod",
+                }
+            ]
+
+    _install_uss_module(monkeypatch, PAMUniversalSyncConfigListCommand=FakeList)
+    live = provider.discover_secrets_sync(_manifest())
     assert live["pam.aws.prod"]["vault_name"] == "acme-prod"

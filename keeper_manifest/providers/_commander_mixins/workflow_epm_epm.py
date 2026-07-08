@@ -23,6 +23,7 @@ from keeper_manifest.providers._commander.epm import (
 )
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
+    _hydrate_enterprise_session,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
@@ -37,11 +38,7 @@ _UPGRADE_KEEPERCOMMANDER = (
 
 def _hydrate_pedm_session(params: Any) -> None:
     """Ensure ``params.enterprise`` is loaded before PEDM admin commands."""
-    if getattr(params, "enterprise", None):
-        return
-    from keepercommander import api
-
-    api.query_enterprise(params)
+    _hydrate_enterprise_session(params)
 
 
 def _epm_policy_rows_from_output(result: Any, stdout: str) -> list[dict[str, Any]]:

@@ -80,6 +80,7 @@ def test_discover_policies_reads_role_enforcements_from_enterprise_params() -> N
         }
     )
     provider._get_keeper_params = lambda: params  # type: ignore[method-assign]
+    provider._with_keeper_session_refresh = lambda operation: operation()  # type: ignore[method-assign]
 
     live = provider.discover_policies(PolicyManifestV1(name="policy"))
 
@@ -89,6 +90,45 @@ def test_discover_policies_reads_role_enforcements_from_enterprise_params() -> N
             "master_password_minimum_digits": 4,
         }
     }
+
+
+def test_discover_policies_hydrates_enterprise_before_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    hydrated: list[object] = []
+    params = SimpleNamespace(enterprise=None)
+    provider._get_keeper_params = lambda: params  # type: ignore[method-assign]
+    provider._with_keeper_session_refresh = lambda operation: operation()  # type: ignore[method-assign]
+
+    api_mod = types.ModuleType("keepercommander.api")
+
+    def query_enterprise(command_params: object) -> None:
+        hydrated.append(command_params)
+        setattr(
+            command_params,
+            "enterprise",
+            {
+                "role_enforcements": [
+                    {
+                        "role_id": 55,
+                        "enforcements": {"require_two_factor": True},
+                    }
+                ]
+            },
+        )
+
+    api_mod.query_enterprise = query_enterprise
+    keepercommander_mod = types.ModuleType("keepercommander")
+    setattr(keepercommander_mod, "__path__", [])
+    keepercommander_mod.api = api_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander", keepercommander_mod)
+    monkeypatch.setitem(sys.modules, "keepercommander.api", api_mod)
+
+    live = provider.discover_policies(PolicyManifestV1(name="policy"))
+
+    assert hydrated == [params]
+    assert live == {"55": {"require_two_factor": True}}
 
 
 def test_policy_diff_noops_against_role_enforcement_readback() -> None:

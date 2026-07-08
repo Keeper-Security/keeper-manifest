@@ -17,6 +17,15 @@ def _ensure_keepercommander_version_for_apply() -> None:
     _cli_m._ensure_keepercommander_version_for_apply()
 
 
+def _hydrate_enterprise_session(params: Any) -> None:
+    """Populate ``params.enterprise`` via Commander when the session lacks it."""
+    if isinstance(getattr(params, "enterprise", None), dict):
+        return
+    from keepercommander import api  # noqa: PLC0415
+
+    api.query_enterprise(params)
+
+
 def utc_timestamp() -> str:
     """Return current UTC time as an ISO-8601 string."""
     from datetime import datetime  # noqa: PLC0415

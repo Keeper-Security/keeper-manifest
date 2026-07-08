@@ -625,6 +625,11 @@ class WorkflowEpmHandler:
         _ = manifest_source
         try:
             params = self._get_keeper_params()
+            from keeper_manifest.providers._commander_mixins._shared import (
+                _hydrate_enterprise_session,
+            )
+
+            _hydrate_enterprise_session(params)
             enforcements = (getattr(params, "enterprise", None) or {}).get("role_enforcements", [])
         except Exception as exc:
             raise CapabilityError(
