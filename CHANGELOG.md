@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Docs fix pass (Craig feedback):** landing page restructured around PAM-as-code,
+  safe adoption, and AI-safe planning; family maturity tiers (Supported / Preview /
+  Schema-only) replace "50+" marketing; Terraform provider row corrected; Quick Start
+  PyPI draft note removed; MCP docs genericized (no vendor-specific assistant links);
+  support vs GitHub issue routing clarified on the home page.
 - **Docs aligned with GitBook CR #2404:** Customer-facing mkdocs pages (home,
   concepts, use cases, ongoing operations, integrations, CLI reference, quick
   start, vault sharing) synced from the public GitBook change request; extended

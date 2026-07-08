@@ -60,4 +60,5 @@ Add it to your MCP client config:
 
 ### See also
 
-* [AI Assistant](../ai-assistant)
+* [MCP server reference](../mcp/MCP_SERVER.md)
+* [Using with an MCP assistant](../ai-assistant/using-with-mcp-assistant.md)

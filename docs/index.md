@@ -7,87 +7,105 @@ description: Keeper Manifest. Describe your Keeper tenant in YAML, plan changes,
 
 Manage your Keeper setup as code — write a file, preview the change, apply it.
 
-Keeper Manifest helps platform, DevOps, and IT teams manage Keeper at scale.
-
-## Start here
-
-- New to Keeper Manifest? Start with [Quick start](start/QUICK_START.md).
-- Need the model first? Read [Concepts](concepts/mental-model.md).
-- Want a role-based path? Jump to [Use cases](use-cases/README.md).
+Designed for platform engineers and DevOps teams managing Keeper at scale.
 
 ```text
 write  →  validate  →  plan  →  apply
 ```
 
-Common use cases for Keeper Manifest include:
+## Three workflows
 
-- Configuring PAM environments, including gateways, machines, databases, users, and rotation policies, from a single file
-- Creating and managing vault records, shared folders, and access grants without clicking through the Admin Console
-- Provisioning enterprise users, roles, and nodes as code, reviewable and audited in Git
-- Managing MSP managed-company topology and bootstrapping across multiple customer tenants
+Pick the path that matches your job. Each follows the same loop; only the starting manifest and review gate differ.
 
-See [Use cases](use-cases/README.md) for more paths.
+### 1. PAM as code
 
-## Features
+Declare gateways, PAM configurations, machines, databases, rotation, and workflows in YAML. Review the plan in CI, apply on merge.
 
-Key capabilities include:
+**Start here:** [PAM administrator use case](use-cases/pam-administrator.md) · [Quick start (vault record)](start/QUICK_START.md) · [PAM family overview](capabilities/TOUR.md#manage-pam-declaratively)
 
-- MCP server for AI assistant integration: read-only and propose-only, with apply structurally blocked
-- Native GitHub Actions, GitLab CI, and CircleCI workflow generation
-- Ownership markers prevent accidental overwrite of resources not created by Keeper Manifest
-- 50+ supported resource families, including PAM, vault, KSM, enterprise, SCIM, MSP, rotation, and more
-- Every change previewed as a field-level diff before anything is modified
-- Credential safety by design: passwords never appear in YAML, Git history, or terminal output
+### 2. Safe adoption
+
+Export what you already have, tighten the YAML in Git, then `import` to write ownership markers — without rebuilding the tenant from scratch.
+
+**Start here:** [Adopt an existing tenant](operations/adopt-existing-tenant.md) · [`export` / `discover` / `import` in the command reference](reference/CLI_REFERENCE.md)
+
+### 3. AI-safe planning
+
+Connect an MCP-compatible assistant for **validate** and **plan** only. `apply` stays with humans or CI — the MCP server does not expose it.
+
+**Start here:** [AI assistant integration](use-cases/ai-assistant-mcp.md) · [MCP server reference](mcp/MCP_SERVER.md)
+
+---
+
+## Start here (first visit)
+
+- New to Keeper Manifest? [Quick start](start/QUICK_START.md)
+- Need the model first? [Mental model](concepts/mental-model.md)
+- Pick a role? [Use cases](use-cases/README.md)
+
+## Family maturity (what works today)
+
+Do not guess from schema count alone. Every manifest family is labelled **Supported**, **Preview**, or **Schema-only** in the capability contract.
+
+| Tier | Count | Meaning |
+| --- | ---: | --- |
+| **Supported** | 20 | Commander-backed apply is live-proven for the documented slice. |
+| **Preview** | 18 | Wired and test-covered; live promotion or readback gaps noted per row. |
+| **Schema-only / gap** | 20 | Validates and mock-plans; no Commander apply yet, or delivery via REST/CLI shim only. |
+
+**58** families are registered in the schema registry (including compatibility aliases excluded from support counts). See [Capability status](capabilities/CAPABILITY_STATUS.md) for the authoritative per-family table — not a marketing total.
 
 ## How it fits with other Keeper tools
 
-Keeper Manifest is a component of KeeperPAM. It wraps Commander. It does not replace it.
+Keeper Manifest is a component of KeeperPAM. It wraps Commander; it does not replace it.
 
 | Tool | What it does |
 | --- | --- |
 | Keeper Admin Console | Interactive web UI for day-to-day administration |
 | Keeper Commander | Imperative CLI and automation toolkit |
-| Keeper Terraform Provider | Read-only secret retrieval in Terraform plans |
-| **Keeper Manifest** | Declarative GitOps layer over Commander: write YAML, review plans, and apply reproducibly |
+| Keeper Terraform Provider | Create and manage Keeper enterprise, MSP, and sharing resources via Terraform (Commander Service Mode) |
+| **Keeper Manifest** | Declarative GitOps layer over Commander: YAML manifests, reviewable plans, reproducible apply |
+
+Keeper Manifest complements Terraform: many teams use Terraform for cloud infra and the Commander provider for Keeper-shaped resources; Keeper Manifest is the YAML-native loop for the same tenant semantics with ownership markers and plan-first review. See [Terraform side-by-side](integrations/TERRAFORM_INTEGRATION.md).
+
+## Features
+
+- Ownership markers — no marker, no edit; accidental overwrite of hand-built records is blocked
+- Field-level plan and diff before any live change
+- Credential safety — passwords do not belong in Git (`generate: true`, KSM refs, sealed one-time import)
+- CI workflow generation — GitHub Actions, GitLab CI, CircleCI
+- MCP server — read and plan tools for assistants; apply is structurally excluded
 
 ## Requirements
 
 - Python 3.11 or later
-- A Keeper Enterprise account with admin privileges
-- Keeper Commander (a tested, pinned version is installed automatically as a dependency)
+- A Keeper Enterprise account with admin privileges for live apply
+- Keeper Commander (installed automatically as a dependency; version pinned in `pyproject.toml`)
 
 ## Get started
 
-Ready to get started with Keeper Manifest?
+- Install: [Installation](start/INSTALLATION.md) and [Authentication](start/LOGIN.md)
+- First manifest: [Quick start](start/QUICK_START.md)
+- Automation: [CI/CD integration](integrations/GITHUB_ACTIONS.md)
+- Ongoing ops: [Adopt](operations/adopt-existing-tenant.md) · [Drift watch](operations/drift-watch.md) · [Reports](operations/reports.md)
 
-- Install and authenticate in [Installation](start/INSTALLATION.md) and [Authentication](start/LOGIN.md).
-- Run your first manifest in [Quick start](start/QUICK_START.md).
-- Move into automation with [CI/CD integration](integrations/GITHUB_ACTIONS.md).
-- Use the operational guides in [Ongoing operations](operations/adopt-existing-tenant.md).
+## Help and feedback
+
+**Using Keeper Manifest in your organization:** open a ticket with **Keeper Support** or your account team. Do not post tenant details or manifests in public channels.
+
+**Contributing or filing engineering defects:** use the [GitHub repository](https://github.com/Keeper-Security/keeper-manifest) issue tracker when you have access; otherwise route through Keeper Support so the request reaches engineering.
 
 ---
 
-## Maintainer and deep-dive references
-
-The sections below mirror internal engineering docs. Customer-facing pages above are aligned with [docs.keeper.io Keeper Manifest](https://docs.keeper.io/keeperpam/keeper-manifest/).
+## Maintainer references
 
 | Topic | Doc |
-|-------|-----|
+| --- | --- |
 | Provider modes | [`concepts/provider-modes.md`](concepts/provider-modes.md) |
+| Family maturity detail | [`concepts/family-maturity.md`](concepts/family-maturity.md) |
 | Complete command reference | [`reference/CLI_REFERENCE.md`](reference/CLI_REFERENCE.md) |
-| Honest capability matrix | [`capabilities/CAPABILITY_STATUS.md`](capabilities/CAPABILITY_STATUS.md) |
-| Credential handling (3-tier model) | [`security/credential-handling.md`](security/credential-handling.md) |
+| Capability matrix | [`capabilities/CAPABILITY_STATUS.md`](capabilities/CAPABILITY_STATUS.md) |
 | Threat model | [`security/threat-model.md`](security/threat-model.md) |
-| Terraform side-by-side | [`integrations/TERRAFORM_INTEGRATION.md`](integrations/TERRAFORM_INTEGRATION.md) |
-| Glossary (extended) | [`glossary.md`](glossary.md) |
-| Maintainer / agent contract | [`AGENTS.md` on GitHub](https://github.com/Keeper-Security/keeper-manifest/blob/main/AGENTS.md) |
+| Agent / maintainer contract | [`AGENTS.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/AGENTS.md) |
 
-### Capabilities at a glance
-
-| Area | Status | What ships |
-|------|--------|------------|
-| Manifest families | Mixed | 58 registered family identifiers across PAM, vault, MSP, KSM, NHI, AI governance, compliance, and integration bridges. [`Capability status`](capabilities/CAPABILITY_STATUS.md) owns the exact per-family claim. |
-| Providers | Supported | `mock` for offline CI, `commander` for live tenants, `service` for Commander Service Mode. |
-| CLI loop | Status follows family | `validate` then `plan` then `apply`. Gap rows fail closed. |
-
-The [GitHub repository](https://github.com/Keeper-Security/keeper-manifest) is the source of truth for issues and releases.
+Customer-facing pages above are aligned with [docs.keeper.io Keeper Manifest](https://docs.keeper.io/keeperpam/keeper-manifest/). Internal evidence, ADRs, and live-proof notes remain repo-native.

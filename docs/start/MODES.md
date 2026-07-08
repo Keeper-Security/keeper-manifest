@@ -122,7 +122,7 @@ KEEPER_MANIFEST_WEBUI_WORKSPACE=/srv/git/acme-infra keeper-manifest webui --port
 
 ### What it is
 
-`keeper-manifest mcp serve` launches [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/README.md) — fourteen FastMCP tools surfaced over stdio JSON-RPC to Claude Desktop, ChatGPT, Windsurf, or bespoke MCP gateways.
+`keeper-manifest mcp serve` launches [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/README.md) — fourteen FastMCP tools surfaced over stdio JSON-RPC to any MCP-compatible host (IDE assistants, custom gateways).
 
 ### Who it is for
 

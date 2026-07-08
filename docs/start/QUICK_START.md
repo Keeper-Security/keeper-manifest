@@ -15,7 +15,7 @@ Need installation or login details first? See [Installation and Setup](INSTALLAT
 pip install keeper-manifest
 ```
 
-PyPI publication status needs human confirmation before this step ships. If `keeper-manifest` is not yet published, replace this command with the supported install path and note its current availability.
+If that package is not available in your environment yet, install from a source checkout — see [Installation](INSTALLATION.md).
 
 Verify:
 
@@ -75,4 +75,5 @@ Review the plan and type `yes` to confirm. Open your Keeper Vault. "My First Sec
 
 * Learn the model in [Concepts](../concepts/mental-model.md).
 * Pick a path in [Use Cases](../use-cases/README.md).
-* Explore supported layouts in the [Capability tour](../capabilities/TOUR.md).
+* Managing PAM instead of vault records? See [PAM administrator](../use-cases/pam-administrator.md).
+* Explore family tiers in [Family maturity](../concepts/family-maturity.md).

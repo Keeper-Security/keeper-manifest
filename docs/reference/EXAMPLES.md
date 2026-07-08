@@ -56,7 +56,7 @@ Keeper Manifest is **not** the Terraform Provider for Commander. It complements 
 
 - **Concepts:** [`TERRAFORM_INTEGRATION.md`](../integrations/TERRAFORM_INTEGRATION.md) — boundary table and day-2 workflow.
 - **Bridge module:** [`terraform/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/terraform/README.md) — wraps `keeper-manifest` from Terraform (`terraform/examples/acme-lab/` is a runnable sample layout).
-- **Official Commander Terraform provider** (read secrets / manage some Keeper resources in Terraform state): [Terraform Registry — Keeper Security Commander provider](https://registry.terraform.io/providers/Keeper-Security/commander/latest/docs).
+- **Official Commander Terraform provider** (create and manage Keeper enterprise, MSP, and sharing resources in Terraform): [Terraform Registry — Keeper Security Commander provider](https://registry.terraform.io/providers/Keeper-Security/commander/latest/docs).
 
 ---
 

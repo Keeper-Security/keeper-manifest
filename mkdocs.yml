@@ -71,6 +71,7 @@ nav:
   - Concepts:
       - Mental model: concepts/mental-model.md
       - Provider modes: concepts/provider-modes.md
+      - Family maturity: concepts/family-maturity.md
       - Glossary: glossary.md
 
   - Use cases:
@@ -180,6 +181,11 @@ nav:
       - MCP server: mcp/MCP_SERVER.md
       - MCP secrets binding: mcp/MCP_SECRETS_BINDING.md
       - Agent kit: mcp/AGENT_KIT.md
+
+  - AI assistant:
+      - Overview: ai-assistant/overview.md
+      - Setup: ai-assistant/setup.md
+      - Using with an MCP assistant: ai-assistant/using-with-mcp-assistant.md
 
   - MSP:
       - MSP overview: msp/README.md

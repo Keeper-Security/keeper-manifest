@@ -123,4 +123,4 @@ Every command returns a meaningful exit code for automation.
 
 Use `2` to detect schema errors in `validate` and pending changes in `plan` or `diff`.
 
-See [Exit Codes](../ci-cd-integration/exit-codes) and [Platform / DevOps](../use-cases/platform-devops.md).
+See [GitHub Actions integration](../integrations/GITHUB_ACTIONS.md) and [Platform / DevOps](../use-cases/platform-devops-cicd.md).

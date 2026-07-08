@@ -24,7 +24,7 @@ Global flags: `--provider {mock,commander,service}` or `KEEPER_MANIFEST_PROVIDER
 
 ### Adopt an existing tenant
 
-See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md.md).
+See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 
 | Command    | What it does                                                                                                                          |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -38,13 +38,13 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md.md).
 
 | Command       | What it does                                                                              | Guide                                                          |
 | ------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `drift-watch` | Detect drift and open a PR, post to Slack, or file ServiceNow. Preview-gated.             | [Drift Watch](../operations/drift-watch.md.md)               |
-| `orient`      | Print a one-screen orientation for new operators.                                         | [Orient](../operations/orient.md.md)                         |
+| `drift-watch` | Detect drift and open a PR, post to Slack, or file ServiceNow. Preview-gated.             | [Drift Watch](../operations/drift-watch.md)               |
+| `orient`      | Print a one-screen orientation for new operators.                                         | [Orient](../operations/orient.md)                         |
 | `doctor`      | Check Python, `keepercommander`, version, and environment.                                | —                                                              |
-| `report`      | Run read-only Commander reports for passwords, compliance, security audit, and KSM usage. | [Reports](../operations/reports.md.md)                       |
-| `bundle`      | Render a `compliance-bundle.v1` into an evidence directory.                               | [Compliance Bundles](../operations/compliance-bundles.md.md) |
-| `audit`       | Explain the hash-chained apply or migration audit log.                                    | [Audit & Verify](../operations/audit-and-verify.md.md)       |
-| `verify`      | Verify a migration run directory's integrity. Read-only.                                  | [Audit & Verify](../operations/audit-and-verify.md.md)       |
+| `report`      | Run read-only Commander reports for passwords, compliance, security audit, and KSM usage. | [Reports](../operations/reports.md)                       |
+| `bundle`      | Render a `compliance-bundle.v1` into an evidence directory.                               | [Compliance Bundles](../operations/compliance-bundles.md) |
+| `audit`       | Explain the hash-chained apply or migration audit log.                                    | [Audit & Verify](../operations/audit-and-verify.md)       |
+| `verify`      | Verify a migration run directory's integrity. Read-only.                                  | [Audit & Verify](../operations/audit-and-verify.md)       |
 | `history`     | Show change history.                                                                      | —                                                              |
 
 ### Secret lifecycle and hygiene
