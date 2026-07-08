@@ -4,10 +4,15 @@
   "title": "epm-policy.v1",
   "description": "Endpoint Privilege Management application control policies (Commander 18.0.0 PedmPolicyAddCommand). Declarative elevation rules per group.",
   "x-keeper-live-proof": {
-    "status": "partial",
-    "evidence": "Commander 18.0.0 PedmPolicyAddCommand",
+    "status": "live-proven",
+    "evidence": [
+      "Commander 18.0.0 PedmPolicyAddCommand",
+      "docs/live-proof/2026-06-03-lab-live-proof.md",
+      "docs/live-proof/2026-07-08-commander-18.0.11-pedm-lab-smoke.md"
+    ],
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
-    "notes": "Apply wired via PedmPolicyAddCommand/PedmPolicyDeleteCommand; discover not available (no Commander list verb for EPM policies as of Commander 18.0.0+ / v17.x surfaces). Requires PEDM-enabled tenant."
+    "provider": "commander",
+    "notes": "Apply live-proven via PedmPolicyAddCommand/PedmPolicyDeleteCommand with PedmPolicyListCommand readback on PEDM-enabled tenants (2026-06-03 Phase G; re-verified 2026-07-08 on Commander 18.0.11)."
   },
   "type": "object",
   "required": ["schema", "name"],

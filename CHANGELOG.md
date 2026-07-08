@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `discover_policies`. Live proof:
   [`docs/live-proof/2026-07-08-commander-18.0.11-uss-lab-smoke.md`](docs/live-proof/2026-07-08-commander-18.0.11-uss-lab-smoke.md).
 
+### Changed
+- **Capability tier promotions (Commander 18.0.11 lab):** `keeper-epm.v1` policy rows
+  promoted from Preview → **Supported** (Commander-backed count 20→21). Schema
+  `x-keeper-live-proof` set to `live-proven` for `epm-policy.v1` and
+  `keeper-epm.v1`. `keeper-secrets-sync.v1` discovery+plan ungated with
+  `partial-live` schema proof; **Supported** tier still blocked until live apply
+  on a PAM cloud network + Gateway.
+
 ### Added
 - **Docs fix pass (Craig feedback):** landing page restructured around PAM-as-code,
   safe adoption, and AI-safe planning; family maturity tiers (Supported / Preview /

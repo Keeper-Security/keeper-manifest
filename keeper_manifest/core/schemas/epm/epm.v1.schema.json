@@ -4,10 +4,15 @@
   "title": "keeper-epm.v1",
   "description": "Keeper EPM (Endpoint Privilege Management) top-level manifest \u2014 bundles EPM policy and device configuration. See epm-policy.v1 for individual policy entries.",
   "x-keeper-live-proof": {
-    "status": "wired",
-    "evidence": "Commander 18.0.0 PedmPolicyAddCommand",
+    "status": "live-proven",
+    "evidence": [
+      "Commander 18.0.0 PedmPolicyAddCommand",
+      "tests/live/test_keeper_epm_live.py",
+      "docs/live-proof/2026-07-08-commander-18.0.11-pedm-lab-smoke.md"
+    ],
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
-    "notes": "Apply wired via PedmPolicyAddCommand/PedmPolicyDeleteCommand. Requires PEDM-enabled tenant with Commander 18.0.0+."
+    "provider": "commander",
+    "notes": "Policy rows apply through the same PEDM lane as epm-policy.v1; wrapper-level live add/list/delete proof on Commander 18.0.11 lab tenant (2026-07-08). Watchlists/approvers/audit_config rows remain offline-only."
   },
   "type": "object",
   "required": [

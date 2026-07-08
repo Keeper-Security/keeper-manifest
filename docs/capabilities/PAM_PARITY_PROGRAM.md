@@ -58,7 +58,7 @@ complete the JSON file looks.
 | `keeper-integrations-events.v1` | yes | **partial** — audit-alert routes and API keys map to Commander commands; event automation rules remain declaration-only. | `partial` |
 | `keeper-ksm.v1` | yes | **yes with KSM boundaries** — app lifecycle, client rows, shares, and KSM bus flows are wired; unsupported rows fail closed. | `wired` |
 | `keeper-pam-extended.v1` | yes | **partial** — discovery rules use `PAMGatewayActionDiscoverRule*Command`; named rotation schedules wait on a Commander API. | `partial` |
-| `keeper-epm.v1` | yes | **partial** — PEDM policy add/edit/delete commands are wired; live proof requires a PEDM-enabled tenant. | `wired` |
+| `keeper-epm.v1` | yes | **supported (policy rows)** — PEDM policy add/edit/delete live-proven 2026-07-08; watchlists/approvers/audit_config offline-only. | `wired` |
 
 Runtime verbs (`keeper-manifest report`, future `keeper-manifest run`) are **not** manifest families; they
 have their own redaction + argv bars (`docs/v2-roadmap-decisions.md` Q3).

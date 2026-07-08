@@ -61,8 +61,8 @@ def test_capability_audit_emits_family_count_doc_fragment(tmp_path: Path) -> Non
     payload = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
     assert payload == {
         "total": 58,
-        "commander": 20,  # epm-policy.v1 promoted to Commander-backed 2026-06-03
-        "partial": 18,  # keeper-email.v1 added to partial Commander apply
+        "commander": 21,  # keeper-epm.v1 promoted to Commander-backed 2026-07-08
+        "partial": 17,  # keeper-epm.v1 removed from partial
         "rest_env": 2,
         "shim": 2,
         "upstream_gap": 16,

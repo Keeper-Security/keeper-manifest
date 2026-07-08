@@ -21,8 +21,8 @@ Schema-only rows include **Roadmap** families (waiting on Keeper/Commander APIs)
 
 | Tier | Families |
 | --- | ---: |
-| Supported (Commander-backed, live-proven slices) | 20 |
-| Preview (partial or promotion-gated) | 18 |
+| Supported (Commander-backed, live-proven slices) | 21 |
+| Preview (partial or promotion-gated) | 17 |
 | Schema-only, REST/env, or CLI shim | 20 |
 | **Registered schemas (canonical)** | **58** |
 

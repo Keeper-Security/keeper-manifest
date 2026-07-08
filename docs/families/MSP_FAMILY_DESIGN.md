@@ -45,7 +45,7 @@ Narrow Commander gaps called out elsewhere still apply to MSP-adjacent features 
 
 - Pair with `msp-target-admin-bootstrap.v1` in [`examples/use-cases/msp-administrator/acme-msp-admin-bootstrap.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/msp-administrator/acme-msp-admin-bootstrap.yaml) to seed admins in managed companies.
 - Topology example: [`acme-msp-topology.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/msp-administrator/acme-msp-topology.yaml).
-- Avoid conflating with `keeper-epm.v1`, which remains a partial Commander apply requiring wrapper-level proof; direct `epm-policy.v1` is supported on a PEDM-enabled tenant per [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
+- Avoid conflating with `keeper-epm.v1`: policy rows are Commander-backed (live proof 2026-07-08); watchlist/approver/audit_config blocks remain offline-only. Direct `epm-policy.v1` is supported on a PEDM-enabled tenant per [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
 
 `managed_companies[].addons[]` must follow structured `{name, seats}` typing—string shorthands like `addon:5` fail schema validation on purpose so diffs stay comparable across mock and live providers.
 

@@ -1,7 +1,7 @@
 # EPM policy — endpoint privilege rules as data
 
 **Family schema:** `epm-policy.v1`  
-**Support classification:** Supported for `epm-policy.v1`; Preview for the broader `keeper-epm.v1` wrapper — see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md). Commander plan and apply are wired through `PedmPolicyAddCommand` / `PedmPolicyDeleteCommand`; a PEDM-enabled tenant is required. The `epm-policy.v1` add/list/delete smoke is live-proven as of 2026-06-03.
+**Support classification:** Supported for `epm-policy.v1` and policy rows in `keeper-epm.v1`; see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md). Commander plan and apply are wired through `PedmPolicyAddCommand` / `PedmPolicyDeleteCommand`; a PEDM-enabled tenant is required. Live add/list/delete smoke is proven for both families as of 2026-07-08.
 
 ## What this gives you
 
