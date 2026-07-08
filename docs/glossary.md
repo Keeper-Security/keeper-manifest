@@ -40,7 +40,7 @@ The terms below are maintainer-oriented backup definitions.
 ## Commander
 
 - Keeper Commander is Keeper's CLI and Python automation toolkit.
-- Keeper Manifest currently pins Commander 18.0.0.
+- Keeper Manifest currently pins Commander 18.0.11.
 - Some Keeper Manifest provider paths call Commander through subprocess wrappers.
 - Some provider paths use Commander Python APIs where stable enough.
 - Commander is the bridge from local Keeper Manifest intent to Keeper backend behavior.

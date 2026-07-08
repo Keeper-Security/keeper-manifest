@@ -33,8 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configuration record (`pamAws/Azure/Gcp`). Schema/model, plan/diff, mock provider,
   and the Commander provider mapping ship together; the family count rises 55 → 56.
   The Commander live path is capability-guarded and requires `keepercommander` 18.0.6+
-  (`pam universal-sync-config`); the repo e2e venv now pins 18.0.9, so live apply/readback
-  is upstream-version-gap while mock + plan are offline-complete. See
+  (`pam universal-sync-config`); the repo e2e venv now pins 18.0.11, so live apply/readback
+  remains pending live smoke while mock + plan are offline-complete. See
   `docs/capabilities/UNIVERSAL_SECRETS_SYNC_FINDINGS.md`.
 - **`keeper-manifest-apply-envelope.v1`:** Multi-context apply envelope that
   sequences MSP + vault manifests in a single run. Adds schema/model, CLI
@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cedar policy engine:** local `cedar authorize` evaluator runs when the Cedar CLI is present; missing binary returns `evaluated=false` without crashing validation.
 
 ### Changed
-- Commander runtime pin bumped 18.0.7 -> 18.0.9 (`.commander-pin` + `pyproject.toml`); capability matrix regenerated.
+- Commander runtime pin bumped 18.0.10 -> 18.0.11 (`.commander-pin` + `pyproject.toml`); capability docs synced and offline capability audit remains clean.
 - **`keeper-drive.v1` wiring:** Commander integration now uses `nested_share_folder` helpers (`create_folder_v3`, `create_record_v3`, `share_record_v3`) to match the 18.0.7 command surface.
 
 ## [0.1.0] - 2026-06-03

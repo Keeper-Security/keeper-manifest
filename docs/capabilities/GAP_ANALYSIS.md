@@ -1,6 +1,6 @@
 # Gap Analysis — keeper-manifest v0.1.0
 
-Reviewed against the current Keeper Manifest provider code, packaged schemas, and the Commander 18.0.3 command surface. This file states what works today, what is partial, and what waits on an upstream API.
+Reviewed against the current Keeper Manifest provider code, packaged schemas, and the pinned Commander 18.0.11 tag (`8755f031ad1b3f5dd9457de4c93070fee972fe6b`). This file states what works today, what is partial, and what waits on an upstream API.
 
 ## Verification Method
 
@@ -12,7 +12,9 @@ Reviewed against the current Keeper Manifest provider code, packaged schemas, an
 
 Automated drift check: `python3 scripts/coverage/capability_audit.py --fail-on-drift`.
 
-Latest audit result: **clean**. The audit reports **58** canonical families, **20** Commander-backed rows, **18** partial Commander rows, **2** REST/env rows, **2** external CLI rows, and **16** upstream gaps. These counts match `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` and `CAPABILITY_STATUS.md`; any mismatch is a release-blocking documentation defect. Multi-context apply envelope proof is mock/plan only; live Commander evidence is pending. History of the count changes is in the dated deltas below.
+Latest audit result: **clean** on 2026-07-08 after the Commander 18.0.11 offline pin/doc pass. The audit reports **58** canonical families, **20** Commander-backed rows, **18** partial Commander rows, **2** REST/env rows, **2** external CLI rows, and **16** upstream gaps. These counts match `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` and `CAPABILITY_STATUS.md`; any mismatch is a release-blocking documentation defect. Multi-context apply envelope proof is mock/plan only; live Commander evidence is pending. History of the count changes is in the dated deltas below.
+
+2026-07-08 delta: Commander pin advanced to 18.0.11 with no support-count change. This was an offline pin/doc pass only; USS and policy live smoke remains pending under `docs/live-proof/2026-07-08-commander-18.0.11-uss-policy-smoke.md`.
 
 2026-06-03 delta: `epm-policy.v1` promoted from partial → **Commander-backed** after Phase G live proof on a PEDM-enabled lab tenant. The live smoke added a disabled monitor/audit policy, verified it via `PedmPolicyListCommand`, deleted it, and verified absence. `keeper-epm.v1` remains partial until wrapper-level live proof is captured. Phase G also added sanitized lab and MSP proof summaries under `docs/live-proof/`, including KSM helper lifecycle/usage proof, workflow create/readback/delete proof, enterprise online validate with 20 objects, MSP `msp-environment.v1` create/verify/surgical-teardown proof, and an MSP target-admin plan-level row. The managed-company `--allow-delete` whole-state delete footgun is now fixed: omitted live managed companies are deletion candidates only when their live `manager` marker matches the manifest manager.
 
@@ -25,7 +27,7 @@ Latest audit result: **clean**. The audit reports **58** canonical families, **2
 | Class | Count | Contract |
 |---|---:|---|
 | **Commander-backed** | 20 | `apply(commander)` has a concrete Keeper Commander write path. |
-| **Partial Commander apply** | 18 | A write path exists for the named slice; unsupported fields fail closed with `CapabilityError`. (`epm-policy.v1` promoted to Commander-backed 2026-06-03; `keeper-epm.v1` wrapper proof remains partial; `keeper-secrets-sync.v1` USS wired and capability-guarded, live readback gated on Commander 18.0.5+ in the e2e venv.) |
+| **Partial Commander apply** | 18 | A write path exists for the named slice; unsupported fields fail closed with `CapabilityError`. (`epm-policy.v1` promoted to Commander-backed 2026-06-03; `keeper-epm.v1` wrapper proof remains partial; `keeper-secrets-sync.v1` USS is wired and capability-guarded under the Commander 18.0.11 pin, with live readback still pending smoke.) |
 | **REST / env provider** | 2 | Delivery uses endpoint-configured providers, not Commander. |
 | **External CLI shim** | 2 | Delivery shells to `kubectl` or `terraform`. |
 | **Upstream gap** | 16 | Mock plan/apply and schema validation work; live ownership waits on Commander or product APIs. |
