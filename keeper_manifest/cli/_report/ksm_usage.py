@@ -15,12 +15,39 @@ import keeper_manifest.cli._report.runner as keeper_runner
 from keeper_manifest.cli._report.common import prepare_report_rows
 from keeper_manifest.core.errors import CapabilityError
 
+_USAGE_COMMAND = ["secrets-manager", "usage", "--format", "json"]
 _APP_LIST_COMMAND = ["secrets-manager", "app", "list", "--format", "json"]
 _KSM_UNAVAILABLE_WARNING = "ksm_unavailable"
 _APP_ROW_KEYS = ("applications", "apps", "items", "rows", "data")
 _APP_NAME_KEYS = ("name", "app_name", "title", "application_name", "appTitle")
 _APP_UID_KEYS = ("app_uid", "uid", "application_uid", "keeper_uid", "appUid")
 _APP_UID_REF_KEYS = ("uid_ref", "app_uid_ref", "ref")
+_USAGE_ROW_KEYS = ("items", "rows", "data", "usage", "results")
+_USAGE_NAME_KEYS = (
+    "Application Owner",
+    "application_owner",
+    "applicationOwner",
+    "Owner",
+    "owner",
+    "Email",
+    "email",
+    "Device",
+    "device",
+    "Metric",
+    "metric",
+)
+_USAGE_COUNT_KEYS = (
+    "Count",
+    "count",
+    "API Usage per Month",
+    "api_usage_per_month",
+    "apiUsagePerMonth",
+    "Value",
+    "value",
+    "Number of Events",
+    "number_of_events",
+    "numberOfEvents",
+)
 _KEY_COUNT_KEYS = (
     "key_count",
     "keys_count",
@@ -59,15 +86,25 @@ def run_ksm_usage_report(
     else:
         try:
             raw = keeper_runner.run_keeper_batch(
-                _APP_LIST_COMMAND,
+                _USAGE_COMMAND,
                 keeper_bin=keeper_bin,
                 config_file=config_file,
                 password=password,
             )
-            apps = _apps_from_commander(raw)
+            apps = _apps_from_native_usage(raw)
+            source = "commander:usage"
         except CapabilityError:
-            return _ksm_unavailable_envelope()
-        source = "commander"
+            try:
+                raw = keeper_runner.run_keeper_batch(
+                    _APP_LIST_COMMAND,
+                    keeper_bin=keeper_bin,
+                    config_file=config_file,
+                    password=password,
+                )
+                apps = _apps_from_commander(raw)
+            except CapabilityError:
+                return _ksm_unavailable_envelope()
+            source = "commander:app-list"
 
     apps = sorted(apps, key=lambda row: (str(row.get("name") or ""), str(row.get("uid_ref") or "")))
     total_keys = sum(int(app.get("key_count") or 0) for app in apps)
@@ -159,7 +196,7 @@ def _apps_from_state(state: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _apps_from_commander(raw: str) -> list[dict[str, Any]]:
-    parsed = _parse_json(raw)
+    parsed = _parse_json(raw, command="secrets-manager app list --format json")
     rows: list[Any]
     if isinstance(parsed, list):
         rows = parsed
@@ -181,7 +218,30 @@ def _apps_from_commander(raw: str) -> list[dict[str, Any]]:
     return [_normalise_app_row(row) for row in rows if isinstance(row, Mapping)]
 
 
-def _parse_json(raw: str) -> Any:
+def _apps_from_native_usage(raw: str) -> list[dict[str, Any]]:
+    parsed = _parse_json(raw, command="secrets-manager usage --format json")
+    rows: list[Any]
+    if isinstance(parsed, list):
+        rows = parsed
+    elif isinstance(parsed, dict):
+        selected_rows = _first_list_value(parsed, _USAGE_ROW_KEYS)
+        if selected_rows is None:
+            raise CapabilityError(
+                reason="KSM usage JSON object did not contain items/rows/data/usage/results",
+                context={"keys": sorted(str(key) for key in parsed.keys())[:20]},
+                next_action="inspect `keeper secrets-manager usage --format json` output",
+            )
+        rows = selected_rows
+    else:
+        raise CapabilityError(
+            reason="KSM usage JSON was not an array or object",
+            context={"sample": str(parsed)[:200]},
+            next_action="upgrade Keeper Commander to a compatible version",
+        )
+    return [_normalise_usage_row(row) for row in rows if isinstance(row, Mapping)]
+
+
+def _parse_json(raw: str, *, command: str) -> Any:
     text = (raw or "").strip()
     try:
         return json.loads(text)
@@ -196,9 +256,9 @@ def _parse_json(raw: str) -> Any:
                 continue
             return parsed
         raise CapabilityError(
-            reason="KSM app list returned non-JSON stdout",
+            reason=f"{command} returned non-JSON stdout",
             context={"head": text[:400]},
-            next_action="run `keeper secrets-manager app list --format json` manually",
+            next_action=f"run `keeper {command}` manually",
         ) from exc
 
 
@@ -215,19 +275,41 @@ def _normalise_app_row(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _normalise_usage_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    name = _first_value(row, _USAGE_NAME_KEYS) or "<unknown>"
+    app_uid = _first_value(row, _APP_UID_KEYS)
+    return {
+        "name": str(name),
+        "uid_ref": None,
+        "app_uid": str(app_uid) if app_uid not in (None, "") else None,
+        "key_count": _int_or_zero(_first_value(row, _USAGE_COUNT_KEYS)),
+        "last_access_at": None,
+    }
+
+
 def _key_count(row: Mapping[str, Any]) -> int:
     value = _first_value(row, _KEY_COUNT_KEYS)
+    if value is not None:
+        return _int_or_zero(value)
+    for key in _KEY_LIST_KEYS:
+        item = row.get(key)
+        if isinstance(item, list | tuple | set):
+            return len(item)
+    return 0
+
+
+def _int_or_zero(value: Any) -> int:
+    if isinstance(value, bool):
+        return int(value)
     if isinstance(value, int):
         return value
+    if isinstance(value, float):
+        return int(value)
     if isinstance(value, str):
         try:
             return int(value)
         except ValueError:
             return 0
-    for key in _KEY_LIST_KEYS:
-        item = row.get(key)
-        if isinstance(item, list | tuple | set):
-            return len(item)
     return 0
 
 

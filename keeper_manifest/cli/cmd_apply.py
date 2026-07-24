@@ -267,4 +267,13 @@ def apply(
         _echo_capability_error("provider error", exc)
         sys.exit(EXIT_CAPABILITY)
     click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
+    from keeper_manifest.core.uid_continuity import (
+        apply_uid_continuity,
+        format_uid_continuity_human,
+    )
+
+    continuity = apply_uid_continuity(plan_obj, outcomes)
+    continuity_text = format_uid_continuity_human(continuity)
+    if continuity_text:
+        click.echo(continuity_text, err=True)
     sys.exit(EXIT_OK)

@@ -419,3 +419,124 @@ def test_update_user_disable_2fa(monkeypatch: pytest.MonkeyPatch) -> None:
     provider.apply_enterprise_plan(_plan(change), manifest=None, dry_run=False)
 
     assert captured and captured[0].get("disable_2fa") is True
+
+
+# ------------------------------------------------------------------
+# enterprise_alias + users[].aliases wiring
+# ------------------------------------------------------------------
+
+
+def test_enterprise_alias_create_calls_add_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+
+    class FakeUserCmd:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            captured.append(dict(kwargs))
+
+    _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
+    provider = _provider(monkeypatch, object())
+    manifest = types.SimpleNamespace(
+        users=[
+            types.SimpleNamespace(
+                uid_ref="u1",
+                email="alice@example.com",
+            )
+        ]
+    )
+    change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="alias.alice.alt",
+        resource_type="enterprise_alias",
+        title="alice.alt@example.com",
+        after={
+            "uid_ref": "alias.alice.alt",
+            "user_uid_ref": "keeper-enterprise:users:u1",
+            "email": "alice.alt@example.com",
+        },
+    )
+
+    outcomes = provider.apply_enterprise_plan(_plan(change), manifest=manifest, dry_run=False)
+
+    assert [o.action for o in outcomes] == ["create"]
+    assert captured == [
+        {
+            "email": ["alice@example.com"],
+            "force": True,
+            "add_alias": "alice.alt@example.com",
+        }
+    ]
+
+
+def test_enterprise_alias_delete_calls_delete_alias(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+
+    class FakeUserCmd:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            captured.append(dict(kwargs))
+
+    _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
+    provider = _provider(monkeypatch, object())
+    manifest = types.SimpleNamespace(
+        users=[types.SimpleNamespace(uid_ref="u1", email="alice@example.com")]
+    )
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="alias.alice.alt",
+        resource_type="enterprise_alias",
+        title="alice.alt@example.com",
+        before={
+            "uid_ref": "alias.alice.alt",
+            "user_uid_ref": "keeper-enterprise:users:u1",
+            "email": "alice.alt@example.com",
+        },
+    )
+
+    outcomes = provider.apply_enterprise_plan(_plan(change), manifest=manifest, dry_run=False)
+
+    assert [o.action for o in outcomes] == ["delete"]
+    assert captured == [
+        {
+            "email": ["alice@example.com"],
+            "force": True,
+            "delete_alias": "alice.alt@example.com",
+        }
+    ]
+
+
+def test_update_user_aliases_calls_add_and_delete_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[dict[str, Any]] = []
+
+    class FakeUserCmd:
+        def execute(self, params: object, **kwargs: Any) -> None:
+            captured.append(dict(kwargs))
+
+    _install_enterprise_module(monkeypatch, user_command=FakeUserCmd)
+    provider = _provider(monkeypatch, object())
+    change = _update_change(
+        before={
+            "uid_ref": "u1",
+            "email": "alice@example.com",
+            "aliases": ["old@example.com"],
+        },
+        after={
+            "uid_ref": "u1",
+            "email": "alice@example.com",
+            "aliases": ["new@example.com"],
+        },
+    )
+
+    provider.apply_enterprise_plan(_plan(change), manifest=None, dry_run=False)
+
+    assert {"email": ["alice@example.com"], "force": True} in captured
+    assert {
+        "email": ["alice@example.com"],
+        "force": True,
+        "delete_alias": "old@example.com",
+    } in captured
+    assert {
+        "email": ["alice@example.com"],
+        "force": True,
+        "add_alias": "new@example.com",
+    } in captured

@@ -15,6 +15,7 @@ from keeper_manifest._obs import get_logger, log_event
 from keeper_manifest.core import CapabilityError, Change, ChangeKind, redact
 from keeper_manifest.core.plan_explainer import explain as explain_plan_change
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.uid_continuity import plan_recreate_warnings
 from keeper_manifest.core.url_guard import require_safe_url as _require_safe_url
 
 _LOG = get_logger(__name__)
@@ -65,6 +66,7 @@ def _plan_to_dict(
             "conflict": len(plan_obj.conflicts),
             "noop": len(plan_obj.noops),
         },
+        "warnings": plan_recreate_warnings(plan_obj),
         "order": plan_obj.order,
         "changes": [
             (

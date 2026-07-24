@@ -41,6 +41,7 @@ from keeper_manifest.providers._commander_mixins._shared import (
 _AUDIT_ALERTS_MODULE = "keepercommander.commands.audit_alerts"
 _SCIM_MODULE = "keepercommander.commands.scim"
 _DOMAIN_MODULE = "keepercommander.commands.domain_management.domain_commands"
+_DOMAIN_ALIAS_MODULE = "keepercommander.commands.domain_management.alias_commands"
 _AUTOMATOR_MODULE = "keepercommander.commands.automator"
 _API_KEYS_MODULE = "keepercommander.commands.enterprise_api_keys"
 _SSO_CLOUD_SP_MODULE = "keepercommander.commands.sso_cloud.sp_commands"
@@ -162,8 +163,72 @@ class IntegrationsHandler:
             kwargs={"format": "json"},
             headers=("sp_id", "name", "node_id", "node_name", "active", "is_cloud"),
         )
+        domain_rows: list[dict[str, Any]] = []
+        try:
+            raw_domains = self._discover_command_rows(
+                module_name=_DOMAIN_MODULE,
+                command_name="ListDomainsCommand",
+                kwargs={"format": "json"},
+                headers=("domain_name", "Domain Name", "domain", "name"),
+            )
+            alias_rows = self._discover_command_rows(
+                module_name=_DOMAIN_ALIAS_MODULE,
+                command_name="GetDomainAliasCommand",
+                kwargs={"format": "json"},
+                headers=("domain", "alias", "Domain", "Alias"),
+            )
+            aliases_by_domain: dict[str, list[str]] = {}
+            for row in alias_rows:
+                domain_name = str(
+                    row.get("domain") or row.get("Domain") or row.get("domain_name") or ""
+                ).strip()
+                alias_name = str(row.get("alias") or row.get("Alias") or "").strip()
+                if domain_name and alias_name:
+                    aliases_by_domain.setdefault(domain_name.casefold(), []).append(alias_name)
+            for row in raw_domains:
+                name = str(
+                    row.get("domain_name")
+                    or row.get("Domain Name")
+                    or row.get("domain")
+                    or row.get("name")
+                    or ""
+                ).strip()
+                if not name:
+                    continue
+                domain_rows.append(
+                    {
+                        "name": name,
+                        "verified": True,
+                        "aliases": sorted(set(aliases_by_domain.get(name.casefold(), []))),
+                    }
+                )
+            # Alias-only domains (reserved under another listing shape).
+            known = {str(r.get("name", "")).casefold() for r in domain_rows}
+            for domain_key, aliases in aliases_by_domain.items():
+                if domain_key in known:
+                    continue
+                # Reconstruct display name from first alias row.
+                display = next(
+                    (
+                        str(r.get("domain") or r.get("Domain") or "")
+                        for r in alias_rows
+                        if str(r.get("domain") or r.get("Domain") or "").casefold() == domain_key
+                    ),
+                    domain_key,
+                )
+                if display:
+                    domain_rows.append(
+                        {
+                            "name": display,
+                            "verified": True,
+                            "aliases": sorted(set(aliases)),
+                        }
+                    )
+        except CapabilityError:
+            domain_rows = []
         desired = _manifest_rows(manifest_source)
         return {
+            "domains": domain_rows,
             "scim_endpoints": _index_rows(
                 (_normalise_scim_row(row, desired=desired.get("scim") or []) for row in scim_rows),
                 key_fields=("scim_id", "keeper_uid", "node_id", "uid_ref"),
@@ -381,8 +446,19 @@ class IntegrationsHandler:
 
         action = "add" if payload.get("verified") is True else "token"
         kwargs = {"action": action, "domain": domain, "format": "json"}
+        desired_aliases = [str(a) for a in (payload.get("aliases") or []) if str(a)]
+        before_aliases = [str(a) for a in ((change.before or {}).get("aliases") or []) if str(a)]
+        if change.kind is ChangeKind.CREATE:
+            before_aliases = []
+        add_aliases = sorted(set(desired_aliases) - set(before_aliases))
+        delete_aliases = sorted(set(before_aliases) - set(desired_aliases))
         if dry_run:
-            return _would(change, f"domain_reserve_{action}", kwargs)
+            dry_kwargs = dict(kwargs)
+            if add_aliases:
+                dry_kwargs["add_aliases"] = add_aliases
+            if delete_aliases:
+                dry_kwargs["delete_aliases"] = delete_aliases
+            return _would(change, f"domain_reserve_{action}", dry_kwargs)
         self._run_command(
             module_name=_DOMAIN_MODULE,
             command_name="ReserveDomainCommand",
@@ -391,8 +467,46 @@ class IntegrationsHandler:
             failure_label="keeper-integrations-identity.v1 domain reserve",
             next_action="upgrade keepercommander to a version that ships domain management commands",
         )
+        # Aliases require a verified/reserved domain (Commander create_domain_alias).
+        if action == "add":
+            if add_aliases:
+                self._run_command(
+                    module_name=_DOMAIN_ALIAS_MODULE,
+                    command_name="CreateDomainAliasCommand",
+                    kwargs={"domain": domain, "alias": add_aliases, "format": "json"},
+                    change=change,
+                    failure_label="keeper-integrations-identity.v1 domain alias create",
+                    next_action=(
+                        "upgrade keepercommander to a version that ships domain alias commands "
+                        "and ensure the domain is reserved/verified"
+                    ),
+                )
+            if delete_aliases:
+                self._run_command(
+                    module_name=_DOMAIN_ALIAS_MODULE,
+                    command_name="DeleteDomainAliasCommand",
+                    kwargs={
+                        "domain": domain,
+                        "alias": delete_aliases,
+                        "format": "json",
+                        "force": True,
+                    },
+                    change=change,
+                    failure_label="keeper-integrations-identity.v1 domain alias delete",
+                    next_action=(
+                        "upgrade keepercommander to a version that ships domain alias commands"
+                    ),
+                )
+        applied_kwargs = dict(kwargs)
+        if add_aliases:
+            applied_kwargs["add_aliases"] = add_aliases
+        if delete_aliases:
+            applied_kwargs["delete_aliases"] = delete_aliases
         return _applied(
-            change, "create" if change.kind is ChangeKind.CREATE else "update", domain, kwargs
+            change,
+            "create" if change.kind is ChangeKind.CREATE else "update",
+            domain,
+            applied_kwargs,
         )
 
     def _apply_identity_scim(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
@@ -1427,6 +1541,7 @@ __all__ = [
     "_API_KEYS_MODULE",
     "_AUDIT_ALERTS_MODULE",
     "_AUTOMATOR_MODULE",
+    "_DOMAIN_ALIAS_MODULE",
     "_DOMAIN_MODULE",
     "_SCIM_MODULE",
     "_SSO_CLOUD_CONFIG_MODULE",

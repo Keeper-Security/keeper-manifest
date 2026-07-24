@@ -50,8 +50,8 @@ edges; per-folder results are `universal_sync_complete` edges.
 
 - USS commands first shipped in **Commander 18.0.5** (config + run); 18.0.6
   added the `usc`/`usr` aliases and `list/add/edit/remove` subcommands.
-- KM pins `keepercommander==18.0.7` (`pyproject.toml`) — USS is present at this pin.
-- The repo e2e venv (`.venv-e2e/`) ships **18.0.7**, which includes
+- KM pins `keepercommander==18.0.13` (`pyproject.toml`) — USS is still present at this pin.
+- The repo e2e venv (`.venv-e2e/`) ships **18.0.13**, which includes
   `keepercommander/commands/universalsecretsync.py`.
 
 ## STEP 2 — Keeper Manifest design
@@ -108,7 +108,7 @@ Top-level `sync_configs: [SecretsSyncConfig]`. Each config:
 ## Honest gap
 
 - **Live apply/readback is not proven here yet.** The e2e venv now pins Commander
-  18.0.7 (USS available), but there is no live-tenant proof in this repo.
+  18.0.13 (USS available), but there is no live-tenant proof in this repo.
 - **`run_after_apply` requires a connected Gateway** and is therefore live-only;
   mock simulates it as a no-op action row.
 - Schema `x-keeper-live-proof.status = "capability-available"` (Commander path

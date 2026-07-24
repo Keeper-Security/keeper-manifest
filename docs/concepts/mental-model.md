@@ -113,9 +113,9 @@ manifest ─────► YAML ──────────────► d
 
 Extra verbs plug into the same flow:
 
-* **`import`** adopts live records that already match your manifest.
-* **`export`** and **`discover`** turn an existing tenant into manifests.
-* **`drift-watch`** alerts when the live tenant stops matching Git.
+* `import` adopts live records that already match your manifest.
+* `export` and `discover` turn an existing tenant into manifests.
+* `drift-watch` alerts when the live tenant stops matching Git.
 
 ### Exit codes for scripts and CI
 

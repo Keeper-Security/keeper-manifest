@@ -241,7 +241,8 @@ def test_apply_saas_rotation_plan_dispatches_saas_config_kwargs(
 def test_apply_epm_policy_plan_dispatches_pedm_policy_add_kwargs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    params = types.SimpleNamespace()
+    # enterprise={} skips _hydrate_enterprise_session (avoids real KeeperParams).
+    params = types.SimpleNamespace(enterprise={})
     seen: list[tuple[object, dict[str, Any]]] = []
 
     class _FakePedmPolicyAddCommand:

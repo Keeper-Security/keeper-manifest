@@ -397,6 +397,7 @@ _PAM_TYPES = [
     "pamRemoteBrowser",
     "pamNetworkConfiguration",
     "pamAwsConfiguration",
+    "pamGitHubConfiguration",
 ]
 
 

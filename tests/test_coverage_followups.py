@@ -34,6 +34,7 @@ from keeper_manifest.core.normalize import (
     from_pam_import_json,
     to_pam_import_json,
 )
+from keeper_manifest.core.schema import validate_manifest
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -113,6 +114,52 @@ def test_to_from_round_trip_preserves_core_fields() -> None:
     assert reprojected["project"] == "rt"
     assert reprojected["pam_configuration"]["title"] == "Cfg"
     assert reprojected["pam_data"]["resources"][0]["title"] == "host-a"
+
+
+def test_github_pam_configuration_schema_and_round_trip() -> None:
+    """Commander 18.0.13 adds ``pamGitHubConfiguration`` / ``environment=github``."""
+    document = {
+        "version": "1",
+        "name": "github-config",
+        "pam_configurations": [
+            {
+                "uid_ref": "pc.github",
+                "title": "GitHub PAM",
+                "environment": "github",
+                "github_id": "octo-org",
+                "personal_access_token": "example-token",
+                "github_base_url": "https://github.example.com",
+            }
+        ],
+    }
+
+    assert validate_manifest(document) == "pam-environment.v1"
+    manifest = load_manifest_string(json.dumps(document), suffix=".json")
+    assert manifest.pam_configurations[0].environment == "github"
+
+    reprojected = to_pam_import_json(document)
+    assert reprojected["pam_configuration"]["environment"] == "github"
+    assert reprojected["pam_configuration"]["github_id"] == "octo-org"
+
+
+def test_from_pam_import_json_lifts_github_config_type_to_environment() -> None:
+    """Commander discovery/export may expose ``config_type`` instead of ``environment``."""
+    lifted = from_pam_import_json(
+        {
+            "project": "github-discovery",
+            "pam_configuration": {
+                "title": "GitHub PAM",
+                "config_type": "pamGitHubConfiguration",
+                "github_id": "octo-org",
+                "github_base_url": "https://github.example.com",
+            },
+        }
+    )
+
+    cfg = lifted["pam_configurations"][0]
+    assert cfg["environment"] == "github"
+    assert "config_type" not in cfg
+    assert validate_manifest(lifted) == "pam-environment.v1"
 
 
 # ---------------------------------------------------------------------------
@@ -295,6 +342,101 @@ def test_pam_config_rows_parses_release_json_shape(monkeypatch: pytest.MonkeyPat
             "shared_folder_title": "Example Gateway Folder - Resources",
             "shared_folder_uid": "folder-uid",
         }
+    ]
+
+
+def test_create_pam_configuration_for_existing_gateway_passes_domain_user_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Commander ``--domain-user-match`` must survive KM domain PAM config create."""
+    calls: list[list[str]] = []
+
+    def recorder(self: CommanderCliProvider, args: list[str]) -> str:
+        calls.append(args)
+        return ""
+
+    provider = CommanderCliProvider(
+        manifest_source={
+            "version": "1",
+            "name": "domain-config",
+            "pam_configurations": [
+                {
+                    "uid_ref": "pc.domain",
+                    "title": "AD Domain",
+                    "environment": "domain",
+                    "dom_hostname": "dc.example.com",
+                    "dom_user_match": "OU=Users,DC=example,DC=com",
+                }
+            ],
+        }
+    )
+    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", recorder)
+
+    provider._create_pam_configuration_for_existing_gateway(
+        gateway={"gateway_uid": "gw-uid", "app_uid": "app-uid"},
+        shared_folder_uid="sf-uid",
+    )
+
+    assert calls
+    assert "--domain-user-match" in calls[0]
+    match_idx = calls[0].index("--domain-user-match")
+    assert calls[0][match_idx + 1] == "OU=Users,DC=example,DC=com"
+    assert "--domain-hostname" in calls[0]
+
+
+def test_create_pam_configuration_for_existing_gateway_passes_github_args(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Commander 18.0.13 GitHub PAM config flags must survive KM config create."""
+    calls: list[list[str]] = []
+
+    def recorder(self: CommanderCliProvider, args: list[str]) -> str:
+        calls.append(args)
+        return ""
+
+    provider = CommanderCliProvider(
+        manifest_source={
+            "version": "1",
+            "name": "github-config",
+            "pam_configurations": [
+                {
+                    "uid_ref": "pc.github",
+                    "title": "GitHub PAM",
+                    "environment": "github",
+                    "github_id": "octo-org",
+                    "personal_access_token": "example-token",
+                    "github_base_url": "https://github.example.com",
+                }
+            ],
+        }
+    )
+    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", recorder)
+
+    provider._create_pam_configuration_for_existing_gateway(
+        gateway={"gateway_uid": "gw-uid", "app_uid": "app-uid"},
+        shared_folder_uid="sf-uid",
+    )
+
+    assert calls == [
+        [
+            "pam",
+            "config",
+            "new",
+            "--environment",
+            "github",
+            "--title",
+            "GitHub PAM",
+            "--gateway",
+            "gw-uid",
+            "--shared-folder",
+            "sf-uid",
+            "--github-id",
+            "octo-org",
+            "--personal-access-token",
+            "example-token",
+            "--github-base-url",
+            "https://github.example.com",
+        ]
     ]
 
 

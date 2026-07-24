@@ -15,6 +15,7 @@ Positioning, market context, pitch decks (long and exec summary), and ecosystem 
 | `PITCH_EXEC_SUMMARY.md` | Short executive summary. |
 | `MARKET_RESEARCH.md` | Market framing notes. |
 | `ECOSYSTEM_ROADMAP.md` | Cross-product ecosystem direction. |
+| `WHATS_NEXT.md` | Customer-facing near-term product direction (safer change, migrations). |
 
 ## Relationships
 

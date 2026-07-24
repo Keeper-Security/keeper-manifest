@@ -9,7 +9,7 @@ description: Plain-language definitions for Keeper Manifest terms.
 * **Plan** — a preview of the exact changes Keeper Manifest would make.
 * **Apply** — the step that executes the approved plan against a live target.
 * **Ownership marker** — a hidden field Keeper Manifest stamps on records it creates or adopts; it enforces **no marker, no edit**; `import` adds it to bring a record under management; removing management removes the marker.
-* **`uid_ref`** — a stable manifest-side identifier used to connect resources across files and families.
+* `uid_ref` — a stable manifest-side identifier used to connect resources across files and families.
 * **Family / schema** — the manifest type named by `schema:`, such as `keeper-vault.v1` or `pam-environment.v1`.
 * **KSM app** — a Keeper Secrets Manager application that reads shared records at runtime.
 * **Commander** — Keeper's CLI and SDK backend that Keeper Manifest uses for live changes.
@@ -40,7 +40,7 @@ The terms below are maintainer-oriented backup definitions.
 ## Commander
 
 - Keeper Commander is Keeper's CLI and Python automation toolkit.
-- Keeper Manifest currently pins Commander 18.0.11.
+- Keeper Manifest currently pins Commander 18.0.13.
 - Some Keeper Manifest provider paths call Commander through subprocess wrappers.
 - Some provider paths use Commander Python APIs where stable enough.
 - Commander is the bridge from local Keeper Manifest intent to Keeper backend behavior.

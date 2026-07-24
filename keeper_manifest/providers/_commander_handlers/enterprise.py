@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 _ENTERPRISE_ROLE_REF_PREFIX = "keeper-enterprise:roles:"
 _ENTERPRISE_TEAM_REF_PREFIX = "keeper-enterprise:teams:"
 _ENTERPRISE_NODE_REF_PREFIX = "keeper-enterprise:nodes:"
+_ENTERPRISE_USER_REF_PREFIX = "keeper-enterprise:users:"
 
 
 def _strip_role_ref(ref: str) -> str:
@@ -219,6 +220,47 @@ def _resolve_role_label(ref: str, manifest: Any) -> str:
                     return str(name)
             return slug
     return slug
+
+
+def _strip_user_ref(ref: str) -> str:
+    """Strip ``keeper-enterprise:users:`` prefix; pass-through if absent."""
+    s = str(ref or "")
+    return s[len(_ENTERPRISE_USER_REF_PREFIX) :] if s.startswith(_ENTERPRISE_USER_REF_PREFIX) else s
+
+
+def _resolve_user_email(manifest: Any, user_uid_ref: str) -> str:
+    """Resolve a user cross-ref to the user's email address.
+
+    Returns a bare email when ``user_uid_ref`` is already an email-shaped value,
+    the declared user's ``email`` when the ref matches a manifest user row, or
+    the stripped uid_ref as a last-resort identifier.
+    """
+    s = str(user_uid_ref or "")
+    if not s:
+        return ""
+    if "@" in s and not s.startswith(_ENTERPRISE_USER_REF_PREFIX):
+        return s
+    bare = _strip_user_ref(s)
+    users_iter: Any = None
+    if manifest is None:
+        return bare
+    if hasattr(manifest, "users"):
+        users_iter = getattr(manifest, "users", None)
+    elif isinstance(manifest, dict):
+        users_iter = manifest.get("users")
+    if not users_iter:
+        return bare
+    for user in users_iter:
+        user_uid = (
+            getattr(user, "uid_ref", None) if not isinstance(user, dict) else user.get("uid_ref")
+        )
+        if str(user_uid or "") == bare:
+            email = (
+                getattr(user, "email", None) if not isinstance(user, dict) else user.get("email")
+            )
+            if email:
+                return str(email)
+    return bare
 
 
 def _resolve_external_role_uid_refs(manifest: Any) -> set[str]:
@@ -1195,6 +1237,15 @@ class EnterpriseHandler:
                 if payload_after.get("disable_2fa") and not payload_before.get("disable_2fa"):
                     _user_update_kwargs["disable_2fa"] = True
 
+                before_user_aliases = {
+                    str(a) for a in (payload_before.get("aliases") or []) if str(a)
+                }
+                after_user_aliases = {
+                    str(a) for a in (payload_after.get("aliases") or []) if str(a)
+                }
+                add_user_aliases = sorted(after_user_aliases - before_user_aliases)
+                delete_user_aliases = sorted(before_user_aliases - after_user_aliases)
+
                 def _run_user_update(
                     _user_update_kwargs: Any = _user_update_kwargs,
                     enterprise_user_command_cls: Any = enterprise_user_command_cls,
@@ -1219,6 +1270,63 @@ class EnterpriseHandler:
                             "acceptance state, and role/team identifiers, then retry"
                         ),
                     ) from exc
+                for alias_email in delete_user_aliases:
+
+                    def _run_user_alias_delete(
+                        _alias: str = alias_email,
+                        _email: str = email,
+                        enterprise_user_command_cls: Any = enterprise_user_command_cls,
+                    ) -> Any:
+                        _params = _active_params()
+                        return enterprise_user_command_cls().execute(
+                            _params, email=[_email], delete_alias=_alias, force=True
+                        )
+
+                    try:
+                        self._with_keeper_session_refresh(_run_user_alias_delete)
+                    except CapabilityError:
+                        raise
+                    except Exception as exc:
+                        raise CapabilityError.from_command(
+                            family=rt,
+                            command="enterprise-user",
+                            exc=exc,
+                            reason=(
+                                f"Enterprise user alias delete failed: {type(exc).__name__}: {exc}"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            next_action=("verify the alias exists on the user and retry"),
+                        ) from exc
+                for alias_email in add_user_aliases:
+
+                    def _run_user_alias_add(
+                        _alias: str = alias_email,
+                        _email: str = email,
+                        enterprise_user_command_cls: Any = enterprise_user_command_cls,
+                    ) -> Any:
+                        _params = _active_params()
+                        return enterprise_user_command_cls().execute(
+                            _params, email=[_email], add_alias=_alias, force=True
+                        )
+
+                    try:
+                        self._with_keeper_session_refresh(_run_user_alias_add)
+                    except CapabilityError:
+                        raise
+                    except Exception as exc:
+                        raise CapabilityError.from_command(
+                            family=rt,
+                            command="enterprise-user",
+                            exc=exc,
+                            reason=(
+                                f"Enterprise user alias add failed: {type(exc).__name__}: {exc}"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            next_action=(
+                                "verify Commander enterprise admin permissions and alias "
+                                "domain reservation, then retry"
+                            ),
+                        ) from exc
                 outcomes.append(
                     outcome(change, "update", {"email": email, "commander": "enterprise-user"})
                 )
@@ -1499,18 +1607,157 @@ class EnterpriseHandler:
                 outcomes.append(outcome(change, "create", {"node_name": node_name}))
                 continue
 
-            if rt in {"enterprise_enforcement", "enterprise_alias"}:
+            if rt == "enterprise_alias":
+                payload_before = dict(change.before) if change.before else {}
+                payload_alias = (
+                    payload_before if change.kind is ChangeKind.DELETE else dict(payload_after)
+                )
+                for key, value in payload_before.items():
+                    payload_alias.setdefault(key, value)
+                alias_email = str(
+                    payload_alias.get("email") or change.title or change.uid_ref or ""
+                )
+                user_ref = str(payload_alias.get("user_uid_ref") or "")
+                user_email = _resolve_user_email(manifest, user_ref)
+                action = (
+                    "delete"
+                    if change.kind is ChangeKind.DELETE
+                    else ("create" if change.kind is ChangeKind.CREATE else "update")
+                )
+                if dry_run:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            action,
+                            {
+                                "dry_run": True,
+                                "email": alias_email,
+                                "user_email": user_email,
+                                "resource_type": rt,
+                            },
+                        )
+                    )
+                    continue
+                if not alias_email or not user_email:
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="enterprise-user",
+                        reason=(
+                            "keeper-enterprise.v1 alias apply requires email and a resolvable "
+                            "user_uid_ref"
+                        ),
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action=(
+                            "declare aliases[].email and aliases[].user_uid_ref pointing at a "
+                            "users[] row with email"
+                        ),
+                    )
+                try:
+                    enterprise_user_command_cls = enterprise_user_command_class()
+                except CapabilityError as exc:
+                    raise CapabilityError.from_command(
+                        family="keeper-enterprise.v1",
+                        command="enterprise-user",
+                        exc=exc,
+                        reason=(
+                            "keeper-enterprise.v1 alias apply requires Commander "
+                            "EnterpriseUserCommand"
+                        ),
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action=(
+                            "upgrade keepercommander to a version that provides "
+                            "EnterpriseUserCommand --add-alias/--delete-alias"
+                        ),
+                    ) from exc
+                self._ensure_keepercommander_version_for_apply()
+                alias_kwargs: dict[str, Any] = {"email": [user_email], "force": True}
+                if change.kind is ChangeKind.DELETE:
+                    alias_kwargs["delete_alias"] = alias_email
+                elif (
+                    change.kind is ChangeKind.UPDATE
+                    and payload_before.get("email")
+                    and str(payload_before.get("email")) != alias_email
+                ):
+                    # Email rename: delete old alias then add new.
+                    def _run_alias_delete(
+                        _old: str = str(payload_before.get("email")),
+                        _user: str = user_email,
+                        enterprise_user_command_cls: Any = enterprise_user_command_cls,
+                    ) -> Any:
+                        _params = _active_params()
+                        return enterprise_user_command_cls().execute(
+                            _params, email=[_user], delete_alias=_old, force=True
+                        )
+
+                    try:
+                        self._with_keeper_session_refresh(_run_alias_delete)
+                    except CapabilityError:
+                        raise
+                    except Exception as exc:
+                        raise CapabilityError.from_command(
+                            family=rt,
+                            command="enterprise-user",
+                            exc=exc,
+                            reason=(
+                                f"Enterprise alias delete-before-rename failed: "
+                                f"{type(exc).__name__}: {exc}"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            next_action=("verify the prior alias exists on the user and retry"),
+                        ) from exc
+                    alias_kwargs["add_alias"] = alias_email
+                else:
+                    alias_kwargs["add_alias"] = alias_email
+
+                def _run_alias_op(
+                    alias_kwargs: Any = alias_kwargs,
+                    enterprise_user_command_cls: Any = enterprise_user_command_cls,
+                ) -> Any:
+                    _params = _active_params()
+                    return enterprise_user_command_cls().execute(_params, **alias_kwargs)
+
+                try:
+                    self._with_keeper_session_refresh(_run_alias_op)
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError.from_command(
+                        family=rt,
+                        command="enterprise-user",
+                        exc=exc,
+                        reason=f"Enterprise alias apply failed: {type(exc).__name__}: {exc}",
+                        uid_ref=change.uid_ref or "",
+                        next_action=(
+                            "verify Commander enterprise admin permissions and that the "
+                            "target user exists, then retry"
+                        ),
+                    ) from exc
+                outcomes.append(
+                    outcome(
+                        change,
+                        action,
+                        {
+                            "email": alias_email,
+                            "user_email": user_email,
+                            "commander": "enterprise-user",
+                        },
+                    )
+                )
+                continue
+
+            if rt == "enterprise_enforcement":
                 if dry_run:
                     outcomes.append(noop_outcome(change, {"dry_run": True, "resource_type": rt}))
                     continue
                 raise CapabilityError.from_command(
                     family="keeper-enterprise.v1",
-                    reason=f"keeper-enterprise.v1 {rt} apply is not wired to Commander yet",
+                    reason="keeper-enterprise.v1 enterprise_enforcement apply is not wired to Commander yet",
                     uid_ref=change.uid_ref or "",
                     resource_type=rt,
                     next_action=(
-                        "manage enforcements and aliases via Keeper Admin Console "
-                        "until declarative hooks land"
+                        "manage enforcements via Keeper Admin Console until declarative hooks land"
                     ),
                 )
 

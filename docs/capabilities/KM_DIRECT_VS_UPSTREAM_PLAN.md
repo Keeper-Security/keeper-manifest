@@ -1,11 +1,11 @@
-# KM Direct vs Upstream Plan (Commander 18.0.7)
+# KM Direct vs Upstream Plan (Commander 18.0.13)
 
-Scope: answer Q1/Q2 with evidence from Keeper Manifest repo, installed `keepercommander` 18.0.7 (`.venv-e2e`), and Keeper docs. No live tenant. Unknowns marked.
+Scope: answer Q1/Q2 with evidence from Keeper Manifest repo, installed `keepercommander` 18.0.13 (`.venv-e2e`), and Keeper docs. No live tenant. Unknowns marked. Rechecked 2026-07-24.
 
 Sources consulted:
 - `docs/capabilities/GAP_ANALYSIS.md` (capability gaps + partials)
 - `docs/capabilities/COMMANDER_SERVICE_MODE.md` (service-mode scope limits)
-- `keepercommander` 18.0.7 modules in `.venv-e2e` (notably: `commands/pam/gateway_helper.py`, `commands/pam/router_helper.py`, `commands/discoveryrotation.py`, `commands/tunnel_and_connections.py`, `commands/pam_cloud/pam_privileged_access.py`, `commands/automator.py`, `commands/audit_alerts.py`, `commands/email_commands.py`, `commands/sso_cloud/config_commands.py`, `enterprise.py`, `enforcement.py`)
+- `keepercommander` 18.0.13 modules in `.venv-e2e` (notably: `commands/pam/gateway_helper.py`, `commands/pam/router_helper.py`, `commands/discoveryrotation.py`, `commands/tunnel_and_connections.py`, `commands/pam_cloud/pam_privileged_access.py`, `commands/automator.py`, `commands/audit_alerts.py`, `commands/email_commands.py`, `commands/sso_cloud/config_commands.py`, `commands/pam/cnapp_commands.py`, `commands/pam_import/cyberark_import.py`, `commands/ksm.py`, `enterprise.py`, `enforcement.py`)
 - Keeper docs: `keeperpam-commands.md` (PAM connection command surface), Service Mode REST API docs
 
 ## Master Table
@@ -29,12 +29,17 @@ Sources consulted:
 | event automation rules | commander-code | partial | partial | `commands/automator.py` manages endpoints; rules still gap in `GAP_ANALYSIS.md` | partial | rules API missing | Upstream PR |
 | outbound email | commander-code | yes | yes | `commands/email_commands.py` email-config CRUD stored as vault record | partial | config schema stability | KM-direct quick win |
 | compliance / CMMC / DORA policies | commander-code | no (report-only) | no | compliance reports only (`commands/compliance.py`) | none | backend policy API missing | Blocked |
-| CSPM remediation | commander-code | no (gap in `GAP_ANALYSIS.md`) | no | none | none | backend API missing | Blocked |
+| CSPM remediation | commander-code | partial (`pam cnapp queue remediate`) | partial | `commands/pam/cnapp_commands.py`; `cnapp_helper.py` | partial | schema/readback/ownership missing | PARTIAL_UNBLOCK; schema-first before KM apply |
 | ai-token | commander-code | no (KM uses REST override) | no | `keeper_manifest/providers/ai_token_provider.py` requires external REST | none | endpoint unknown | Blocked |
 | ai-policy | commander-code | no (KM uses REST override) | no | `keeper_manifest/providers/ai_policy_provider.py` requires external REST | none | endpoint unknown | Blocked |
 | workflow approval-unlock | commander-code | no (explicit cross-surface gap) | no | none | none | backend/Router API missing | Blocked |
 | enterprise-info service-mode | commander-code | partial | partial | enterprise data via SDK (`enterprise.py`), but service-mode is PAM-focused transport | partial | session coupling; no per-MC scoping | KM-direct via SDK provider; service-mode gap remains |
 | OIDC SSO | commander-code | partial | partial | SSO Cloud config commands exist (`commands/sso_cloud/config_commands.py`), OIDC fields absent per `GAP_ANALYSIS.md` | partial | backend/API dependency | Upstream PR when OIDC fields exposed |
+| pamGitHubConfiguration | commander-code | yes | yes | `pam config new/edit --environment github`; `--github-id`, `--personal-access-token`, `--github-base-url` in `commands/discoveryrotation.py` | full for config create/edit flags | low | KM-direct now (wired/tested in `pam-environment.v1`) |
+| KSM native usage report | commander-code | yes | yes | `secrets-manager usage --format json` in `commands/ksm.py` | full for reporting lane | low | KM-direct now (wired/tested with fallback) |
+| CyberArk PAM import | commander-code | partial | partial | `pam project cyberark-import`; `commands/pam_import/cyberark_import.py` | partial | direct mutation without manifest plan/readback skeleton | Docs/probe now; upstream/request dry-run JSON skeleton before KM bridge |
+| CNAPP remediation queue | commander-code | partial | partial | `pam cnapp config/queue`; `commands/pam/cnapp_commands.py`; `cnapp_helper.py` | partial | queue schema, ownership, and remediation idempotency not modeled | Schema design before KM apply bridge |
+| NSF PAM/workflow support | commander-code | partial | partial | `nested_share_folder` helpers and NSF-aware PAM/KSM paths | partial | fixture/readback coverage missing | Add targeted NSF regression harness before claim |
 
 ## Q1 — Backend/Server-Blocked Items (Bypass Verdicts)
 
@@ -45,9 +50,9 @@ Sources consulted:
 
 ## Q2 — Commander-Code-Change Items (KM-direct feasibility)
 
-- **KM-direct feasible now (quick wins):** rotation schedules (router API), SIEM sinks (audit-alerts), outbound email (email-config), gateway HA `max_instances` only.
+- **KM-direct feasible now (quick wins):** rotation schedules (router API), SIEM sinks (audit-alerts), outbound email (email-config), gateway HA `max_instances` only, `pamGitHubConfiguration`, native KSM usage report.
 - **KM-direct feasible but risky/partial:** enterprise enforcement readback (data exists but mapping not done), pam-connection-profile list/delete (record parsing only), privileged-access group list only.
-- **Genuinely blocked (no primitive):** nhi-agent lifecycle, ai-agent, db-access-policy, audit-policy enforcement, compliance/CMMC/DORA policy writers, CSPM remediation, AI token/policy, workflow approval unlock, cloud-jit policy, JIT rotation hook.
+- **Genuinely blocked (no primitive):** nhi-agent lifecycle, ai-agent, db-access-policy, audit-policy enforcement, compliance/CMMC/DORA policy writers, AI token/policy, workflow approval unlock, cloud-jit policy, JIT rotation hook. CSPM/CNAPP moved to PARTIAL_UNBLOCK but remains schema-first.
 
 ## COMMANDER CHANGE PLAN (PR-ready targets)
 
@@ -83,15 +88,21 @@ Only items that should go upstream with concrete modules/verbs.
    - Add verbs: `pam gateway ha set/list/delete`
    - Implementation: call `pam/get_controllers`, `pam/modify_controller`, and (if backend ships) HA topology endpoints.
 
+7) **CNAPP schema/readback contract**
+   - Module: `keepercommander/commands/pam/cnapp_commands.py`
+   - Target: stable JSON for config/read and queue/remediation results suitable for manifest ownership.
+   - Requirement: define Keeper Manifest desired-state model before applying queued remediations.
+
 ## Ranked Recommendation
 
-1) **KM-direct now (quick wins):** rotation schedules, SIEM sinks, outbound email, gateway HA max_instances.
-2) **Upstream PRs (need clean CLI/SDK):** connection profile list/delete, privileged-access user list, enterprise enforcement readback, OIDC SSO settings, gateway HA topology.
-3) **Genuinely blocked:** cloud-jit policy, JIT rotation hook, AI token/policy, NHI/AI agent lifecycles, db-access-policy, audit-policy enforcement, compliance/CMMC/DORA policy writers, CSPM remediation, workflow approval-unlock, service-mode per-MC scoping.
+1) **KM-direct now (quick wins):** rotation schedules, SIEM sinks, outbound email, gateway HA max_instances, `pamGitHubConfiguration`, native KSM usage report.
+2) **Schema/probe first:** CyberArk adoption, CNAPP queue remediation, NSF fixtures, Bitwarden import guidance.
+3) **Upstream PRs (need clean CLI/SDK):** connection profile list/delete, privileged-access user list, enterprise enforcement readback, OIDC SSO settings, gateway HA topology.
+4) **Genuinely blocked:** cloud-jit policy, JIT rotation hook, AI token/policy, NHI/AI agent lifecycles, db-access-policy, audit-policy enforcement, compliance/CMMC/DORA policy writers, workflow approval-unlock, service-mode per-MC scoping.
 
 ## Counts (current assessment)
 
-- KM-direct feasible (full/partial): **9**
-- Upstream PR recommended: **6**
+- KM-direct feasible (full/partial): **13**
+- Schema/probe first: **4**
+- Upstream PR recommended: **7**
 - Genuinely blocked: **8**
-

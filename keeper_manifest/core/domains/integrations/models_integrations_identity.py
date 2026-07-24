@@ -54,6 +54,7 @@ class IdentityDomain(_IdentityModel):
     name: DomainName
     verified: bool = False
     primary: bool = False
+    aliases: list[DomainName] = Field(default_factory=lambda: list())
 
 
 class IdentityScimProvisioning(_IdentityModel):

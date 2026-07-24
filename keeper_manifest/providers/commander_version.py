@@ -143,6 +143,15 @@ def _parser_choice_contains(parser: Any, dest: str, choice: str) -> bool:
     return False
 
 
+def _subcommand_names(command: Any) -> set[str]:
+    for attr in ("_commands", "subcommands", "commands"):
+        commands = getattr(command, attr, None)
+        keys = getattr(commands, "keys", None)
+        if callable(keys):
+            return {str(key) for key in keys()}
+    return set()
+
+
 def supports_pam_project_export() -> bool:
     """Probe the imported package for native ``pam project export`` support.
 
@@ -230,6 +239,103 @@ def supports_pam_project_kcm_commands() -> bool:
     )
 
 
+def supports_pam_project_cyberark_import() -> bool:
+    """Probe the imported package for ``pam project cyberark-import`` support."""
+    command_cls = _command_class(
+        "keepercommander.commands.pam_import.cyberark_import", "CyberArkPAMImportCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    dests = {getattr(action, "dest", None) for action in _parser_actions(parser)}
+    return (
+        "server" in dests
+        and _parser_has_option(parser, "--config")
+        and _parser_has_option(parser, "--gateway")
+        and _parser_has_option(parser, "--folder-mode")
+        and _parser_has_option(parser, "--dry-run")
+    )
+
+
+def supports_pam_project_cyberark_commands() -> bool:
+    """Compatibility alias for CyberArk PAM project helper support."""
+    return supports_pam_project_cyberark_import()
+
+
+def supports_pam_config_github() -> bool:
+    """Probe the imported package for GitHub PAM configuration support."""
+    if get_commander_version() < (18, 0, 12):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.discoveryrotation", "PAMConfigurationNewCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        (
+            _parser_choice_contains(parser, "environment", "github")
+            or _parser_choice_contains(parser, "config_type", "github")
+        )
+        and _parser_has_option(parser, "--github-id")
+        and _parser_has_option(parser, "--personal-access-token")
+        and _parser_has_option(parser, "--github-base-url")
+    )
+
+
+def supports_pam_cnapp_commands() -> bool:
+    """Probe the imported package for the ``pam cnapp`` config/queue command tree."""
+    root_cls = _command_class("keepercommander.commands.pam.cnapp_commands", "PAMCnappCommand")
+    config_cls = _command_class(
+        "keepercommander.commands.pam.cnapp_commands", "PAMCnappConfigCommand"
+    )
+    queue_cls = _command_class(
+        "keepercommander.commands.pam.cnapp_commands", "PAMCnappQueueCommand"
+    )
+    if root_cls is None or config_cls is None or queue_cls is None:
+        return False
+
+    try:
+        root_commands = _subcommand_names(root_cls())
+        config_commands = _subcommand_names(config_cls())
+        queue_commands = _subcommand_names(queue_cls())
+    except Exception:  # noqa: BLE001 - optional Commander group probe
+        return False
+
+    return (
+        {"config", "queue"} <= root_commands
+        and {"set", "read", "delete"} <= config_commands
+        and {"list", "remediate", "set-status"} <= queue_commands
+    )
+
+
+def supports_nested_share_folder_commands() -> bool:
+    """Probe the imported package for nested shared-folder command support."""
+    if get_commander_version() < (18, 0, 12):
+        return False
+    list_cls = _command_class(
+        "keepercommander.commands.nested_share_folder.folder_commands",
+        "NestedShareFolderListCommand",
+    )
+    mkdir_cls = _command_class(
+        "keepercommander.commands.nested_share_folder.folder_commands",
+        "NestedShareFolderMkdirCommand",
+    )
+    if list_cls is None or mkdir_cls is None:
+        return False
+    list_parser = _command_parser(list_cls)
+    mkdir_parser = _command_parser(mkdir_cls)
+    if list_parser is None or mkdir_parser is None:
+        return False
+    return _parser_choice_contains(list_parser, "format", "json") and _parser_has_option(
+        mkdir_parser, "--no-inherit"
+    )
+
+
 def supports_secrets_manager_token_add() -> bool:
     """Probe the imported package for ``secrets-manager token add <app_uid>``.
 
@@ -266,6 +372,34 @@ def supports_secrets_manager_token_add() -> bool:
     return "token" in execute_source and "add" in execute_source and "add_client" in execute_source
 
 
+def supports_secrets_manager_usage_report() -> bool:
+    """Probe the imported package for native ``secrets-manager usage`` JSON reports."""
+    try:
+        module = import_module("keepercommander.commands.ksm")
+    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander KSM probe
+        return False
+    command_cls = getattr(module, "KSMCommand", None)
+    if not isinstance(command_cls, type):
+        return False
+
+    parser = _command_parser(command_cls)
+    usage_parser = getattr(module, "ksm_usage_parser", None)
+    if parser is None or usage_parser is None:
+        return False
+
+    command_help = ""
+    for action in _parser_actions(parser):
+        if getattr(action, "dest", None) == "command":
+            command_help = str(getattr(action, "help", "") or "")
+            break
+    help_text = f"{command_help}\n{getattr(module, 'available_ksm_commands', '')}".casefold()
+    if "usage" not in help_text:
+        return False
+    if not hasattr(command_cls, "execute_usage"):
+        return False
+    return _parser_choice_contains(usage_parser, "format", "json")
+
+
 def v18_rotation_info_json() -> bool:
     """Compatibility alias for :func:`supports_rotation_info_json`."""
     return supports_rotation_info_json()
@@ -284,3 +418,18 @@ def v18_project_import_server_dedup() -> bool:
 def v18_project_export_native() -> bool:
     """Compatibility alias for :func:`supports_pam_project_export`."""
     return supports_pam_project_export()
+
+
+def v18_project_cyberark_import() -> bool:
+    """Compatibility alias for :func:`supports_pam_project_cyberark_import`."""
+    return supports_pam_project_cyberark_import()
+
+
+def v18_pam_cnapp_commands() -> bool:
+    """Compatibility alias for :func:`supports_pam_cnapp_commands`."""
+    return supports_pam_cnapp_commands()
+
+
+def v18_sm_usage_report() -> bool:
+    """Compatibility alias for :func:`supports_secrets_manager_usage_report`."""
+    return supports_secrets_manager_usage_report()

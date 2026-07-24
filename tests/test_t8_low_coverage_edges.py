@@ -351,7 +351,7 @@ def test_enterprise_plan_dry_run_adopt_and_gap_paths(
         "update",
         "adopt",
         "create",
-        "noop",
+        "create",
         "noop",
     ]
     assert outcomes[2].details == {"dry_run": True, "team_name": "Security"}
@@ -368,7 +368,12 @@ def test_enterprise_plan_dry_run_adopt_and_gap_paths(
         "resource_type": "enterprise_node",
     }
     assert outcomes[7].details == {"dry_run": True, "node_name": "Child"}
-    assert outcomes[8].details == {"dry_run": True, "resource_type": "enterprise_alias"}
+    assert outcomes[8].details == {
+        "dry_run": True,
+        "email": "Alias",
+        "user_email": "",
+        "resource_type": "enterprise_alias",
+    }
     assert outcomes[9].details == {"dry_run": True, "skipped": "enterprise_custom"}
 
     with pytest.raises(CapabilityError, match="enterprise-config policy rows"):

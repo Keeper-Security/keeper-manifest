@@ -27,6 +27,7 @@ def _enterprise_manifest_from_commander_rows(
     users: list[dict[str, Any]],
     roles: list[dict[str, Any]],
     teams: list[dict[str, Any]],
+    aliases: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Normalise ``enterprise-info`` JSON rows into keeper-enterprise.v1 shape."""
 
@@ -168,7 +169,7 @@ def _enterprise_manifest_from_commander_rows(
         "roles": out_roles,
         "teams": out_teams,
         "enforcements": [],
-        "aliases": [],
+        "aliases": list(aliases or []),
     }
 
 
@@ -217,6 +218,64 @@ def _enterprise_string_list(value: Any) -> list[str]:
     if isinstance(value, str) and value.strip():
         return [_enterprise_clean(value)]
     return []
+
+
+def _enterprise_aliases_from_params(
+    params: Any,
+    *,
+    users: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Lift ``params.enterprise['user_aliases']`` into keeper-enterprise.v1 aliases rows."""
+    enterprise = getattr(params, "enterprise", None)
+    if not isinstance(enterprise, Mapping):
+        return []
+    raw_aliases = enterprise.get("user_aliases") or []
+    if not isinstance(raw_aliases, list) or not raw_aliases:
+        return []
+
+    email_by_id: dict[str, str] = {}
+    uid_ref_by_email: dict[str, str] = {}
+    for user in users:
+        email = _enterprise_clean(user.get("email") or user.get("username"))
+        uid_ref = _enterprise_clean(user.get("uid_ref"))
+        user_id = str(user.get("enterprise_user_id") or user.get("user_id") or "")
+        if email and uid_ref:
+            uid_ref_by_email[email.casefold()] = uid_ref
+        if user_id and email:
+            email_by_id[user_id] = email
+
+    # Also index from enterprise users blob when present.
+    for row in enterprise.get("users") or []:
+        if not isinstance(row, Mapping):
+            continue
+        user_id = str(row.get("enterprise_user_id") or "")
+        email = _enterprise_clean(row.get("username") or row.get("email"))
+        if user_id and email:
+            email_by_id.setdefault(user_id, email)
+
+    out: list[dict[str, Any]] = []
+    for row in raw_aliases:
+        if not isinstance(row, Mapping):
+            continue
+        alias_email = _enterprise_clean(row.get("username") or row.get("alias") or row.get("email"))
+        user_id = str(row.get("enterprise_user_id") or "")
+        primary_email = email_by_id.get(user_id, "")
+        if not alias_email or not primary_email:
+            continue
+        if alias_email.casefold() == primary_email.casefold():
+            continue
+        user_uid_ref = uid_ref_by_email.get(primary_email.casefold())
+        if not user_uid_ref:
+            user_uid_ref = _enterprise_uid_ref("user", primary_email)
+        out.append(
+            {
+                "uid_ref": _enterprise_uid_ref("alias", f"{user_uid_ref}.{alias_email}"),
+                "user_uid_ref": _enterprise_ref("users", user_uid_ref),
+                "email": alias_email,
+            }
+        )
+    out.sort(key=lambda row: (str(row.get("user_uid_ref")), str(row.get("email"))))
+    return out
 
 
 def _enterprise_bool(value: Any) -> bool:

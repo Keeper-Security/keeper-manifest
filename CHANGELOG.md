@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Safer recreate + blast radius:** plan/apply emit UID continuity warnings when
+  the same `uid_ref` is deleted and recreated; `blast_radius` can attach optional
+  live consumer hints and a recreate note. Customer docs:
+  `docs/about/WHATS_NEXT.md`, `docs/operations/safer-change-and-migrations.md`.
+- **Alias readback:** identity discover loads reserved domains + domain aliases;
+  enterprise discover lifts `user_aliases` into `aliases[]` / `users[].aliases`
+  when present on the Commander session.
+- **Commander 18.0.13 gap wiring:** `pam-environment.v1` domain configs map
+  `dom_user_match` → `--domain-user-match`; `keeper-integrations-identity.v1`
+  verified `domains[].aliases` apply via Commander domain-alias create/delete;
+  `keeper-enterprise.v1` `aliases[]` and `users[].aliases` apply via
+  `EnterpriseUserCommand --add-alias/--delete-alias`.
+- **Commander 18.0.13 delta probes:** runtime probes now detect
+  `pam project cyberark-import`, the `pam cnapp` command tree, and native
+  `secrets-manager usage --format json`; the 18.0.13 surface inventory is
+  captured in `docs/capabilities/COMMANDER_18.0.13_DELTA.md`.
+- **`pamGitHubConfiguration` support:** `pam-environment.v1` now accepts GitHub
+  PAM configurations and Commander apply maps `github_id`,
+  `personal_access_token`, and `github_base_url` to the new Commander flags.
+
 ### Fixed
 - **EPM/PEDM discovery and apply (Commander 18.0.11 lab):** hydrate
   `params.enterprise` via `api.query_enterprise` before PEDM admin commands so
@@ -21,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`docs/live-proof/2026-07-08-commander-18.0.11-uss-lab-smoke.md`](docs/live-proof/2026-07-08-commander-18.0.11-uss-lab-smoke.md).
 
 ### Changed
+- **KSM usage reports:** `keeper-manifest report ksm-usage` now prefers
+  Commander's native `secrets-manager usage --format json` report and falls
+  back to the prior `secrets-manager app list --format json` inventory path
+  when the native report is unavailable.
 - **Capability tier promotions (Commander 18.0.11 lab):** `keeper-epm.v1` policy rows
   promoted from Preview → **Supported** (Commander-backed count 20→21). Schema
   `x-keeper-live-proof` set to `live-proven` for `epm-policy.v1` and
@@ -54,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   configuration record (`pamAws/Azure/Gcp`). Schema/model, plan/diff, mock provider,
   and the Commander provider mapping ship together; the family count rises 55 → 56.
   The Commander live path is capability-guarded and requires `keepercommander` 18.0.6+
-  (`pam universal-sync-config`); the repo e2e venv now pins 18.0.11, so live apply/readback
+  (`pam universal-sync-config`); the repo e2e venv now pins 18.0.13, so live apply/readback
   remains pending live smoke while mock + plan are offline-complete. See
   `docs/capabilities/UNIVERSAL_SECRETS_SYNC_FINDINGS.md`.
 - **`keeper-manifest-apply-envelope.v1`:** Multi-context apply envelope that
@@ -79,7 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cedar policy engine:** local `cedar authorize` evaluator runs when the Cedar CLI is present; missing binary returns `evaluated=false` without crashing validation.
 
 ### Changed
-- Commander runtime pin bumped 18.0.10 -> 18.0.11 (`.commander-pin` + `pyproject.toml`); capability docs synced and offline capability audit remains clean.
+- Commander runtime pin bumped 18.0.10 -> 18.0.13 (`.commander-pin` + `pyproject.toml`); capability docs synced and offline capability audit remains clean.
 - **`keeper-drive.v1` wiring:** Commander integration now uses `nested_share_folder` helpers (`create_folder_v3`, `create_record_v3`, `share_record_v3`) to match the 18.0.7 command surface.
 
 ## [0.1.0] - 2026-06-03

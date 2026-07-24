@@ -24,7 +24,7 @@ from pydantic import (
 from keeper_manifest.core.normalize import normalize_rbi_repeatable_connection_list
 
 OnOff = Literal["on", "off"]
-Environment = Literal["local", "aws", "azure", "domain", "gcp", "oci"]
+Environment = Literal["local", "aws", "azure", "domain", "gcp", "github", "oci"]
 ResourceKind = Literal["pamMachine", "pamDatabase", "pamDirectory", "pamRemoteBrowser"]
 UserKind = Literal["pamUser", "login"]
 SharedFolderSection = Literal["users", "resources"]
@@ -381,6 +381,7 @@ class PamConfigurationDomain(_PamConfigBase):
     dom_scan_dc_cidr: bool | None = None
     dom_network_cidr: str | None = None
     dom_administrative_credential_uid_ref: str | None = None
+    dom_user_match: str | None = None
 
 
 class PamConfigurationGcp(_PamConfigBase):
@@ -389,6 +390,13 @@ class PamConfigurationGcp(_PamConfigBase):
     gcp_service_account_key: str | None = None
     gcp_google_admin_email: str | None = None
     gcp_region_names: list[str] | None = None
+
+
+class PamConfigurationGithub(_PamConfigBase):
+    environment: Literal["github"] = "github"
+    github_id: str | None = None
+    personal_access_token: str | None = None
+    github_base_url: str | None = None
 
 
 class PamConfigurationOci(_PamConfigBase):
@@ -433,6 +441,7 @@ PamConfiguration = Annotated[
     | Annotated[PamConfigurationAzure, Tag("azure")]
     | Annotated[PamConfigurationDomain, Tag("domain")]
     | Annotated[PamConfigurationGcp, Tag("gcp")]
+    | Annotated[PamConfigurationGithub, Tag("github")]
     | Annotated[PamConfigurationOci, Tag("oci")],
     Discriminator(_pam_config_discriminator),
 ]

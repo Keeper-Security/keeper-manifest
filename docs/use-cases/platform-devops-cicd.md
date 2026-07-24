@@ -70,7 +70,7 @@ See [Authentication](../installation-and-setup/authentication) and [Pre-commit H
 
 ### Gotchas
 
-* Pin `keeper-manifest` and `Keeper Commander 18.0.11` in CI.
+* Pin `keeper-manifest` and `Keeper Commander 18.0.13` in CI.
 * Exit code `2` is normal for a pull request that intentionally changes state.
 * Use `apply --dry-run` in staging before real `--auto-approve` applies.
 

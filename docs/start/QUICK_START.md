@@ -9,7 +9,7 @@ Get Keeper Manifest running in under 5 minutes.
 
 Need installation or login details first? See [Installation and Setup](INSTALLATION.md) and [Authentication](LOGIN.md).
 
-### 1: Install
+## 1: Install
 
 ```bash
 pip install keeper-manifest

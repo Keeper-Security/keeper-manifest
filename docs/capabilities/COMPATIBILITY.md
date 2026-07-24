@@ -26,8 +26,8 @@ Python 3.10 or older will raise a resolver error before any SDK code runs.
 
 | Commander version | Keeper Manifest v2.0.0 | Notes |
 |------------------|-----------|-------|
-| 18.0.11 (pinned) | yes Tested | Exact pin in `pyproject.toml`; offline capability audit clean; prior live smoke baseline remains Commander 18.0.9 |
-| 18.0.3 – 18.0.10 | yes Expected | Base floor 18.0.0 gate passes; rotation-info JSON, token add, native project export all present from 18.0.3 |
+| 18.0.13 (pinned) | yes Tested | Exact pin in `pyproject.toml`; offline capability audit clean; latest live smoke baseline remains Commander 18.0.11 |
+| 18.0.3 – 18.0.12 | yes Expected | Base floor 18.0.0 gate passes; rotation-info JSON, token add, native project export all present from 18.0.3 |
 | 18.0.0 – 18.0.2 | warning Degraded | Runtime probes disable rotation-info JSON readback, `secrets-manager token add`, native `pam project export` |
 | <18.0.0 (all 17.x) | no Not supported | Missing `pam gateway list --format json`, `pam config list --format json`, in-process `PAMProjectImportCommand` signatures |
 | 19.x | no Blocked | `<19` ceiling per lockstep policy in COMMANDER.md; expect in-process class renames on major bump |
@@ -112,7 +112,7 @@ See `docs/COMMANDER.md` for the complete gap table and Commander pin-churn polic
 
 | Package | Minimum | Ceiling | Notes |
 |---------|---------|---------|-------|
-| `keepercommander` | 18.0.0 | <19 (pinned ==18.0.11) | Exact pin in pyproject.toml; runtime gate in CommanderCliProvider; 18.0.10+ required for pam connection ai |
+| `keepercommander` | 18.0.0 | <19 (pinned ==18.0.13) | Exact pin in pyproject.toml; runtime gate in CommanderCliProvider; 18.0.10+ required for pam connection ai; 18.0.13 adds CyberArk import, CNAPP, GitHub PAM configs, and native KSM usage surfaces |
 | `click` | 8.1 | — | CLI framework |
 | `pydantic` | 2.0 | — | Manifest models |
 | `networkx` | 3.0 | — | DAG / graph operations |
@@ -134,7 +134,7 @@ authoritative table with workarounds.
 - KSM config-output redemption — token and share operations are wired where Commander exposes native commands; config-output redemption remains console-owned
 - `pam project export` — native on Commander 18.0.3; Keeper Manifest synthesises via `get` + `ls` on older installs
 
-- Standalone JIT policy lifecycle — no Commander writer/readback contract (as of 18.0.11)
-- `pam connection edit` flag for `allow_supply_user`; RBI protocol tunability — no flags in 18.0.11
+- Standalone JIT policy lifecycle — no Commander writer/readback contract (as of 18.0.13)
+- `pam connection edit` flag for `allow_supply_user`; RBI protocol tunability — no flags in 18.0.13
 - `pam config list` drops seconds from 6-part Quartz CRON (upstream bug KC-1342) — SDK normalizes before diff (see CMP-103)
-- Upcoming: `pam cnapp` command tree (KC-1290, in progress upstream) — candidate future manifest family
+- `pam cnapp` command tree ships in 18.0.12+; Keeper Manifest treats it as a candidate future CSPM/CNAPP bridge until schema/readback ownership is designed

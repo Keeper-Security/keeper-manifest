@@ -160,7 +160,7 @@ def test_plan_json_envelope_shape_remains_family_agnostic(tmp_path: Path) -> Non
 
     assert result.exit_code == EXIT_CHANGES, result.output
     payload: dict[str, Any] = json.loads(result.output)
-    assert set(payload) == {"manifest_name", "summary", "order", "changes"}
+    assert set(payload) == {"manifest_name", "summary", "warnings", "order", "changes"}
     assert set(payload["summary"]) == {"create", "update", "delete", "conflict", "noop"}
     assert set(payload["changes"][0]) == {
         "kind",

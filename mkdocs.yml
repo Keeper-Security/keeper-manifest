@@ -31,6 +31,8 @@ exclude_docs: |
 
 not_in_nav: |
   live-proof/2026-07-01-commander-18.0.9-*.md
+  live-proof/2026-07-08-commander-18.0.11-*.md
+  capabilities/COMMANDER_18.0.13_DELTA.md
 
 theme:
   name: material
@@ -94,6 +96,7 @@ nav:
 
   - Ongoing operations:
       - Adopt an existing tenant: operations/adopt-existing-tenant.md
+      - Safer change and migrations: operations/safer-change-and-migrations.md
       - Drift watch: operations/drift-watch.md
       - Orient: operations/orient.md
       - Reports: operations/reports.md
@@ -274,6 +277,7 @@ nav:
       - Positioning: about/POSITIONING.md
       - Market research: about/MARKET_RESEARCH.md
       - Ecosystem roadmap: about/ECOSYSTEM_ROADMAP.md
+      - What's next: about/WHATS_NEXT.md
       - Live proof:
           - Overview: live-proof/README.md
           - Lab proof 2026-06-03: live-proof/2026-06-03-lab-live-proof.md

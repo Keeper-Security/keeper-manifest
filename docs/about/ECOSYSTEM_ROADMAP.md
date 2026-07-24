@@ -2,6 +2,9 @@
 
 Strategic integration plan for keeper-manifest (Keeper Manifest) within the Keeper Security ecosystem (April 2026 baseline).
 
+Customer-facing near-term product direction (safer recreate, blast radius, migrations):
+[`WHATS_NEXT.md`](WHATS_NEXT.md).
+
 ## Positioning: what Keeper Manifest fills
 
 Keeper already ships orthogonal surfaces: Terraform provider v1.0.2 for enterprise admin (nodes, roles, teams, MSP), Commander CLI 18.0.0 for interactive and scripted operations, Commander Service Mode REST API v2 for queued execution with FILEDATA-backed commands (POST `/api/v2/executecommand-async`, poll, GET result; `api-key` header; 60 requests per minute), KSM MCP servers (Go v2.3.0 and Node.js) for secret CRUD to models, plus SCIM push and standard vault flows. Together they cover config-as-code admin, synchronous automation, secrets-to-LLMs, and directory sync—not a single deterministic manifest that spans PAM operational resources, vault record shape, sharing, enterprise graph, identity and events integrations, EPM posture, MSP discovery, or compliance reporting envelopes.

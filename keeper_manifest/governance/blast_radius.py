@@ -13,7 +13,13 @@ from __future__ import annotations
 from typing import Any
 
 
-def blast_radius(record_uid: str, manifest_data: dict[str, Any]) -> dict[str, Any]:
+def blast_radius(
+    record_uid: str,
+    manifest_data: dict[str, Any],
+    *,
+    live_records: list[dict[str, Any]] | None = None,
+    ksm_apps: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Return the blast-radius graph for a given record uid.
 
     Reads the manifest and returns the dependency graph showing which
@@ -23,10 +29,12 @@ def blast_radius(record_uid: str, manifest_data: dict[str, Any]) -> dict[str, An
     Args:
         record_uid: The uid_ref of the record to analyse.
         manifest_data: The loaded manifest dict (output of manifest loader).
+        live_records: Optional live inventory rows for Keeper-UID consumer hints.
+        ksm_apps: Optional KSM app rows (record membership) for consumer hints.
 
     Returns:
         dict with keys: record_uid, record, downstream_records,
-        principals, edges, mutation.
+        principals, edges, mutation, live_consumers, recreate_note.
     """
     records: list[dict[str, Any]] = manifest_data.get("records", [])
     principals: list[dict[str, Any]] = manifest_data.get("principals", [])
@@ -84,6 +92,24 @@ def blast_radius(record_uid: str, manifest_data: dict[str, Any]) -> dict[str, An
                     }
                 )
 
+    keeper_uid = ""
+    if isinstance(record, dict):
+        keeper_uid = str(record.get("keeper_uid") or "")
+    live_consumers: dict[str, Any] = {
+        "keeper_uid": keeper_uid,
+        "share_or_record_refs": [],
+        "ksm_apps": [],
+        "consumer_count": 0,
+    }
+    if keeper_uid and (live_records is not None or ksm_apps is not None):
+        from keeper_manifest.core.uid_continuity import live_consumers_for_keeper_uid
+
+        live_consumers = live_consumers_for_keeper_uid(
+            keeper_uid,
+            live_records=live_records,
+            ksm_apps=ksm_apps,
+        )
+
     return {
         "record_uid": record_uid,
         "record": record,
@@ -92,4 +118,10 @@ def blast_radius(record_uid: str, manifest_data: dict[str, Any]) -> dict[str, An
         "affected_principals": affected_principal_uid_refs,
         "edges": edges,
         "mutation": False,
+        "live_consumers": live_consumers,
+        "recreate_note": (
+            "Manifest blast radius keys on uid_ref. Delete + reapply mints a new "
+            "Keeper UID; update live_consumers and any external systems that bake "
+            "the old Keeper UID."
+        ),
     }

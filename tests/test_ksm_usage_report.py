@@ -253,6 +253,35 @@ def test_run_ksm_usage_commander_non_json_returns_unavailable_envelope(
     }
 
 
+def test_run_ksm_usage_report_prefers_native_commander_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run_keeper_batch(argv: list[str], **_kwargs: Any) -> str:
+        calls.append(argv)
+        return json.dumps([{"Application Owner": "alice@example.com", "Count": 7}])
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli._report.runner.run_keeper_batch", fake_run_keeper_batch
+    )
+
+    payload = run_ksm_usage_report(provider=None)
+
+    assert calls == [["secrets-manager", "usage", "--format", "json"]]
+    assert payload["meta"]["source"] == "commander:usage"
+    assert payload["total_keys"] == 7
+    assert payload["apps"] == [
+        {
+            "name": "alice@example.com",
+            "uid_ref": None,
+            "app_uid": None,
+            "key_count": 7,
+            "last_access_at": None,
+        }
+    ]
+
+
 def test_render_ksm_usage_table_shows_apps_and_footer_totals() -> None:
     text = render_ksm_usage_table(
         {

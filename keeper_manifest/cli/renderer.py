@@ -60,6 +60,10 @@ class RichRenderer:
             f"[bold red]!{len(plan.conflicts)}[/] conflict, "
             f"[dim]·{len(plan.noops)}[/] noop"
         )
+        from keeper_manifest.core.uid_continuity import plan_recreate_warnings
+
+        for warning in plan_recreate_warnings(plan):
+            console.print(f"[yellow]warning:[/] {warning['message']}")
         return _flush(console)
 
     def render_diff(self, plan: Plan) -> str:

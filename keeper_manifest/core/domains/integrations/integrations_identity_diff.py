@@ -228,6 +228,11 @@ def _normalise_payload(block: str, payload: dict[str, Any]) -> dict[str, Any]:
     if block == "domains":
         out.setdefault("verified", False)
         out.setdefault("primary", False)
+        aliases = out.get("aliases")
+        if aliases is None:
+            out["aliases"] = []
+        elif isinstance(aliases, list):
+            out["aliases"] = sorted({str(a) for a in aliases if str(a)})
     if block == "scim":
         out.setdefault(
             "uid_ref",

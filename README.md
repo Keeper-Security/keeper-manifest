@@ -14,7 +14,7 @@
 
 Keeper Manifest turns Keeper tenant state into Git-reviewable YAML: validate, plan, and apply supported slices across PAM, vault, MSP, enterprise, and selected KSM, identity, and evidence workflows. Preview and Gap families are labelled in [Capability Status](./docs/capabilities/CAPABILITY_STATUS.md).
 
-**Support snapshot:** 20 live-supported / 22 preview-or-transport-specific / 16 upstream-gap families (58 total).
+**Support snapshot:** 21 live-supported / 21 preview-or-transport-specific / 16 upstream-gap families (58 total).
 
 ## Why this exists
 
@@ -200,7 +200,7 @@ flowchart TB
   Preview -.->|proof-driven promotion| Coming
 ```
 
-**58** YAML manifest families are registered (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). **20** have Commander-backed `apply` paths; **18** are partial with explicit field or readback limits; **2** route through REST/env providers; **2** delegate to external CLI shims; **16** validate and mock-plan while waiting on upstream Commander or product APIs. **[Capability Status](./docs/capabilities/CAPABILITY_STATUS.md)** is the support contract; **[Capability Tour](./docs/capabilities/TOUR.md)** is the guided narrative.
+**58** YAML manifest families are registered (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). **21** have Commander-backed `apply` paths; **17** are partial with explicit field or readback limits; **2** route through REST/env providers; **2** delegate to external CLI shims; **16** validate and mock-plan while waiting on upstream Commander or product APIs. **[Capability Status](./docs/capabilities/CAPABILITY_STATUS.md)** is the support contract; **[Capability Tour](./docs/capabilities/TOUR.md)** is the guided narrative.
 
 ## Family delivery status
 
@@ -208,7 +208,7 @@ flowchart TB
 
 | Status | What it means | Families |
 |---|---|---|
-| **Commander-backed apply** | Concrete `apply(commander)` write path exists. Capability Status marks public Supported/Preview posture and readback limits per row. | `pam-environment.v1`, `keeper-vault.v1`, `keeper-vault-sharing.v1`, `keeper-ksm.v1`, `msp-environment.v1`, `msp-target-admin-bootstrap.v1`, `keeper-enterprise.v1`, `keeper-enterprise-api-key.v1`, `keeper-scim.v1`, `keeper-policy.v1`, `rotation-policy.v1`, `keeper-workflow.v1`, `keeper-saas-rotation.v1`, `workflow-gate.v1`, `keeper-siem.v1`, `keeper-tunnel.v1`, `device-approval.v1`, `keeper-automator.v1`, `keeper-manifest-spec.v1`, `epm-policy.v1` |
+| **Commander-backed apply** | Concrete `apply(commander)` write path exists. Capability Status marks public Supported/Preview posture and readback limits per row. | `pam-environment.v1`, `keeper-vault.v1`, `keeper-vault-sharing.v1`, `keeper-ksm.v1`, `msp-environment.v1`, `msp-target-admin-bootstrap.v1`, `keeper-enterprise.v1`, `keeper-enterprise-api-key.v1`, `keeper-scim.v1`, `keeper-policy.v1`, `rotation-policy.v1`, `keeper-workflow.v1`, `keeper-saas-rotation.v1`, `workflow-gate.v1`, `keeper-siem.v1`, `keeper-tunnel.v1`, `device-approval.v1`, `keeper-automator.v1`, `keeper-manifest-spec.v1`, `epm-policy.v1`, `keeper-epm.v1` |
 | **Preview (partial Commander)** | Write path exists for the named slice; unsupported fields fail closed with `CapabilityError`. | `pam-connection-profile.v1`, `keeper-drive.v1`, `keeper-epm.v1`, `keeper-privileged-access.v1`, `keeper-pam-extended.v1`, `jit-access.v1`, `gateway-ha.v1`, `keeper-integrations-events.v1`, `keeper-integrations-identity.v1`, `keeper-secrets-sync.v1`, `keeper-email.v1`, `keeper-manifest-apply-envelope.v1`, `compliance-bundle.v1`, `continuous-evidence-stream.v1`, `cmmc-profile.v1`, `dora-profile.v1`, `cspm-remediation.v1`, `secret-scanner-bridge.v1` |
 | **Supported (REST/env)** | Delivery uses endpoint-configured providers, not Commander. | `ai-token.v1`, `keeper-ai-policy.v1` |
 | **Supported (CLI shim)** | Delivery delegates to the owning CLI surface. | `keeper-k8s-eso.v1`, `keeper-terraform.v1` |

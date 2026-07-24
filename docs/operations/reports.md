@@ -19,7 +19,7 @@ keeper-manifest report password-report --sanitize-uids
 | `password-report`       | Weak, old, or reused passwords across the tenant  |
 | `compliance-report`     | Compliance posture, scoped by node, user, or team |
 | `security-audit-report` | Security audit findings                           |
-| `ksm-usage`             | Keeper Secrets Manager app usage                  |
+| `ksm-usage`             | Keeper Secrets Manager app usage; Commander 18.0.13+ uses native `secrets-manager usage --format json` with the older app-list path as fallback |
 
 ### Examples
 

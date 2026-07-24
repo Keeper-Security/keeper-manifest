@@ -131,6 +131,30 @@ _REF_FIELD_MAP = {
 }
 
 
+_PAM_CONFIG_TYPE_ENVIRONMENT_MAP = {
+    "pamNetworkConfiguration": "local",
+    "pamAwsConfiguration": "aws",
+    "pamAzureConfiguration": "azure",
+    "pamDomainConfiguration": "domain",
+    "pamGcpConfiguration": "gcp",
+    "pamGoogleCloudConfiguration": "gcp",
+    "pamGitHubConfiguration": "github",
+    "pamOciConfiguration": "oci",
+}
+
+
+def _lift_pam_configuration_item(cfg: dict[str, Any]) -> dict[str, Any]:
+    item = dict(cfg)
+    config_type = item.pop("config_type", None)
+    if not item.get("environment") and isinstance(config_type, str):
+        environment = _PAM_CONFIG_TYPE_ENVIRONMENT_MAP.get(config_type)
+        if environment:
+            item["environment"] = environment
+        else:
+            item["config_type"] = config_type
+    return item
+
+
 def _build_lookup(manifest: dict[str, Any]) -> dict[str, tuple[str, str]]:
     """Map each uid_ref to (title_or_name, kind)."""
     lookup: dict[str, tuple[str, str]] = {}
@@ -308,12 +332,12 @@ def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -
     if "pam_configurations" in doc:
         out["pam_configurations"] = []
         for cfg in doc["pam_configurations"]:
-            item = dict(cfg)
+            item = _lift_pam_configuration_item(cfg)
             seed = item.get("title") or item.get("environment") or "pamcfg"
             item.setdefault("uid_ref", assign_ref(seed, "pc"))
             out["pam_configurations"].append(item)
     elif isinstance(doc.get("pam_configuration"), dict):
-        item = dict(doc["pam_configuration"])
+        item = _lift_pam_configuration_item(doc["pam_configuration"])
         gateway_name = item.pop("gateway_name", None)
         seed = item.get("title") or item.get("environment") or "pamcfg"
         item.setdefault("uid_ref", assign_ref(seed, "pc"))

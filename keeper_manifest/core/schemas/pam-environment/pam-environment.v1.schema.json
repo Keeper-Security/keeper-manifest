@@ -417,6 +417,38 @@
                   "additionalProperties": false,
                   "properties": {
                     "environment": {
+                      "const": "github"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "github_id": {
+                      "type": "string"
+                    },
+                    "personal_access_token": {
+                      "type": "string"
+                    },
+                    "github_base_url": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
                       "const": "aws"
                     },
                     "uid_ref": true,
@@ -529,6 +561,10 @@
                     },
                     "dom_administrative_credential_uid_ref": {
                       "$ref": "#/$defs/uid_ref"
+                    },
+                    "dom_user_match": {
+                      "type": "string",
+                      "description": "Domain user match filter (maps to Commander pam config --domain-user-match)."
                     }
                   }
                 }

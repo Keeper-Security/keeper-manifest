@@ -1,6 +1,6 @@
 # Gap Analysis — keeper-manifest v0.1.0
 
-Reviewed against the current Keeper Manifest provider code, packaged schemas, and the pinned Commander 18.0.11 tag (`8755f031ad1b3f5dd9457de4c93070fee972fe6b`). This file states what works today, what is partial, and what waits on an upstream API.
+Reviewed against the current Keeper Manifest provider code, packaged schemas, and the pinned Commander 18.0.13 tag (`040221b06d900aa8274f8b9f94ed02a7ed356951`). This file states what works today, what is partial, and what waits on an upstream API.
 
 ## Verification Method
 
@@ -12,7 +12,9 @@ Reviewed against the current Keeper Manifest provider code, packaged schemas, an
 
 Automated drift check: `python3 scripts/coverage/capability_audit.py --fail-on-drift`.
 
-Latest audit result: **clean** on 2026-07-08 after the Commander 18.0.11 lab smoke pass. The audit reports **58** canonical families, **21** Commander-backed rows, **17** partial Commander rows, **2** REST/env rows, **2** external CLI rows, and **16** upstream gaps. These counts match `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` and `CAPABILITY_STATUS.md`; any mismatch is a release-blocking documentation defect.
+Latest audit result: **clean** on 2026-07-24 after the Commander 18.0.13 pin/doc/probe pass. The audit reports **58** canonical families, **21** Commander-backed rows, **17** partial Commander rows, **2** REST/env rows, **2** external CLI rows, and **16** upstream gaps. These counts match `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` and `CAPABILITY_STATUS.md`; any mismatch is a release-blocking documentation defect.
+
+2026-07-24 delta: Commander pin advanced to 18.0.13 with no support-count change. `pamGitHubConfiguration` is now accepted in `pam-environment.v1` and mapped to Commander's GitHub config flags. `report ksm-usage` now prefers native `secrets-manager usage --format json` and falls back to app-list JSON. New 18.0.13 surfaces (`pam project cyberark-import`, CNAPP config/queue, NSF-aware PAM/workflow helpers, Bitwarden collections import, and Slack approval/sync helpers) were inventoried in [`COMMANDER_18.0.13_DELTA.md`](./COMMANDER_18.0.13_DELTA.md); none promote a manifest family without further schema/readback work.
 
 2026-07-08 delta: Commander pin advanced to 18.0.11 with no support-count change. This was an offline pin/doc pass only; USS and policy live smoke remains pending under `docs/live-proof/2026-07-08-commander-18.0.11-uss-policy-smoke.md`.
 
@@ -44,7 +46,7 @@ Latest audit result: **clean** on 2026-07-08 after the Commander 18.0.11 lab smo
 | `keeper-ksm.v1` | `_KsmMixin.apply_ksm_plan` | partial | Apps, clients, shares, and KSM bus flows are wired; unsupported KSM fields fail closed. `secrets-manager app get --format json` is unavailable in Commander 18.0; `_ksm_app_detail` degrades gracefully via the existing `_ksm_app_share_rows` + client-list fallback path (no discovery abort). Full app-detail readback activates when Commander 18.1 ships the JSON flag. |
 | `msp-environment.v1` | `_MspMixin.apply_msp_plan` | yes | Managed-company CRUD is live-proven; the 2026-06-03 disposable create resolved live, then re-plan emitted one benign update row before surgical teardown. Managed-company delete planning is ownership-marker-gated: unmarked or foreign-managed rows are never deletion candidates, even under `--allow-delete`. |
 | `msp-target-admin-bootstrap.v1` | `_MspTargetAdminBootstrapMixin.apply_msp_target_admin_bootstrap_plan` | yes | Target-admin bootstrap creates active admins without an invite-accept loop. |
-| `keeper-enterprise.v1` | `_EnterpriseMixin.apply_enterprise_plan` | partial | Nodes, roles, users, role membership, and enforcement writes work; enforcement readback is absent in Commander 18.0.3. |
+| `keeper-enterprise.v1` | `_EnterpriseMixin.apply_enterprise_plan` | partial | Nodes, roles, users, role membership, and enforcement writes work; enforcement readback remains absent in Commander 18.0.13. |
 | `keeper-enterprise-api-key.v1` | `_EnterpriseApiKeyMixin.apply_enterprise_api_key_plan` | partial | API key generate/revoke works; generated token material is redacted. |
 | `keeper-scim.v1` | `_EnterpriseMixin.apply_scim_plan` | partial | SCIM push and endpoint paths are wired; richer identity mutations stay in integration lanes. |
 | `keeper-policy.v1` | `_WorkflowEpmMixin.apply_policy_plan` | partial | Non-audit `enterprise-role --enforcement` rows write; audit-policy rows fail closed. |
@@ -73,7 +75,7 @@ Latest audit result: **clean** on 2026-07-08 after the Commander 18.0.11 lab smo
 | `jit-access.v1` | JIT settings and the PAM workflow workaround are modeled. | Native request/approve/revoke policy ownership and `rotation_on_release` wait on Vendor PAM lifecycle APIs. | Vendor PAM v0.2.0 milestone. |
 | `gateway-ha.v1` | `max_instances` applies through `PAMSetMaxInstancesCommand`. | HA topology, health policy, failover, membership, and delete have no Commander verb. | No release window published; recheck every Commander release branch. |
 | `keeper-integrations-events.v1` | Audit-alert routes and API keys apply; readback covers alerts and keys. | Automator rules remain declaration-only. | Promote each sub-row as its Commander verb lands. |
-| `keeper-integrations-identity.v1` | Domains, SCIM, API keys, Automator rows, and SSO providers (SAML + metadata upload + `sso_idp_entity_id`) apply. | OIDC SSO, `default_role_uid_ref`, and outbound email remain declaration-only. | Promote each sub-row as its Commander verb lands. |
+| `keeper-integrations-identity.v1` | Domains (+ verified domain aliases), SCIM, API keys, Automator rows, and SSO providers (SAML + metadata upload + `sso_idp_entity_id`) apply. | OIDC SSO and `default_role_uid_ref` remain declaration-only; `outbound_email` is declaration-only here (use `keeper-email.v1` for SMTP apply). | Promote each sub-row as its Commander verb lands. |
 | `compliance-bundle.v1` | Evidence files generate from Commander reports. | Tenant compliance policy and attestation vault records have no writer. | Promote attestation when Commander exposes an attestation-record writer. |
 | `continuous-evidence-stream.v1` | Dry-run emits scheduled export work. | Commander has no scheduler or streaming evidence API. | External scheduler remains the production path until a Keeper streaming API ships. |
 | `cmmc-profile.v1` | Dry-run emits mapping-report work. | Commander has no CMMC policy writer. | Promote when Keeper exposes compliance-profile policy apply. |

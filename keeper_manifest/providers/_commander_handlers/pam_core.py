@@ -550,12 +550,47 @@ class PamCoreHandler:
                 next_action="ensure enterprise admin session; run `keeper enterprise-info` then retry",
             ) from exc
 
-        return _enterprise_manifest_from_commander_rows(
-            nodes=node_rows,
-            users=user_rows,
-            roles=role_rows,
-            teams=team_rows,
-        )
+        alias_rows: list[dict[str, Any]] = []
+        try:
+            from keeper_manifest.providers._commander.enterprise import (
+                _enterprise_aliases_from_params,
+            )
+
+            params = mc_params if mc_params is not None else self._get_keeper_params()
+            # Build a temporary users projection so aliases can resolve emails.
+            provisional = _enterprise_manifest_from_commander_rows(
+                nodes=node_rows,
+                users=user_rows,
+                roles=role_rows,
+                teams=team_rows,
+            )
+            alias_rows = _enterprise_aliases_from_params(
+                params, users=list(provisional.get("users") or [])
+            )
+            # Mirror aliases onto users[].aliases for user-row NOOP/UPDATE diffs.
+            aliases_by_user: dict[str, list[str]] = {}
+            for alias in alias_rows:
+                user_ref = str(alias.get("user_uid_ref") or "")
+                email = str(alias.get("email") or "")
+                if user_ref and email:
+                    aliases_by_user.setdefault(user_ref, []).append(email)
+            for user in provisional.get("users") or []:
+                if not isinstance(user, dict):
+                    continue
+                uref = f"keeper-enterprise:users:{user.get('uid_ref')}"
+                extras = aliases_by_user.get(uref) or []
+                if extras:
+                    user["aliases"] = sorted(set(extras))
+            provisional["aliases"] = alias_rows
+            return provisional
+        except Exception:  # noqa: BLE001 - best-effort alias readback
+            return _enterprise_manifest_from_commander_rows(
+                nodes=node_rows,
+                users=user_rows,
+                roles=role_rows,
+                teams=team_rows,
+                aliases=alias_rows,
+            )
 
     def discover_enterprise_for_target_mc(
         self,
@@ -1745,6 +1780,7 @@ class PamCoreHandler:
             "dom_port": "--domain-port",
             "dom_network_cidr": "--domain-network-cidr",
             "dom_administrative_credential_uid_ref": "--domain-admin",
+            "dom_user_match": "--domain-user-match",
             "oci_id": "--oci-id",
             "oci_admin_id": "--oci-admin-id",
             "oci_admin_public_key": "--oci-admin-public-key",
@@ -1754,6 +1790,9 @@ class PamCoreHandler:
             "gcp_id": "--gcp-id",
             "gcp_service_account_key": "--service-account-key",
             "gcp_google_admin_email": "--google-admin-email",
+            "github_id": "--github-id",
+            "personal_access_token": "--personal-access-token",  # nosec B105
+            "github_base_url": "--github-base-url",
         }
         for key, flag in field_flags.items():
             value = config.get(key)

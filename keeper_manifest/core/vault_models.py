@@ -58,6 +58,7 @@ _VAULT_PAM_BLOCKED_RECORD_TYPES: frozenset[str] = frozenset(
         "pamDirectory",
         "pamRemoteBrowser",
         "pamNetworkConfiguration",
+        "pamGitHubConfiguration",
     }
 )
 _VAULT_PAM_CANONICAL_BY_LOWER: dict[str, str] = {

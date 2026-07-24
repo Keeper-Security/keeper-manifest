@@ -65,9 +65,9 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 | Command                       | What it does                                                                                       | Guide                                                             |
 | ----------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `run`                         | Inject scoped `ksm://` or `ai-token.v1` credentials into a child process. Fail-closed and audited. | [Agent Broker (`run`)](../integrations/agent-broker-run.md)          |
-| `mcp serve`                   | Start the MCP stdio server with read and plan tools. No `apply`.                                   | [AI Assistant Integration](../use-cases/ai-assistant-integration.md) |
+| `mcp serve`                   | Start the MCP stdio server with read and plan tools. No `apply`.                                   | [AI Assistant Integration](../use-cases/ai-assistant-mcp.md) |
 | `webui`                       | Launch the browser UI. Loopback by default.                                                        | [Web UI](../integrations/web-ui.md)                                  |
-| `generate-workflow`           | Emit CI workflow snippets.                                                                         | [Platform / DevOps](../use-cases/platform-devops.md)                 |
+| `generate-workflow`           | Emit CI workflow snippets.                                                                         | [Platform / DevOps](../use-cases/platform-devops-cicd.md)             |
 | `generate-compose`            | Emit Docker Compose secret wiring.                                                                 | —                                                                 |
 | `generate-k8s-externalsecret` | Emit a Kubernetes ExternalSecret.                                                                  | —                                                                 |
 
@@ -87,14 +87,14 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 
 ### Exit codes
 
-| Code | Meaning                                                                  |
-| ---- | ------------------------------------------------------------------------ |
-| `0`  | Success or clean plan with no changes.                                   |
-| `1`  | Unexpected error.                                                        |
-| `2`  | Invalid schema for `validate`, or changes present for `plan` and `diff`. |
-| `3`  | Unresolved `uid_ref` or dependency cycle.                                |
-| `4`  | Plan has conflicts.                                                      |
-| `5`  | Provider or capability error.                                            |
+| Code | Meaning |
+| ---- | ------- |
+| 0 | Success or clean plan with no changes. |
+| 1 | Unexpected/internal error. |
+| 2 | Schema invalid for `validate`; changes present for `plan` / `diff`. |
+| 3 | Reference error or dependency cycle. |
+| 4 | Plan conflict. |
+| 5 | Provider/capability error. |
 
 `mock` is the default provider.
 

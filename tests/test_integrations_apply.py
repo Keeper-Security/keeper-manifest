@@ -365,6 +365,96 @@ def test_identity_manifest_load_accepts_scim_and_api_keys() -> None:
     assert loaded.api_keys[0].roles[0].commander_spec() == "SIEM:1"
 
 
+def test_commander_apply_identity_domain_aliases_when_verified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    domain_calls: list[dict[str, Any]] = []
+    alias_calls: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeReserveDomain:
+        def execute(self, params: object, **kwargs: Any) -> str:
+            domain_calls.append({"params": params, **kwargs})
+            return '{"domain": "acme.example.com", "action": "add"}'
+
+    class FakeCreateAlias:
+        def execute(self, params: object, **kwargs: Any) -> str:
+            alias_calls.append(("create", {"params": params, **kwargs}))
+            return '{"ok": true}'
+
+    class FakeDeleteAlias:
+        def execute(self, params: object, **kwargs: Any) -> str:
+            alias_calls.append(("delete", {"params": params, **kwargs}))
+            return '{"ok": true}'
+
+    domain_module = types.ModuleType("keepercommander.commands.domain_management.domain_commands")
+    domain_module.ReserveDomainCommand = FakeReserveDomain
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.domain_management.domain_commands",
+        domain_module,
+    )
+    alias_module = types.ModuleType("keepercommander.commands.domain_management.alias_commands")
+    alias_module.CreateDomainAliasCommand = FakeCreateAlias
+    alias_module.DeleteDomainAliasCommand = FakeDeleteAlias
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.domain_management.alias_commands",
+        alias_module,
+    )
+
+    provider = _provider(monkeypatch)
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="acme.example.com",
+        resource_type="identity_domain",
+        title="acme.example.com",
+        before={
+            "name": "acme.example.com",
+            "verified": True,
+            "aliases": ["old.example.com"],
+        },
+        after={
+            "name": "acme.example.com",
+            "verified": True,
+            "aliases": ["mail.example.com"],
+        },
+    )
+    plan = build_plan("acme-identity", [change], ["acme.example.com"])
+
+    outcomes = provider.apply_identity_plan(plan, dry_run=False)
+
+    assert domain_calls == [
+        {
+            "params": "PARAMS",
+            "action": "add",
+            "domain": "acme.example.com",
+            "format": "json",
+        }
+    ]
+    assert alias_calls == [
+        (
+            "create",
+            {
+                "params": "PARAMS",
+                "domain": "acme.example.com",
+                "alias": ["mail.example.com"],
+                "format": "json",
+            },
+        ),
+        (
+            "delete",
+            {
+                "params": "PARAMS",
+                "domain": "acme.example.com",
+                "alias": ["old.example.com"],
+                "format": "json",
+                "force": True,
+            },
+        ),
+    ]
+    assert [outcome.action for outcome in outcomes] == ["update"]
+
+
 def test_commander_apply_identity_calls_domain_scim_and_api_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -12,7 +12,7 @@ have on disk, and the subset of Commander capabilities the SDK relies on.
 
 | artefact | version | reference |
 |----------|---------|-----------|
-| Python module (`keepercommander`) | `18.0.0` tag + ~40 commits on `upstream/release` | `../Commander/keepercommander/__init__.py::__version__`; HEAD `6574827cf2993d2a54484516c2f4cc33238f98c9` ("Pam Remote Browser Get JSON response data added") at time of pin |
+| Python module (`keepercommander`) | exact `18.0.13` wheel | `.commander-pin` = `040221b06d900aa8274f8b9f94ed02a7ed356951`; `.venv-e2e` reports package version `18.0.13` |
 | Bundled macOS `keeper` binary at `/Applications/Keeper Commander.app/Contents/Resources/app.asar/node_modules/.../keeper` | `17.1.14` | some operator workstations still have the older binary installed via the signed DMG |
 | Upstream repo | [`Keeper-Security/Commander`](https://github.com/Keeper-Security/Commander) | branch `release` is the canonical source-of-truth for this pin |
 
@@ -28,8 +28,8 @@ that gate even when the `keeper` binary is newer.
 ## Lockstep policy
 
 Keeper Manifest releases track the **Keeper Commander Python module minor line** declared in
-`pyproject.toml` (`keepercommander>=18.0.0,<19` today). Each tagged Keeper Manifest release
-expects that Commander minor; mismatched installs risk silent argv drift on PAM
+`pyproject.toml` (`keepercommander==18.0.13` today). Each tagged Keeper Manifest release
+expects that Commander patch; mismatched installs risk silent argv drift on PAM
 verbs (`pam rotation edit`, `pam workflow create`, project import/extend flags).
 Bump procedure: upgrade Commander in a clean venv, run the verification gate plus smoke,
 refresh `docs/capabilities/COMMANDER.md` + `deploy/requirements-pinned.txt`, then tag Keeper Manifest.
@@ -63,6 +63,16 @@ Three concrete deltas that the SDK has to work around:
 gateway lifecycle verbs, KSM app delete/share-update helpers, PAM workflow,
 privileged access, tunnel, SaaS rotation surfaces, and project import/extend
 JIT writers used by Keeper Manifest.
+
+18.0.13 (2026-07-17 upstream package; rechecked 2026-07-24): CyberArk PAM import
+(`pam project cyberark-import`), CNAPP config/queue commands, native
+`secrets-manager usage --format json`, GitHub PAM configuration flags
+(`pamGitHubConfiguration`), NSF-aware PAM/workflow helpers, Bitwarden
+collections import, Slack approval/sync helpers, and `import --no-shortcuts`.
+Keeper Manifest wires the GitHub PAM config shape and native KSM usage report
+now; the other surfaces are inventoried in
+[`COMMANDER_18.0.13_DELTA.md`](./COMMANDER_18.0.13_DELTA.md) pending
+schema/readback design.
 
 ## Commander Service Mode
 
@@ -259,7 +269,7 @@ Status vocabulary:
 keeper --version  # expect ≥ 17.1.14, preferably 18.0.0+
 
 # 2. The Python module must match (install with pipx so CLI still works)
-python3 -m keepercommander --version  # expect 18.0.0+
+python3 -m keepercommander --version  # expect 18.0.13 for this repo pin
 
 # 3. JSON output must be wired for PAM listings
 keeper pam gateway list --format json | jq .gateways | head
@@ -293,9 +303,11 @@ string on stderr.
 |-----|------------------|--------|------------|
 | PAM rotation readback JSON | `PAMCreateRecordRotationCommand` exists as `pam rotation edit` in `18.0.0+` with `--schedulejson`, `--schedulecron`, `--on-demand`, `--enable`, and `--disable`; `pam rotation info --format=json` ships in 18.0.3+ | **Resolved for 18.0.3+** — probe-gated JSON readback; discovery/readback diff active. 17.x installs keep the exit-5 path. | Apply schedules with `keeper-manifest --provider commander apply <rotation-policy.yaml>`; use `keeper pam rotation info` (human-readable) for operator inspection on pre-18.0.3 installs |
 | MSP apply (MC create/update/delete) | `msp-add`, `msp-update`, `msp-remove` present in `18.0.0+` | **Resolved** — `apply_msp_plan` is fully wired. Requires MSP admin session and tenant `msp_permits`. Use `--provider commander`. |
-| Declarative JIT lifecycle | Commander 18.0.3 has `pam connection jit` runtime/session primitives but no complete policy lifecycle/readback contract | Keeper Manifest supports JIT through `pam project import` / `pam project extend`; standalone policy ownership waits on a Commander writer | Use the manifest import/extend lifecycle for supported PAM resources |
+| Declarative JIT lifecycle | Commander 18.0.13 has `pam connection jit` runtime/session primitives but no complete policy lifecycle/readback contract | Keeper Manifest supports JIT through `pam project import` / `pam project extend`; standalone policy ownership waits on a Commander writer | Use the manifest import/extend lifecycle for supported PAM resources |
 | KSM config-output redemption | Token add, record share, app create/update/delete are wired when Commander exposes those surfaces; config-output redemption is not a steady-state API | Unsupported rows exit 5 with `next_action` | Use Secrets Manager console for config-output redemption |
 | `pam project export` | Native in Commander 18.0.3 | Keeper Manifest uses native export when the runtime probe passes and synthesizes export on older installs | `keeper-manifest export <project.json>` covers the use case |
+| CyberArk migration import | `pam project cyberark-import` ships in 18.0.13 and mutates Keeper directly after PVWA fetch/map phases | Keeper Manifest has a probe and inventory entry only; no manifest adoption bridge is claimed without a reviewable skeleton/readback contract | Run Commander directly for CyberArk import, then use Keeper Manifest `discover` / `import` for manifest adoption where supported |
+| CNAPP remediation queue | `pam cnapp config` and `pam cnapp queue` ship in 18.0.12+ | Candidate bridge for `cspm-remediation.v1`; no Keeper Manifest apply ownership until queue item schema/readback is designed | Use Commander CNAPP commands directly or external CSPM webhooks |
 
 ## Automated capability mirror
 

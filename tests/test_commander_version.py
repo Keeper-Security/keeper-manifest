@@ -261,3 +261,126 @@ def test_supports_secrets_manager_token_add_rejects_missing_token_help(
     )
 
     assert commander_version.supports_secrets_manager_token_add() is False
+
+
+def test_commander_18_0_13_surface_probes_detect_parser_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Action:
+        def __init__(
+            self,
+            dest: str,
+            option_strings: tuple[str, ...],
+            choices: tuple[str, ...] = (),
+        ):
+            self.dest = dest
+            self.option_strings = option_strings
+            self.choices = choices or None
+
+    class Parser:
+        def __init__(self, actions: list[Action]):
+            self._actions = actions
+
+    class GithubConfigCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("config_type", ("--environment",), ("local", "github")),
+                    Action("github_id", ("--github-id",)),
+                    Action("personal_access_token", ("--personal-access-token",)),
+                    Action("github_base_url", ("--github-base-url",)),
+                ]
+            )
+
+    class CyberArkImportCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("server", ()),
+                    Action("config", ("--config",)),
+                    Action("gateway", ("--gateway",)),
+                    Action("folder_mode", ("--folder-mode",)),
+                    Action("dry_run", ("--dry-run",)),
+                    Action("output", ("--output",)),
+                    Action("sync_mode", ("--sync-mode",), ("upsert", "create")),
+                ]
+            )
+
+    class CyberArkCleanupCommand:
+        def get_parser(self) -> Parser:
+            return Parser([Action("config_uid", ("--config",)), Action("dry_run", ("--dry-run",))])
+
+    class CnappRootCommand:
+        _commands = {"config": object(), "queue": object()}
+
+    class CnappConfigCommand:
+        _commands = {"set": object(), "read": object(), "delete": object()}
+
+    class CnappQueueCommand:
+        _commands = {"list": object(), "remediate": object(), "set-status": object()}
+
+    class NsfListCommand:
+        def get_parser(self) -> Parser:
+            return Parser([Action("format", ("--format",), ("table", "json"))])
+
+    class NsfMkdirCommand:
+        def get_parser(self) -> Parser:
+            return Parser([Action("folder", ()), Action("no_inherit", ("--no-inherit",))])
+
+    class KsmCommand:
+        def get_parser(self) -> Parser:
+            return Parser([Action("command", (), ("usage",))])
+
+        @staticmethod
+        def execute_usage() -> None:
+            return None
+
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.discoveryrotation",
+        types.SimpleNamespace(
+            PAMConfigurationNewCommand=GithubConfigCommand,
+            PAMConfigurationEditCommand=GithubConfigCommand,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.pam_import.cyberark_import",
+        types.SimpleNamespace(
+            CyberArkPAMImportCommand=CyberArkImportCommand,
+            CyberArkPAMCleanupCommand=CyberArkCleanupCommand,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.pam.cnapp_commands",
+        types.SimpleNamespace(
+            PAMCnappCommand=CnappRootCommand,
+            PAMCnappConfigCommand=CnappConfigCommand,
+            PAMCnappQueueCommand=CnappQueueCommand,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.nested_share_folder.folder_commands",
+        types.SimpleNamespace(
+            NestedShareFolderListCommand=NsfListCommand,
+            NestedShareFolderMkdirCommand=NsfMkdirCommand,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.ksm",
+        types.SimpleNamespace(
+            KSMCommand=KsmCommand,
+            ksm_usage_parser=Parser([Action("format", ("--format",), ("table", "json"))]),
+            available_ksm_commands="usage",
+        ),
+    )
+
+    with patch("importlib.metadata.version", return_value="18.0.13"):
+        assert commander_version.supports_pam_config_github() is True
+        assert commander_version.supports_pam_project_cyberark_commands() is True
+        assert commander_version.supports_pam_cnapp_commands() is True
+        assert commander_version.supports_nested_share_folder_commands() is True
+        assert commander_version.supports_secrets_manager_usage_report() is True
