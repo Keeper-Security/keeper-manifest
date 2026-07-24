@@ -1823,7 +1823,7 @@ def test_plan_with_allow_delete_flag(client: TestClient, monkeypatch: pytest.Mon
 
 
 def test_diff_endpoint_basic(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """POST /api/diff runs keeper-manifest diff and returns a CommandResult."""
+    """POST /api/diff uses plan --json for structured field-level UI."""
     captured: dict[str, list[str]] = {}
 
     def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
@@ -1833,7 +1833,7 @@ def test_diff_endpoint_basic(client: TestClient, monkeypatch: pytest.MonkeyPatch
             exit_code=0,
             stdout="",
             stderr="",
-            data=None,
+            data={"summary": {}, "changes": []},
             duration_ms=1,
         )
 
@@ -1843,11 +1843,12 @@ def test_diff_endpoint_basic(client: TestClient, monkeypatch: pytest.MonkeyPatch
         json={"manifest": "examples/fake.yaml", "provider": "mock"},
     )
     assert res.status_code == 200
-    assert "diff" in captured["args"]
+    assert "plan" in captured["args"]
+    assert "--json" in captured["args"]
 
 
 def test_diff_with_allow_delete_flag(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """allow_delete=True appends --allow-delete to the diff CLI args (line 762)."""
+    """allow_delete=True appends --allow-delete to the structured-diff plan args."""
     captured: dict[str, list[str]] = {}
 
     def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
@@ -1857,7 +1858,7 @@ def test_diff_with_allow_delete_flag(client: TestClient, monkeypatch: pytest.Mon
             exit_code=0,
             stdout="",
             stderr="",
-            data=None,
+            data={"summary": {}, "changes": []},
             duration_ms=1,
         )
 
@@ -1989,12 +1990,15 @@ def test_km_streaming_args_plan_allow_delete(workspace: Path) -> None:
 
 
 def test_km_streaming_args_diff_allow_delete(workspace: Path) -> None:
-    """diff kind with allow_delete=True → --allow-delete in args (line 928)."""
+    """diff stream kind maps to plan --json (structured UI) + --allow-delete."""
     args = srv._km_streaming_args_for(
         "diff",
         {"manifest": "examples/fake.yaml", "provider": "mock", "allow_delete": True},
     )
+    assert "plan" in args
+    assert "--json" in args
     assert "--allow-delete" in args
+    assert "diff" not in args
 
 
 def test_km_streaming_args_apply_allow_delete(workspace: Path) -> None:
@@ -2106,3 +2110,122 @@ def test_cli_execute_security_and_routing(
     assert res.json()["stdout"] == "fake stdout"
     assert "keeper" in captured_cmd[0]
     assert captured_cmd[1] == "whoami"
+
+
+# ---------------------------------------------------------------------------
+# Ops routes + Interactive CLI mutate gate (WebUI enhancement pack)
+# ---------------------------------------------------------------------------
+
+
+def test_families_endpoint(client: TestClient) -> None:
+    res = client.get("/api/families")
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["ok"] is True
+    assert payload["count"] >= 1
+    assert any(row["family"].endswith(".v1") for row in payload["families"])
+
+
+def test_blast_radius_endpoint(client: TestClient, workspace: Path) -> None:
+    manifest = workspace / "examples" / "blast.yaml"
+    manifest.write_text(
+        "schema: keeper-vault.v1\n"
+        "name: blast\n"
+        "records:\n"
+        "  - uid_ref: rec-a\n"
+        "    title: A\n"
+        "  - uid_ref: rec-b\n"
+        "    title: B\n"
+        "    dependencies: [rec-a]\n"
+        "grants: []\n"
+        "principals: []\n",
+        encoding="utf-8",
+    )
+    res = client.post(
+        "/api/blast-radius",
+        json={"manifest": "examples/blast.yaml", "record_uid": "rec-a"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["result"]["record_uid"] == "rec-a"
+    assert any(r.get("uid_ref") == "rec-b" for r in body["result"].get("downstream_records", []))
+
+
+def test_graph_endpoint_uses_plan_json(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        assert "plan" in args and "--json" in args
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=2,
+            stdout="",
+            stderr="",
+            data={
+                "summary": {"create": 1},
+                "changes": [
+                    {
+                        "kind": "create",
+                        "uid_ref": "gw-1",
+                        "resource_type": "gateway",
+                        "title": "gw",
+                        "after": {"config_uid_ref": "cfg-1"},
+                    }
+                ],
+                "order": ["cfg-1", "gw-1"],
+            },
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    res = client.post(
+        "/api/graph",
+        json={"manifest": "examples/fake.yaml", "provider": "mock"},
+    )
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["ok"] is True
+    assert any(n["uid_ref"] == "gw-1" for n in payload["nodes"])
+    assert any(e["source"] == "gw-1" and e["target"] == "cfg-1" for e in payload["edges"])
+
+
+def test_cli_blocks_apply_subcommand(client: TestClient) -> None:
+    res = client.post(
+        "/api/cli/execute",
+        json={"command": "keeper-manifest apply examples/fake.yaml", "provider": "mock"},
+    )
+    assert res.status_code == 400
+    assert "mutating" in res.json()["detail"].lower() or "not permitted" in res.json()["detail"].lower()
+
+
+def test_discover_endpoint_argv(client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (workspace / "pam.json").write_text('{"records": []}', encoding="utf-8")
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        captured["args"] = list(args)
+        out = workspace / "out.yaml"
+        out.write_text("schema: pam-environment.v1\nname: discovered\n", encoding="utf-8")
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=0,
+            stdout="ok",
+            stderr="",
+            data=None,
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    res = client.post(
+        "/api/discover",
+        json={
+            "input_path": "pam.json",
+            "output_path": "out.yaml",
+            "provider": "mock",
+            "name": "discovered",
+        },
+    )
+    assert res.status_code == 200
+    assert "discover" in captured["args"]
+    assert "--input" in captured["args"]
+    assert "-o" in captured["args"]
+    assert res.json()["data"]["output_path"] == "out.yaml"

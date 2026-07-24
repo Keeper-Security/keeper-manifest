@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **WebUI manage/visualize pack:** in-browser manifest editor (gated writes),
+  structured Diff from `plan --json` with field tables + drill-down drawer,
+  Graph / Blast / Ops (discover·export·adopt dry-run·orient) / Coverage /
+  History views; Interactive CLI blocks `apply`/`import`/`run`. New routes:
+  `/api/blast-radius`, `/api/graph`, `/api/families`, `/api/discover`,
+  `/api/export`, `/api/adopt`, `/api/capability-matrix`.
 - **Safer recreate + blast radius:** plan/apply emit UID continuity warnings when
   the same `uid_ref` is deleted and recreated; `blast_radius` can attach optional
   live consumer hints and a recreate note. Customer docs:

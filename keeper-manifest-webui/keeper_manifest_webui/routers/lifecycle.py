@@ -56,19 +56,28 @@ def register_lifecycle_routes(app: FastAPI, auth: list[Any]) -> None:
     @app.post("/api/diff", dependencies=auth)
     def diff(req: RunRequest) -> CommandResult:
         manifest = srv._resolve_manifest(req.manifest)
-        # Diff and plan are the same Plan object, just rendered differently.
-        # If a fresh plan is cached, surface it without paying for the second
-        # subprocess. The frontend tells the user this is a cached plan via
-        # the result.cached flag so they can force-refresh from the plan view.
-        # When no cache exists we still run keeper-manifest diff (text rendering).
+        # CLI `diff` is text-only; structured field-level UI uses the same Plan
+        # object as `plan --json` (before/after bags). Prefer a fresh cached plan
+        # when present, otherwise compute plan JSON.
+        key = srv._plan_cache_key(req, manifest)
+        cached = srv._cache_get(key)
+        if cached is not None:
+            data = cached.data
+            if isinstance(data, dict):
+                data = {**data, "_webui_source": "plan_cache"}
+            return cached.model_copy(update={"cached": True, "data": data})
         args = [
             *srv._provider_args(req.provider, req.folder_uid),
-            "diff",
+            "plan",
             str(manifest),
+            "--json",
         ]
         if req.allow_delete:
             args.append("--allow-delete")
-        return srv._run_keeper_manifest(args, timeout=srv._timeout_for("diff"))
+        result = srv._run_keeper_manifest(args, parse_json=True, timeout=srv._timeout_for("plan"))
+        if result.exit_code in (0, 2):
+            srv._cache_put(key, result)
+        return result
 
     @app.post("/api/apply", dependencies=auth)
     def apply(req: ApplyRequest) -> CommandResult:

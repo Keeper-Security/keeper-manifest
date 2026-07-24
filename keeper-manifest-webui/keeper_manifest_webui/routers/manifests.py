@@ -118,11 +118,10 @@ def register_manifest_routes(app: FastAPI, auth: list[Any]) -> None:
     def write_manifest(req: ManifestWriteRequest) -> dict[str, Any]:
         # The default loopback-no-auth posture is fine for read-only browsing,
         # but exposing an unauthenticated workspace-write endpoint to anything
-        # that can reach localhost is unacceptable. v0.2.1: refuse the write
-        # path entirely unless KEEPER_MANIFEST_WEBUI_TOKEN is set OR the operator opts in
-        # explicitly via KEEPER_MANIFEST_WEBUI_ENABLE_WRITES=1. The frontend has no
-        # save-to-disk affordance yet (Monaco editor is on the v0.3 roadmap),
-        # so this gate has zero UX cost today.
+        # that can reach localhost is unacceptable. Refuse the write path
+        # unless KEEPER_MANIFEST_WEBUI_TOKEN is set OR the operator opts in
+        # via KEEPER_MANIFEST_WEBUI_ENABLE_WRITES=1. The Manifests editor uses
+        # this endpoint when writes are enabled.
         if not os.environ.get("KEEPER_MANIFEST_WEBUI_TOKEN") and not (
             os.environ.get("KEEPER_MANIFEST_WEBUI_ENABLE_WRITES", "").strip() == "1"
         ):

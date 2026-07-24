@@ -1353,3 +1353,53 @@ input:checked + .switch-slider:before {
     align-items: stretch;
   }
 }
+
+.manifest-editor {
+  width: 100%;
+  min-height: 420px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px;
+  line-height: 1.45;
+  tab-size: 2;
+}
+
+.plan-row {
+  cursor: pointer;
+}
+
+.plan-row:hover,
+.plan-row:focus {
+  background: color-mix(in srgb, var(--brand-gold) 12%, transparent);
+}
+
+.field-diff-table tr.is-changed td {
+  background: color-mix(in srgb, var(--brand-gold) 8%, transparent);
+}
+
+.graph-layout {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.graph-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.drawer--wide {
+  width: min(920px, 96vw);
+}
+
+.drawer__body {
+  max-height: 70vh;
+  overflow: auto;
+}
+
+@media (max-width: 880px) {
+  .graph-layout {
+    grid-template-columns: 1fr;
+  }
+}

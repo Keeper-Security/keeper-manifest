@@ -16,13 +16,13 @@ By default it binds to `127.0.0.1:8765`.
 
 ### Options
 
-| Option                 | Default     | Meaning                                          |
-| ---------------------- | ----------- | ------------------------------------------------ |
-| `--host`               | `127.0.0.1` | Bind address                                     |
-| `--port`               | `8765`      | Bind port                                        |
-| `--allow-non-loopback` | off         | Allow non-loopback binding. Pair with `--token`. |
-| `--token`              | none        | Development-only bearer token shortcut           |
-| `--reload`             | off         | Auto-reload for development                      |
+| Option            | Default     | Meaning                                                        |
+| ----------------- | ----------- | -------------------------------------------------------------- |
+| `--host`          | `127.0.0.1` | Bind address                                                   |
+| `--port`          | `8765`      | Bind port                                                      |
+| `--insecure-bind` | off         | Allow non-loopback binding. **Must** pair with `--token`.      |
+| `--token`         | none        | Bearer token (required with `--insecure-bind`)                 |
+| `--reload`        | off         | Auto-reload for development                                    |
 
 ### Safety defaults
 

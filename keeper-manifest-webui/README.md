@@ -16,14 +16,12 @@ framework is used.
 The CLI is the source of truth. Re-implementing the validate / plan / diff /
 apply / import / report flows in a separate Python module would
 duplicate exit-code semantics, redaction, capability gating, and provider
-selection — and quietly drift. (Note: `keeper-manifest export`,
-`keeper-manifest discover`, `keeper-manifest scan`,
-`keeper-manifest drift-watch`, `keeper-manifest refusal`,
-`keeper-manifest panic-revoke`, `keeper-manifest spiffe-verify`,
-`keeper-manifest bootstrap-ksm`, and `keeper-manifest mcp` are deliberately NOT yet wired through the
-web UI — see the roadmap section below.) Instead, the FastAPI backend invokes
-`keeper-manifest <subcommand> --json`, parses the output, and forwards stdout /
-stderr / exit code to the browser unchanged. Everything you see in the UI you can
+selection — and quietly drift. First-class Ops views now cover
+`discover` / `export` / `adopt --dry-run` / `orient`. Still CLI-only:
+`drift-watch`, `refusal`, `panic-revoke`, `spiffe-verify`, `bootstrap-ksm`,
+and `mcp`. The FastAPI backend invokes `keeper-manifest <subcommand>`
+(preferring `--json` when available), parses the output, and forwards stdout /
+stderr / exit code to the browser. Everything you see in the UI you can
 reproduce on the shell.
 
 ### API-Only & Server-Only Endpoints
@@ -257,23 +255,28 @@ It does **not** register or call any live-apply or other mutating MCP / CLI path
 - **Dashboard** — structured `keeper-manifest doctor` (real status discs, not a Rich
   table dumped into a `<pre>`), workspace + auth state, quick-action cards,
   collapsible exit-code reference.
-- **Manifests** — recursive list of `*.yaml` / `*.yml` / `*.json` under the
-  chosen subtree (default `examples/`), live filter, family pill, file-size
-  + size-formatted. Picking a manifest persists across views as the
-  *Active manifest* topbar chip.
+- **Manifests** — recursive list + in-browser editor. Save uses
+  `PUT /api/manifest` and requires `KEEPER_MANIFEST_WEBUI_TOKEN` or
+  `KEEPER_MANIFEST_WEBUI_ENABLE_WRITES=1`. Validate-on-save jumps to Validate.
 - **AI Assistant** — natural-language manifest help. Mode A is server-side in-app chat with read/validate/plan/dry-run tools only; Mode B exports MCP client config for Cursor / Claude Desktop without any server LLM key.
 - **Validate** — `keeper-manifest validate <path> --json [--online] [--emit-canonical]`.
   Renders summary tiles (family / mode / uid_refs / online) and a row of
-  green stage pills.
+  green stage pills. (No dependency-graph canvas on this view.)
 - **Plan** — `keeper-manifest plan <path> --json [--allow-delete]`. Coloured chips are
-  clickable filters over the changes table. The `cached` flag surfaces a
-  pill in the meta row when the result came from the 60 s plan cache.
-- **Diff** — `keeper-manifest diff <path> [--allow-delete]`.
+  clickable filters; rows open a before/after drawer.
+- **Diff** — structured field-level view from `plan --json` (CLI `diff` is
+  text-only). Inline field tables + drill-down drawer.
+- **Graph** — uid_ref edges extracted from plan JSON (not a live tenant graph).
+- **Blast** — offline `governance.blast_radius` for one `uid_ref` in the active manifest.
+- **Ops** — Discover / Export / Adopt dry-run / Orient against workspace paths.
+- **Coverage** — installed schema families from `SCHEMA_RESOURCE_BY_FAMILY`.
+- **History** — local streamed-run history (`GET /api/webui/history`).
 - **Apply** / **Import** — defaults to `--dry-run`; live mutation gates — see [Apply (dry-run default)](#apply-dry-run-default).
+- **Interactive CLI** — plan-class allowlist only; `apply` / `import` / `run` blocked (use Apply/Import views).
 - **Migrate** — codebase credential scan — see [Migrate](#migrate).
 - **Timeline** — workspace audit timeline — see [Timeline](#timeline).
 - **Reports** — Commander-backed analytics with provider precondition — see [Reports](#reports).
-- **Streaming** — every long-running view exposes a *stream output*
+- **Streaming** — long-running views expose a *stream output*
   checkbox that pivots the call to SSE. Live stdout/stderr lines, an
   elapsed-time counter, and a Cancel button (SIGTERM, then SIGKILL after
   5 s). Closing the page reaps the subprocess.

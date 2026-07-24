@@ -123,6 +123,11 @@ _DEFAULT_TIMEOUTS: dict[str, int] = {
     "report": 600,
     "history": 600,
     "scan": 30,
+    "discover": 600,
+    "export": 600,
+    "adopt": 1800,
+    "blast-radius": 120,
+    "graph": 60,
 }
 _WEBUI_MANIFEST_MAX_BYTES = 1_048_576
 _WEBUI_COMMAND_JSON_MAX_BYTES = 10 * 1024 * 1024
@@ -723,11 +728,14 @@ def create_app(
     import keeper_manifest_webui.routers.migrate as _migrate_routes
     import keeper_manifest_webui.routers.static as _static_routes
 
+    import keeper_manifest_webui.routers.ops as _ops_routes
+
     _metadata_routes.register_metadata_routes(app, auth)
     _assistant_routes.register_assistant_routes(app, auth)
     _manifest_routes.register_manifest_routes(app, auth)
     _lifecycle_routes.register_lifecycle_routes(app, auth)
     _migrate_routes.register_migrate_routes(app, auth)
+    _ops_routes.register_ops_routes(app, auth)
     _cli_routes.register_cli_routes(app, auth)
 
     # ----- Streaming + cancellation (see stream.py) ---------------------------
@@ -780,12 +788,14 @@ def _km_streaming_args_for(kind: str, payload: dict[str, Any]) -> list[str]:
             args.append("--allow-delete")
         return args
     if kind == "diff":
+        # CLI `diff` is text-only; structured WebUI field-level view uses plan JSON.
         req = RunRequest(**payload)
         manifest = _resolve_manifest(req.manifest)
         args = [
             *_provider_args(req.provider, req.folder_uid),
-            "diff",
+            "plan",
             str(manifest),
+            "--json",
         ]
         if req.allow_delete:
             args.append("--allow-delete")

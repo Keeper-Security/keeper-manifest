@@ -83,10 +83,10 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
 
             allowed_subcommands = {
                 "plan",
-                "apply",
                 "validate",
                 "diff",
                 "discover",
+                "export",
                 "history",
                 "adopt",
                 "snapshot",
@@ -99,16 +99,22 @@ def register_cli_routes(app: FastAPI, auth: list[Any]) -> None:
                 "scan",
                 "shim-info",
                 "bundle",
+                "orient",
+                "doctor",
             }
             if subcommand is not None and subcommand not in allowed_subcommands:
                 raise HTTPException(
                     status_code=400,
                     detail=f"Security violation: subcommand '{subcommand}' is not permitted.",
                 )
-            if subcommand == "run" or "run" in tokens:
+            # Live mutate verbs must use the Apply / Import views (ack + dry-run gates).
+            if subcommand in {"apply", "import", "run"} or "run" in tokens:
                 raise HTTPException(
                     status_code=400,
-                    detail="Security violation: 'run' subcommand/passthrough is strictly prohibited.",
+                    detail=(
+                        "Security violation: mutating subcommands are not permitted in "
+                        "Interactive CLI. Use the Apply or Import views (dry-run + ack)."
+                    ),
                 )
         else:  # exe == "keeper"
             subcommand = _first_subcommand(args)

@@ -31,6 +31,13 @@ EXPECTED_API_ROUTES = {
     ("/api/apply", ("POST",)),
     ("/api/import", ("POST",)),
     ("/api/report", ("POST",)),
+    ("/api/blast-radius", ("POST",)),
+    ("/api/graph", ("POST",)),
+    ("/api/families", ("GET",)),
+    ("/api/discover", ("POST",)),
+    ("/api/export", ("POST",)),
+    ("/api/adopt", ("POST",)),
+    ("/api/capability-matrix", ("GET",)),
     ("/api/migrate/scan", ("POST",)),
     ("/api/migrate/plan", ("POST",)),
     ("/api/migrate/apply", ("POST",)),
@@ -162,7 +169,10 @@ def test_lifecycle_endpoints_return_current_command_result_shape(
     assert plan.json()["exit_code"] == 2
     assert plan.json()["data"] == {"summary": {"create": 1}}
     assert plan.json()["cached"] is False
-    assert diff.json()["data"] is None
+    # Diff reuses the plan cache as structured field-level JSON.
+    assert diff.json()["cached"] is True
+    assert diff.json()["data"]["summary"] == {"create": 1}
+    assert diff.json()["data"]["_webui_source"] == "plan_cache"
     assert calls == [
         [
             "--provider",
@@ -178,7 +188,6 @@ def test_lifecycle_endpoints_return_current_command_result_shape(
             str(Path(srv._resolve_workspace()) / "examples/fake.yaml"),
             "--json",
         ],
-        ["--provider", "mock", "diff", str(Path(srv._resolve_workspace()) / "examples/fake.yaml")],
     ]
 
 

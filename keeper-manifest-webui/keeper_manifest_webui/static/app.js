@@ -27,17 +27,22 @@ const STORE_KEYS = {
 
 const VIEW_TITLES = {
   dashboard: ["Dashboard", "Health, environment, and quick actions"],
-  manifests: ["Manifests", "Browse and preview manifests under your workspace"],
+  manifests: ["Manifests", "Browse, edit, validate, and save manifests (writes gated)"],
   assistant: ["AI Assistant", "Natural-language manifest help — validate, plan, dry-run (never live-apply)"],
-  validate: ["Validate", "Schema, graph, and optional online checks"],
+  validate: ["Validate", "Schema + cross-ref + optional online checks"],
   plan: ["Plan", "Compute the delta between manifest and provider"],
-  diff: ["Diff", "Field-level view of pending changes"],
+  diff: ["Diff", "Structured plan JSON as field-level before/after"],
+  graph: ["Graph", "uid_ref edges from plan JSON (not a live tenant graph)"],
+  blast: ["Blast", "Offline blast-radius for one uid_ref in the manifest"],
+  ops: ["Ops", "Discover / export / adopt dry-run / orient"],
+  coverage: ["Coverage", "Installed schema families"],
+  history: ["History", "Local WebUI streamed-run history"],
   apply: ["Apply", "Execute the plan against the configured provider"],
   import: ["Import", "Adopt unmanaged live records"],
   reports: ["Reports", "Tenant reports — redacted JSON envelopes"],
   migrate: ["Migrate", "Scan code for credentials and generate KSM migration plans"],
   timeline: ["Timeline", "Keeper Manifest audit history"],
-  cli: ["Interactive CLI", "Type and run direct keeper-manifest or keeper CLI commands securely"],
+  cli: ["Interactive CLI", "Read-only / plan-class commands only — no apply/import/run"],
 };
 
 const VIEWS = new Set(Object.keys(VIEW_TITLES));
@@ -371,6 +376,8 @@ function showView(view) {
   // Auto-scan manifests when the Manifests view is first activated and the list
   // is empty — saves the user from having to click Scan manually.
   if (view === "manifests" && _manifestCache.length === 0) listManifests();
+  if (view === "coverage") refreshCoverage();
+  if (view === "history") refreshHistoryRail();
 }
 
 // ---------------------------------------------------------------------------
@@ -513,14 +520,44 @@ async function previewManifest(path) {
   );
   const card = $("#manifestPreviewCard");
   $("#manifestPreviewTitle").textContent = path;
-  $("#manifestPreview").textContent = "Loading…";
+  const editor = $("#manifestEditor");
+  const status = $("#manifestEditorStatus");
+  if (editor) editor.value = "Loading…";
+  if (status) status.textContent = "";
   card.hidden = false;
   try {
     const data = await api(`/api/manifest?path=${encodeURIComponent(path)}`);
-    $("#manifestPreview").textContent = data.content;
+    if (editor) editor.value = data.content || "";
+    if (status) status.textContent = `${formatBytes(data.size || 0)} · ready to edit`;
   } catch (error) {
-    $("#manifestPreview").textContent = formatErrorMessage(error);
+    if (editor) editor.value = "";
+    if (status) status.textContent = formatErrorMessage(error);
     appendFetchError($("#manifestsList"), error);
+  }
+}
+
+async function saveManifest({ validateAfter = false } = {}) {
+  if (!requireManifest()) return;
+  const editor = $("#manifestEditor");
+  const status = $("#manifestEditorStatus");
+  const content = editor ? editor.value : "";
+  setBusy($("#btnManifestSave"), true, "Saving…");
+  try {
+    await api("/api/manifest", {
+      method: "PUT",
+      body: JSON.stringify({ path: state.manifestPath, content }),
+    });
+    if (status) status.textContent = "Saved.";
+    toast("Manifest saved", "ok");
+    if (validateAfter) {
+      window.location.hash = "#validate";
+      await runValidate();
+    }
+  } catch (error) {
+    if (status) status.textContent = formatErrorMessage(error);
+    toast(formatErrorMessage(error), "err");
+  } finally {
+    setBusy($("#btnManifestSave"), false);
   }
 }
 
@@ -632,31 +669,117 @@ async function runPlan() {
 let _planFilter = null;
 
 function renderPlan(result) {
-  const target = $("#planResult");
+  renderPlanLike(result, $("#planResult"), {
+    filterKey: "plan",
+    showFields: false,
+    onFilterChange: (next) => {
+      _planFilter = next;
+      renderPlan(result);
+    },
+    activeFilter: _planFilter,
+  });
+}
+
+function renderDiffStructured(result) {
+  renderPlanLike(result, $("#diffResult"), {
+    filterKey: "diff",
+    showFields: true,
+    onFilterChange: (next) => {
+      _diffFilter = next;
+      renderDiffStructured(result);
+    },
+    activeFilter: _diffFilter,
+  });
+}
+
+let _diffFilter = null;
+let _lastPlanChanges = [];
+
+function fieldDiffRows(before, after) {
+  const b = before && typeof before === "object" ? before : {};
+  const a = after && typeof after === "object" ? after : {};
+  const keys = Array.from(new Set([...Object.keys(b), ...Object.keys(a)])).sort();
+  if (!keys.length) return `<p class="muted">No field bags on this change.</p>`;
+  return `<table class="data-table field-diff-table">
+    <thead><tr><th>Field</th><th>Before</th><th>After</th></tr></thead>
+    <tbody>
+      ${keys
+        .map((k) => {
+          const bv = JSON.stringify(b[k]);
+          const av = JSON.stringify(a[k]);
+          const changed = bv !== av;
+          return `<tr class="${changed ? "is-changed" : ""}">
+            <td><code>${escapeHtml(k)}</code></td>
+            <td><code>${escapeHtml(bv === undefined ? "—" : bv)}</code></td>
+            <td><code>${escapeHtml(av === undefined ? "—" : av)}</code></td>
+          </tr>`;
+        })
+        .join("")}
+    </tbody>
+  </table>`;
+}
+
+function openChangeDrawer(change) {
+  const drawer = $("#changeDrawer");
+  if (!drawer || !change) return;
+  $("#changeDrawerTitle").textContent =
+    `${change.kind || "change"} · ${change.uid_ref || change.resource_type || "row"}`;
+  $("#changeDrawerBody").innerHTML = `
+    <div class="validate-summary">
+      ${tile("Kind", change.kind || "")}
+      ${tile("Type", change.resource_type || "")}
+      ${tile("uid_ref", change.uid_ref || "")}
+      ${tile("Title", change.title || "")}
+    </div>
+    <p class="muted">${escapeHtml(change.reason || "")}</p>
+    ${fieldDiffRows(change.before, change.after)}
+    <details><summary>raw change JSON</summary><pre class="codeblock">${escapeHtml(JSON.stringify(change, null, 2))}</pre></details>
+  `;
+  if (typeof drawer.showModal === "function") drawer.showModal();
+}
+
+function renderPlanLike(result, target, opts) {
+  if (!target) return;
   const parts = [metaBlock(result)];
+  if (result.cached || result.data?._webui_source === "plan_cache") {
+    parts.push(`<p class="muted">Using cached plan JSON for structured field view.</p>`);
+  }
   const summary = result.data?.summary;
+  const warnings = result.data?.warnings;
+  if (Array.isArray(warnings) && warnings.length) {
+    parts.push(`<div class="callout warn"><strong>Warnings</strong><ul>${warnings
+      .slice(0, 20)
+      .map((w) => `<li>${escapeHtml(typeof w === "string" ? w : JSON.stringify(w))}</li>`)
+      .join("")}</ul></div>`);
+  }
   if (summary) {
     const order = ["create", "update", "delete", "conflict", "noop"];
     parts.push(`<div class="plan-summary">${order.map((k) => chip(k, summary[k])).join("")}</div>`);
-    const allChanges = (result.data.changes || []);
-    const changes = _planFilter
-      ? allChanges.filter((c) => c.kind === _planFilter)
+    const allChanges = result.data.changes || [];
+    _lastPlanChanges = allChanges;
+    const changes = opts.activeFilter
+      ? allChanges.filter((c) => c.kind === opts.activeFilter)
       : allChanges.filter((c) => c.kind !== "noop");
     if (changes.length) {
       parts.push(`
-        <table class="data-table">
+        <table class="data-table plan-table">
           <thead><tr><th>Kind</th><th>Type</th><th>uid_ref</th><th>Title</th><th>Reason</th></tr></thead>
           <tbody>
             ${changes
               .map(
-                (c) => `
-              <tr>
+                (c, idx) => `
+              <tr class="plan-row" data-idx="${idx}" tabindex="0" role="button">
                 <td><span class="code-pill code-pill--${chipKind(c.kind)}">${escapeHtml(c.kind)}</span></td>
                 <td><code>${escapeHtml(c.resource_type || "")}</code></td>
                 <td><code>${escapeHtml(c.uid_ref || "")}</code></td>
                 <td>${escapeHtml(c.title || "")}</td>
                 <td class="muted">${escapeHtml(c.reason || "")}</td>
-              </tr>`,
+              </tr>
+              ${
+                opts.showFields
+                  ? `<tr class="plan-row-fields"><td colspan="5">${fieldDiffRows(c.before, c.after)}</td></tr>`
+                  : ""
+              }`,
               )
               .join("")}
           </tbody>
@@ -675,16 +798,35 @@ function renderPlan(result) {
     parts.push(`<details><summary>stdout</summary><pre class="codeblock">${escapeHtml(result.stdout)}</pre></details>`);
   }
   target.innerHTML = `<div class="result">${parts.join("")}</div>`;
-  // Wire the chip filter clicks now that the chips exist in the DOM.
   target.querySelectorAll(".plan-chip").forEach((c) => {
     c.tabIndex = 0;
-    c.classList.toggle("is-active", c.dataset.kind === _planFilter);
+    c.classList.toggle("is-active", c.dataset.kind === opts.activeFilter);
     const fire = () => {
-      _planFilter = _planFilter === c.dataset.kind ? null : c.dataset.kind;
-      renderPlan(result);
+      const next = opts.activeFilter === c.dataset.kind ? null : c.dataset.kind;
+      opts.onFilterChange(next);
     };
     c.addEventListener("click", fire);
-    c.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fire(); } });
+    c.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fire();
+      }
+    });
+  });
+  const visible = opts.activeFilter
+    ? _lastPlanChanges.filter((c) => c.kind === opts.activeFilter)
+    : _lastPlanChanges.filter((c) => c.kind !== "noop");
+  target.querySelectorAll(".plan-row").forEach((row) => {
+    const idx = Number(row.dataset.idx);
+    const change = visible[idx];
+    const open = () => openChangeDrawer(change);
+    row.addEventListener("click", open);
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        open();
+      }
+    });
   });
 }
 
@@ -711,17 +853,284 @@ async function runDiff() {
     allow_delete: $("#diffAllowDelete").checked,
   };
   if ($("#diffStream").checked) {
-    return runStreaming("diff", body, $("#diffResult"), $("#btnDiff"), $("#btnDiffCancel"));
+    return runStreaming("diff", body, $("#diffResult"), $("#btnDiff"), $("#btnDiffCancel"), {
+      onResult: renderDiffStructured,
+    });
   }
   setBusy($("#btnDiff"), true);
-  $("#diffResult").innerHTML = `<p class="muted">Computing diff…</p>`;
+  $("#diffResult").innerHTML = `<p class="muted">Computing structured diff…</p>`;
   try {
     const result = await api("/api/diff", { method: "POST", body: JSON.stringify(body) });
-    renderResultEnvelope($("#diffResult"), result);
+    renderDiffStructured(result);
   } catch (error) {
     renderFetchError($("#diffResult"), error);
   } finally {
     setBusy($("#btnDiff"), false);
+  }
+}
+
+async function runGraph() {
+  if (!requireManifest()) return;
+  setBusy($("#btnGraph"), true);
+  $("#graphResult").innerHTML = `<p class="muted">Building graph…</p>`;
+  try {
+    const data = await api("/api/graph", {
+      method: "POST",
+      body: JSON.stringify({
+        ...commonBody(),
+        manifest: state.manifestPath,
+        allow_delete: $("#graphAllowDelete")?.checked || false,
+      }),
+    });
+    const nodes = data.nodes || [];
+    const edges = data.edges || [];
+    $("#graphResult").innerHTML = `<div class="result">
+      <div class="validate-summary">
+        ${tile("Nodes", nodes.length)}
+        ${tile("Edges", edges.length)}
+        ${tile("Exit", data.exit_code ?? "")}
+      </div>
+      <div class="graph-layout">
+        <div>
+          <h3>Nodes</h3>
+          <ul class="graph-list">${nodes
+            .slice(0, 200)
+            .map(
+              (n) =>
+                `<li><code>${escapeHtml(n.uid_ref || "")}</code> <span class="muted">${escapeHtml(n.kind || "")}</span> ${escapeHtml(n.title || "")}</li>`,
+            )
+            .join("")}</ul>
+        </div>
+        <div>
+          <h3>Edges</h3>
+          <ul class="graph-list">${edges
+            .slice(0, 300)
+            .map(
+              (e) =>
+                `<li><code>${escapeHtml(e.source)}</code> → <code>${escapeHtml(e.target)}</code> <span class="muted">${escapeHtml(e.kind || "")}</span></li>`,
+            )
+            .join("")}</ul>
+        </div>
+      </div>
+      ${
+        (data.warnings || []).length
+          ? `<details open><summary>warnings</summary><pre class="codeblock">${escapeHtml(JSON.stringify(data.warnings, null, 2))}</pre></details>`
+          : ""
+      }
+    </div>`;
+  } catch (error) {
+    renderFetchError($("#graphResult"), error);
+  } finally {
+    setBusy($("#btnGraph"), false);
+  }
+}
+
+async function runBlast() {
+  if (!requireManifest()) return;
+  const uid = ($("#blastUid")?.value || "").trim();
+  if (!uid) {
+    toast("Enter a uid_ref first.", "warn");
+    return;
+  }
+  setBusy($("#btnBlast"), true);
+  $("#blastResult").innerHTML = `<p class="muted">Analyzing…</p>`;
+  try {
+    const data = await api("/api/blast-radius", {
+      method: "POST",
+      body: JSON.stringify({ manifest: state.manifestPath, record_uid: uid }),
+    });
+    const r = data.result || {};
+    $("#blastResult").innerHTML = `<div class="result">
+      <div class="validate-summary">
+        ${tile("uid_ref", r.record_uid || uid)}
+        ${tile("Downstream", (r.downstream_records || []).length)}
+        ${tile("Principals", (r.principals || r.affected_principals || []).length)}
+        ${tile("Edges", (r.edges || []).length)}
+      </div>
+      ${r.recreate_note ? `<div class="callout warn">${escapeHtml(r.recreate_note)}</div>` : ""}
+      <details open><summary>JSON</summary><pre class="codeblock">${escapeHtml(JSON.stringify(r, null, 2))}</pre></details>
+    </div>`;
+  } catch (error) {
+    renderFetchError($("#blastResult"), error);
+  } finally {
+    setBusy($("#btnBlast"), false);
+  }
+}
+
+async function runOpsDiscover() {
+  const input_path = ($("#opsDiscoverInput")?.value || "").trim();
+  const output_path = ($("#opsDiscoverOutput")?.value || "").trim();
+  if (!input_path || !output_path) {
+    toast("Discover needs input JSON + output YAML paths.", "warn");
+    return;
+  }
+  setBusy($("#btnOpsDiscover"), true);
+  try {
+    const result = await api("/api/discover", {
+      method: "POST",
+      body: JSON.stringify({
+        ...commonBody(),
+        input_path,
+        output_path,
+        name: ($("#opsDiscoverName")?.value || "").trim() || null,
+      }),
+    });
+    renderOpsResult(result);
+  } catch (error) {
+    renderFetchError($("#opsResult"), error);
+  } finally {
+    setBusy($("#btnOpsDiscover"), false);
+  }
+}
+
+async function runOpsExport() {
+  const commander_json = ($("#opsExportInput")?.value || "").trim();
+  const output_path = ($("#opsExportOutput")?.value || "").trim();
+  if (!commander_json || !output_path) {
+    toast("Export needs Commander JSON + output YAML paths.", "warn");
+    return;
+  }
+  setBusy($("#btnOpsExport"), true);
+  try {
+    const result = await api("/api/export", {
+      method: "POST",
+      body: JSON.stringify({
+        commander_json,
+        output_path,
+        split_sealed: $("#opsExportSplit")?.checked || false,
+      }),
+    });
+    renderOpsResult(result);
+  } catch (error) {
+    renderFetchError($("#opsResult"), error);
+  } finally {
+    setBusy($("#btnOpsExport"), false);
+  }
+}
+
+async function runOpsAdopt() {
+  const run_dir = ($("#opsAdoptDir")?.value || "").trim();
+  if (!run_dir) {
+    toast("Adopt needs a migration run-dir path.", "warn");
+    return;
+  }
+  setBusy($("#btnOpsAdopt"), true);
+  try {
+    const result = await api("/api/adopt", {
+      method: "POST",
+      body: JSON.stringify({ ...commonBody(), run_dir }),
+    });
+    renderOpsResult(result);
+  } catch (error) {
+    renderFetchError($("#opsResult"), error);
+  } finally {
+    setBusy($("#btnOpsAdopt"), false);
+  }
+}
+
+async function runOpsOrient() {
+  setBusy($("#btnOpsOrient"), true);
+  try {
+    const result = await api("/api/orient");
+    renderOpsResult(result);
+  } catch (error) {
+    renderFetchError($("#opsResult"), error);
+  } finally {
+    setBusy($("#btnOpsOrient"), false);
+  }
+}
+
+function renderOpsResult(result) {
+  const target = $("#opsResult");
+  const parts = [metaBlock(result)];
+  if (result.data?.output_preview) {
+    parts.push(
+      `<details open><summary>output preview</summary><pre class="codeblock">${escapeHtml(result.data.output_preview)}</pre></details>`,
+    );
+  }
+  if (result.stdout?.trim()) {
+    parts.push(`<details open><summary>stdout</summary><pre class="codeblock">${escapeHtml(result.stdout)}</pre></details>`);
+  }
+  if (result.stderr?.trim()) {
+    parts.push(`<details open><summary>stderr</summary><pre class="codeblock">${escapeHtml(result.stderr)}</pre></details>`);
+  }
+  if (result.data) {
+    parts.push(
+      `<details><summary>data</summary><pre class="codeblock">${escapeHtml(JSON.stringify(result.data, null, 2))}</pre></details>`,
+    );
+  }
+  target.innerHTML = `<div class="result">${parts.join("")}</div>`;
+}
+
+async function refreshCoverage() {
+  setBusy($("#btnCoverageRefresh"), true);
+  try {
+    const data = await api("/api/families");
+    const rows = data.families || [];
+    $("#coverageResult").innerHTML = `<div class="result">
+      <p class="muted">${rows.length} families in SCHEMA_RESOURCE_BY_FAMILY</p>
+      <table class="data-table">
+        <thead><tr><th>Family</th><th>Resource</th></tr></thead>
+        <tbody>
+          ${rows
+            .map(
+              (r) =>
+                `<tr><td><code>${escapeHtml(r.family)}</code></td><td class="muted">${escapeHtml(r.resource)}</td></tr>`,
+            )
+            .join("")}
+        </tbody>
+      </table>
+    </div>`;
+  } catch (error) {
+    renderFetchError($("#coverageResult"), error);
+  } finally {
+    setBusy($("#btnCoverageRefresh"), false);
+  }
+}
+
+async function refreshHistoryRail() {
+  setBusy($("#btnHistoryRefresh"), true);
+  try {
+    const data = await api("/api/webui/history");
+    const runs = data.runs || data.history || data.items || [];
+    if (!runs.length) {
+      $("#historyResult").innerHTML = `<p class="muted">No local WebUI history yet. Stream a plan/validate to populate.</p>`;
+      return;
+    }
+    $("#historyResult").innerHTML = `<div class="result">
+      <table class="data-table">
+        <thead><tr><th>When</th><th>Kind</th><th>Exit</th><th>Run</th></tr></thead>
+        <tbody>
+          ${runs
+            .slice(0, 50)
+            .map((r) => {
+              const id = r.run_id || r.id || "";
+              return `<tr class="history-row" data-id="${escapeHtml(id)}" tabindex="0">
+                <td>${escapeHtml(String(r.started ?? r.finished_at ?? r.ts ?? ""))}</td>
+                <td><code>${escapeHtml(r.kind || "")}</code></td>
+                <td>${escapeHtml(String(r.exit_code ?? ""))}</td>
+                <td><code>${escapeHtml(id)}</code></td>
+              </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>
+      <pre class="codeblock" id="historyDetail">Select a row for detail.</pre>
+    </div>`;
+    $("#historyResult").querySelectorAll(".history-row").forEach((row) => {
+      row.addEventListener("click", async () => {
+        try {
+          const detail = await api(`/api/webui/history/${encodeURIComponent(row.dataset.id)}`);
+          $("#historyDetail").textContent = JSON.stringify(detail, null, 2);
+        } catch (error) {
+          $("#historyDetail").textContent = formatErrorMessage(error);
+        }
+      });
+    });
+  } catch (error) {
+    renderFetchError($("#historyResult"), error);
+  } finally {
+    setBusy($("#btnHistoryRefresh"), false);
   }
 }
 
@@ -1413,10 +1822,20 @@ function wire() {
   $("#btnSendToValidate").addEventListener("click", () => { window.location.hash = "#validate"; });
   $("#btnSendToPlan").addEventListener("click", () => { window.location.hash = "#plan"; });
   $("#btnSendToDiff").addEventListener("click", () => { window.location.hash = "#diff"; });
+  $("#btnManifestSave")?.addEventListener("click", () => saveManifest({ validateAfter: false }));
+  $("#btnManifestValidateSave")?.addEventListener("click", () => saveManifest({ validateAfter: true }));
 
   $("#btnValidate").addEventListener("click", runValidate);
   $("#btnPlan").addEventListener("click", runPlan);
   $("#btnDiff").addEventListener("click", runDiff);
+  $("#btnGraph")?.addEventListener("click", runGraph);
+  $("#btnBlast")?.addEventListener("click", runBlast);
+  $("#btnOpsDiscover")?.addEventListener("click", runOpsDiscover);
+  $("#btnOpsExport")?.addEventListener("click", runOpsExport);
+  $("#btnOpsAdopt")?.addEventListener("click", runOpsAdopt);
+  $("#btnOpsOrient")?.addEventListener("click", runOpsOrient);
+  $("#btnCoverageRefresh")?.addEventListener("click", refreshCoverage);
+  $("#btnHistoryRefresh")?.addEventListener("click", refreshHistoryRail);
   $("#btnApply").addEventListener("click", runApply);
   $("#btnImport").addEventListener("click", runImport);
   $("#btnReport").addEventListener("click", runReport);
@@ -1449,6 +1868,10 @@ function wire() {
         validate: "#btnValidate",
         plan: "#btnPlan",
         diff: "#btnDiff",
+        graph: "#btnGraph",
+        blast: "#btnBlast",
+        coverage: "#btnCoverageRefresh",
+        history: "#btnHistoryRefresh",
         apply: "#btnApply",
         import: "#btnImport",
         reports: "#btnReport",

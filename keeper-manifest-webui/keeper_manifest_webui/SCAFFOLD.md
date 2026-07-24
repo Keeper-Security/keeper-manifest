@@ -10,8 +10,10 @@ Implementation package for the local browser-based front-end. A FastAPI app that
 |---|---|
 | `__init__.py` | Re-exports `create_app` and `run` from `server`. |
 | `__main__.py` | `python -m keeper_manifest_webui` entry; thin wrapper around `run`. |
-| `server.py` | FastAPI app factory, route handlers, CLI subprocess wiring. |
-| `stream.py` | SSE / chunked-streaming helpers for long-running CLI invocations. |
+| `server.py` | FastAPI app factory, timeouts, plan cache, CLI subprocess wiring. |
+| `stream.py` | SSE streaming + local `/api/webui/history`. |
+| `routers/` | Split route modules: lifecycle, manifests, migrate, cli, ops, assistant, metadata. |
+| `routers/ops.py` | Blast-radius / graph / families / discover / export / adopt / capability-matrix. |
 | `static/` | Vendored CSS/JS/images. See [`static/SCAFFOLD.md`](static/SCAFFOLD.md). |
 
 ## Public surface
@@ -25,10 +27,10 @@ Implementation package for the local browser-based front-end. A FastAPI app that
 
 | Change | Land here |
 |---|---|
-| New CLI invocation | `server.py`; subprocess the CLI rather than re-implementing. |
-| New streaming view | `stream.py` + matching `server.py` route; cover with `tests/test_stream*.py`. |
-| New static asset | `static/<file>`; reference from a template/route. |
-| New page or template | `server.py` route; templates live under `static/` if HTML, otherwise inline Jinja. |
+| New CLI invocation | Prefer `routers/*.py` + `server._run_keeper_manifest`; do not re-implement. |
+| Offline analysis (blast/graph/families) | `routers/ops.py` may call pure `keeper_manifest.governance` / schema registry (no network). |
+| New streaming view | `stream.py` + matching route; cover with `tests/test_stream*.py`. |
+| New static asset / SPA view | `static/{index.html,app.js,styles.css}`; keep VIEW_TITLES honest. |
 
 ## Hard rules
 
