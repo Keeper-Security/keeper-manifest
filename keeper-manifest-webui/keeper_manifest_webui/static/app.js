@@ -35,7 +35,8 @@ const VIEW_TITLES = {
   graph: ["Graph", "uid_ref edges from plan JSON (not a live tenant graph)"],
   blast: ["Blast", "Offline blast-radius for one uid_ref in the manifest"],
   ops: ["Ops", "Discover / export / adopt dry-run / orient"],
-  coverage: ["Coverage", "Installed schema families"],
+  coverage: ["Coverage", "Family × capability matrix (dispatch + live-proof)"],
+  vaultspec: ["Vault Spec", "keeper-manifest-spec.v1 browse / pull / plan"],
   history: ["History", "Local WebUI streamed-run history"],
   apply: ["Apply", "Execute the plan against the configured provider"],
   import: ["Import", "Adopt unmanaged live records"],
@@ -377,6 +378,7 @@ function showView(view) {
   // is empty — saves the user from having to click Scan manually.
   if (view === "manifests" && _manifestCache.length === 0) listManifests();
   if (view === "coverage") refreshCoverage();
+  if (view === "vaultspec") refreshVaultSpecList();
   if (view === "history") refreshHistoryRail();
 }
 
@@ -398,6 +400,7 @@ async function refreshHealth() {
           <tr><th>keeper-manifest command</th><td><code>${escapeHtml((data.keeper_manifest_cmd || []).join(" "))}</code></td></tr>
           <tr><th>API</th><td><span class="pill pill--ok">ok · v${escapeHtml(data.version || "?")}</span></td></tr>
           <tr><th>Auth</th><td>${data.auth_required ? '<span class="pill pill--warn">bearer required</span>' : '<span class="pill pill--ok">open (loopback)</span>'}</td></tr>
+          <tr><th>CLI path</th><td>${data.inprocess ? '<span class="pill pill--ok">in-process</span>' : '<span class="pill pill--info">subprocess</span>'}</td></tr>
         </tbody>
       </table>`;
   } catch (error) {
@@ -1062,30 +1065,191 @@ function renderOpsResult(result) {
   target.innerHTML = `<div class="result">${parts.join("")}</div>`;
 }
 
+let _coverageRows = [];
+let _coverageMeta = { summary: {}, dispatch_source: "" };
+
 async function refreshCoverage() {
   setBusy($("#btnCoverageRefresh"), true);
   try {
-    const data = await api("/api/families");
-    const rows = data.families || [];
-    $("#coverageResult").innerHTML = `<div class="result">
-      <p class="muted">${rows.length} families in SCHEMA_RESOURCE_BY_FAMILY</p>
-      <table class="data-table">
-        <thead><tr><th>Family</th><th>Resource</th></tr></thead>
-        <tbody>
-          ${rows
-            .map(
-              (r) =>
-                `<tr><td><code>${escapeHtml(r.family)}</code></td><td class="muted">${escapeHtml(r.resource)}</td></tr>`,
-            )
-            .join("")}
-        </tbody>
-      </table>
-    </div>`;
+    const data = await api("/api/capability-dashboard");
+    _coverageRows = data.families || [];
+    _coverageMeta = {
+      summary: data.summary || {},
+      dispatch_source: data.dispatch_source || "",
+    };
+    renderCoverageTable(_coverageMeta);
   } catch (error) {
     renderFetchError($("#coverageResult"), error);
   } finally {
     setBusy($("#btnCoverageRefresh"), false);
   }
+}
+
+function renderCoverageTable(data) {
+  const filter = ($("#coverageFilter")?.value || "").toLowerCase();
+  const rows = _coverageRows.filter((r) => {
+    if (!filter) return true;
+    const blob = [
+      r.family,
+      r.schema_status,
+      r.coverage_mode,
+      r.live_proof,
+      r.resource,
+    ]
+      .join(" ")
+      .toLowerCase();
+    return blob.includes(filter);
+  });
+  const s = data?.summary || {};
+  $("#coverageResult").innerHTML = `<div class="result">
+    <div class="validate-summary">
+      ${tile("Families", s.families ?? rows.length)}
+      ${tile("Apply dispatch", s.with_apply_dispatch ?? "—")}
+      ${tile("Diff dispatch", s.with_diff_dispatch ?? "—")}
+      ${tile("Upstream gap", s.upstream_gap ?? "—")}
+      ${tile("Coverage OK", s.coverage_ok ?? "—")}
+    </div>
+    <p class="muted">Source: ${escapeHtml(data?.dispatch_source || "schema registry only")}</p>
+    <table class="data-table">
+      <thead><tr>
+        <th>Family</th><th>Live-proof</th><th>Status</th><th>Mode</th><th>Diff</th><th>Apply</th><th>OK</th>
+      </tr></thead>
+      <tbody>
+        ${rows
+          .map(
+            (r) => `<tr>
+              <td><code>${escapeHtml(r.family)}</code></td>
+              <td class="muted">${escapeHtml(r.live_proof || "—")}</td>
+              <td>${escapeHtml(r.schema_status || "—")}</td>
+              <td class="muted">${escapeHtml(r.coverage_mode || "—")}</td>
+              <td>${r.has_diff_dispatch == null ? "—" : r.has_diff_dispatch ? "✓" : "·"}</td>
+              <td>${r.has_apply_dispatch == null ? "—" : r.has_apply_dispatch ? "✓" : "·"}</td>
+              <td>${r.coverage_ok == null ? "—" : r.coverage_ok ? "✓" : "✗"}</td>
+            </tr>`,
+          )
+          .join("")}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+let _vaultSpecPath = "";
+
+async function refreshVaultSpecList() {
+  setBusy($("#btnVaultSpecRefresh"), true);
+  try {
+    const data = await api("/api/vault-spec/list");
+    const files = data.files || [];
+    if (!files.length) {
+      $("#vaultSpecList").innerHTML = `<p class="muted">No <code>keeper-manifest-spec.v1</code> files under workspace.</p>`;
+      return;
+    }
+    $("#vaultSpecList").innerHTML = `<table class="data-table">
+      <thead><tr><th>Path</th><th>Name</th><th>Specs</th><th>Size</th></tr></thead>
+      <tbody>
+        ${files
+          .map(
+            (f) => `<tr class="plan-row" data-path="${escapeHtml(f.path)}" tabindex="0">
+              <td><code>${escapeHtml(f.path)}</code></td>
+              <td>${escapeHtml(f.name || "")}</td>
+              <td>${escapeHtml(String(f.spec_count ?? 0))}</td>
+              <td class="muted">${formatBytes(f.size || 0)}</td>
+            </tr>`,
+          )
+          .join("")}
+      </tbody>
+    </table>`;
+    $("#vaultSpecList").querySelectorAll(".plan-row").forEach((row) => {
+      row.addEventListener("click", () => openVaultSpec(row.dataset.path));
+    });
+  } catch (error) {
+    renderFetchError($("#vaultSpecList"), error);
+  } finally {
+    setBusy($("#btnVaultSpecRefresh"), false);
+  }
+}
+
+async function openVaultSpec(path) {
+  _vaultSpecPath = path;
+  setManifestPath(path);
+  $("#vaultSpecDetailCard").hidden = false;
+  $("#vaultSpecDetailTitle").textContent = path;
+  try {
+    const data = await api(`/api/vault-spec/inspect?path=${encodeURIComponent(path)}`);
+    const specs = data.specs || [];
+    $("#vaultSpecDetail").innerHTML = `
+      <div class="validate-summary">
+        ${tile("Bundle", data.name || "")}
+        ${tile("Entries", specs.length)}
+      </div>
+      <table class="data-table">
+        <thead><tr><th>uid_ref</th><th>Family</th><th>source_path</th><th>YAML</th></tr></thead>
+        <tbody>
+          ${specs
+            .map(
+              (s) => `<tr>
+                <td><code>${escapeHtml(s.uid_ref)}</code></td>
+                <td><code>${escapeHtml(s.family)}</code></td>
+                <td class="muted">${escapeHtml(s.source_path)}</td>
+                <td>${s.has_manifest_yaml ? "yes" : "—"}</td>
+              </tr>`,
+            )
+            .join("")}
+        </tbody>
+      </table>`;
+  } catch (error) {
+    renderFetchError($("#vaultSpecDetail"), error);
+  }
+}
+
+async function runVaultSpecPull() {
+  if (!_vaultSpecPath) {
+    toast("Pick a vault-spec manifest first.", "warn");
+    return;
+  }
+  setBusy($("#btnVaultSpecPull"), true);
+  try {
+    const result = await api("/api/vault-spec/pull", {
+      method: "POST",
+      body: JSON.stringify({
+        ...commonBody(),
+        manifest: _vaultSpecPath,
+        no_write: $("#vaultSpecNoWrite")?.checked !== false,
+      }),
+    });
+    renderOpsResultInto($("#vaultSpecResult"), result);
+  } catch (error) {
+    renderFetchError($("#vaultSpecResult"), error);
+  } finally {
+    setBusy($("#btnVaultSpecPull"), false);
+  }
+}
+
+async function runVaultSpecPlan() {
+  if (!_vaultSpecPath) {
+    toast("Pick a vault-spec manifest first.", "warn");
+    return;
+  }
+  setManifestPath(_vaultSpecPath);
+  window.location.hash = "#plan";
+  await runPlan();
+}
+
+function renderOpsResultInto(target, result) {
+  if (!target) return;
+  const parts = [metaBlock(result)];
+  if (result.data) {
+    parts.push(
+      `<details open><summary>data</summary><pre class="codeblock">${escapeHtml(JSON.stringify(result.data, null, 2))}</pre></details>`,
+    );
+  }
+  if (result.stdout?.trim()) {
+    parts.push(`<details><summary>stdout</summary><pre class="codeblock">${escapeHtml(result.stdout)}</pre></details>`);
+  }
+  if (result.stderr?.trim()) {
+    parts.push(`<details open><summary>stderr</summary><pre class="codeblock">${escapeHtml(result.stderr)}</pre></details>`);
+  }
+  target.innerHTML = `<div class="result">${parts.join("")}</div>`;
 }
 
 async function refreshHistoryRail() {
@@ -1835,6 +1999,12 @@ function wire() {
   $("#btnOpsAdopt")?.addEventListener("click", runOpsAdopt);
   $("#btnOpsOrient")?.addEventListener("click", runOpsOrient);
   $("#btnCoverageRefresh")?.addEventListener("click", refreshCoverage);
+  $("#coverageFilter")?.addEventListener("input", () => {
+    if (_coverageRows.length) renderCoverageTable(_coverageMeta);
+  });
+  $("#btnVaultSpecRefresh")?.addEventListener("click", refreshVaultSpecList);
+  $("#btnVaultSpecPull")?.addEventListener("click", runVaultSpecPull);
+  $("#btnVaultSpecPlan")?.addEventListener("click", runVaultSpecPlan);
   $("#btnHistoryRefresh")?.addEventListener("click", refreshHistoryRail);
   $("#btnApply").addEventListener("click", runApply);
   $("#btnImport").addEventListener("click", runImport);

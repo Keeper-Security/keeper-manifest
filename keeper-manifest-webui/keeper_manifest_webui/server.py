@@ -126,6 +126,7 @@ _DEFAULT_TIMEOUTS: dict[str, int] = {
     "discover": 600,
     "export": 600,
     "adopt": 1800,
+    "pull": 600,
     "blast-radius": 120,
     "graph": 60,
 }
@@ -306,6 +307,64 @@ def _keeper_manifest_executable() -> list[str]:
     return [sys.executable, "-m", "keeper_manifest"]
 
 
+def _inprocess_enabled() -> bool:
+    """Opt-in Click in-process path (skips subprocess interpreter startup)."""
+    return os.environ.get("KEEPER_MANIFEST_WEBUI_INPROCESS", "").strip() == "1"
+
+
+def _run_keeper_manifest_inprocess(
+    translated_args: list[str],
+    *,
+    parse_json: bool,
+    cwd: Path | None,
+    env: dict[str, str],
+) -> CommandResult:
+    """Invoke ``keeper_manifest.cli`` via Click CliRunner (same process).
+
+    Streaming ``/api/run`` stays on subprocess; this path is for blocking
+    endpoints when ``KEEPER_MANIFEST_WEBUI_INPROCESS=1``.
+    """
+    from click.testing import CliRunner
+
+    from keeper_manifest.cli.main import cli as km_cli
+
+    runner = CliRunner()
+    started = time.monotonic()
+    old_cwd = os.getcwd()
+    try:
+        if cwd is not None:
+            os.chdir(str(cwd))
+        else:
+            os.chdir(str(_resolve_workspace()))
+        # Click overlays ``env`` for the invoke; avoid mutating process-global environ.
+        result = runner.invoke(
+            km_cli,
+            translated_args,
+            catch_exceptions=True,
+            env=env,
+        )
+    finally:
+        os.chdir(old_cwd)
+    duration_ms = int((time.monotonic() - started) * 1000)
+    stdout = result.stdout or ""
+    stderr = ""
+    # Click Testing ≥8 may put stderr on the Result; fall back gracefully.
+    stderr_attr = getattr(result, "stderr", None)
+    if isinstance(stderr_attr, str):
+        stderr = stderr_attr
+    if result.exception is not None and result.exit_code == 1 and not stdout and not stderr:
+        stderr = f"{type(result.exception).__name__}: {result.exception}"
+    data = _maybe_parse_json(stdout) if parse_json else None
+    return CommandResult(
+        command=_redact_argv(["keeper-manifest-inprocess", *translated_args]),
+        exit_code=int(result.exit_code if result.exit_code is not None else 1),
+        stdout=stdout,
+        stderr=stderr,
+        data=data,
+        duration_ms=duration_ms,
+    )
+
+
 def _run_keeper_manifest(
     args: list[str],
     *,
@@ -321,6 +380,19 @@ def _run_keeper_manifest(
         env.update(extra_env)
 
     translated_args = translate_provider_args(args)
+
+    if _inprocess_enabled():
+        try:
+            return _run_keeper_manifest_inprocess(
+                translated_args,
+                parse_json=parse_json,
+                cwd=cwd,
+                env=env,
+            )
+        except Exception as exc:
+            # Fall through to subprocess if Click path cannot start.
+            logger = __import__("logging").getLogger(__name__)
+            logger.debug("in-process CLI failed; falling back to subprocess", exc_info=exc)
 
     cmd = [*_keeper_manifest_executable(), *translated_args]
     started = time.monotonic()

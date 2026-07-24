@@ -34,10 +34,14 @@ EXPECTED_API_ROUTES = {
     ("/api/blast-radius", ("POST",)),
     ("/api/graph", ("POST",)),
     ("/api/families", ("GET",)),
+    ("/api/capability-dashboard", ("GET",)),
     ("/api/discover", ("POST",)),
     ("/api/export", ("POST",)),
     ("/api/adopt", ("POST",)),
     ("/api/capability-matrix", ("GET",)),
+    ("/api/vault-spec/list", ("GET",)),
+    ("/api/vault-spec/inspect", ("GET",)),
+    ("/api/vault-spec/pull", ("POST",)),
     ("/api/migrate/scan", ("POST",)),
     ("/api/migrate/plan", ("POST",)),
     ("/api/migrate/apply", ("POST",)),
@@ -101,6 +105,7 @@ def test_key_metadata_endpoints_return_current_json_keys(
         "keeper_manifest_cmd",
         "auth_required",
         "version",
+        "inprocess",
     }
     assert health.json()["workspace"] == str(workspace)
     assert health.json()["auth_required"] is False

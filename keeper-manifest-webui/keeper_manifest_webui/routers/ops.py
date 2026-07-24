@@ -149,24 +149,13 @@ def register_ops_routes(app: FastAPI, auth: list[Any]) -> None:
 
     @app.get("/api/families", dependencies=auth)
     def families() -> dict[str, Any]:
-        rows: list[dict[str, str]] = []
-        try:
-            from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
+        """Family list + optional dispatch/live-proof columns (P2 dashboard)."""
+        return _capability_dashboard_payload()
 
-            for family, resource in sorted(SCHEMA_RESOURCE_BY_FAMILY.items()):
-                rows.append({"family": family, "resource": str(resource)})
-        except Exception:
-            try:
-                import keeper_manifest
-
-                root = Path(keeper_manifest.__file__).resolve().parent / "core" / "schemas"
-                for path in sorted(root.rglob("*.schema.json")):
-                    rows.append({"family": path.stem.replace(".schema", ""), "resource": path.name})
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=500, detail=f"families listing failed: {exc}"
-                ) from exc
-        return {"ok": True, "count": len(rows), "families": rows}
+    @app.get("/api/capability-dashboard", dependencies=auth)
+    def capability_dashboard() -> dict[str, Any]:
+        """Family × capability matrix for the Coverage view."""
+        return _capability_dashboard_payload()
 
     @app.post("/api/discover", dependencies=auth)
     def discover(req: DiscoverRequest) -> CommandResult:
@@ -286,6 +275,193 @@ def register_ops_routes(app: FastAPI, auth: list[Any]) -> None:
             "markdown": "",
             "detail": "CAPABILITY_STATUS.md not found in workspace",
         }
+
+    @app.get("/api/vault-spec/list", dependencies=auth)
+    def vault_spec_list(
+        root: str = "",
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        """List workspace manifests with ``schema: keeper-manifest-spec.v1``."""
+        workspace = srv._resolve_workspace()
+        effective = root or ("examples" if (workspace / "examples").is_dir() else "")
+        base = srv._resolve_workspace_dir(
+            effective,
+            must_exist=False,
+            escape_detail="root escapes workspace",
+        )
+        if not base.exists():
+            return {"ok": True, "root": effective, "files": []}
+        out: list[dict[str, Any]] = []
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in {".yaml", ".yml"}:
+                continue
+            try:
+                head = path.read_text(encoding="utf-8", errors="replace")[:4000]
+            except OSError:
+                continue
+            if "keeper-manifest-spec.v1" not in head:
+                continue
+            try:
+                data = yaml.safe_load(head) or {}
+            except yaml.YAMLError:
+                data = {}
+            if not isinstance(data, dict) or data.get("schema") != "keeper-manifest-spec.v1":
+                continue
+            specs = data.get("specs") if isinstance(data.get("specs"), list) else []
+            rel = path.relative_to(workspace).as_posix()
+            out.append(
+                {
+                    "path": rel,
+                    "name": data.get("name") or "",
+                    "spec_count": len(specs),
+                    "size": path.stat().st_size,
+                }
+            )
+            if len(out) >= max(1, min(limit, 2000)):
+                break
+        return {"ok": True, "root": effective, "files": out}
+
+    @app.get("/api/vault-spec/inspect", dependencies=auth)
+    def vault_spec_inspect(path: str) -> dict[str, Any]:
+        """Return parsed vault-spec entries (uid_ref / family / source_path)."""
+        manifest = srv._resolve_manifest(path)
+        try:
+            text = srv.read_text_limited(
+                manifest,
+                max_bytes=srv._webui_manifest_max_bytes(),
+                label="webui vault-spec",
+                limit_name="KEEPER_MANIFEST_WEBUI_MANIFEST_MAX_BYTES",
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"read failed: {exc}") from exc
+        try:
+            data = yaml.safe_load(text) or {}
+        except yaml.YAMLError as exc:
+            raise HTTPException(status_code=400, detail=f"YAML parse failed: {exc}") from exc
+        if not isinstance(data, dict) or data.get("schema") != "keeper-manifest-spec.v1":
+            raise HTTPException(status_code=400, detail="not a keeper-manifest-spec.v1 document")
+        specs_out: list[dict[str, Any]] = []
+        for item in data.get("specs") or []:
+            if not isinstance(item, dict):
+                continue
+            specs_out.append(
+                {
+                    "uid_ref": item.get("uid_ref") or "",
+                    "title": item.get("title") or "",
+                    "family": item.get("family") or "",
+                    "source_path": item.get("source_path") or "",
+                    "has_manifest_yaml": bool(item.get("manifest_yaml")),
+                }
+            )
+        return {
+            "ok": True,
+            "path": path,
+            "name": data.get("name") or "",
+            "specs": specs_out,
+        }
+
+    @app.post("/api/vault-spec/pull", dependencies=auth)
+    def vault_spec_pull(req: VaultSpecPullRequest) -> CommandResult:
+        """``keeper-manifest pull`` — default ``--no-write`` for safe browser use."""
+        manifest = srv._resolve_manifest(req.manifest)
+        args = [
+            *srv._provider_args(req.provider, req.folder_uid),
+            "pull",
+            str(manifest),
+            "--json",
+        ]
+        if req.no_write:
+            args.append("--no-write")
+        return srv._run_keeper_manifest(args, parse_json=True, timeout=srv._timeout_for("pull"))
+
+
+class VaultSpecPullRequest(BaseModel):
+    manifest: str
+    provider: str = "mock"
+    folder_uid: str | None = None
+    no_write: bool = True
+
+
+def _capability_dashboard_payload() -> dict[str, Any]:
+    """Merge schema registry + optional dispatch-coverage audit + live-proof."""
+    import sys
+
+    families: dict[str, str] = {}
+    try:
+        from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
+
+        families = {k: str(v) for k, v in SCHEMA_RESOURCE_BY_FAMILY.items()}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"families listing failed: {exc}") from exc
+
+    dispatch: dict[str, dict[str, Any]] = {}
+    dispatch_source = ""
+    try:
+        repo_root = Path(__file__).resolve().parents[3]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        from scripts.coverage.capability_audit import build_dispatch_coverage_report
+
+        for row in build_dispatch_coverage_report():
+            if isinstance(row, dict) and row.get("family"):
+                dispatch[str(row["family"])] = row
+        dispatch_source = "scripts.coverage.capability_audit"
+    except Exception:
+        dispatch_source = ""
+
+    rows: list[dict[str, Any]] = []
+    summary = {
+        "families": len(families),
+        "with_apply_dispatch": 0,
+        "with_diff_dispatch": 0,
+        "upstream_gap": 0,
+        "coverage_ok": 0,
+    }
+    for family in sorted(families):
+        live_proof = ""
+        try:
+            from keeper_manifest.core.schema import load_schema_for_family
+
+            schema = load_schema_for_family(family)
+            block = schema.get("x-keeper-live-proof") if isinstance(schema, dict) else None
+            if isinstance(block, dict):
+                live_proof = str(block.get("status") or "")
+        except Exception:
+            live_proof = ""
+        d = dispatch.get(family, {})
+        has_apply = bool(d.get("has_apply_dispatch"))
+        has_diff = bool(d.get("has_diff_dispatch"))
+        coverage_ok = d.get("coverage_ok")
+        coverage_mode = d.get("coverage_mode") or ""
+        schema_status = d.get("schema_status") or live_proof or ""
+        if has_apply:
+            summary["with_apply_dispatch"] += 1
+        if has_diff:
+            summary["with_diff_dispatch"] += 1
+        if coverage_mode == "upstream-gap" or schema_status == "upstream-gap":
+            summary["upstream_gap"] += 1
+        if coverage_ok is True:
+            summary["coverage_ok"] += 1
+        rows.append(
+            {
+                "family": family,
+                "resource": families[family],
+                "live_proof": live_proof,
+                "schema_status": schema_status,
+                "coverage_mode": coverage_mode,
+                "has_diff_dispatch": has_diff if d else None,
+                "has_apply_dispatch": has_apply if d else None,
+                "coverage_ok": coverage_ok if d else None,
+                "e2e_tests": d.get("e2e_tests") or [],
+            }
+        )
+    return {
+        "ok": True,
+        "count": len(rows),
+        "dispatch_source": dispatch_source,
+        "summary": summary,
+        "families": rows,
+    }
 
 
 __all__ = ["register_ops_routes"]

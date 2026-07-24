@@ -13,7 +13,8 @@ Implementation package for the local browser-based front-end. A FastAPI app that
 | `server.py` | FastAPI app factory, timeouts, plan cache, CLI subprocess wiring. |
 | `stream.py` | SSE streaming + local `/api/webui/history`. |
 | `routers/` | Split route modules: lifecycle, manifests, migrate, cli, ops, assistant, metadata. |
-| `routers/ops.py` | Blast-radius / graph / families / discover / export / adopt / capability-matrix. |
+| `routers/ops.py` | Blast-radius / graph / capability-dashboard / discover / export / adopt / vault-spec / capability-matrix. |
+| `server.py` in-process | Opt-in `KEEPER_MANIFEST_WEBUI_INPROCESS=1` → Click CliRunner for blocking CLI calls. |
 | `static/` | Vendored CSS/JS/images. See [`static/SCAFFOLD.md`](static/SCAFFOLD.md). |
 
 ## Public surface

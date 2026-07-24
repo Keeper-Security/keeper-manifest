@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **WebUI P2 platform pack:** family×capability dashboard
+  (`/api/capability-dashboard`), Vault Spec browse/inspect/pull
+  (`keeper-manifest-spec.v1`), opt-in in-process CLI via
+  `KEEPER_MANIFEST_WEBUI_INPROCESS=1` (Click CliRunner; streaming stays
+  subprocess).
 - **WebUI manage/visualize pack:** in-browser manifest editor (gated writes),
   structured Diff from `plan --json` with field tables + drill-down drawer,
   Graph / Blast / Ops (discover·export·adopt dry-run·orient) / Coverage /

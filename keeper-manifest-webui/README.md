@@ -434,21 +434,26 @@ with TLS, mTLS or SSO, IP allowlists, and per-user audit logging. The
 single-binary embedded auth is good enough for one-operator-on-their-laptop;
 it is not good enough for a shared service.
 
+## P2 platform flags
+
+| Env | Effect |
+|---|---|
+| `KEEPER_MANIFEST_WEBUI_INPROCESS=1` | Blocking `/api/*` lifecycle calls use Click CliRunner in-process (no new Python process). Streaming `/api/run` still subprocesses. Dashboard health shows `CLI path: in-process`. |
+| `KEEPER_MANIFEST_WEBUI_ENABLE_WRITES=1` or token | Enables Manifest editor Save (`PUT /api/manifest`). |
+
+Vault Spec view: scan `keeper-manifest-spec.v1`, inspect entries, `pull --json` (default `--no-write`), jump to Plan.
+
+Coverage view: family × dispatch / live-proof matrix from packaged schemas + repo `capability_audit` when available.
+
 ## Roadmap (known gaps)
 
 These are tracked as future work:
 
-- **Native SDK calls** instead of subprocess. Would erase the per-call
-  ≈700 ms interpreter startup and let us reuse a Commander session. Big
-  lift; rewires the redaction + capability-gating contract path.
-- **In-browser manifest editor.** A Monaco editor with live validation
-  on save. PUT `/api/manifest` is already there server-side; the UI just
-  doesn't expose it yet.
-- **Per-view run history.** Each card replaces its previous result. A
-  side-rail of recent runs (with re-load) would cost very little.
-- **Plan-and-apply-from-streamed-output.** Right now streamed plans render
-  the chip+table view at completion; we could render incrementally as
-  changes arrive.
+- **Persistent Commander session** across in-process calls (today each invoke
+  still bootstraps provider state; in-process mainly removes interpreter spawn).
+- **Monaco / CodeMirror** editor (textarea editor ships; richer UX later).
+- **Plan-and-apply-from-streamed-output.** Streamed plans render the
+  chip+table view at completion; incremental rows would help large tenants.
 - **Service-worker offline mode + asset caching.** Cosmetic.
 
 ## Layout

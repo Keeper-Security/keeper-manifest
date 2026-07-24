@@ -2229,3 +2229,84 @@ def test_discover_endpoint_argv(client: TestClient, workspace: Path, monkeypatch
     assert "--input" in captured["args"]
     assert "-o" in captured["args"]
     assert res.json()["data"]["output_path"] == "out.yaml"
+
+
+# ---------------------------------------------------------------------------
+# P2 — capability dashboard, vault-spec, in-process CLI
+# ---------------------------------------------------------------------------
+
+
+def test_capability_dashboard(client: TestClient) -> None:
+    res = client.get("/api/capability-dashboard")
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["ok"] is True
+    assert payload["count"] >= 1
+    assert "summary" in payload
+    row = payload["families"][0]
+    assert "family" in row
+    assert "live_proof" in row or "schema_status" in row
+
+
+def test_vault_spec_list_and_inspect(client: TestClient, workspace: Path) -> None:
+    dest = workspace / "examples" / "specs.yaml"
+    dest.write_text(
+        "schema: keeper-manifest-spec.v1\n"
+        "name: demo-specs\n"
+        "specs:\n"
+        "  - uid_ref: spec.one\n"
+        "    title: One\n"
+        "    family: ai-token.v1\n"
+        "    source_path: examples/synced/one.yaml\n"
+        "    manifest_yaml: |\n"
+        "      schema: ai-token.v1\n"
+        "      name: one\n",
+        encoding="utf-8",
+    )
+    listed = client.get("/api/vault-spec/list")
+    assert listed.status_code == 200
+    files = listed.json()["files"]
+    assert any(f["path"] == "examples/specs.yaml" for f in files)
+    inspected = client.get("/api/vault-spec/inspect", params={"path": "examples/specs.yaml"})
+    assert inspected.status_code == 200
+    body = inspected.json()
+    assert body["name"] == "demo-specs"
+    assert body["specs"][0]["uid_ref"] == "spec.one"
+
+
+def test_vault_spec_pull_argv(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        captured["args"] = list(args)
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=0,
+            stdout="{}",
+            stderr="",
+            data={"ok": True},
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    res = client.post(
+        "/api/vault-spec/pull",
+        json={"manifest": "examples/fake.yaml", "provider": "mock", "no_write": True},
+    )
+    assert res.status_code == 200
+    assert "pull" in captured["args"]
+    assert "--json" in captured["args"]
+    assert "--no-write" in captured["args"]
+
+
+def test_inprocess_plan_mock(client: TestClient, monkeypatch: pytest.MonkeyPatch, workspace: Path) -> None:
+    monkeypatch.setenv("KEEPER_MANIFEST_WEBUI_INPROCESS", "1")
+    # Ensure health reports the flag.
+    health = client.get("/api/health").json()
+    assert health.get("inprocess") is True
+    res = client.post(
+        "/api/validate",
+        json={"manifest": "examples/fake.yaml", "provider": "mock"},
+    )
+    assert res.status_code == 200
+    assert res.json()["command"][0] == "keeper-manifest-inprocess"

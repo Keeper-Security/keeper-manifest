@@ -26,6 +26,7 @@ def register_metadata_routes(app: FastAPI, auth: list[Any]) -> None:
             "keeper_manifest_cmd": srv._keeper_manifest_executable(),
             "auth_required": token_configured,
             "version": app.version,
+            "inprocess": srv._inprocess_enabled(),
         }
 
     @app.get("/api/providers", dependencies=auth)
