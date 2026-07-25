@@ -30,11 +30,11 @@ While the WebUI is primarily designed as a visual companion to the CLI, several 
 
 1. **Workspace Orientation (`GET /api/orient`)**: Returns detailed metadata about the current workspace folder, active provider configuration, environment paths, and Git repository metadata (if applicable).
 2. **Advanced Migration Operations**:
-   - `POST /api/migrate/apply`: Executes the automated migration apply phase, translating identified upstream resources into local schema structures.
-   - `POST /api/migrate/inject-sdk`: Injects the necessary SDK bootstrap imports and bindings into custom scripts or target repositories.
-   - `POST /api/migrate/bridge`: Configures/bridges external secrets providers or metadata structures back into the main Keeper Manifest system.
+   - `POST /api/migrate/apply`: Migration apply phase. **Defaults to dry-run**; live `--no-dry-run` requires the literal ack `"I understand"` (same gate as `/api/apply` and `/api/import`).
+   - `POST /api/migrate/inject-sdk`: Injects SDK bootstrap imports/bindings into target repos.
+   - `POST /api/migrate/bridge`: Bridges external secret stores into Keeper Manifest skeletons.
 
-These endpoints enforce the exact same Bearer authentication and token checks as the visual SPA views.
+These endpoints enforce the exact same Bearer authentication and token checks as the visual SPA views. The CLI pin for Commander mutations remains **`keepercommander==18.0.13`** (parent package).
 
 The trade-off is honest: every action pays a Python interpreter
 startup + import cost (≈700 ms minimum), and we cannot reuse a Commander

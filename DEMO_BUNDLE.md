@@ -10,7 +10,7 @@ Pick a review path below, run the mock loop first (no vault login, no Keeper Com
 
 ## What this is
 
-Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families up to **55** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through Keeper Commander — with every change starting as a human-readable plan.
+Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families — **58** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through Keeper Commander **18.0.13** (published pin) — with every change starting as a human-readable plan. Post-tag `upstream/release` surfaces (tree JSON share ACLs, etc.) are probe-gated; see [`docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md`](docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md).
 
 ```
 YAML manifest  →  validate  →  plan (diff)  →  apply (via Commander)
@@ -75,7 +75,9 @@ Captured from the `chore/initial-drop` release snapshot. Run `git log` for exact
 |--------|-------|
 | Tests | **4,441 non-live tests passing** |
 | Live tests | Opt-in lab PAM smoke: **7/7** scenarios (create/verify/NOOP re-plan/destroy) |
-| Manifest families | **55** registered (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list) — 20 Commander-backed apply, 15 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap |
+| Manifest families | **58** registered (see matrix) — 21 Commander-backed, 17 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap |
+| Commander pin | **`keepercommander==18.0.13`** (PyPI + GitHub Latest `v18.0.13`) |
+| Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes + WebUI migrate ack) |
 | CLI commands | **28** |
 | New capabilities | **24** (W17–W21 — none require Keeper platform changes) |
 | Bugs closed | **17** (BUG-04 through BUG-37) |
@@ -274,19 +276,16 @@ Full reports: `docs/SECURITY_RED_TEAM_REPORT.md`, `docs/SECURITY_BLUE_TEAM_REPOR
 
 Run `python3 scripts/coverage/capability_audit.py` for the authoritative current state.
 
-### Commander-backed apply (20 families)
+### Commander-backed apply (21 families)
 
-PAM environment, keeper-vault, keeper-vault-sharing, keeper-ksm, keeper-enterprise,
-keeper-enterprise-api-key, keeper-scim, keeper-policy, keeper-saas-rotation,
-keeper-workflow, workflow-gate, rotation-policy, msp-environment,
-msp-target-admin-bootstrap, keeper-tunnel, keeper-automator, device-approval,
-keeper-siem, keeper-manifest-spec, epm-policy.
+See `docs/capabilities/CAPABILITY_STATUS.md` / capability audit for the live list
+(PAM, vault, sharing, KSM, enterprise, MSP, workflow, rotation, SIEM, EPM, etc.).
 
-### Partial — apply path exists, field limits apply (15 families)
+### Partial — apply path exists, field limits apply (17 families)
 
-Connection profiles, Drive, keeper-epm wrapper, privileged access, PAM extended, JIT,
-Gateway HA, integrations, compliance evidence, and scanner/CSPM bridges retain explicit
-field or readback limits. See `docs/capabilities/CAPABILITY_STATUS.md`.
+Connection profiles, Drive, privileged access, PAM extended, JIT, Gateway HA,
+integrations, compliance evidence, scanner/CSPM bridges, and related rows retain
+explicit field or readback limits. See `docs/capabilities/CAPABILITY_STATUS.md`.
 
 ### Upstream-gap — validate and mock-plan only (16 families)
 
@@ -302,8 +301,13 @@ See `docs/capabilities/COMMANDER_ROADMAP.md` for the Commander version dependenc
 | What to look at | File |
 |-----------------|------|
 | Full API contract | `AGENTS.md` |
+| Code walk map | `CODE_REVIEW_OVERVIEW.md` |
 | Stability tiers and Tier-1 surface | `docs/reference/LIBRARY_API.md` |
 | Capability support contract | `docs/capabilities/CAPABILITY_STATUS.md` |
+| Commander pin + release-tip delta | `docs/capabilities/COMPATIBILITY.md`, `COMMANDER_RELEASE_BRANCH_DELTA.md` |
+| Alignment registry | `docs/capabilities/ALIGNMENT_REGISTRY.md` |
+| WebUI CLI / ack / token | `keeper-manifest-webui/WEBUI_CLI_INTEGRATION.md` |
+| Dogfood | `scripts/dogfood/README.md` |
 | Commander API roadmap (upstream-gap) | `docs/capabilities/COMMANDER_ROADMAP.md` |
 | Portfolio fit — overlap analysis | `keeper-alignment/overlap-and-orthogonal.md` |
 | Security red-team report | `docs/SECURITY_RED_TEAM_REPORT.md` |

@@ -132,6 +132,7 @@ Not verifiable from available sources: whether actions 3/5/8 from July 7 happene
 ## Dogfood 2026-07-25
 
 - Offline/local gates green after smoke harness `58efd16`/`25715d1` (Commander 18 share-folder `-r`, vault `generate: true`).
-- Harness: `scripts/dogfood/run_dogfood.sh` (plan exit 2 + conflict=0 = PASS; offline PAM SKIP).
+- Expanded harness (`scripts/dogfood/run_dogfood.sh`): mock examples + alignment pytest (KC-1361, tree JSON, propertyFile, 429, NSF) + WebUI migrate ack — evidence `/tmp/km-dogfood-evidence-lab-sync` (**pass=8 skip=1** on tip `761db76`+).
+- Lab pin / DSK `{lab,msplab}` / smoke profiles refreshed to current tip + Commander **18.0.13**.
 - Live scenario reds after parallel runs were mostly orphan unmarked vault rows + API throttle — not pin misalignment.
 - MSP `plan` with updates pending (exit 2, conflict 0) is healthy, not a product failure.
