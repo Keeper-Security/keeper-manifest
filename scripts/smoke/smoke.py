@@ -191,8 +191,9 @@ def main(argv: list[str] | None = None) -> int:
     context = SmokeRunContext(profile=profile, node_uid=args.node_uid)
     from keeper_manifest.core.schema import SHARING_FAMILY
 
+    profile_name = args.profile or "default"
     parallel_profile = args.parallel_profile or (
-        scenario_family == SHARING_FAMILY and not args.offline
+        scenario_family == SHARING_FAMILY and not args.offline and profile_name != "default"
     )
     log.info(
         "smoke scenario: %s (%s) — %s",

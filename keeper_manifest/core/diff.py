@@ -776,6 +776,24 @@ def _vault_sorted_custom_json(entries: list[dict[str, Any]]) -> str:
     return json.dumps(norm, sort_keys=True)
 
 
+def _vault_desired_fields_for_login_diff(fields: Any) -> list[Any]:
+    """Normalise manifest ``fields[]`` for login diff (``generate: true`` is create-only)."""
+    if not isinstance(fields, list):
+        return []
+    out: list[Any] = []
+    for entry in fields:
+        if not isinstance(entry, dict):
+            out.append(entry)
+            continue
+        if entry.get("generate"):
+            trimmed = {k: v for k, v in entry.items() if k != "generate"}
+            trimmed.setdefault("value", [])
+            out.append(trimmed)
+        else:
+            out.append(entry)
+    return out
+
+
 def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> list[str]:
     """Diff ``login`` rows for ``keeper-vault.v1`` vs Commander-shaped live payloads.
 
@@ -789,7 +807,8 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
         if live.get(k) != desired.get(k):
             changed.append(k)
 
-    if "fields" in desired and desired.get("fields") is not None:
+    desired_fields = _vault_desired_fields_for_login_diff(desired.get("fields"))
+    if desired_fields:
         live_fields = live.get("fields")
         if isinstance(live_fields, list) and live_fields:
             # Commander in-process RecordGetUidCommand returns write-only fields
@@ -813,9 +832,6 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
                 if ftype not in _WRITE_ONLY_FIELD_TYPES:
                     return live_entry
                 live_val = live_entry.get("value")
-                if not isinstance(live_val, list) or any(v for v in live_val if v):
-                    return live_entry  # non-blank; compare as-is
-                # live value is blank — find matching desired entry by type+label
                 live_label = _vault_norm_field_label(live_entry)
                 for d_entry in desired_fields:
                     if not isinstance(d_entry, dict):
@@ -824,11 +840,23 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
                         _vault_normalized_field_type(d_entry.get("type")) == ftype
                         and _vault_norm_field_label(d_entry) == live_label
                     ):
-                        return {**live_entry, "value": d_entry.get("value", live_val)}
+                        desired_val = d_entry.get("value")
+                        if ftype in _WRITE_ONLY_FIELD_TYPES and desired_val in (
+                            [],
+                            [""],
+                            None,
+                        ):
+                            # create-time generate intent; live secret is not round-tripped
+                            return {**live_entry, "value": []}
+                        if not isinstance(live_val, list) or not any(v for v in live_val if v):
+                            return {**live_entry, "value": d_entry.get("value", live_val)}
+                        return live_entry
+                if not isinstance(live_val, list) or any(v for v in live_val if v):
+                    return live_entry
                 return live_entry
 
             live_normalised = [
-                _maybe_promote_blank(e, desired["fields"]) if isinstance(e, dict) else e
+                _maybe_promote_blank(e, desired_fields) if isinstance(e, dict) else e
                 for e in live_fields
             ]
             # Filter out live-side extra fields that Commander injects automatically
@@ -840,7 +868,7 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
                     _vault_norm_field_label(e),
                     _vault_normalized_field_type(e.get("type")),
                 )
-                for e in desired["fields"]
+                for e in desired_fields
                 if isinstance(e, dict)
             }
 
@@ -858,14 +886,14 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
 
             live_filtered = [e for e in live_normalised if not _is_injected_empty(e)]
             if _vault_canonical_field_entries(live_filtered) != _vault_canonical_field_entries(
-                desired["fields"]
+                desired_fields
             ):
                 changed.append("fields")
         else:
-            if not _vault_field_entries_are_flattenable(desired["fields"]):
+            if not _vault_field_entries_are_flattenable(desired_fields):
                 changed.append("fields")
                 return sorted(changed)
-            flat_d = _vault_flatten_login_field_entries(desired["fields"])
+            flat_d = _vault_flatten_login_field_entries(desired_fields)
             flat_l = _vault_flatten_live_login_scalar_map(live, flat_d)
             if _vault_norm_login_field_map(flat_l) != _vault_norm_login_field_map(flat_d):
                 changed.append("fields")

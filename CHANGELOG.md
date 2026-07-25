@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `personal_access_token`, and `github_base_url` to the new Commander flags.
 
 ### Fixed
+- **Plan/diff `generate: true`:** write-only vault password fields no longer surface as update drift when the tenant value is present but redacted; live smoke uses Commander 18 `folder -r @existing` for sandbox share folders and vault manifests with `generate: true`.
 - **EPM/PEDM discovery and apply (Commander 18.0.11 lab):** hydrate
   `params.enterprise` via `api.query_enterprise` before PEDM admin commands so
   `keeper-manifest plan` / apply work on password sessions without relying on

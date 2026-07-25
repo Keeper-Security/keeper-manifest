@@ -239,12 +239,9 @@ def _ensure_shared_to_user(admin_params, *, testuser_email: str, sandbox: Sandbo
         log.info("Shared folder already granted to %s", testuser_email)
         return True
 
-    # Commander 17.x share-folder flags: -e EMAIL, -p on|off (manage-records),
-    # -o on|off (manage-users), -d on|off (can-edit), -s on|off (can-share),
-    # -f to ignore default folder permissions on the initial sharing action.
-    command = (
-        f'share-folder "{sandbox.sf_title}" -a grant -e {testuser_email} -p on -o on -d on -s on -f'
-    )
+    # Commander 18.x share-folder: folder ACL via -e; record ACL via -r (required with -d/-s).
+    # -f skips confirmation prompts on the grant.
+    command = f'share-folder "{sandbox.sf_title}" -a grant -e {testuser_email} -p on -o on -r @existing -d on -s on -f'
     try:
         output = _do(admin_params, command)
         if "already" in output.lower():

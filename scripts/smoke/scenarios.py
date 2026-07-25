@@ -488,7 +488,7 @@ def _vault_one_login_manifest(title_prefix: str, sf_uid: str) -> dict[str, Any]:
                     {
                         "type": "password",
                         "label": "Password",
-                        "value": [_generate_throwaway_password()],
+                        "generate": True,
                     },
                 ],
             }
@@ -800,7 +800,7 @@ def _sharing_lifecycle_resources(
                 {
                     "type": "password",
                     "label": "Password",
-                    "value": [_generate_throwaway_password()],
+                    "generate": True,
                 },
             ],
         },

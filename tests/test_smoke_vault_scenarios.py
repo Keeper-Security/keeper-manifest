@@ -64,11 +64,11 @@ def test_vault_one_login_manifest_shape() -> None:
     assert record["title"] == "sdk-smoke-vault-one"
 
     fields = record["fields"]
-    assert all(isinstance(field["value"], list) for field in fields)
     labels = {field["label"] for field in fields}
     assert labels == {"Login", "Password"}
     assert fields[0]["value"] == ["smoke@example.invalid"]
-    assert fields[1]["value"][0]
+    assert fields[1]["generate"] is True
+    assert "value" not in fields[1]
 
 
 def test_vault_one_login_manifest_schema_validates(tmp_path: Path) -> None:
@@ -106,6 +106,34 @@ def test_vault_one_login_diff_create_then_clean(tmp_path: Path) -> None:
 
     changes_after = compute_vault_diff(manifest, provider.discover(), manifest_name="vaultOneLogin")
     assert [change for change in changes_after if change.kind is not ChangeKind.NOOP] == []
+
+
+def test_vault_one_login_diff_ignores_live_password_when_manifest_uses_generate(
+    tmp_path: Path,
+) -> None:
+    manifest = _typed_manifest(tmp_path)
+    record = manifest.records[0]
+    marker = encode_marker(
+        uid_ref=record.uid_ref,
+        manifest="vaultOneLogin",
+        resource_type="login",
+    )
+    live = LiveRecord(
+        keeper_uid="uid-1",
+        title=record.title,
+        resource_type=record.type,
+        payload={
+            "type": record.type,
+            "title": record.title,
+            "fields": [
+                {"type": "login", "label": "Login", "value": ["smoke@example.invalid"]},
+                {"type": "password", "label": "Password", "value": ["generated-secret-not-in-git"]},
+            ],
+        },
+        marker=marker,
+    )
+    changes = compute_vault_diff(manifest, [live], manifest_name="vaultOneLogin")
+    assert [c for c in changes if c.kind is not ChangeKind.NOOP] == []
 
 
 def test_vault_one_login_verifier_pass_and_fail(tmp_path: Path) -> None:
