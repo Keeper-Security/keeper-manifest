@@ -10,9 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Dogfood `scripts/dogfood/`, KC-1361 sharing CONFLICT, tree JSON probe, 429 next_action, `propertyFile` type, wave-3 docs.
 - Alignment registry + Commander `upstream/release` delta docs; MCP/Terraform positioning; keepersdk spike stub; CNAPP design note.
+- Sharing ACL fast-path via `tree -v -s -ns --format json` (`tree_share_discovery.py`) when Commander help/probe detects the release-tip surface; NSF team UID/name helpers.
 
 ### Fixed
 - WebUI `POST /api/migrate/apply` defaults to dry-run and requires `"I understand"` ack for `--no-dry-run` (same gate as apply/import).
+- Commander claim hygiene: 18.0.13 is the published pin (PyPI + GitHub Latest); obsolete “pin 18.0.8” / “not on PyPI” guidance removed from review + CMP.
+- Service-mode HTTP 429 `next_action` prefers JSON `error` / `result_code` (Commander #2226).
 - **WebUI P2 platform pack:** family×capability dashboard
   (`/api/capability-dashboard`), Vault Spec browse/inspect/pull
   (`keeper-manifest-spec.v1`), opt-in in-process CLI via

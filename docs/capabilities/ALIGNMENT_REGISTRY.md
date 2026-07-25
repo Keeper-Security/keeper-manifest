@@ -20,8 +20,8 @@ Release-branch delta:
 | Axis | Upstream signal | Manifest artifact | Status | Next gate |
 |---|---|---|---|---|
 | Commander pin | PyPI + GitHub Latest `v18.0.13` | `pyproject.toml`, `.commander-pin`, `COMPATIBILITY.md` | synced | next tag (18.0.14+) |
-| Release-branch ahead | `upstream/release` +8 vs tag | `COMMANDER_RELEASE_BRANCH_DELTA.md` | open | tag ships or lab preview probes |
-| NSF sharing | KC NSF wave; tree JSON on release | NSF fixtures, sharing probes, MNT-302/308 | open | tree JSON on tagged release |
+| Release-branch ahead | `upstream/release` +8 vs tag | `COMMANDER_RELEASE_BRANCH_DELTA.md` | wired (probe) | next tag fold-in + live tip proof |
+| NSF sharing | KC NSF wave; tree JSON on release | NSF fixtures, tree ACL fast-path, MNT-302/308 | partial | Phase B split + tagged tree JSON |
 | MCP / AI Gov | AI-388 + FEAT MCP/AI Governance | `docs/about/MCP_POSITIONING.md`, ARAM stubs | open | Desktop MCP GA |
 | Terraform | `terraform-provider-commander` v1.2 | `docs/about/TERRAFORM_INTEROP.md` | open | stakeholder ACK |
 | Property File | AI-390 | `keeper-vault.v1` type | open | KSM/CLI public notes |

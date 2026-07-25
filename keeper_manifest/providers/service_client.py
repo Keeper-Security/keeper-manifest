@@ -147,10 +147,7 @@ class CommanderServiceClient:
                     time.sleep(delay)
                     continue
                 body = _http_error_json_body(exc)
-                next_action = (
-                    str(body.get("next_action") or body.get("message") or "").strip()
-                    or "check service-mode logs, API key, and rate limits"
-                )
+                next_action = _service_mode_next_action(exc.code, body)
                 raise CapabilityError(
                     reason=f"Commander Service Mode HTTP {exc.code} for {method} {path}",
                     next_action=next_action,
@@ -224,6 +221,26 @@ def _http_error_json_body(exc: urllib.error.HTTPError) -> dict[str, Any]:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _service_mode_next_action(http_status: int, body: dict[str, Any]) -> str:
+    """Prefer Commander release-tip JSON 429 fields (``error`` / ``result_code``)."""
+    for key in ("next_action", "error", "message"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip():
+            text = value.strip()
+            if http_status == HTTP_TOO_MANY_REQUESTS:
+                result_code = body.get("result_code")
+                if isinstance(result_code, str) and result_code.strip():
+                    return (
+                        f"{text} (result_code={result_code.strip()}); "
+                        "backoff and retry, or raise service-mode rate limits"
+                    )
+                return f"{text}; backoff and retry, or raise service-mode rate limits"
+            return text
+    if http_status == HTTP_TOO_MANY_REQUESTS:
+        return "Commander Service Mode rate limit (HTTP 429); backoff and retry"
+    return "check service-mode logs, API key, and rate limits"
 
 
 def _read_response_bytes(response: Any) -> bytes:

@@ -56,10 +56,22 @@ def shared_folder_owner_email_map(
     return owners
 
 
+def prefer_team_uid_over_title(
+    *,
+    team_uid: str | None,
+    team_name: str | None,
+) -> str:
+    """Stable team identity for NSF title-fragility (prefer UID when present)."""
+    if team_uid and str(team_uid).strip():
+        return str(team_uid).strip()
+    return str(team_name or "").strip()
+
+
 __all__ = [
     "KC1361_OWNER_SHARE_REASON",
     "grantee_parts",
     "normalise_email",
     "owner_share_conflict_reason",
+    "prefer_team_uid_over_title",
     "shared_folder_owner_email_map",
 ]

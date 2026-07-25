@@ -22,6 +22,7 @@ This folder contains backend implementations that satisfy `keeper_manifest.core.
 | `commander_service.py` / `service_client.py` | Commander Service Mode HTTP provider and client. |
 | `terraform_provider.py`, `k8s_eso_provider.py`, `siem_provider.py` | Non-PAM family providers. |
 | `keeper_manifest_spec_provider.py` | Standalone provider for `keeper-manifest-spec.v1` (in-memory backend for tests + mock, Commander-wired backend for live use; does not couple to `_VaultMixin`). |
+| `tree_share_discovery.py` | Parse `tree --format=json` share ACLs (release tip / next tag). |
 | `commander_version.py` | Package-level Commander capability probes and mismatch diagnostics. |
 
 ## Relationships

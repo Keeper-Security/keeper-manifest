@@ -90,4 +90,9 @@ mock --state-from <spec.yaml>` for offline plan/diff rehearsal.
 
 ## Rate limiting (HTTP 429)
 
-When Service Mode returns HTTP 429, the client retries transient responses using `Retry-After` (bounded backoff). If retries exhaust, `CommanderServiceClient` parses JSON error bodies when present and surfaces `next_action` / `message` from the payload on the raised `CapabilityError` so operators see the service-mode hint instead of a generic rate-limit string.
+When Service Mode returns HTTP 429, the client retries transient responses using
+`Retry-After` (bounded backoff). Commander release tip (#2226) returns JSON bodies
+with `error` and `result_code` (e.g. `throttled`, `rate_limited`). After retries
+exhaust, `CommanderServiceClient` maps those fields into `CapabilityError.next_action`
+(plus a backoff hint) so operators see the service-mode message, not a generic
+HTTP string.

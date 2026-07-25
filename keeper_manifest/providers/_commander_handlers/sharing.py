@@ -35,6 +35,8 @@ from keeper_manifest.providers.commander_cli import (
     _commander_on_off,
     _dict_items,
 )
+from keeper_manifest.providers.commander_version import supports_tree_format_json_shares
+from keeper_manifest.providers.tree_share_discovery import build_acl_index_from_tree_json
 
 if TYPE_CHECKING:
     pass
@@ -141,6 +143,9 @@ class SharingHandler:
         self._sharing_upsert_sidecar_route = sharing_upsert_sidecar_route
         # Cache for sidecar records — reset around each top-level apply call
         self._sharing_sidecars_cache: list[LiveRecord] | None = None
+        # Optional one-shot tree --format=json ACL index (release tip / future tags)
+        self._tree_acl_index: dict[str, dict[str, Any]] | None = None
+        self._tree_acl_index_attempted: bool = False
 
     # ------------------------------------------------------------------
     # Provider-routed dispatch helpers (fall back to local implementations)
@@ -949,6 +954,9 @@ class SharingHandler:
         return rows
 
     def _discover_shared_folder_acl(self, *, shared_folder_uid: str) -> dict[str, Any]:
+        tree_acl = self._acl_from_tree_index(shared_folder_uid)
+        if tree_acl is not None:
+            return tree_acl
         payload = self._run_cmd(["get", shared_folder_uid, "--format", "json"])
         item = _load_json(payload, command="get --format json")
         if not isinstance(item, dict):
@@ -971,6 +979,36 @@ class SharingHandler:
                 "can_share": item.get("can_share", item.get("default_can_share")),
             },
         }
+
+    def _acl_from_tree_index(self, shared_folder_uid: str) -> dict[str, Any] | None:
+        """Return ACL from ``tree -v -s -ns --format json`` when the probe is true."""
+        index = self._ensure_tree_acl_index()
+        if not index:
+            return None
+        return index.get(shared_folder_uid)
+
+    def _ensure_tree_acl_index(self) -> dict[str, dict[str, Any]]:
+        if self._tree_acl_index is not None:
+            return self._tree_acl_index
+        if self._tree_acl_index_attempted:
+            return {}
+        self._tree_acl_index_attempted = True
+        if not supports_tree_format_json_shares():
+            self._tree_acl_index = {}
+            return self._tree_acl_index
+        try:
+            raw = self._run_cmd(
+                ["tree", "-v", "-s", "-ns", "--format", "json", "--hide-shares-key"]
+            )
+            self._tree_acl_index = build_acl_index_from_tree_json(raw)
+            LOGGER.debug(
+                "tree JSON share ACL index loaded (%s folders)",
+                len(self._tree_acl_index),
+            )
+        except (CapabilityError, ValueError, json.JSONDecodeError, TypeError, OSError) as exc:
+            LOGGER.debug("tree JSON share ACL fast-path unavailable: %s", exc)
+            self._tree_acl_index = {}
+        return self._tree_acl_index
 
     # ------------------------------------------------------------------
     # Sidecar cache helpers

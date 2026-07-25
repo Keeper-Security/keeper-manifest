@@ -7,31 +7,30 @@ Inputs: full staging repo (core + webui), Keeper Jira/Confluence (live queries 2
 
 ## 0. Executive summary
 
-1. **ERRATA (2026-07-25 recheck):** Commander **`v18.0.13` is public** — GitHub Latest tag, PyPI latest, and `.commander-pin` `040221b0` all match. The earlier claim that 18.0.13 was not installable is **false** as of this recheck. **Do not** dual-track-downgrade to 18.0.8. Remaining pin work is doc hygiene + tracking `upstream/release` (8 commits ahead of the tag; see `docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md`). *(Original §1 text below retained for audit history; treat this errata as authoritative.)*
-
-1b. **~~The Commander pin `==18.0.13` is not publicly installable.~~** ~~GitHub's latest Commander release is v18.0.10…~~ **Superseded by errata above.**
-2. **The July 7 review's top action items are all still open** — none of the nine §5 recommendations landed in code (details §4).
-3. **The Terraform-provider overlap risk has materialized.** `terraform-provider-commander` (Service Mode, tenant/vault management) is public and actively shipping: v1.0.0 Mar 27 → v1.2.0 Jul 16, now with `commander_secrets_manager` and NSF folder resources. The "manifest as the engine" decision was never forced and upstream built the competing surface. Positioning must now be reactive, not preventive.
-4. **NSF (Nested Shared Folders) is the dominant Commander workstream right now** — 25+ KC tickets landed or in flight since July 7 (pam config/rotation/launch/KSM/rbi/connection NSF support, tree JSON permissions, import-to-NSF). `sharing_diff.py` was moved but not refactored (now 1,357 lines) and has no NSF fixtures. The window to do MNT-302/MNT-308 "before NSF churn arrives" is closing — NSF churn is arriving.
-5. **WebUI is in strong shape overall** (FastAPI thin wrapper, 204 tests, deliberate security posture) with one real gap: **`POST /api/migrate/apply` defaults to a live apply** (`dry_run=False`, no "I understand" ack), inconsistent with every other mutating route. One-line-ish fix, should ship first.
-6. Keeper's AI/MCP roadmap accelerated: AI-388 (Desktop MCP) and AI-390 (Property File) are both **In Review**; the "MCP and AI Governance in the Vault" FEAT spec (Craig/Chitro, Jun 2026) defines role-policy AI Agent Access, ARAM MCP event telemetry, and an AI Governance console. Manifest's `mcp-server-allowlist.v1`, `ai-agent.v1`, and MCP-server telemetry should be designed against this spec — it now exists, where in July it was only an epic.
+1. **Commander pin (authoritative):** **`v18.0.13` is released** — GitHub Latest tag (2026-07-17), PyPI latest, and `.commander-pin` `040221b0` are the same SHA. **Do not** downgrade to 18.0.8. Dual-track means **published tag 18.0.13** vs **untagged `upstream/release` tip** (~8 commits ahead: tree JSON shares, KC-1361, NSF pam-action, service JSON 429) — see `docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md`. KM wires release-tip surfaces behind probes (enable when tip/next tag is installed).
+2. **July alignment waves landed in code** (migrate ack, KC-1361 CONFLICT, tree JSON ACL fast-path, NSF fixtures, propertyFile, MCP/TF docs, dogfood). Remaining open: NSF Phase B refactor, live smoke baseline refresh, stakeholder ACK (TF / SYS-3632).
+3. **Terraform-provider overlap is real** — `terraform-provider-commander` v1.2.x ships; KM position is interop/differentiation (`docs/about/TERRAFORM_INTEROP.md`), not “manifest as sole engine.”
+4. **NSF remains the dominant Commander workstream** — fixtures + tree/NSF ACL path landed; full `ksm.py` / sharing-domain split (MNT-302/308) still Phase B.
+5. **WebUI migrate/apply** — dry-run default + `"I understand"` ack **fixed**.
+6. **AI/MCP** — FEAT cites + `MCP_POSITIONING.md` landed; Desktop MCP GA still the next product gate.
 
 ---
 
-## 1. Upstream reality check (Commander / PyPI / GitHub)
+## 1. Upstream reality check (Commander / PyPI / GitHub) — corrected 2026-07-25
 
-| Claim in repo | Reality (2026-07-25) | Impact |
+| Fact | Evidence | KM stance |
 |---|---|---|
-| `keepercommander==18.0.13` (pyproject.toml:46, deploy/requirements-pinned.txt:42, deploy/README.md) | No 18.0.13 on GitHub releases (max v18.0.10, Jul 2) or PyPI (max 18.0.8, Jun 13) | Fresh installs break; CI on public index breaks; external evaluators blocked |
-| `docs/capabilities/COMMANDER_18.0.13_DELTA.md` — probes detect `pam cnapp`, native `secrets-manager usage --format json` | KC-1290 (pam cnapp) is in **QA**, not in any tagged release; KC-1364 "Cnapp v4" In Progress | Delta doc describes a pre-release internal build; label it as such |
-| Live smoke baseline: Commander **18.0.11** (2026-07-08 lab) | 18.0.11 also has no public tag | The whole 18.0.11–18.0.13 capability story rests on internal builds |
-| Setup guide says 18.0.7, COMPATIBILITY_ACTION_PLAN says pin is 18.0.9 → bump to 18.0.10 | Mutually inconsistent | Doc pass needed |
+| `keepercommander==18.0.13` | PyPI `LATEST: 18.0.13`; GitHub release `v18.0.13` Latest | **Published pin** — CI / installs |
+| `.commander-pin` = `040221b0…` | Equals `git rev-parse v18.0.13` and `upstream/master` tip at review | Tag-aligned |
+| `upstream/release` @ `c24d47db` | 8 commits ahead of tag (ancestor check passes) | **Lab preview / next tag** — probe-gated wiring |
+| `COMMANDER_18.0.13_DELTA.md` | Surfaces on the **published** 18.0.12/13 tags | Not “internal-only” |
+| Live smoke | Pin 18.0.13 offline+partial lab; full suite refresh still recommended | Label honestly in COMPATIBILITY |
 
-**Recommended fix:** dual-track pinning. Public/default: `keepercommander==18.0.8` (last pip-installable) with capability gating degrading gracefully; internal/lab: the git-SHA pin, clearly labeled. Document the split in COMPATIBILITY.md and deploy/README.md. Also worth asking the Commander team why 18.0.9+ stopped going to PyPI — if publishing resumes, this problem shrinks.
+**Pin policy:** stay on tagged `18.0.13` until the next **GitHub/PyPI tag**. Lab may install Commander from `upstream/release` and set `KEEPER_MANIFEST_PREVIEW_TREE_JSON=1` (or rely on `tree --help` detection) to exercise tree JSON ACL discovery.
 
-**Also new upstream, relevant to architecture:**
-- **`keepersdk` (Commander SDK for Python)** 1.0.0 → **1.2.3 (Jul 23, 2026)** on PyPI; 1.2.x covers NSF, one-time shares, PAM discovery/tunnels, MSP ops, KSM app config. This is a credible long-term replacement for the subprocess/argv Commander provider — same hedge the July review assigned to the future "Admin API," but installable today. Worth a prototype spike (`sdk` provider) alongside the existing transports.
-- Behavioral changes inside 18.0.x a wrapper must absorb: config.json relocated to OS user-data dir (18.0.4), `kd-*`→`nsf-*` rename (18.0.3), `get` output masking of secret fields (18.0.8), service-mode cross-API-key GET restriction + command-injection block (18.0.4), DAG transport change (18.0.8). Verify probe coverage for each.
+**Also upstream, architecture-relevant:**
+- **`keepersdk` 1.2.x** on PyPI — spike stub exists (`docs/design/KEEPERSDK_PROVIDER_SPIKE.md`); no cutover.
+- 18.0.x behavior KM already absorbs: config path moves, `nsf-*` rename, secret masking, service-mode hardening, DAG transport — keep probes current.
 
 ## 2. Jira status changes since July 7 (verified live)
 
@@ -113,14 +112,14 @@ July's engineering effort went instead to: Commander "18.0.13" gap wiring, three
 | 9 | Slack STILL_BLOCKED reconfirm | **DONE** — receipt lifecycle still blocked |
 | 10 | SYS-3632 dogfood cite | **DONE** — registry + pitch path; DevOps attach human |
 | 11 | Housekeeping (v2.0.0, webui docs, dogfood runner) | **DONE** — tag cut deferred (no push/tag unless asked) |
-| — | Release-branch wire (tree JSON probe, service 429) | **DONE** (probe gated; enable on tip/tag) |
+| — | Release-branch wire (tree JSON ACL path, service 429, NSF helpers) | **DONE** (probe-gated on tip; pin keeps get fallback) |
 
 See also [`docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md`](docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md).
 
 ## 8. Confidence & verification notes
 
 Verified directly (high confidence, ~95%+): all repo facts (pins, file sizes, route behavior, missing Property File, migrate-apply defaults — checked in source); Jira statuses (queried live 2026-07-25).
-Externally sourced via research agent (medium-high, ~85%): GitHub/PyPI release ladder, terraform-provider-commander releases, KSM SDK versions. The July 7 review said "PyPI 18.0.10" where we now find PyPI stops at 18.0.8 — one of the two snapshots is wrong; **re-verify `pip index versions keepercommander` from a machine with PyPI access before acting on §7.1**, since it's the highest-impact claim.
+Externally re-verified 2026-07-25: `pip index versions keepercommander` → **LATEST 18.0.13**; `gh release list -R Keeper-Security/Commander` → Latest `v18.0.13`. Older “PyPI max 18.0.8” / “downgrade to 18.0.8” claims are **void**.
 Not verifiable from available sources: whether actions 3/5/8 from July 7 happened in conversations outside the repo/Jira.
 
 ## 9. Sources
