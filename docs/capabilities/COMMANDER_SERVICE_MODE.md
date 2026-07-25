@@ -87,3 +87,7 @@ service-provider live verification.
 `keeper-manifest-spec.v1` is not routed through Service Mode in this phase.
 Use `--provider commander` for live Vault-backed spec records, or `--provider
 mock --state-from <spec.yaml>` for offline plan/diff rehearsal.
+
+## Rate limiting (HTTP 429)
+
+When Service Mode returns HTTP 429, the client retries transient responses using `Retry-After` (bounded backoff). If retries exhaust, `CommanderServiceClient` parses JSON error bodies when present and surfaces `next_action` / `message` from the payload on the raised `CapabilityError` so operators see the service-mode hint instead of a generic rate-limit string.

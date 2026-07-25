@@ -1,5 +1,8 @@
 # Compatibility Action Plan — Commander pin, matrix corrections, new supportable surface
 
+> **Status 2026-07-25:** Published pin is `keepercommander==18.0.13` (PyPI + GitHub Latest tag `v18.0.13`, SHA `040221b0`). CMP pin-bump phases targeting 18.0.9/18.0.10 are **superseded**. KC-1342 (Quartz CRON seconds) is **Done** upstream — keep CMP-103 normalization until the fix is confirmed in the pinned release notes / live readback. See `docs/capabilities/ALIGNMENT_REGISTRY.md`.
+
+
 Generated: 2026-07-03. Source: review of docs/capabilities/*, pyproject.toml, PyPI/GitHub upstream state, and Keeper Jira (KC-1230, KC-1342, KC-1290).
 Executor: any coding agent. Same rules as REMEDIATION_PLAN.md: one task at a time, run each Verify, mark BLOCKED instead of improvising, locate code by pattern if line numbers drifted.
 
@@ -13,7 +16,7 @@ Executor: any coding agent. Same rules as REMEDIATION_PLAN.md: one task at a tim
 | `pam rotation info --format=json` SHIPPED (Commander 18.0.3; commit `186507f1`, PR #2003) | Jira KC-1230 (Done, 2026-05-19); `docs/capabilities/COMMANDER_COVERAGE.md:295` |
 | `secrets-manager token add` shipped 18.0.3 (PR #2004) | `COMMANDER_COVERAGE.md:296` |
 | Runtime probes already exist: `supports_rotation_info_json()` at `keeper_manifest/providers/commander_version.py:163`, `pam connection ai` probe (18.0.9+) at `:191` | source |
-| Open upstream bug: `pam config list` drops seconds from 6-part Quartz CRON | Jira KC-1342 (Backlog) |
+| Open upstream bug: `pam config list` drops seconds from 6-part Quartz CRON | Jira KC-1342 (Done) |
 | New Commander surface in progress: `pam cnapp` command tree (config + queue, `--format json`) | Jira KC-1290 (In Progress) |
 | Still upstream-blocked: standalone JIT policy lifecycle; KSM config-output redemption; `allow_supply_user` post-import edit; RBI protocol tunability | `docs/capabilities/COMMANDER.md` gap table |
 

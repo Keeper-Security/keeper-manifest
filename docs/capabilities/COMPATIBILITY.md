@@ -3,13 +3,16 @@
 This page is the authoritative reference for which Python versions, Keeper Commander
 releases, operating systems, and tenant configurations work with `keeper-manifest`.
 
-**SDK version covered:** v2.0.0 (`pyproject.toml` classifiers and `requires-python` gate)
+**Package version covered:** 0.1.0 (`pyproject.toml` / PyPI). Commander pin:
+`keepercommander==18.0.13` (git SHA in `.commander-pin` = tag `v18.0.13` /
+`040221b0`). Lab may optionally preview untagged `upstream/release` for probes —
+see [`ALIGNMENT_REGISTRY.md`](./ALIGNMENT_REGISTRY.md).
 
 ---
 
 ## 1. Python version compatibility
 
-| Python | Keeper Manifest v2.0.0 | Notes |
+| Python | Keeper Manifest 0.1.0 | Notes |
 |--------|-----------|-------|
 | 3.13 | yes Tested | CI green (ubuntu-latest) |
 | 3.12 | yes Tested | CI green (ubuntu-latest) |
@@ -24,9 +27,9 @@ Python 3.10 or older will raise a resolver error before any SDK code runs.
 
 ## 2. Keeper Commander compatibility
 
-| Commander version | Keeper Manifest v2.0.0 | Notes |
+| Commander version | Keeper Manifest 0.1.0 | Notes |
 |------------------|-----------|-------|
-| 18.0.13 (pinned) | yes Tested | Exact pin in `pyproject.toml`; offline capability audit clean; latest live smoke baseline remains Commander 18.0.11 |
+| 18.0.13 (pinned) | yes Tested | Exact pin in `pyproject.toml` + `.commander-pin` (= public tag); offline audit + lab smoke on 18.0.13 (share-folder `-r`, vault `generate:true`) |
 | 18.0.3 – 18.0.12 | yes Expected | Base floor 18.0.0 gate passes; rotation-info JSON, token add, native project export all present from 18.0.3 |
 | 18.0.0 – 18.0.2 | warning Degraded | Runtime probes disable rotation-info JSON readback, `secrets-manager token add`, native `pam project export` |
 | <18.0.0 (all 17.x) | no Not supported | Missing `pam gateway list --format json`, `pam config list --format json`, in-process `PAMProjectImportCommand` signatures |

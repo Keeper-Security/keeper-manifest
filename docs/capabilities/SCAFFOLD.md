@@ -19,6 +19,9 @@ Source-of-truth narrative for what Keeper Manifest can do **today** versus previ
 | `API_LANDSCAPE.md` | External API surfaces and boundaries. |
 | `LIVE_TEST_RESULTS.md` | Lab receipts and test outcomes for claims. |
 | `COMPATIBILITY.md` | Version and toolchain compatibility notes. |
+| `ALIGNMENT_REGISTRY.md` | Living Keeper-platform alignment scorecard (pin dual-track, NSF/MCP/TF). |
+| `COMMANDER_RELEASE_BRANCH_DELTA.md` | Commits on `upstream/release` ahead of the published tag. |
+| `COMMANDER_18.0.13_DELTA.md` | Surfaces in the published 18.0.13 pin. |
 | `ROADMAP.md` | Short capability roadmap pointer. |
 
 ## Relationships

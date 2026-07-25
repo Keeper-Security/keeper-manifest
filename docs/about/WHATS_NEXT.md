@@ -53,6 +53,14 @@ clearer impact analysis, and cleaner adoption of new Keeper capabilities.
 - Optional machine-readable output envelope for CI and automation, without
   breaking existing scripts.
 
+## Platform alignment (maintainer)
+
+Track Commander tags vs `upstream/release`, NSF/MCP/Terraform readiness, and
+dogfood attach points in
+[`ALIGNMENT_REGISTRY.md`](../capabilities/ALIGNMENT_REGISTRY.md). Post-tag
+Commander commits that are not yet on the published pin live in
+[`COMMANDER_RELEASE_BRANCH_DELTA.md`](../capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md).
+
 ## Recommended near-term focus
 
 Safer recreate messaging and stronger pre-delete impact analysis — the changes

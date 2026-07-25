@@ -199,3 +199,6 @@ The full upstream-gap register is maintained in [`GAP_ANALYSIS.md`](./GAP_ANALYS
 ---
 
 Capability status is maintained against the repository verification gate on every commit. Per-family staging details: [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./KEEPER_MANIFEST_CAPABILITY_MATRIX.md). Persona walkthroughs: [`../use-cases/`](../use-cases/). **58** schema families registered as of v0.1.0.
+
+- **Property File (`propertyFile`)** — schema accepts the upstream record type name; Desktop mount/approval UX remains out of scope until KSM/CLI surfaces stabilize (AI-390).
+- **`gateway-ha.v1` eval (PG-249 closed):** `max_instances` apply remains wired; full topology/readback still blocked — promote to live only for pool-limit tuning, not cluster lifecycle.

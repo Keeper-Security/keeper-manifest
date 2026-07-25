@@ -248,6 +248,8 @@ matrix, ADRs, live-proof) stay repo-native.
 |---|---|
 | What is this and does it duplicate Keeper-native? | [`keeper-alignment/index.md`](./keeper-alignment/index.md) |
 | Pitch / executive summary | [`docs/about/PITCH_EXEC_SUMMARY.md`](./docs/about/PITCH_EXEC_SUMMARY.md) |
+| Roadmap / Commander alignment scorecard | [`docs/capabilities/ALIGNMENT_REGISTRY.md`](./docs/capabilities/ALIGNMENT_REGISTRY.md) |
+| Commander release-branch delta (post-tag) | [`docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md`](./docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md) |
 | Folder-by-folder navigation | [`LLM_SCAFFOLD.md`](./LLM_SCAFFOLD.md) and `SCAFFOLD.md` files in every package |
 | Architecture | [`README.md`](./README.md) "Architecture, in one paragraph" |
 | Live test runbook | [`docs/operations/LIVE_TEST_RUNBOOK.md`](./docs/operations/LIVE_TEST_RUNBOOK.md) |

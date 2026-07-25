@@ -27,6 +27,7 @@ canonical upstream-gap families. Canonical support counts remain 58 families,
 | `keeper-enterprise.v1` enforcement readback | Commander `/enterprise` API does not return written enforcements | Unscheduled | Re-apply is idempotent; `--plan-ignore-fields enforcements` suppresses perpetual UPDATE noise |
 | `keeper-pam-extended.v1` rotation schedules | No named-schedule Commander API | Unscheduled | Per-record rotation via `rotation-policy.v1` |
 | `pam_settings` / `ssl_verification` | perpetual UPDATE drift | Commander `get --format json` does not return these fields, so each plan cycle shows spurious updates. Commander structured output closes the drift. Workaround: omit them and configure via Console until manifest-level `ignore_drift` ships. | upstream-gap |
+| `slack-approval-gate.v1` | Keeper-owned Slack approval **receipt** issue/verify/consume API (KC-1327 setup helpers landed; KC-1368 receipt lifecycle still in progress) | STILL_BLOCKED | Mock/schema only; external bridge until receipt API ships |
 | `mcp-server-allowlist.v1` / `mcp-secrets-binding.v1` | No Commander MCP allowlist or binding enforcement verb | STILL_BLOCKED in Commander 18.0.13 | Schema validation and mock plan work; apply enforcement waits on a Commander hook |
 | `agent-memory-policy.v1` / `agentic-skill-policy.v1` | No Commander policy-engine hook for agent isolation | STILL_BLOCKED in Commander 18.0.13 | Validate + mock plan work; OWASP A3/AST10 posture declared in manifest until Commander hook ships |
 
