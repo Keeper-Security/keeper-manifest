@@ -2194,10 +2194,15 @@ def test_cli_blocks_apply_subcommand(client: TestClient) -> None:
         json={"command": "keeper-manifest apply examples/fake.yaml", "provider": "mock"},
     )
     assert res.status_code == 400
-    assert "mutating" in res.json()["detail"].lower() or "not permitted" in res.json()["detail"].lower()
+    assert (
+        "mutating" in res.json()["detail"].lower()
+        or "not permitted" in res.json()["detail"].lower()
+    )
 
 
-def test_discover_endpoint_argv(client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_discover_endpoint_argv(
+    client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (workspace / "pam.json").write_text('{"records": []}', encoding="utf-8")
     captured: dict[str, list[str]] = {}
 
@@ -2299,7 +2304,9 @@ def test_vault_spec_pull_argv(client: TestClient, monkeypatch: pytest.MonkeyPatc
     assert "--no-write" in captured["args"]
 
 
-def test_inprocess_plan_mock(client: TestClient, monkeypatch: pytest.MonkeyPatch, workspace: Path) -> None:
+def test_inprocess_plan_mock(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
     monkeypatch.setenv("KEEPER_MANIFEST_WEBUI_INPROCESS", "1")
     # Ensure health reports the flag.
     health = client.get("/api/health").json()
@@ -2310,3 +2317,118 @@ def test_inprocess_plan_mock(client: TestClient, monkeypatch: pytest.MonkeyPatch
     )
     assert res.status_code == 200
     assert res.json()["command"][0] == "keeper-manifest-inprocess"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "keeper-manifest apply examples/fake.yaml",
+        "keeper-manifest import examples/fake.yaml",
+        "keeper-manifest run examples/fake.yaml",
+    ],
+)
+def test_cli_blocks_mutating_subcommands(client: TestClient, command: str) -> None:
+    res = client.post(
+        "/api/cli/execute",
+        json={"command": command, "provider": "mock"},
+    )
+    assert res.status_code == 400
+    detail = res.json()["detail"].lower()
+    assert "mutating" in detail or "not permitted" in detail
+
+
+def test_history_endpoint_argv(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        captured["args"] = list(args)
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=0,
+            stdout="[]",
+            stderr="",
+            data=None,
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    res = client.get("/api/history", params={"days": 7, "manifest": "examples/fake.yaml"})
+    assert res.status_code == 200
+    assert captured["args"][:3] == ["history", "--json", "--days"]
+    assert captured["args"][3] == "7"
+    assert "--manifest" in captured["args"]
+
+
+def test_export_endpoint_argv(
+    client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inp = workspace / "in.json"
+    inp.write_text("{}", encoding="utf-8")
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        captured["args"] = list(args)
+        out = workspace / "exported.yaml"
+        out.write_text("schema: pam-environment.v1\nname: exported\n", encoding="utf-8")
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=0,
+            stdout="",
+            stderr="",
+            data=None,
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    res = client.post(
+        "/api/export",
+        json={
+            "commander_json": "in.json",
+            "output_path": "exported.yaml",
+            "name": "exported",
+            "split_sealed": True,
+        },
+    )
+    assert res.status_code == 200
+    assert captured["args"][0] == "export"
+    assert "--name" in captured["args"]
+    assert "--split-sealed" in captured["args"]
+    assert res.json()["data"]["output_path"] == "exported.yaml"
+
+
+def test_adopt_endpoint_always_dry_run(
+    client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = workspace / "adopt-run"
+    run_dir.mkdir()
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        captured["args"] = list(args)
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=0,
+            stdout="",
+            stderr="",
+            data=None,
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    res = client.post(
+        "/api/adopt",
+        json={"run_dir": "adopt-run", "provider": "mock"},
+    )
+    assert res.status_code == 200
+    assert "adopt" in captured["args"]
+    assert "--dry-run" in captured["args"]
+    assert "--provider" in captured["args"]
+
+
+def test_capability_matrix_endpoint(client: TestClient) -> None:
+    res = client.get("/api/capability-matrix")
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["ok"] is True
+    assert payload["markdown"]
+    assert "CAPABILITY_STATUS" in payload["path"] or "capabilities" in payload["path"]

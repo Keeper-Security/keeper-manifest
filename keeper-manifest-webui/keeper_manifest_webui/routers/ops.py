@@ -28,7 +28,9 @@ class GraphRequest(BaseModel):
 class DiscoverRequest(BaseModel):
     """Maps to ``keeper-manifest discover --input … -o …``."""
 
-    input_path: str = Field(..., description="Commander-shaped PAM project JSON (workspace-relative)")
+    input_path: str = Field(
+        ..., description="Commander-shaped PAM project JSON (workspace-relative)"
+    )
     output_path: str = Field(..., description="Workspace-relative YAML path for skeleton output")
     name: str | None = None
     provider: str = "mock"
@@ -243,7 +245,9 @@ def register_ops_routes(app: FastAPI, auth: list[Any]) -> None:
             escape_detail=f"run_dir escapes workspace: {req.run_dir}",
         )
         if not run_dir.is_dir():
-            raise HTTPException(status_code=400, detail=f"run_dir is not a directory: {req.run_dir}")
+            raise HTTPException(
+                status_code=400, detail=f"run_dir is not a directory: {req.run_dir}"
+            )
         args = [
             *srv._provider_args(req.provider, req.folder_uid),
             "adopt",
@@ -256,10 +260,7 @@ def register_ops_routes(app: FastAPI, auth: list[Any]) -> None:
     def capability_matrix() -> dict[str, Any]:
         """Best-effort capability matrix snippet for the coverage dashboard."""
         candidates = [
-            Path(__file__).resolve().parents[3]
-            / "docs"
-            / "capabilities"
-            / "CAPABILITY_STATUS.md",
+            Path(__file__).resolve().parents[3] / "docs" / "capabilities" / "CAPABILITY_STATUS.md",
             Path.cwd() / "docs" / "capabilities" / "CAPABILITY_STATUS.md",
         ]
         for path in candidates:

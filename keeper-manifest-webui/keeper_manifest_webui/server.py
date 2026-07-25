@@ -325,7 +325,6 @@ def _run_keeper_manifest_inprocess(
     endpoints when ``KEEPER_MANIFEST_WEBUI_INPROCESS=1``.
     """
     from click.testing import CliRunner
-
     from keeper_manifest.cli.main import cli as km_cli
 
     runner = CliRunner()
@@ -798,9 +797,8 @@ def create_app(
     import keeper_manifest_webui.routers.manifests as _manifest_routes
     import keeper_manifest_webui.routers.metadata as _metadata_routes
     import keeper_manifest_webui.routers.migrate as _migrate_routes
-    import keeper_manifest_webui.routers.static as _static_routes
-
     import keeper_manifest_webui.routers.ops as _ops_routes
+    import keeper_manifest_webui.routers.static as _static_routes
 
     _metadata_routes.register_metadata_routes(app, auth)
     _assistant_routes.register_assistant_routes(app, auth)
