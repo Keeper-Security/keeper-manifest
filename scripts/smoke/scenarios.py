@@ -775,13 +775,13 @@ def _sharing_lifecycle_resources(
         {
             "resource_type": "sharing_folder",
             "uid_ref": folder_uid_ref,
-            "path": f"/{title_prefix}/sharing-user-folder",
+            "path": f"{title_prefix}/sharing-user-folder",
             "color": "blue",
         },
         {
             "resource_type": "sharing_shared_folder",
             "uid_ref": shared_folder_uid_ref,
-            "path": f"/{title_prefix}/sharing-shared-folder",
+            "path": f"{title_prefix}/sharing-shared-folder",
             "defaults": {
                 "manage_users": False,
                 "manage_records": True,

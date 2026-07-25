@@ -209,3 +209,43 @@ def test_smoke_family_dispatch_writes_vault_manifests() -> None:
         smoke._ACTIVE_SCENARIO_FAMILY = previous_family
         smoke._ACTIVE_SCENARIO = previous_pam
         smoke._ACTIVE_VAULT_SCENARIO = previous_vault
+
+def test_vault_login_generate_password_no_post_apply_drift() -> None:
+    from keeper_manifest.core.diff import ChangeKind
+    from keeper_manifest.core.vault_diff import compute_vault_diff
+    from keeper_manifest.core.vault_models import VaultManifestV1
+
+    manifest = VaultManifestV1.model_validate(_manifest())
+    live = [
+        type(
+            "LiveRecord",
+            (),
+            {
+                "keeper_uid": "UID1",
+                "resource_type": "login",
+                "title": "sdk-smoke-vault-one",
+                "marker": {
+                    "manager": "keeper-pam-declarative",
+                    "uid_ref": "sdk-smoke-vault-one",
+                    "manifest": "sdk-smoke-vaultOneLogin",
+                    "resource_type": "login",
+                },
+                "payload": {
+                    "type": "login",
+                    "title": "sdk-smoke-vault-one",
+                    "fields": [
+                        {"type": "login", "label": "Login", "value": ["smoke@example.invalid"]},
+                        {"type": "password", "label": "Password", "value": ["generated-secret"]},
+                    ],
+                },
+            },
+        )()
+    ]
+    changes = compute_vault_diff(
+        manifest,
+        live,
+        manifest_name="sdk-smoke-vaultOneLogin",
+    )
+    blocking = [c for c in changes if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.CONFLICT)]
+    assert blocking == []
+
