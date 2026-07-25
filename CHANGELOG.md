@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Dogfood `scripts/dogfood/`, KC-1361 sharing CONFLICT, tree JSON probe, 429 next_action, `propertyFile` type, wave-3 docs.
 - **WebUI P2 platform pack:** family×capability dashboard
   (`/api/capability-dashboard`), Vault Spec browse/inspect/pull
   (`keeper-manifest-spec.v1`), opt-in in-process CLI via
