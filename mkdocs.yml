@@ -114,6 +114,8 @@ nav:
       - Commander roadmap: capabilities/COMMANDER_ROADMAP.md
       - Commander pam-user fix: capabilities/COMMANDER_FIX_PAMUSER.md
       - Compatibility: capabilities/COMPATIBILITY.md
+      - Alignment registry: capabilities/ALIGNMENT_REGISTRY.md
+      - Commander release-branch delta: capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md
       - API landscape: capabilities/API_LANDSCAPE.md
       - PAM parity program: capabilities/PAM_PARITY_PROGRAM.md
       - Gap analysis: capabilities/GAP_ANALYSIS.md
@@ -159,6 +161,7 @@ nav:
       - Integration roadmap: integrations/INTEGRATION_ROADMAP.md
       - Which tool when: integrations/WHICH_TOOL_WHEN.md
       - Terraform: integrations/TERRAFORM_INTEGRATION.md
+      - Terraform interop (positioning): about/TERRAFORM_INTEROP.md
       - Kubernetes operator design: integrations/K8S_OPERATOR_DESIGN.md
       - Kubernetes ESO: integrations/K8S_ESO_INTEGRATION.md
       - ESO backend design: integrations/ESO_BACKEND_DESIGN.md
@@ -182,8 +185,13 @@ nav:
 
   - MCP and agents:
       - MCP server: mcp/MCP_SERVER.md
+      - MCP positioning: about/MCP_POSITIONING.md
       - MCP secrets binding: mcp/MCP_SECRETS_BINDING.md
       - Agent kit: mcp/AGENT_KIT.md
+
+  - Design notes:
+      - keepersdk provider spike: design/KEEPERSDK_PROVIDER_SPIKE.md
+      - CNAPP family note: design/CNAPP_FAMILY_NOTE.md
 
   - AI assistant:
       - Overview: ai-assistant/overview.md
