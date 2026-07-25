@@ -74,9 +74,12 @@ class MigratePlanRequest(BaseModel):
 
 
 class MigrateApplyRequest(BaseModel):
+    """Migrate apply — dry-run by default; live needs ``ack == "I understand"``."""
+
     plan_dir: str
     backup: bool = True
-    dry_run: bool = False
+    dry_run: bool = True
+    ack: str | None = None
 
 
 class MigrateInjectSdkRequest(BaseModel):

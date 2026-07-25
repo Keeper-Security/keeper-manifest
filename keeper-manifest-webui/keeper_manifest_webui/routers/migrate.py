@@ -83,18 +83,23 @@ def register_migrate_routes(app: FastAPI, auth: list[Any]) -> None:
 
     @app.post("/api/migrate/apply", dependencies=auth)
     def migrate_apply(req: MigrateApplyRequest) -> CommandResult:
-        """Run keeper-manifest migrate apply on a generated plan directory."""
+        """Run keeper-manifest migrate apply on a generated plan directory.
+
+        Live ``--no-dry-run`` requires ``dry_run=false`` **and** the literal
+        ack ``I understand`` (same gate as ``/api/apply`` / ``/api/import``).
+        """
         plan_path = srv._resolve_workspace_dir(
             req.plan_dir,
             escape_detail="plan_dir must be within workspace",
             missing_detail=f"plan_dir not found: {req.plan_dir}",
         )
 
+        live = (not req.dry_run) and req.ack == srv._APPLY_ACK_TEXT
         args = ["migrate", "apply", str(plan_path)]
-        if req.dry_run:
-            args.append("--dry-run")
-        else:
+        if live:
             args.append("--no-dry-run")
+        else:
+            args.append("--dry-run")
         if not req.backup:
             args.append("--no-backup")
         return srv._run_keeper_manifest(args, timeout=srv._timeout_for("apply"))
