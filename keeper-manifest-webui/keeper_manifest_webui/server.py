@@ -983,6 +983,13 @@ def run(
 
     if token:
         os.environ["KEEPER_MANIFEST_WEBUI_TOKEN"] = token
+
+    writes_enabled = os.environ.get("KEEPER_MANIFEST_WEBUI_ENABLE_WRITES", "").strip() == "1"
+    if writes_enabled and not (token or os.environ.get("KEEPER_MANIFEST_WEBUI_TOKEN")):
+        raise SystemExit(
+            "KEEPER_MANIFEST_WEBUI_ENABLE_WRITES=1 requires KEEPER_MANIFEST_WEBUI_TOKEN "
+            "(or pass --token)."
+        )
     if workspace is not None:
         os.environ["KEEPER_MANIFEST_WORKSPACE"] = str(Path(workspace).expanduser().resolve())
 

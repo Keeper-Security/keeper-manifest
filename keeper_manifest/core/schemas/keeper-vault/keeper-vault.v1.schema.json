@@ -110,6 +110,7 @@
             "healthInsurance",
             "photo",
             "file",
+            "propertyFile",
             "generalNote",
             "sshKeys",
             "databaseCredentials",

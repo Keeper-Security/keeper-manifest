@@ -2425,6 +2425,71 @@ def test_adopt_endpoint_always_dry_run(
     assert "--provider" in captured["args"]
 
 
+def test_migrate_apply_defaults_to_dry_run(
+    client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan_dir = workspace / "mig-plan"
+    plan_dir.mkdir()
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        captured["args"] = list(args)
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=0,
+            stdout="",
+            stderr="",
+            data=None,
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    res = client.post("/api/migrate/apply", json={"plan_dir": "mig-plan"})
+    assert res.status_code == 200
+    assert "--dry-run" in captured["args"]
+    assert "--no-dry-run" not in captured["args"]
+
+
+def test_migrate_apply_live_requires_ack(
+    client: TestClient, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan_dir = workspace / "mig-plan-live"
+    plan_dir.mkdir()
+    captured: dict[str, list[str]] = {}
+
+    def fake_run(args, *, parse_json=False, cwd=None, timeout=120):  # noqa: ANN001, ARG001
+        captured["args"] = list(args)
+        return srv.CommandResult(
+            command=["keeper-manifest", *args],
+            exit_code=0,
+            stdout="",
+            stderr="",
+            data=None,
+            duration_ms=1,
+        )
+
+    monkeypatch.setattr(srv, "_run_keeper_manifest", fake_run)
+    # dry_run=false without ack → still dry-run
+    res = client.post(
+        "/api/migrate/apply",
+        json={"plan_dir": "mig-plan-live", "dry_run": False},
+    )
+    assert res.status_code == 200
+    assert "--dry-run" in captured["args"]
+    # with ack → --no-dry-run
+    res = client.post(
+        "/api/migrate/apply",
+        json={
+            "plan_dir": "mig-plan-live",
+            "dry_run": False,
+            "ack": "I understand",
+        },
+    )
+    assert res.status_code == 200
+    assert "--no-dry-run" in captured["args"]
+    assert "--dry-run" not in captured["args"]
+
+
 def test_capability_matrix_endpoint(client: TestClient) -> None:
     res = client.get("/api/capability-matrix")
     assert res.status_code == 200
@@ -2432,3 +2497,12 @@ def test_capability_matrix_endpoint(client: TestClient) -> None:
     assert payload["ok"] is True
     assert payload["markdown"]
     assert "CAPABILITY_STATUS" in payload["path"] or "capabilities" in payload["path"]
+
+
+def test_run_requires_token_when_writes_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    from keeper_manifest_webui import server as srv
+
+    monkeypatch.setenv("KEEPER_MANIFEST_WEBUI_ENABLE_WRITES", "1")
+    monkeypatch.delenv("KEEPER_MANIFEST_WEBUI_TOKEN", raising=False)
+    with pytest.raises(SystemExit, match="ENABLE_WRITES"):
+        srv.run(host="127.0.0.1", port=8765)

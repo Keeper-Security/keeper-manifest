@@ -433,3 +433,33 @@ def v18_pam_cnapp_commands() -> bool:
 def v18_sm_usage_report() -> bool:
     """Compatibility alias for :func:`supports_secrets_manager_usage_report`."""
     return supports_secrets_manager_usage_report()
+
+
+@lru_cache(maxsize=1)
+def supports_tree_format_json_shares() -> bool:
+    """True when ``keeper tree --format json`` can return share permissions (preview on 18.0.13).
+
+    Default False on the published 18.0.13 pin. Set env
+    ``KEEPER_MANIFEST_PREVIEW_TREE_JSON=1`` to opt into lab preview behaviour, or rely on
+    best-effort detection of ``tree`` help mentioning json + permissions.
+    """
+    if os.environ.get("KEEPER_MANIFEST_PREVIEW_TREE_JSON") == "1":
+        return True
+    # Tagged 18.0.13 does not ship KC-1370 tree JSON shares; release-branch tip may.
+    if get_commander_version() < (18, 0, 13):
+        return False
+    binary = shutil.which("keeper")
+    if not binary:
+        return False
+    try:
+        result = subprocess.run(
+            [binary, "tree", "--help"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    help_text = f"{result.stdout or ''}\n{result.stderr or ''}".casefold()
+    return "--format" in help_text and "json" in help_text and "permission" in help_text

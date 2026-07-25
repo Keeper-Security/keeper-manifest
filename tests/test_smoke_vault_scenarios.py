@@ -210,6 +210,7 @@ def test_smoke_family_dispatch_writes_vault_manifests() -> None:
         smoke._ACTIVE_SCENARIO = previous_pam
         smoke._ACTIVE_VAULT_SCENARIO = previous_vault
 
+
 def test_vault_login_generate_password_no_post_apply_drift() -> None:
     from keeper_manifest.core.diff import ChangeKind
     from keeper_manifest.core.vault_diff import compute_vault_diff
@@ -246,6 +247,7 @@ def test_vault_login_generate_password_no_post_apply_drift() -> None:
         live,
         manifest_name="sdk-smoke-vaultOneLogin",
     )
-    blocking = [c for c in changes if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.CONFLICT)]
+    blocking = [
+        c for c in changes if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.CONFLICT)
+    ]
     assert blocking == []
-

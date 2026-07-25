@@ -15,6 +15,16 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _marker_value
+from keeper_manifest.core.domains.vault.sharing_diff_helpers import (
+    grantee_parts as _grantee_parts,
+)
+from keeper_manifest.core.domains.vault.sharing_diff_helpers import (
+    normalise_email as _normalise_email,
+)
+from keeper_manifest.core.domains.vault.sharing_diff_helpers import (
+    owner_share_conflict_reason,
+    shared_folder_owner_email_map,
+)
 from keeper_manifest.core.errors import OwnershipError
 from keeper_manifest.core.metadata import (
     MANAGER_NAME,
@@ -439,10 +449,6 @@ def _payload_str(payload: dict[str, Any], key: str) -> str | None:
     return str(value) if value is not None else None
 
 
-def _normalise_email(value: Any) -> str:
-    return str(value).strip().casefold()
-
-
 def _normalize_expires_at(value: Any) -> str | None:
     """Normalize Commander epoch-ms or ISO strings to UTC ``YYYY-MM-DDTHH:MM:SSZ``."""
     if value is None:
@@ -739,22 +745,6 @@ def _compute_shared_folders_changes(
     return changes
 
 
-def _grantee_parts(payload: dict[str, Any]) -> tuple[str | None, str | None]:
-    grantee = payload.get("grantee")
-    if isinstance(grantee, dict):
-        kind = grantee.get("kind")
-        if kind == "user" and grantee.get("user_email") is not None:
-            return "user", _normalise_email(grantee["user_email"])
-        if kind == "team" and grantee.get("team_uid_ref") is not None:
-            return "team", str(grantee["team_uid_ref"])
-
-    if payload.get("user_email") is not None:
-        return "user", _normalise_email(payload["user_email"])
-    if payload.get("team_uid_ref") is not None:
-        return "team", str(payload["team_uid_ref"])
-    return None, None
-
-
 def _record_share_payload(raw: dict[str, Any]) -> dict[str, Any]:
     payload = dict(raw)
     permissions = payload.get("permissions")
@@ -887,6 +877,7 @@ def _compute_record_shares_changes(
     *,
     manifest_name: str = "vault-sharing",
     allow_delete: bool = False,
+    record_owner_emails: dict[str, str] | None = None,
 ) -> list[Change]:
     desired_by_key, _ = _index_manifest_record_shares(manifest)
     live_by_key, live_by_uid_ref, indexed_live = _index_live_record_shares(live_record_shares)
@@ -918,6 +909,32 @@ def _compute_record_shares_changes(
                             "record_share grantee changed "
                             f"({_record_share_grantee_label(uid_match, desired_payload)})"
                         ),
+                        manifest_name=manifest_name,
+                    )
+                )
+                continue
+
+            owner_email = (record_owner_emails or {}).get(
+                str(desired_payload.get("record_uid_ref") or "")
+            )
+            grantee_kind, grantee_identifier = _grantee_parts(desired_payload)
+            conflict = owner_share_conflict_reason(
+                grantee_kind=grantee_kind,
+                grantee_identifier=grantee_identifier,
+                owner_email=owner_email,
+            )
+            if conflict:
+                changes.append(
+                    Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=uid_ref,
+                        resource_type=_RECORD_SHARE_RESOURCE,
+                        title=title,
+                        after=_desired_record_share_payload(
+                            desired_payload,
+                            manifest_name=manifest_name,
+                        ),
+                        reason=conflict,
                         manifest_name=manifest_name,
                     )
                 )
@@ -1165,6 +1182,7 @@ def _compute_share_folders_changes(
     *,
     manifest_name: str = "vault-sharing",
     allow_delete: bool = False,
+    shared_folder_owner_emails: dict[str, str] | None = None,
 ) -> list[Change]:
     desired_by_key = _index_manifest_share_folders(manifest)
     live_by_key, indexed_live = _index_live_share_folders(live_share_folders)
@@ -1177,6 +1195,30 @@ def _compute_share_folders_changes(
         live = live_by_key.get(key)
         title = _share_folder_title(desired_payload)
         if live is None:
+            sf_ref = str(desired_payload.get("shared_folder_uid_ref") or "")
+            owner_email = (shared_folder_owner_emails or {}).get(sf_ref)
+            grantee_kind, grantee_identifier = _grantee_parts(desired_payload)
+            conflict = owner_share_conflict_reason(
+                grantee_kind=grantee_kind,
+                grantee_identifier=grantee_identifier,
+                owner_email=owner_email,
+            )
+            if conflict:
+                changes.append(
+                    Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=uid_ref,
+                        resource_type=_SHARE_FOLDER_RESOURCE,
+                        title=title,
+                        after=_desired_share_folder_payload(
+                            desired_payload,
+                            manifest_name=manifest_name,
+                        ),
+                        reason=conflict,
+                        manifest_name=manifest_name,
+                    )
+                )
+                continue
             changes.append(
                 Change(
                     kind=ChangeKind.ADD,
@@ -1296,6 +1338,8 @@ def compute_sharing_diff(
     live_shared_folders: list[dict[str, Any]] | None = None,
     live_share_records: list[dict[str, Any]] | None = None,
     live_share_folders: list[dict[str, Any]] | None = None,
+    record_owner_emails: dict[str, str] | None = None,
+    shared_folder_owner_emails: dict[str, str] | None = None,
 ) -> list[Change]:
     """Classify sharing manifest state vs provider rows.
 
@@ -1304,6 +1348,12 @@ def compute_sharing_diff(
     """
 
     changes: list[Change] = []
+    sf_owner_map = shared_folder_owner_email_map(live_shared_folders)
+    if shared_folder_owner_emails:
+        sf_owner_map = {
+            **sf_owner_map,
+            **{k: _normalise_email(v) for k, v in shared_folder_owner_emails.items()},
+        }
     if live_folders is not None:
         changes.extend(
             _compute_folders_changes(
@@ -1329,6 +1379,7 @@ def compute_sharing_diff(
                 live_share_records,
                 manifest_name=manifest_name,
                 allow_delete=allow_delete,
+                record_owner_emails=record_owner_emails,
             )
         )
     if live_share_folders is not None:
@@ -1338,6 +1389,7 @@ def compute_sharing_diff(
                 live_share_folders,
                 manifest_name=manifest_name,
                 allow_delete=allow_delete,
+                shared_folder_owner_emails=sf_owner_map or None,
             )
         )
     return changes

@@ -146,10 +146,15 @@ class CommanderServiceClient:
                     delay = _retry_delay(retry_after, attempt=attempt)
                     time.sleep(delay)
                     continue
+                body = _http_error_json_body(exc)
+                next_action = (
+                    str(body.get("next_action") or body.get("message") or "").strip()
+                    or "check service-mode logs, API key, and rate limits"
+                )
                 raise CapabilityError(
                     reason=f"Commander Service Mode HTTP {exc.code} for {method} {path}",
-                    next_action="check service-mode logs, API key, and rate limits",
-                    context={"http_status": exc.code, "path": path},
+                    next_action=next_action,
+                    context={"http_status": exc.code, "path": path, "body": body or None},
                 ) from exc
             except urllib.error.URLError as exc:
                 raise CapabilityError(
@@ -205,6 +210,20 @@ def _first_str(payload: dict[str, Any], *keys: str) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def _http_error_json_body(exc: urllib.error.HTTPError) -> dict[str, Any]:
+    try:
+        raw = exc.read()
+    except Exception:  # noqa: BLE001
+        return {}
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _read_response_bytes(response: Any) -> bytes:
