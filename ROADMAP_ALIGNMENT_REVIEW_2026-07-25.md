@@ -98,21 +98,24 @@ July's engineering effort went instead to: Commander "18.0.13" gap wiring, three
 - Live smoke baseline (18.0.11 lab) ≠ pin (18.0.13): label 18.0.13 as "offline-probe-audited, not live-smoked."
 - KC-1342 status in COMPATIBILITY_ACTION_PLAN.md ("Backlog") is stale — it's Done.
 
-## 7. Recommended actions (priority order)
+## 7. Recommended actions (priority order) — scorecard 2026-07-25 implement
 
-Checklist: pin/docs, migrate ack, NSF sharing, MCP+TF docs, propertyFile, keepersdk spike, gateway-ha, Slack STILL_BLOCKED, SYS-3632, dogfood harness.
+| # | Action | Status |
+|---|---|---|
+| 1 | Pin / compat truth (not downgrade to 18.0.8) | **DONE** — PyPI+tag 18.0.13; `ALIGNMENT_REGISTRY` dual-track vs `upstream/release` |
+| 2 | WebUI migrate/apply dry-run + ack | **DONE** |
+| 3 | Sharing/NSF slice + MNT-302/308 P1 | **PARTIAL** — KC-1361 CONFLICT, helpers extract, NSF fixtures; full ksm.py split Phase B |
+| 4 | MCP positioning + FEAT cites | **DONE** — `MCP_POSITIONING.md`, DESIGNER_PACK + pitch cite |
+| 5 | Terraform interop doc | **DONE** — `TERRAFORM_INTEROP.md` (stakeholder ACK still open) |
+| 6 | Property File in vault schema | **DONE** — `propertyFile` (+ `file`) type; schema test |
+| 7 | keepersdk spike | **DONE** — design doc + stub provider (no cutover) |
+| 8 | gateway-ha eval note | **DONE** — CAPABILITY_STATUS note |
+| 9 | Slack STILL_BLOCKED reconfirm | **DONE** — receipt lifecycle still blocked |
+| 10 | SYS-3632 dogfood cite | **DONE** — registry + pitch path; DevOps attach human |
+| 11 | Housekeeping (v2.0.0, webui docs, dogfood runner) | **DONE** — tag cut deferred (no push/tag unless asked) |
+| — | Release-branch wire (tree JSON probe, service 429) | **DONE** (probe gated; enable on tip/tag) |
 
-1. **Resolve the 18.0.13 pin problem** — dual-track public (18.0.8) vs internal (SHA) pinning + one doc pass over the four conflicting version claims (§1).
-2. **Fix `/api/migrate/apply` defaults** in the webui — align with the apply/import ack gate (§5.1).
-3. **Sharing-domain refactor (MNT-302/MNT-308) this cycle**, with NSF fixtures — the NSF wave is landing now (§3).
-4. **MCP positioning one-pager** covering manifest MCP vs AI-388 Desktop MCP vs public KSM MCP servers vs Agent Kit; align telemetry with the FEAT AI-Governance spec (§4.2, §5.7).
-5. **Terraform interop decision (reframed)** — respond to `terraform-provider-commander` v1.2.0 with an interop/differentiation position (§4.1).
-6. **Add Property File to `keeper-vault.v1`** (record type shape only; AI-390 In Review) (§4.4).
-7. **Prototype a `keepersdk` provider spike** as the long-term replacement for argv subprocess transport (§1).
-8. **Evaluate `gateway-ha.v1` preview→live** now that PG-249 closed (§2).
-9. **Re-test the Slack-approval STILL_BLOCKED row** (KC-1327 Done, KC-1368 In Progress) and update UPSTREAM_BLOCKERS.md (§3).
-10. **Attach manifest to SYS-3632 dogfooding epic** while it's in Triage; correct the SYS-5003 citation (§2, §4.7).
-11. Housekeeping: cut a release tag, fix v2.0.0 claims, webui doc-drift pass (§5.4, §6).
+See also [`docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md`](docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md).
 
 ## 8. Confidence & verification notes
 
@@ -126,3 +129,10 @@ Not verifiable from available sources: whether actions 3/5/8 from July 7 happene
 - Confluence: [MCP and AI Governance in the Vault](https://keeper.atlassian.net/wiki/spaces/FEAT/pages/5000888541) (FEAT, Craig Lurey/Chitro Neogy, modified Jun 3 2026)
 - GitHub/PyPI: Keeper-Security/Commander releases, keepercommander PyPI history, terraform-provider-commander, terraform-provider-secretsmanager, secrets-manager SDK releases, keepersdk PyPI, keeper-mcp-node, keeper-mcp-golang-docker
 - Repo: CHANGELOG.md, docs/capabilities/* (incl. COMMANDER_18.0.13_DELTA.md, CAPABILITY_STATUS.md, UPSTREAM_BLOCKERS.md), COMPATIBILITY_ACTION_PLAN.md, REMEDIATION_PLAN.md, keeper-manifest-webui/* (server.py, routers/*, models.py, README, WEBUI_CLI_INTEGRATION.md), ROADMAP_ALIGNMENT_REVIEW.md (2026-07-07)
+
+## Dogfood 2026-07-25
+
+- Offline/local gates green after smoke harness `58efd16`/`25715d1` (Commander 18 share-folder `-r`, vault `generate: true`).
+- Harness: `scripts/dogfood/run_dogfood.sh` (plan exit 2 + conflict=0 = PASS; offline PAM SKIP).
+- Live scenario reds after parallel runs were mostly orphan unmarked vault rows + API throttle — not pin misalignment.
+- MSP `plan` with updates pending (exit 2, conflict 0) is healthy, not a product failure.

@@ -13,6 +13,18 @@ Safety copy to preserve:
 - Source markup says: `Read-only: I can validate, plan, diff, explain, inspect, and dry-run, but never live-apply.`
 - Keep that boundary visible. Do not soften it into generic helper copy.
 
+## Alignment with Keeper AI Governance (FEAT)
+
+Keeper’s FEAT spec
+[MCP and AI Governance in the Vault](https://keeper.atlassian.net/wiki/spaces/FEAT/pages/5000888541)
+(Craig Lurey / Chitro Neogy) defines role-policy AI Agent Access, ARAM MCP event
+telemetry (tool, session ID, agent, acting user, client app), and an AI
+Governance console. This WebUI assistant is philosophically aligned: read/plan
+tools only, hard-bounded system prompt, no live apply. When telemetry lands,
+emit assistant/tool-call events in that ARAM-compatible shape. Positioning vs
+Desktop MCP (AI-388) and public KSM MCP servers:
+[`docs/about/MCP_POSITIONING.md`](../../docs/about/MCP_POSITIONING.md).
+
 ## Layout intent
 - Left card is conversational: status banner, message list, tool-call history, prompt box, send button.
 - Right card is operational handoff: Mode A readiness pill, Mode B MCP readiness pill, available tool chips, config code block, copy button.

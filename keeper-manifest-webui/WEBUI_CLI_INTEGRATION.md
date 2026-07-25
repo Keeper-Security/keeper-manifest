@@ -68,10 +68,10 @@ Browser                      FastAPI (server.py)          keeper-manifest CLI
 
 ### Constant-time comparison
 
-`_require_token()` in `server.py` uses a character-by-character XOR comparison
-(`_consteq`) that runs in constant time regardless of when bytes differ. This
-prevents timing-oracle attacks that would let an attacker enumerate the token
-one byte at a time.
+`_require_token()` in `server.py` uses `hmac.compare_digest` for bearer (and
+Basic-password) token checks so comparison time does not leak prefix matches.
+This prevents timing-oracle attacks that would let an attacker enumerate the
+token one byte at a time.
 
 ---
 
@@ -206,13 +206,17 @@ tenants this means:
 "Native SDK calls"). This is a bigger lift because it rewires the redaction and
 capability-gating contract path.
 
-### No WebUI endpoint for CLI-only surfaces
+### CLI surfaces — wired vs experimental
 
-`keeper-manifest export`, `discover`, `scan`, `drift-watch`, `refusal`,
-`panic-revoke`, `spiffe-verify`, `bootstrap-ksm`, and `mcp` are deliberately
-not wired through the WebUI. They are available via the keeper-manifest CLI and can be streamed
-through `/api/run` with custom `kind` values if `_km_streaming_args_for` is
-extended.
+**Wired as dedicated routes:** `export`, `discover`, migrate `scan`/`plan`/`apply`
+(apply is dry-run by default and requires the same `"I understand"` ack as
+`/api/apply` for `--no-dry-run`), `adopt` (always dry-run), graph/blast/coverage,
+vault-spec, capability dashboard.
+
+**Still CLI-primary / experimental in OpenAPI:** `drift-watch`, `refusal`,
+`panic-revoke`, `spiffe-verify`, `bootstrap-ksm`, and full `mcp` serve. Some can
+be reached via Interactive CLI or `/api/run` when allowed; mutating interactive
+verbs `apply`/`import`/`run` stay blocked.
 
 ### No multi-user / per-session auth
 
@@ -222,11 +226,13 @@ access control, and no audit log at the WebUI layer. For multi-user deployment,
 put the WebUI behind a reverse proxy with SSO and per-user audit logging (see
 README, security posture table).
 
-### In-browser manifest editor not exposed
+### In-browser manifest editor
 
-`PUT /api/manifest` is implemented server-side (atomic write, traversal guard,
-extension allow-list). The UI does not yet expose a save-to-disk affordance. The
-Monaco editor integration is on the v0.3 roadmap.
+`PUT /api/manifest` is implemented (atomic write, traversal guard, extension
+allow-list). The SPA Manifests view can Save when writes are enabled **and** a
+bearer token is configured (`KEEPER_MANIFEST_WEBUI_ENABLE_WRITES=1` alone is
+rejected at startup without `KEEPER_MANIFEST_WEBUI_TOKEN`). Monaco remains a
+future enhancement; the current editor is a textarea.
 
 ---
 
