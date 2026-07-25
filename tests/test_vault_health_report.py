@@ -333,8 +333,10 @@ def test_report_help_lists_all_report_commands() -> None:
     assert "Vault posture findings" in result.output
 
 
-def test_ksm_usage_default_mock_exits_clean() -> None:
-    result = _run(["report", "ksm-usage"])
+def test_ksm_usage_default_mock_exits_clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Force mock even when operator shell exports KEEPER_MANIFEST_PROVIDER.
+    monkeypatch.setenv("KEEPER_MANIFEST_PROVIDER", "mock")
+    result = _run(["--provider", "mock", "report", "ksm-usage"])
 
     assert result.exit_code == 0, result.output
     assert "KSM Usage" in result.output

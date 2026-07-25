@@ -70,8 +70,12 @@ def _install_provider(monkeypatch: pytest.MonkeyPatch, provider: KsmMockProvider
     monkeypatch.setattr(cli_main_module, "KsmMockProvider", lambda _manifest_name: provider)
 
 
-def test_ksm_usage_empty_mock_state_renders_empty_table() -> None:
-    result = _run(["report", "ksm-usage"])
+def test_ksm_usage_empty_mock_state_renders_empty_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Force mock even when operator shell exports KEEPER_MANIFEST_PROVIDER.
+    monkeypatch.setenv("KEEPER_MANIFEST_PROVIDER", "mock")
+    result = _run(["--provider", "mock", "report", "ksm-usage"])
 
     assert result.exit_code == 0, result.output
     assert "KSM Usage" in result.output
@@ -110,8 +114,9 @@ def test_ksm_usage_sanitize_uids_fingerprints_app_uids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_provider(monkeypatch, _seeded_provider())
+    monkeypatch.setenv("KEEPER_MANIFEST_PROVIDER", "mock")
 
-    result = _run(["report", "ksm-usage", "--json", "--sanitize-uids"])
+    result = _run(["--provider", "mock", "report", "ksm-usage", "--json", "--sanitize-uids"])
 
     assert result.exit_code == 0, result.output
     assert API_APP_UID not in result.output

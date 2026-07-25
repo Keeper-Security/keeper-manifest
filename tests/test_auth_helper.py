@@ -297,6 +297,16 @@ def test_env_login_helper_falls_back_to_keeper_directory_config(
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.delenv("KEEPER_CONFIG", raising=False)
+    # Operator shells often export live lab creds; this test is config-file only.
+    for key in (
+        "KEEPER_EMAIL",
+        "KEEPER_PASSWORD",
+        "KEEPER_TOTP_SECRET",
+        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+        "KEEPER_MANIFEST_KSM_CONFIG",
+        "KEEPER_MANIFEST_LOGIN_HELPER",
+    ):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY", "1")
 
     creds = EnvLoginHelper().load_keeper_creds()
