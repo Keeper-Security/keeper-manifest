@@ -276,21 +276,7 @@ def _pam_import_lift_shared_folders(
     return shared_folders
 
 
-def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -> dict[str, Any]:
-    """Lift a Commander export into a declarative manifest.
-
-    ``uid_ref`` values are synthesised from titles so the lifted manifest can
-    be fed back into validate/plan without further editing. Callers are
-    expected to refine the slugs.
-    """
-    doc = canonicalize(document)
-    out: dict[str, Any] = {
-        "version": doc.get("version", "1"),
-        "name": name or doc.get("project") or doc.get("name") or "exported",
-    }
-
-    used: set[str] = set()
-
+def _pam_import_make_assign_ref(used: set[str]) -> Callable[[str, str], str]:
     def assign_ref(seed: str, prefix: str) -> str:
         base = _slugify(seed) or prefix
         candidate = f"{prefix}.{base}"
@@ -301,9 +287,14 @@ def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -
         used.add(candidate)
         return candidate
 
-    if "projects" in doc:
-        out["projects"] = doc["projects"]
+    return assign_ref
 
+
+def _pam_import_lift_shared_folders_section(
+    doc: dict[str, Any],
+    out: dict[str, Any],
+    assign_ref: Callable[[str, str], str],
+) -> None:
     if "shared_folders" in doc:
         out["shared_folders"] = doc["shared_folders"]
     else:
@@ -311,6 +302,12 @@ def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -
         if shared_folders:
             out["shared_folders"] = shared_folders
 
+
+def _pam_import_lift_gateways(
+    doc: dict[str, Any],
+    out: dict[str, Any],
+    assign_ref: Callable[[str, str], str],
+) -> None:
     if "gateways" in doc:
         out["gateways"] = []
         for gateway in doc["gateways"]:
@@ -329,6 +326,12 @@ def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -
                 }
             ]
 
+
+def _pam_import_lift_pam_configurations(
+    doc: dict[str, Any],
+    out: dict[str, Any],
+    assign_ref: Callable[[str, str], str],
+) -> None:
     if "pam_configurations" in doc:
         out["pam_configurations"] = []
         for cfg in doc["pam_configurations"]:
@@ -345,52 +348,89 @@ def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -
             item["gateway_uid_ref"] = out["gateways"][0]["uid_ref"]
         out["pam_configurations"] = [item]
 
+
+def _pam_import_lift_nested_users(
+    item: dict[str, Any],
+    assign_ref: Callable[[str, str], str],
+) -> None:
+    if "users" not in item:
+        return
+    users = []
+    for user in item["users"]:
+        uitem = dict(user)
+        seed = uitem.get("title") or uitem.get("login") or "user"
+        uitem.setdefault("uid_ref", assign_ref(seed, "usr"))
+        users.append(uitem)
+    item["users"] = users
+
+
+def _pam_import_lift_resources(
+    doc: dict[str, Any],
+    pam_data: dict[str, Any],
+    out: dict[str, Any],
+    assign_ref: Callable[[str, str], str],
+) -> None:
+    if "resources" in doc:
+        source = doc["resources"]
+    elif isinstance(pam_data.get("resources"), list):
+        source = pam_data["resources"]
+    else:
+        return
+    out["resources"] = []
+    for res in source:
+        item = dict(res)
+        item.setdefault("uid_ref", assign_ref(item.get("title", "resource"), "res"))
+        _pam_import_lift_nested_users(item, assign_ref)
+        out["resources"].append(item)
+
+
+def _pam_import_lift_users(
+    doc: dict[str, Any],
+    pam_data: dict[str, Any],
+    out: dict[str, Any],
+    assign_ref: Callable[[str, str], str],
+) -> None:
+    if "users" in doc:
+        source = doc["users"]
+    elif isinstance(pam_data.get("users"), list):
+        source = pam_data["users"]
+    else:
+        return
+    out["users"] = []
+    for user in source:
+        item = dict(user)
+        seed = item.get("title") or item.get("login") or "user"
+        item.setdefault("uid_ref", assign_ref(seed, "usr"))
+        out["users"].append(item)
+
+
+def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -> dict[str, Any]:
+    """Lift a Commander export into a declarative manifest.
+
+    ``uid_ref`` values are synthesised from titles so the lifted manifest can
+    be fed back into validate/plan without further editing. Callers are
+    expected to refine the slugs.
+    """
+    doc = canonicalize(document)
+    out: dict[str, Any] = {
+        "version": doc.get("version", "1"),
+        "name": name or doc.get("project") or doc.get("name") or "exported",
+    }
+
+    assign_ref = _pam_import_make_assign_ref(set())
+
+    if "projects" in doc:
+        out["projects"] = doc["projects"]
+
+    _pam_import_lift_shared_folders_section(doc, out, assign_ref)
+    _pam_import_lift_gateways(doc, out, assign_ref)
+    _pam_import_lift_pam_configurations(doc, out, assign_ref)
+
     raw_pam = doc.get("pam_data")
     pam_data: dict[str, Any] = raw_pam if isinstance(raw_pam, dict) else {}
 
-    if "resources" in doc:
-        out["resources"] = []
-        for res in doc["resources"]:
-            item = dict(res)
-            item.setdefault("uid_ref", assign_ref(item.get("title", "resource"), "res"))
-            if "users" in item:
-                users = []
-                for user in item["users"]:
-                    uitem = dict(user)
-                    seed = uitem.get("title") or uitem.get("login") or "user"
-                    uitem.setdefault("uid_ref", assign_ref(seed, "usr"))
-                    users.append(uitem)
-                item["users"] = users
-            out["resources"].append(item)
-    elif isinstance(pam_data.get("resources"), list):
-        out["resources"] = []
-        for res in pam_data["resources"]:
-            item = dict(res)
-            item.setdefault("uid_ref", assign_ref(item.get("title", "resource"), "res"))
-            if "users" in item:
-                users = []
-                for user in item["users"]:
-                    uitem = dict(user)
-                    seed = uitem.get("title") or uitem.get("login") or "user"
-                    uitem.setdefault("uid_ref", assign_ref(seed, "usr"))
-                    users.append(uitem)
-                item["users"] = users
-            out["resources"].append(item)
-
-    if "users" in doc:
-        out["users"] = []
-        for user in doc["users"]:
-            item = dict(user)
-            seed = item.get("title") or item.get("login") or "user"
-            item.setdefault("uid_ref", assign_ref(seed, "usr"))
-            out["users"].append(item)
-    elif isinstance(pam_data.get("users"), list):
-        out["users"] = []
-        for user in pam_data["users"]:
-            item = dict(user)
-            seed = item.get("title") or item.get("login") or "user"
-            item.setdefault("uid_ref", assign_ref(seed, "usr"))
-            out["users"].append(item)
+    _pam_import_lift_resources(doc, pam_data, out, assign_ref)
+    _pam_import_lift_users(doc, pam_data, out, assign_ref)
 
     return out
 

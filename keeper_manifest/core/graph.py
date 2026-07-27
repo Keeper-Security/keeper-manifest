@@ -78,63 +78,92 @@ def _register_manifest_uid_refs(graph: nx.DiGraph, manifest: Manifest) -> dict[s
     return owners
 
 
-def build_graph(manifest: Manifest) -> nx.DiGraph:
-    """Return a directed graph where ``A -> B`` means A depends on B."""
-    graph: nx.DiGraph = nx.DiGraph()
-    owners = _register_manifest_uid_refs(graph, manifest)
+def _owner_ref(container: Any) -> str | None:
+    return container.get("uid_ref") if isinstance(container, dict) else None
 
-    data = manifest.model_dump(mode="python", exclude_none=True)
 
-    def _owner_ref(container: dict[str, Any]) -> str | None:
-        return container.get("uid_ref") if isinstance(container, dict) else None
+def _raise_unknown_ref(
+    target: str,
+    owner: str | None,
+    *,
+    nested: bool = False,
+) -> None:
+    if nested:
+        raise RefError(
+            reason=f"nested user references unknown uid_ref '{target}'",
+            uid_ref=owner,
+            next_action="fix the uid_ref or add the target",
+        )
+    raise RefError(
+        reason=f"reference to unknown uid_ref '{target}' from '{owner}'",
+        uid_ref=owner,
+        next_action="add the target object or fix the uid_ref",
+    )
 
-    def _walk_collection(
-        collection: list[dict[str, Any]], default_owner: str | None = None
-    ) -> None:
-        for item in collection or []:
-            owner = _owner_ref(item) or default_owner
-            if owner is None:
-                continue
-            for target in _iter_refs(item):
-                if target not in owners:
-                    raise RefError(
-                        reason=f"reference to unknown uid_ref '{target}' from '{owner}'",
-                        uid_ref=owner,
-                        next_action="add the target object or fix the uid_ref",
-                    )
-                graph.add_edge(owner, target)
 
-    _walk_collection(data.get("gateways") or [])
-    _walk_collection(data.get("pam_configurations") or [])
-    _walk_collection(data.get("projects") or [])
+def _add_ref_edge(
+    graph: nx.DiGraph,
+    owners: dict[str, str],
+    owner: str,
+    target: str,
+    *,
+    nested: bool = False,
+) -> None:
+    if target not in owners:
+        _raise_unknown_ref(target, owner, nested=nested)
+    graph.add_edge(owner, target)
+
+
+def _add_collection_ref_edges(
+    graph: nx.DiGraph,
+    owners: dict[str, str],
+    collection: list[dict[str, Any]] | None,
+    default_owner: str | None = None,
+) -> None:
+    for item in collection or []:
+        owner = _owner_ref(item) or default_owner
+        if owner is None:
+            continue
+        for target in _iter_refs(item):
+            _add_ref_edge(graph, owners, owner, target)
+
+
+def _nested_user_refs(resource: dict[str, Any]) -> frozenset[str]:
+    return frozenset(
+        str(u["uid_ref"])
+        for u in (resource.get("users") or [])
+        if isinstance(u, dict)
+        and isinstance(u.get("uid_ref"), str)
+        and str(u["uid_ref"]).strip()
+    )
+
+
+def _add_top_level_resource_ref_edges(
+    graph: nx.DiGraph,
+    owners: dict[str, str],
+    resources: list[dict[str, Any]] | None,
+) -> None:
     # Resources: do not add resource -> nested-user edges for uid_refs that
     # already live under resources[].users[]. The resource block may still
     # reference those children (e.g. administrative_credentials_uid_ref); the
     # true create order is parent resource first, then nested pamUser rows.
     # Keeping those edges would invert order and can cycle with user -> parent.
-    for item in data.get("resources") or []:
+    for item in resources or []:
         owner = _owner_ref(item)
         if owner is None:
             continue
-        nested_user_refs = frozenset(
-            str(u["uid_ref"])
-            for u in (item.get("users") or [])
-            if isinstance(u, dict)
-            and isinstance(u.get("uid_ref"), str)
-            and str(u["uid_ref"]).strip()
-        )
+        skip_refs = _nested_user_refs(item)
         for target in _iter_refs(item):
-            if target in nested_user_refs:
+            if target in skip_refs:
                 continue
-            if target not in owners:
-                raise RefError(
-                    reason=f"reference to unknown uid_ref '{target}' from '{owner}'",
-                    uid_ref=owner,
-                    next_action="add the target object or fix the uid_ref",
-                )
-            graph.add_edge(owner, target)
-    _walk_collection(data.get("users") or [])
+            _add_ref_edge(graph, owners, owner, target)
 
+
+def _add_shared_folder_edges(
+    graph: nx.DiGraph,
+    owners: dict[str, str],
+    data: dict[str, Any],
+) -> None:
     shared_folders = data.get("shared_folders") or {}
     sf_users_uid_ref = _owner_ref(shared_folders.get("users") or {})
     sf_resources_uid_ref = _owner_ref(shared_folders.get("resources") or {})
@@ -152,23 +181,40 @@ def build_graph(manifest: Manifest) -> nx.DiGraph:
             if user_uid_ref in owners:
                 graph.add_edge(user_uid_ref, sf_users_uid_ref)
 
+
+def _add_nested_user_ref_edges(
+    graph: nx.DiGraph,
+    owners: dict[str, str],
+    resources: list[dict[str, Any]] | None,
+) -> None:
     # Nested pamUser rows are created under a parent resource: each user depends
     # on its parent (user_ref -> owner), not the reverse.
-    for resource in data.get("resources") or []:
+    for resource in resources or []:
         owner = resource.get("uid_ref")
         for user in resource.get("users") or []:
             user_ref = user.get("uid_ref") or owner
             for target in _iter_refs(user):
                 if target not in owners:
-                    raise RefError(
-                        reason=f"nested user references unknown uid_ref '{target}'",
-                        uid_ref=user_ref,
-                        next_action="fix the uid_ref or add the target",
-                    )
+                    _raise_unknown_ref(target, user_ref, nested=True)
                 if user_ref:
                     graph.add_edge(user_ref, target)
             if owner and user_ref and user_ref in owners and user_ref != owner:
                 graph.add_edge(user_ref, owner)
+
+
+def build_graph(manifest: Manifest) -> nx.DiGraph:
+    """Return a directed graph where ``A -> B`` means A depends on B."""
+    graph: nx.DiGraph = nx.DiGraph()
+    owners = _register_manifest_uid_refs(graph, manifest)
+    data = manifest.model_dump(mode="python", exclude_none=True)
+
+    _add_collection_ref_edges(graph, owners, data.get("gateways"))
+    _add_collection_ref_edges(graph, owners, data.get("pam_configurations"))
+    _add_collection_ref_edges(graph, owners, data.get("projects"))
+    _add_top_level_resource_ref_edges(graph, owners, data.get("resources"))
+    _add_collection_ref_edges(graph, owners, data.get("users"))
+    _add_shared_folder_edges(graph, owners, data)
+    _add_nested_user_ref_edges(graph, owners, data.get("resources"))
 
     return graph
 
