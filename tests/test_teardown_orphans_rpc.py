@@ -77,6 +77,15 @@ _SCRIPT_PATH = (
     Path(__file__).parent.parent / ".internal" / "demo-helpers" / "teardown_orphans_rpc.py"
 )
 
+if not _SCRIPT_PATH.is_file():
+    pytest.skip(
+        "teardown_orphans_rpc helper is not in git: "
+        f"{_SCRIPT_PATH.relative_to(Path(__file__).parent.parent)} lives under "
+        "`.internal/`, which is intentionally gitignored (see .gitignore). "
+        "Tests require a local copy of the helper on the developer machine.",
+        allow_module_level=True,
+    )
+
 
 def _load_module():
     """Load teardown_orphans_rpc as a module (not on sys.path by default)."""
