@@ -41,12 +41,12 @@ mistake a rehearsal for a live capability:
 | Bucket | Count | Meaning | Live apply? |
 |---|:---:|---|---|
 | **Commander-backed** | 21 | Concrete Commander write path, live-proven. | Yes (row notes call out readback gaps). |
-| **Partial** | 15 | Wired + verified offline; live with documented caveats. | Yes, with caveats. |
+| **Partial** | 17 | Wired + verified offline; live with documented caveats. | Yes, with caveats. |
 | **REST/env-only** | 2 | Endpoint-driven; no Commander verb. | Only with the REST endpoint env var set. |
 | **CLI-shim** | 2 | Delivered via `kubectl` / `terraform`. | `apply(mock)` is in-memory only. |
 | **Upstream-gap ROADMAP** | 16 | Validates + mock-applies; no Commander path. | **Never live** — names a recheck trigger. |
 
-**55 = 20 + 15 + 2 + 2 + 16.** A "roadmap" family is shown so you can see the
+**58 = 21 + 17 + 2 + 2 + 16.** A "roadmap" family is shown so you can see the
 declarative shape today, but it has no `--provider commander` apply path and
 must never be implied to apply live.
 
@@ -677,7 +677,7 @@ The showcase exercises **all 58 families**. The authoritative split:
 | Bucket | Count | Live apply lane |
 |---|:---:|---|
 | Commander-backed | **21** | `--provider commander` (live-proven; row notes name readback gaps) |
-| Partial | **18** | `--provider commander` with documented caveats |
+| Partial | **17** | `--provider commander` with documented caveats |
 | REST/env-only | **2** | REST endpoint via env var (`ai-token.v1`, `keeper-ai-policy.v1`) |
 | CLI-shim | **2** | `kubectl` / `terraform` (`keeper-k8s-eso.v1`, `keeper-terraform.v1`); `apply(mock)` in-memory |
 | Upstream-gap ROADMAP | **16** | none — mock/plan only, never live |

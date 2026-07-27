@@ -235,6 +235,7 @@ nav:
       - Intent vs reality: architecture/intent-vs-reality.md
       - Extension API proposal: architecture/extension-api-proposal.md
       - keeper-migrate shim design: architecture/keeper-migrate-shim-design.md
+      - Domains migration inventory: architecture/domains-migration-inventory.md
 
   - Reference:
       - CLI reference (all commands): reference/CLI_REFERENCE.md

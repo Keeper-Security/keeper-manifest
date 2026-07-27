@@ -1,8 +1,9 @@
 name: live-smoke
 
-# Manual-trigger only. Runs the live-tenant smoke loop against the
-# repo-secret-provided KSM record. Skipped on PRs and on push so a
-# malicious contributor can't trigger a live mutation.
+# Manual trigger plus weekly schedule (Mondays 06:00 UTC) to detect upstream
+# Commander drift. Runs the live-tenant smoke loop against the repo-secret-
+# provided KSM record. Skipped on PRs and on push so a malicious contributor
+# can't trigger a live mutation. Scheduled runs skip when live creds are unset.
 #
 # To run:
 #   gh workflow run live-smoke -f schema_family=pam-environment
@@ -17,6 +18,8 @@ name: live-smoke
 # it from `preview-gated` to `supported`.
 
 on:
+  schedule:
+    - cron: "0 6 * * 1"
   workflow_dispatch:
     inputs:
       schema_family:
@@ -37,12 +40,18 @@ concurrency:
 
 jobs:
   live-smoke:
-    name: live smoke (${{ inputs.schema_family }}.${{ inputs.schema_version }})
+    # workflow_dispatch inputs are unset on schedule; fall back to defaults below.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && secrets.KEEPER_LIVE_KSM_RECORD_UID != '' && secrets.KEEPER_CONFIG_B64 != '')
+    name: live smoke (${{ github.event.inputs.schema_family || 'pam-environment' }}.${{ github.event.inputs.schema_version || 'v1' }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       KEEPER_LIVE_TENANT: "1"
       KEEPER_LIVE_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_KSM_RECORD_UID }}
+      SCHEMA_FAMILY: ${{ github.event.inputs.schema_family || 'pam-environment' }}
+      SCHEMA_VERSION: ${{ github.event.inputs.schema_version || 'v1' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,9 +75,6 @@ jobs:
             tenant_alias: ci-live-smoke
           YAML
       - name: run live-smoke
-        env:
-          SCHEMA_FAMILY: ${{ inputs.schema_family }}
-          SCHEMA_VERSION: ${{ inputs.schema_version }}
         run: |
           mkdir -p evidence
           keeper-manifest live-smoke \
@@ -91,7 +97,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: live-smoke-evidence-${{ inputs.schema_family }}-${{ inputs.schema_version }}
+          name: live-smoke-evidence-${{ env.SCHEMA_FAMILY }}-${{ env.SCHEMA_VERSION }}
           path: evidence/
           if-no-files-found: error
           retention-days: 30

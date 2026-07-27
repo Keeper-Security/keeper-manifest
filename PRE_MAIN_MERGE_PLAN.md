@@ -24,10 +24,11 @@ absorption reviewer will read first.
 | Manifest families | 58 registered / 63 schema files |
 | Commander pin | `18.0.13` (published) + `upstream/release` tip probes |
 | Newest live-proof artefact | Commander `18.0.11` (2026-07-08) |
-| Ruff (project config) | clean |
-| Ruff (extended ruleset) | 3,450 findings, ungated |
-| Bandit | 150 findings (1 Medium B310, 149 Low) |
-| Radon | 79 blocks graded D/E/F; 22 files at maintainability grade C |
+| Ruff (project config) | clean (0 errors) |
+| Ruff (extended ruleset) | 30,403 findings at --select ALL, ungated |
+| Bandit | 1,022 findings (15 Medium, 1,007 Low) across 108,036 LOC |
+| Radon | 85 blocks graded D/E/F; 22 files at maintainability grade C |
+| Test coverage | 82.09% (floor set at 81) |
 | Coverage gate | none configured |
 
 ## Executor rules
@@ -131,6 +132,18 @@ warn-only decision and its owner.
 
 Status: OPEN
 
+### PM-106 · MEDIUM · Triage the 15 bandit Medium findings
+
+The 2026-07-27 bandit run reports 15 Medium-severity findings, up from 1 (B310)
+in the July baseline. Some of that rise is the broader scan scope, but Medium
+findings are actionable and must each be either fixed or annotated with
+`# nosec <code>  # <reason>`.
+
+Verify: `.venv-e2e/bin/python -m bandit -r keeper_manifest -ll` reports zero
+un-annotated Medium findings.
+
+Status: OPEN
+
 ---
 
 ## WAVE 2 — code health
@@ -220,8 +233,8 @@ Status: OPEN
 
 ### PM-207 · LOW · Record the extended-ruff posture
 
-Project ruff config is clean; the extended ruleset reports 3,450 findings with
-no gate. That may be a deliberate decision, but nothing records it as one — it
+Project ruff config is clean; the extended ruleset reports 30,403 findings at
+`--select ALL` with no gate. That may be a deliberate decision, but nothing records it as one — it
 reads as neglect.
 
 Fix: add a short section to `CONTRIBUTING.md` (or `AGENTS.md`) stating which

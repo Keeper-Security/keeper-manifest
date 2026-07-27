@@ -88,3 +88,7 @@ demo/
 .km_*.sh
 .commander-config-*.json
 *.commander-config.json
+
+# Large regenerable tool output (regenerate via remediation-appendix/README.md)
+remediation-appendix/appendix-ruff-extended.txt
+remediation-appendix/appendix-bandit.txt

@@ -1,3 +1,5 @@
+# Intentionally advisory (warn-only): deptry findings are reviewed manually
+# rather than blocking merges while dependency hygiene rules are calibrated.
 name: Dependency hygiene
 
 on:

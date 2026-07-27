@@ -227,3 +227,7 @@ filterwarnings = []
 [tool.coverage.run]
 # Coverage configuration
 relative_files = true
+source = ["keeper_manifest"]
+
+[tool.coverage.report]
+fail_under = 81
