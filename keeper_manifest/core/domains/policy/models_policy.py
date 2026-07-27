@@ -409,6 +409,155 @@ def _enforcement_row_from_flags(role_id: str, flags: Mapping[str, Any]) -> dict[
     return row
 
 
+def _create_changes_when_no_live(
+    desired: list[tuple[str, str, str, dict[str, Any]]],
+    manifest_name: str,
+) -> list[Change]:
+    return [
+        Change(
+            kind=ChangeKind.CREATE,
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            title=title,
+            before={},
+            after=payload,
+            manifest_name=manifest_name,
+        )
+        for uid_ref, resource_type, title, payload in desired
+    ]
+
+
+def _enforcement_index_from_live(live: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    return {
+        role_id: _enforcement_row_from_flags(role_id, flags)
+        for role_id, flags in live.items()
+        if isinstance(flags, Mapping)
+    }
+
+
+def _live_row_indexes(
+    live_rows: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[tuple[str, str], dict[str, Any]]]:
+    by_uid_ref = {
+        str(row["uid_ref"]): row for row in live_rows if row.get("uid_ref") not in (None, "")
+    }
+    by_title = {
+        (_row_resource_type(row), str(row.get("name") or row.get("title") or "")): row
+        for row in live_rows
+    }
+    return by_uid_ref, by_title
+
+
+def _policy_change_kind(before: Mapping[str, Any], payload: Mapping[str, Any]) -> ChangeKind:
+    if _canonical_json(before) == _canonical_json(payload):
+        return ChangeKind.NOOP
+    return ChangeKind.UPDATE
+
+
+def _before_from_enforcement_row(
+    uid_ref: str,
+    title: str,
+    payload: Mapping[str, Any],
+    enf_row: Mapping[str, Any],
+) -> dict[str, Any]:
+    before: dict[str, Any] = {
+        "uid_ref": uid_ref,
+        "name": title,
+        "role_uid_ref": payload.get("role_uid_ref", ""),
+        "policy_type": payload.get("policy_type", ""),
+    }
+    for local_field in payload:
+        if local_field in enf_row:
+            before[local_field] = enf_row[local_field]
+        elif local_field not in before:
+            before[local_field] = payload[local_field]
+    return before
+
+
+def _try_enforcement_change(
+    uid_ref: str,
+    resource_type: str,
+    title: str,
+    payload: dict[str, Any],
+    enforcement_by_role: Mapping[str, Mapping[str, Any]],
+    manifest_name: str,
+) -> Change | None:
+    role_id = policy_role_identifier(payload)
+    if not role_id:
+        return None
+    enf_row = enforcement_by_role.get(role_id)
+    if enf_row is None:
+        return None
+    before = _before_from_enforcement_row(uid_ref, title, payload, enf_row)
+    kind = _policy_change_kind(before, payload)
+    return Change(
+        kind=kind,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        title=title,
+        keeper_uid=role_id,
+        before=before,
+        after=payload,
+        reason="no drift" if kind is ChangeKind.NOOP else None,
+        manifest_name=manifest_name,
+    )
+
+
+def _change_for_desired_live_row(
+    uid_ref: str,
+    resource_type: str,
+    title: str,
+    payload: dict[str, Any],
+    live_row: Mapping[str, Any],
+    manifest_name: str,
+) -> Change:
+    before = _normalise_live_payload(live_row)
+    kind = _policy_change_kind(before, payload)
+    return Change(
+        kind=kind,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        title=title,
+        keeper_uid=str(live_row.get("keeper_uid") or ""),
+        before=before,
+        after=payload,
+        reason="no drift" if kind is ChangeKind.NOOP else None,
+        manifest_name=manifest_name,
+    )
+
+
+def _unmatched_live_row_changes(
+    live_rows: list[dict[str, Any]],
+    matched: set[int],
+    *,
+    allow_delete: bool,
+    manifest_name: str,
+) -> list[Change]:
+    changes: list[Change] = []
+    for row in live_rows:
+        if id(row) in matched:
+            continue
+        resource_type = _row_resource_type(row)
+        if resource_type not in _POLICY_BLOCK_BY_RESOURCE:
+            continue
+        title = str(row.get("name") or row.get("title") or row.get("uid_ref") or resource_type)
+        kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
+        changes.append(
+            Change(
+                kind=kind,
+                uid_ref=str(row.get("uid_ref") or ""),
+                resource_type=resource_type,
+                title=title,
+                keeper_uid=str(row.get("keeper_uid") or ""),
+                before=_normalise_live_payload(row),
+                after={},
+                reason=None if allow_delete else "delete requires --allow-delete",
+                manifest_name=manifest_name,
+            )
+        )
+    return changes
+
+
 def compute_policy_diff(
     manifest: PolicyManifestV1,
     live: Mapping[str, Any] | list[Mapping[str, Any]] | None = None,
@@ -429,80 +578,28 @@ def compute_policy_diff(
     name = manifest_name or manifest.name
     desired = _desired_policy_objects(manifest)
     if live is None:
-        return [
-            Change(
-                kind=ChangeKind.CREATE,
-                uid_ref=uid_ref,
-                resource_type=resource_type,
-                title=title,
-                before={},
-                after=payload,
-                manifest_name=name,
-            )
-            for uid_ref, resource_type, title, payload in desired
-        ]
+        return _create_changes_when_no_live(desired, name)
 
-    # Build a role_id → enforcement_row index when live is the compact format
-    # returned by discover_policies.
     enforcement_by_role: dict[str, dict[str, Any]] = {}
     if isinstance(live, Mapping) and _is_enforcement_live_dict(live):
-        enforcement_by_role = {
-            role_id: _enforcement_row_from_flags(role_id, flags)
-            for role_id, flags in live.items()
-            if isinstance(flags, Mapping)
-        }
+        enforcement_by_role = _enforcement_index_from_live(live)
 
     live_rows = _live_policy_rows(live)
-    by_uid_ref = {
-        str(row["uid_ref"]): row for row in live_rows if row.get("uid_ref") not in (None, "")
-    }
-    by_title = {
-        (_row_resource_type(row), str(row.get("name") or row.get("title") or "")): row
-        for row in live_rows
-    }
+    by_uid_ref, by_title = _live_row_indexes(live_rows)
     matched: set[int] = set()
     changes: list[Change] = []
 
     for uid_ref, resource_type, title, payload in desired:
         live_row = by_uid_ref.get(uid_ref) or by_title.get((resource_type, title))
 
-        # Fall back to enforcement_by_role lookup when compact live format is used
         if live_row is None and enforcement_by_role:
-            role_id = policy_role_identifier(payload)
-            if role_id:
-                enf_row = enforcement_by_role.get(role_id)
-                if enf_row is not None:
-                    # Build a normalised before-dict that mirrors the desired payload shape
-                    before: dict[str, Any] = {
-                        "uid_ref": uid_ref,
-                        "name": title,
-                        "role_uid_ref": payload.get("role_uid_ref", ""),
-                        "policy_type": payload.get("policy_type", ""),
-                    }
-                    for local_field in payload:
-                        if local_field in enf_row:
-                            before[local_field] = enf_row[local_field]
-                        elif local_field not in before:
-                            before[local_field] = payload[local_field]
-                    kind = (
-                        ChangeKind.NOOP
-                        if _canonical_json(before) == _canonical_json(payload)
-                        else ChangeKind.UPDATE
-                    )
-                    changes.append(
-                        Change(
-                            kind=kind,
-                            uid_ref=uid_ref,
-                            resource_type=resource_type,
-                            title=title,
-                            keeper_uid=role_id,
-                            before=before,
-                            after=payload,
-                            reason="no drift" if kind is ChangeKind.NOOP else None,
-                            manifest_name=name,
-                        )
-                    )
-                    continue
+            enf_change = _try_enforcement_change(
+                uid_ref, resource_type, title, payload, enforcement_by_role, name
+            )
+            if enf_change is not None:
+                changes.append(enf_change)
+                continue
+
         if live_row is None:
             changes.append(
                 Change(
@@ -516,49 +613,19 @@ def compute_policy_diff(
                 )
             )
             continue
+
         matched.add(id(live_row))
-        before = _normalise_live_payload(live_row)
-        kind = (
-            ChangeKind.NOOP
-            if _canonical_json(before) == _canonical_json(payload)
-            else ChangeKind.UPDATE
-        )
         changes.append(
-            Change(
-                kind=kind,
-                uid_ref=uid_ref,
-                resource_type=resource_type,
-                title=title,
-                keeper_uid=str(live_row.get("keeper_uid") or ""),
-                before=before,
-                after=payload,
-                reason="no drift" if kind is ChangeKind.NOOP else None,
-                manifest_name=name,
+            _change_for_desired_live_row(
+                uid_ref, resource_type, title, payload, live_row, name
             )
         )
 
-    for row in live_rows:
-        if id(row) in matched:
-            continue
-        resource_type = _row_resource_type(row)
-        if resource_type not in _POLICY_BLOCK_BY_RESOURCE:
-            continue
-        title = str(row.get("name") or row.get("title") or row.get("uid_ref") or resource_type)
-        kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
-        changes.append(
-            Change(
-                kind=kind,
-                uid_ref=str(row.get("uid_ref") or ""),
-                resource_type=resource_type,
-                title=title,
-                keeper_uid=str(row.get("keeper_uid") or ""),
-                before=_normalise_live_payload(row),
-                after={},
-                reason=None if allow_delete else "delete requires --allow-delete",
-                manifest_name=name,
-            )
+    changes.extend(
+        _unmatched_live_row_changes(
+            live_rows, matched, allow_delete=allow_delete, manifest_name=name
         )
-
+    )
     return changes
 
 

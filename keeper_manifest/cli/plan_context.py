@@ -346,19 +346,184 @@ def _epm_policy_live_rules_from_snapshot(
     return live, conflicts
 
 
-def _load_plan_context(
+
+@dataclass
+class _PlanManifestSlots:
+    """Unpacked manifest family slots produced from a typed declarative load."""
+
+    pam: Manifest | None = None
+    vault: VaultManifestV1 | None = None
+    sharing: SharingManifestV1 | None = None
+    msp: MspManifestV1 | None = None
+    identity: IdentityManifestV1 | None = None
+    ksm: KsmManifestV1 | None = None
+    pam_extended: PamExtendedManifestV1 | None = None
+    epm: EpmManifestV1 | None = None
+    terraform: TerraformIntegrationManifestV1 | None = None
+    k8s_eso: K8sEsoManifestV1 | None = None
+    siem: SiemManifestV1 | None = None
+    events: EventsManifestV1 | None = None
+    epm_policy: EpmPolicyManifestV1 | None = None
+    rotation: RotationPolicyManifestV1 | None = None
+    jit: JitManifestV1 | None = None
+    scim: ScimManifestV1 | None = None
+    enterprise: EnterpriseManifestV1 | None = None
+    enterprise_api_key: EnterpriseApiKeyManifestV1 | None = None
+    privileged_access: PrivilegedAccessManifestV1 | None = None
+    nhi: NhiAgentManifest | None = None
+    ai_agent: AiAgentManifest | None = None
+    agentic_skill_policy: AgenticSkillPolicyManifest | None = None
+    agent_memory_policy: AgentMemoryPolicyManifest | None = None
+    mcp_allowlist: McpAllowlistManifest | None = None
+    workflow: WorkflowManifestV1 | None = None
+    saas_rotation: SaaSRotationManifestV1 | None = None
+    secrets_sync: SecretsSyncManifestV1 | None = None
+    email: OutboundEmailManifestV1 | None = None
+    ai_act: AiActProfileManifestV1 | None = None
+    ai_policy: AiPolicyManifestV1 | None = None
+    ai_token: AiTokenManifestV1 | None = None
+    cmmc: CmmcProfileManifestV1 | None = None
+    dora: DoraProfileManifestV1 | None = None
+    pqc: PqcPolicyManifestV1 | None = None
+    itsm_gate: ItsmApprovalGateManifestV1 | None = None
+    slack_gate: SlackApprovalGateManifestV1 | None = None
+    mcp_binding: McpSecretsBindingManifestV1 | None = None
+    spiffe: SpiffeBindingManifestV1 | None = None
+    workflow_gate: WorkflowGateManifestV1 | None = None
+    trust_chain: TrustChainManifestV1 | None = None
+    connection_profile_m: PamConnectionProfileManifestV1 | None = None
+    db_access: DbAccessPolicyManifestV1 | None = None
+    gateway_ha: GatewayHaManifestV1 | None = None
+    tunnel_m: TunnelManifestV1 | None = None
+    pipeline_env: PipelineEphemeralManifestV1 | None = None
+    cloud_jit: CloudJitManifestV1 | None = None
+    compliance_m: ComplianceBundleManifestV1 | None = None
+    cspm: CspmRemediationManifestV1 | None = None
+    evidence_stream: ContinuousEvidenceStreamManifestV1 | None = None
+    secret_scanner: SecretScannerBridgeManifestV1 | None = None
+    device_approval: DeviceApprovalManifestV1 | None = None
+    automator: AutomatorManifestV1 | None = None
+    keeper_drive_m: KeeperDriveManifestV1 | None = None
+    agent_kit_m: AgentKitManifestV1 | None = None
+    policy: PolicyManifestV1 | None = None
+    admin_bootstrap: MspTargetAdminBootstrapManifestV1 | None = None
+    manifest_spec_m: KeeperManifestSpecManifestV1 | None = None
+
+
+@dataclass
+class _PlanLiveState:
+    live: list[LiveRecord] = field(default_factory=list)
+    live_msp: list[dict[str, Any]] = field(default_factory=list)
+    live_ksm: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    live_record_type_defs: list[dict[str, Any]] = field(default_factory=list)
+    live_enterprise: dict[str, Any] | None = None
+    live_enterprise_api_keys: Any = field(default_factory=lambda: {"api_keys": []})
+    live_identity_configuration: dict[str, Any] = field(default_factory=dict)
+    live_events_configuration: dict[str, Any] = field(default_factory=dict)
+    live_rotation_policies: dict[str, Any] = field(default_factory=dict)
+    live_policies: dict[str, Any] = field(default_factory=dict)
+    live_saas_rotation: dict[str, Any] = field(default_factory=dict)
+    live_secrets_sync: dict[str, Any] = field(default_factory=dict)
+    live_email_configs: dict[str, Any] = field(default_factory=dict)
+    live_scim_endpoints: dict[str, Any] = field(default_factory=dict)
+    live_tunnel_configs: dict[str, Any] = field(default_factory=dict)
+    live_connection_profiles: dict[str, Any] = field(default_factory=dict)
+    live_gateway_ha: dict[str, Any] = field(default_factory=dict)
+    live_privileged_access: dict[str, Any] = field(default_factory=dict)
+    live_pam_extended: dict[str, Any] = field(default_factory=dict)
+    live_keeper_drive: dict[str, Any] = field(default_factory=dict)
+    live_workflows: dict[str, Any] = field(default_factory=dict)
+    live_workflow_gates: dict[str, Any] = field(default_factory=dict)
+    live_siem_alerts: dict[str, Any] = field(default_factory=dict)
+    live_epm_policies: dict[str, Any] = field(default_factory=dict)
+    live_epm_policy_rules: dict[str, Any] = field(default_factory=dict)
+    live_epm_policy_conflicts: list[Change] = field(default_factory=list)
+    live_admin_bootstrap_users: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _plan_manifest_slot_loader(
+    field_name: str,
+) -> Callable[[Any], _PlanManifestSlots]:
+    def _load(manifest: Any) -> _PlanManifestSlots:
+        return _PlanManifestSlots(**{field_name: manifest})
+
+    return _load
+
+
+_MANIFEST_SLOT_LOADERS: dict[type[Any], Callable[[Any], _PlanManifestSlots]] = {
+    Manifest: _plan_manifest_slot_loader("pam"),
+    VaultManifestV1: _plan_manifest_slot_loader("vault"),
+    SharingManifestV1: _plan_manifest_slot_loader("sharing"),
+    MspManifestV1: _plan_manifest_slot_loader("msp"),
+    IdentityManifestV1: _plan_manifest_slot_loader("identity"),
+    KsmManifestV1: _plan_manifest_slot_loader("ksm"),
+    PamExtendedManifestV1: _plan_manifest_slot_loader("pam_extended"),
+    EpmManifestV1: _plan_manifest_slot_loader("epm"),
+    TerraformIntegrationManifestV1: _plan_manifest_slot_loader("terraform"),
+    K8sEsoManifestV1: _plan_manifest_slot_loader("k8s_eso"),
+    SiemManifestV1: _plan_manifest_slot_loader("siem"),
+    EventsManifestV1: _plan_manifest_slot_loader("events"),
+    EpmPolicyManifestV1: _plan_manifest_slot_loader("epm_policy"),
+    RotationPolicyManifestV1: _plan_manifest_slot_loader("rotation"),
+    JitManifestV1: _plan_manifest_slot_loader("jit"),
+    ScimManifestV1: _plan_manifest_slot_loader("scim"),
+    EnterpriseManifestV1: _plan_manifest_slot_loader("enterprise"),
+    EnterpriseApiKeyManifestV1: _plan_manifest_slot_loader("enterprise_api_key"),
+    PrivilegedAccessManifestV1: _plan_manifest_slot_loader("privileged_access"),
+    NhiAgentManifest: _plan_manifest_slot_loader("nhi"),
+    AiAgentManifest: _plan_manifest_slot_loader("ai_agent"),
+    AgenticSkillPolicyManifest: _plan_manifest_slot_loader("agentic_skill_policy"),
+    AgentMemoryPolicyManifest: _plan_manifest_slot_loader("agent_memory_policy"),
+    McpAllowlistManifest: _plan_manifest_slot_loader("mcp_allowlist"),
+    WorkflowManifestV1: _plan_manifest_slot_loader("workflow"),
+    SaaSRotationManifestV1: _plan_manifest_slot_loader("saas_rotation"),
+    SecretsSyncManifestV1: _plan_manifest_slot_loader("secrets_sync"),
+    OutboundEmailManifestV1: _plan_manifest_slot_loader("email"),
+    AiActProfileManifestV1: _plan_manifest_slot_loader("ai_act"),
+    AiPolicyManifestV1: _plan_manifest_slot_loader("ai_policy"),
+    AiTokenManifestV1: _plan_manifest_slot_loader("ai_token"),
+    CmmcProfileManifestV1: _plan_manifest_slot_loader("cmmc"),
+    DoraProfileManifestV1: _plan_manifest_slot_loader("dora"),
+    PqcPolicyManifestV1: _plan_manifest_slot_loader("pqc"),
+    ItsmApprovalGateManifestV1: _plan_manifest_slot_loader("itsm_gate"),
+    SlackApprovalGateManifestV1: _plan_manifest_slot_loader("slack_gate"),
+    McpSecretsBindingManifestV1: _plan_manifest_slot_loader("mcp_binding"),
+    SpiffeBindingManifestV1: _plan_manifest_slot_loader("spiffe"),
+    WorkflowGateManifestV1: _plan_manifest_slot_loader("workflow_gate"),
+    TrustChainManifestV1: _plan_manifest_slot_loader("trust_chain"),
+    PamConnectionProfileManifestV1: _plan_manifest_slot_loader("connection_profile_m"),
+    DbAccessPolicyManifestV1: _plan_manifest_slot_loader("db_access"),
+    GatewayHaManifestV1: _plan_manifest_slot_loader("gateway_ha"),
+    TunnelManifestV1: _plan_manifest_slot_loader("tunnel_m"),
+    PipelineEphemeralManifestV1: _plan_manifest_slot_loader("pipeline_env"),
+    CloudJitManifestV1: _plan_manifest_slot_loader("cloud_jit"),
+    ComplianceBundleManifestV1: _plan_manifest_slot_loader("compliance_m"),
+    CspmRemediationManifestV1: _plan_manifest_slot_loader("cspm"),
+    ContinuousEvidenceStreamManifestV1: _plan_manifest_slot_loader("evidence_stream"),
+    SecretScannerBridgeManifestV1: _plan_manifest_slot_loader("secret_scanner"),
+    DeviceApprovalManifestV1: _plan_manifest_slot_loader("device_approval"),
+    AutomatorManifestV1: _plan_manifest_slot_loader("automator"),
+    KeeperDriveManifestV1: _plan_manifest_slot_loader("keeper_drive_m"),
+    AgentKitManifestV1: _plan_manifest_slot_loader("agent_kit_m"),
+    PolicyManifestV1: _plan_manifest_slot_loader("policy"),
+    MspTargetAdminBootstrapManifestV1: _plan_manifest_slot_loader("admin_bootstrap"),
+    KeeperManifestSpecManifestV1: _plan_manifest_slot_loader("manifest_spec_m"),
+}
+
+
+def _unpack_typed_manifest(typed: Any) -> _PlanManifestSlots:
+    loader = _MANIFEST_SLOT_LOADERS.get(type(typed))
+    if loader is None:
+        return _PlanManifestSlots()
+    return loader(typed)
+
+
+def _read_plan_lock_intents(
     ctx: click.Context,
     manifest_path: Path,
     *,
-    make_provider: Callable[..., Any] | None = None,
-) -> PlanLoadBundle:
-    merged_base_path = ctx.obj.get("_merged_manifest_base_path")
-    merged_document = ctx.obj.get("_merged_manifest_document")
-    use_merged_document = (
-        isinstance(merged_document, dict)
-        and isinstance(merged_base_path, Path)
-        and manifest_path.resolve() == merged_base_path.resolve()
-    )
+    use_merged_document: bool,
+) -> None:
     try:
         if use_merged_document:
             lock_intents = ctx.obj.get("_merged_lock_intents") or {}
@@ -373,11 +538,20 @@ def _load_plan_context(
     except ManifestError as exc:
         click.echo(f"manifest error: {exc}", err=True)
         sys.exit(EXIT_GENERIC)
+
+
+def _load_plan_typed_manifest(
+    ctx: click.Context,
+    manifest_path: Path,
+    *,
+    use_merged_document: bool,
+    merged_document: dict[str, Any] | None,
+) -> Any:
     try:
         if use_merged_document:
-            typed = load_declarative_manifest_document(merged_document)
-        else:
-            typed = load_declarative_manifest(manifest_path)
+            assert merged_document is not None
+            return load_declarative_manifest_document(merged_document)
+        return load_declarative_manifest(manifest_path)
     except SchemaError as exc:
         click.echo(f"validation failed: {exc}", err=True)
         sys.exit(EXIT_SCHEMA)
@@ -388,422 +562,845 @@ def _load_plan_context(
         _echo_capability_error("capability error", exc)
         sys.exit(EXIT_CAPABILITY)
     except UnsupportedFamilyError as exc:
-        try:
-            document = (
-                merged_document if use_merged_document else read_manifest_document(manifest_path)
-            )
-            family = validate_manifest(document)
-        except (SchemaError, RefError, CapabilityError, ManifestError) as fallback_exc:
-            if isinstance(fallback_exc, CapabilityError):
-                _echo_capability_error("capability error", fallback_exc)
-            else:
-                click.echo(f"capability error: {redact(str(fallback_exc))}", err=True)
-            sys.exit(EXIT_CAPABILITY)
-        if family == ROTATION_POLICY_FAMILY:
-            try:
-                typed = RotationPolicyManifestV1.model_validate(document)
-            except (ValueError, TypeError) as rotation_exc:
-                click.echo(f"validation failed: typed validation failed: {rotation_exc}", err=True)
-                sys.exit(EXIT_SCHEMA)
-        elif family == EPM_POLICY_FAMILY:
-            try:
-                typed = EpmPolicyManifestV1.model_validate(document)
-            except (ValueError, TypeError) as epm_policy_exc:
-                click.echo(
-                    f"validation failed: typed validation failed: {epm_policy_exc}",
-                    err=True,
-                )
-                sys.exit(EXIT_SCHEMA)
-        else:
-            _echo_capability_error("capability error", exc)
-            sys.exit(EXIT_CAPABILITY)
+        return _load_plan_typed_manifest_unsupported_fallback(
+            ctx, manifest_path, use_merged_document=use_merged_document,
+            merged_document=merged_document, exc=exc,
+        )
     except ManifestError as exc:
         click.echo(f"manifest error: {exc}", err=True)
         sys.exit(EXIT_GENERIC)
 
-    pam = vault = sharing = msp = identity = ksm = pam_extended = epm = None
-    terraform = k8s_eso = siem = events = epm_policy = rotation = jit = None
-    scim = enterprise = enterprise_api_key = privileged_access = nhi = None
-    ai_agent = agentic_skill_policy = agent_memory_policy = mcp_allowlist = None
-    workflow = saas_rotation = ai_act = ai_policy = ai_token = cmmc = None
-    secrets_sync = email = None
-    dora = pqc = itsm_gate = slack_gate = mcp_binding = spiffe = None
-    workflow_gate = trust_chain = connection_profile_m = db_access = None
-    gateway_ha = tunnel_m = pipeline_env = cloud_jit = compliance_m = None
-    cspm = evidence_stream = secret_scanner = device_approval = automator = None
-    keeper_drive_m = agent_kit_m = policy = admin_bootstrap = manifest_spec_m = None
 
-    match typed:
-        case Manifest() as pam_manifest:
-            pam = pam_manifest
-        case VaultManifestV1() as vault_manifest:
-            vault = vault_manifest
-        case SharingManifestV1() as sharing_manifest:
-            sharing = sharing_manifest
-        case MspManifestV1() as msp_manifest:
-            msp = msp_manifest
-        case IdentityManifestV1() as identity_manifest:
-            identity = identity_manifest
-        case KsmManifestV1() as ksm_manifest:
-            ksm = ksm_manifest
-        case PamExtendedManifestV1() as pam_extended_manifest:
-            pam_extended = pam_extended_manifest
-        case EpmManifestV1() as epm_manifest:
-            epm = epm_manifest
-        case TerraformIntegrationManifestV1() as terraform_manifest:
-            terraform = terraform_manifest
-        case K8sEsoManifestV1() as k8s_eso_manifest:
-            k8s_eso = k8s_eso_manifest
-        case SiemManifestV1() as siem_manifest:
-            siem = siem_manifest
-        case EventsManifestV1() as events_manifest:
-            events = events_manifest
-        case EpmPolicyManifestV1() as epm_policy_manifest:
-            epm_policy = epm_policy_manifest
-        case RotationPolicyManifestV1() as rotation_manifest:
-            rotation = rotation_manifest
-        case JitManifestV1() as jit_manifest:
-            jit = jit_manifest
-        case ScimManifestV1() as scim_manifest:
-            scim = scim_manifest
-        case EnterpriseManifestV1() as enterprise_manifest:
-            enterprise = enterprise_manifest
-        case EnterpriseApiKeyManifestV1() as enterprise_api_key_manifest:
-            enterprise_api_key = enterprise_api_key_manifest
-        case PrivilegedAccessManifestV1() as privileged_access_manifest:
-            privileged_access = privileged_access_manifest
-        case NhiAgentManifest() as nhi_manifest:
-            nhi = nhi_manifest
-        case AiAgentManifest() as ai_agent_manifest:
-            ai_agent = ai_agent_manifest
-        case AgenticSkillPolicyManifest() as agentic_skill_policy_manifest:
-            agentic_skill_policy = agentic_skill_policy_manifest
-        case AgentMemoryPolicyManifest() as agent_memory_policy_manifest:
-            agent_memory_policy = agent_memory_policy_manifest
-        case McpAllowlistManifest() as mcp_allowlist_manifest:
-            mcp_allowlist = mcp_allowlist_manifest
-        case WorkflowManifestV1() as workflow_manifest:
-            workflow = workflow_manifest
-        case SaaSRotationManifestV1() as saas_rotation_manifest:
-            saas_rotation = saas_rotation_manifest
-        case SecretsSyncManifestV1() as secrets_sync_manifest:
-            secrets_sync = secrets_sync_manifest
-        case OutboundEmailManifestV1() as email_manifest:
-            email = email_manifest
-        case AiActProfileManifestV1() as ai_act_manifest:
-            ai_act = ai_act_manifest
-        case AiPolicyManifestV1() as ai_policy_manifest:
-            ai_policy = ai_policy_manifest
-        case AiTokenManifestV1() as ai_token_manifest:
-            ai_token = ai_token_manifest
-        case CmmcProfileManifestV1() as cmmc_manifest:
-            cmmc = cmmc_manifest
-        case DoraProfileManifestV1() as dora_manifest:
-            dora = dora_manifest
-        case PqcPolicyManifestV1() as pqc_manifest:
-            pqc = pqc_manifest
-        case ItsmApprovalGateManifestV1() as itsm_gate_manifest:
-            itsm_gate = itsm_gate_manifest
-        case SlackApprovalGateManifestV1() as slack_gate_manifest:
-            slack_gate = slack_gate_manifest
-        case McpSecretsBindingManifestV1() as mcp_binding_manifest:
-            mcp_binding = mcp_binding_manifest
-        case SpiffeBindingManifestV1() as spiffe_manifest:
-            spiffe = spiffe_manifest
-        case WorkflowGateManifestV1() as workflow_gate_manifest:
-            workflow_gate = workflow_gate_manifest
-        case TrustChainManifestV1() as trust_chain_manifest:
-            trust_chain = trust_chain_manifest
-        case PamConnectionProfileManifestV1() as connection_profile_manifest:
-            connection_profile_m = connection_profile_manifest
-        case DbAccessPolicyManifestV1() as db_access_manifest:
-            db_access = db_access_manifest
-        case GatewayHaManifestV1() as gateway_ha_manifest:
-            gateway_ha = gateway_ha_manifest
-        case TunnelManifestV1() as tunnel_manifest:
-            tunnel_m = tunnel_manifest
-        case PipelineEphemeralManifestV1() as pipeline_env_manifest:
-            pipeline_env = pipeline_env_manifest
-        case CloudJitManifestV1() as cloud_jit_manifest:
-            cloud_jit = cloud_jit_manifest
-        case ComplianceBundleManifestV1() as compliance_manifest:
-            compliance_m = compliance_manifest
-        case CspmRemediationManifestV1() as cspm_manifest:
-            cspm = cspm_manifest
-        case ContinuousEvidenceStreamManifestV1() as evidence_stream_manifest:
-            evidence_stream = evidence_stream_manifest
-        case SecretScannerBridgeManifestV1() as secret_scanner_manifest:
-            secret_scanner = secret_scanner_manifest
-        case DeviceApprovalManifestV1() as device_approval_manifest:
-            device_approval = device_approval_manifest
-        case AutomatorManifestV1() as automator_manifest:
-            automator = automator_manifest
-        case KeeperDriveManifestV1() as keeper_drive_manifest:
-            keeper_drive_m = keeper_drive_manifest
-        case AgentKitManifestV1() as agent_kit_manifest:
-            agent_kit_m = agent_kit_manifest
-        case PolicyManifestV1() as policy_manifest:
-            policy = policy_manifest
-        case MspTargetAdminBootstrapManifestV1() as admin_bootstrap_manifest:
-            admin_bootstrap = admin_bootstrap_manifest
-        case KeeperManifestSpecManifestV1() as manifest_spec_manifest:
-            manifest_spec_m = manifest_spec_manifest
-    if pam is not None:
-        manifest_name = pam.name
-    elif msp is not None:
-        manifest_name = msp.name
-    elif rotation is not None:
-        manifest_name = rotation.name
-    elif jit is not None:
-        manifest_name = jit.name
-    elif identity is not None:
-        manifest_name = IDENTITY_FAMILY
-    elif events is not None:
-        manifest_name = events.name
-    elif pam_extended is not None:
-        manifest_name = PAM_EXTENDED_FAMILY
-    elif epm is not None:
-        manifest_name = EPM_FAMILY
-    elif terraform is not None:
-        manifest_name = TERRAFORM_FAMILY
-    elif k8s_eso is not None:
-        manifest_name = K8S_ESO_FAMILY
-    elif siem is not None:
-        manifest_name = siem.name or SIEM_FAMILY
-    elif scim is not None:
-        manifest_name = scim.name
-    elif workflow is not None:
-        manifest_name = "keeper-workflow"
-    elif saas_rotation is not None:
-        manifest_name = "keeper-saas-rotation"
-    elif secrets_sync is not None:
-        manifest_name = "keeper-secrets-sync"
-    elif email is not None:
-        manifest_name = email.name or EMAIL_FAMILY
-    elif epm_policy is not None:
-        manifest_name = EPM_POLICY_FAMILY
-    elif ai_act is not None:
-        manifest_name = manifest_path.stem
-    elif ai_policy is not None:
-        manifest_name = manifest_path.stem
-    elif ai_token is not None:
-        manifest_name = manifest_path.stem
-    elif cmmc is not None:
-        manifest_name = manifest_path.stem
-    elif dora is not None:
-        manifest_name = manifest_path.stem
-    elif pqc is not None:
-        manifest_name = manifest_path.stem
-    elif itsm_gate is not None:
-        manifest_name = manifest_path.stem
-    elif slack_gate is not None:
-        manifest_name = manifest_path.stem
-    elif mcp_binding is not None:
-        manifest_name = manifest_path.stem
-    elif spiffe is not None:
-        manifest_name = manifest_path.stem
-    elif workflow_gate is not None:
-        manifest_name = manifest_path.stem
-    elif trust_chain is not None:
-        manifest_name = manifest_path.stem
-    elif connection_profile_m is not None:
-        manifest_name = manifest_path.stem
-    elif db_access is not None:
-        manifest_name = manifest_path.stem
-    elif gateway_ha is not None:
-        manifest_name = manifest_path.stem
-    elif tunnel_m is not None:
-        manifest_name = manifest_path.stem
-    elif pipeline_env is not None:
-        manifest_name = manifest_path.stem
-    elif cloud_jit is not None:
-        manifest_name = manifest_path.stem
-    elif compliance_m is not None:
-        manifest_name = manifest_path.stem
-    elif cspm is not None:
-        manifest_name = manifest_path.stem
-    elif evidence_stream is not None:
-        manifest_name = manifest_path.stem
-    elif secret_scanner is not None:
-        manifest_name = manifest_path.stem
-    elif device_approval is not None:
-        manifest_name = manifest_path.stem
-    elif automator is not None:
-        manifest_name = manifest_path.stem
-    elif keeper_drive_m is not None:
-        manifest_name = manifest_path.stem
-    elif agent_kit_m is not None:
-        manifest_name = manifest_path.stem
-    elif policy is not None:
-        manifest_name = policy.name
-    elif agentic_skill_policy is not None:
-        manifest_name = agentic_skill_policy.name
-    elif agent_memory_policy is not None:
-        manifest_name = agent_memory_policy.name
-    elif mcp_allowlist is not None:
-        manifest_name = mcp_allowlist.name
-    elif admin_bootstrap is not None:
-        manifest_name = MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY
-    elif manifest_spec_m is not None:
-        manifest_name = manifest_spec_m.name or KEEPER_MANIFEST_SPEC_FAMILY
-    elif enterprise_api_key is not None:
-        manifest_name = manifest_path.stem
-    else:
-        manifest_name = manifest_path.stem
-
+def _load_plan_typed_manifest_unsupported_fallback(
+    ctx: click.Context,
+    manifest_path: Path,
+    *,
+    use_merged_document: bool,
+    merged_document: dict[str, Any] | None,
+    exc: UnsupportedFamilyError,
+) -> Any:
     try:
-        if pam is not None:
-            graph = build_graph(pam)
-            order = execution_order(graph)
-        elif vault is not None:
-            assert vault is not None
-            order = vault_record_apply_order(vault)
-        elif msp is not None:
-            order = msp_apply_order(msp)
-        elif sharing is not None:
-            order = sharing_apply_order(sharing)
-        elif rotation is not None:
-            order = _rotation_policy_apply_order(rotation)
-        elif jit is not None:
-            order = _jit_apply_order(jit)
-        elif scim is not None:
-            order = scim_apply_order(scim)
-        elif enterprise is not None:
-            build_enterprise_graph(enterprise)
-            order = enterprise_apply_order(enterprise)
-        elif enterprise_api_key is not None:
-            order = [row.uid_ref for row in enterprise_api_key.api_keys]
-        elif identity is not None:
-            order = [domain.name for domain in identity.domains]
-            order.extend(uid_ref for uid_ref, _kind in identity.iter_uid_refs())
-            if identity.outbound_email is not None:
-                order.append("outbound_email")
-        elif ksm is not None:
-            provider_name = ctx.obj.get("provider", "mock")
-            if provider_name == "service":
-                raise CapabilityError(
-                    reason=(
-                        f"{KSM_FAMILY} plan/apply is not implemented for {provider_name} provider"
-                    ),
-                    next_action=(
-                        "use `--provider commander` for supported KSM app lifecycle rows "
-                        "or `--provider mock` for full offline simulation"
-                    ),
-                )
-            order = ksm_apply_order(ksm)
-        elif events is not None:
-            order = [uid_ref for uid_ref, _kind in events.iter_uid_refs()]
-        elif pam_extended is not None:
-            order = [uid_ref for uid_ref, _kind in pam_extended.iter_object_refs()]
-        elif epm is not None:
-            order = [uid_ref for uid_ref, _kind in epm.iter_uid_refs()]
-            if epm.audit_config is not None:
-                order.append("audit_config")
-        elif epm_policy is not None:
-            order = [f"default_policies:{category}" for category in epm_policy.default_policies]
-            order.extend(
-                str(getattr(policy, "uid_ref", None) or policy.name)
-                for policy in epm_policy.policies
-            )
-        elif terraform is not None:
-            order = [
-                f"{row.keeper_manifest_family}:{row.tf_resource_type}"
-                for row in terraform.resource_mappings
-            ]
-        elif k8s_eso is not None:
-            order = k8s_eso_apply_order(k8s_eso)
-        elif siem is not None:
-            order = [uid_ref for uid_ref, _kind in siem.iter_uid_refs()]
-        elif privileged_access is not None:
-            order = [uid_ref for uid_ref, _kind in privileged_access.iter_uid_refs()]
-        elif nhi is not None:
-            order = [uid_ref for uid_ref, _kind in nhi.iter_uid_refs()]
-        elif ai_agent is not None:
-            order = [uid_ref for uid_ref, _kind in ai_agent.iter_uid_refs()]
-        elif agentic_skill_policy is not None:
-            order = [uid_ref for uid_ref, _kind in agentic_skill_policy.iter_uid_refs()]
-        elif agent_memory_policy is not None:
-            order = [uid_ref for uid_ref, _kind in agent_memory_policy.iter_uid_refs()]
-        elif mcp_allowlist is not None:
-            order = [uid_ref for uid_ref, _kind in mcp_allowlist.iter_uid_refs()]
-        elif workflow is not None:
-            order = [
-                c.uid_ref
-                for c in workflow.workflows + workflow.approvers + workflow.requests
-                if c.uid_ref
-            ]
-        elif saas_rotation is not None:
-            order = [
-                c.uid_ref
-                for c in (list(saas_rotation.rotations) + list(saas_rotation.bindings))
-                if c.uid_ref
-            ]
-        elif secrets_sync is not None:
-            order = [c.uid_ref for c in secrets_sync.sync_configs if c.uid_ref]
-        elif ai_act is not None:
-            order = []
-        elif ai_policy is not None:
-            order = []
-        elif ai_token is not None:
-            order = []
-        elif cmmc is not None:
-            order = []
-        elif dora is not None:
-            order = []
-        elif pqc is not None:
-            order = []
-        elif itsm_gate is not None:
-            order = []
-        elif slack_gate is not None:
-            order = []
-        elif mcp_binding is not None:
-            order = []
-        elif spiffe is not None:
-            order = []
-        elif workflow_gate is not None:
-            order = []
-        elif trust_chain is not None:
-            order = []
-        elif connection_profile_m is not None:
-            order = []
-        elif db_access is not None:
-            order = []
-        elif gateway_ha is not None:
-            order = []
-        elif tunnel_m is not None:
-            order = []
-        elif pipeline_env is not None:
-            order = []
-        elif cloud_jit is not None:
-            order = []
-        elif compliance_m is not None:
-            order = []
-        elif cspm is not None:
-            order = []
-        elif evidence_stream is not None:
-            order = []
-        elif secret_scanner is not None:
-            order = []
-        elif device_approval is not None:
-            order = [entry.uid_ref for entry in device_approval.approvals]
-        elif automator is not None:
-            order = [entry.uid_ref for entry in automator.automators]
-        elif keeper_drive_m is not None:
-            order = []
-        elif agent_kit_m is not None:
-            order = []
-        elif policy is not None:
-            order = policy_apply_order(policy)
-        elif admin_bootstrap is not None:
-            order = [row.uid_ref for row in admin_bootstrap.admin_bootstraps]
-        elif manifest_spec_m is not None:
-            order = [entry.uid_ref for entry in manifest_spec_m.specs]
+        document = merged_document if use_merged_document else read_manifest_document(manifest_path)
+        assert isinstance(document, dict)
+        family = validate_manifest(document)
+    except (SchemaError, RefError, CapabilityError, ManifestError) as fallback_exc:
+        if isinstance(fallback_exc, CapabilityError):
+            _echo_capability_error("capability error", fallback_exc)
         else:
-            raise CapabilityError(
-                "plan is not supported for this manifest family; "
-                "use `keeper-manifest validate` to check schema only",
-                next_action="keeper-manifest validate <path>",
+            click.echo(f"capability error: {redact(str(fallback_exc))}", err=True)
+        sys.exit(EXIT_CAPABILITY)
+    if family == ROTATION_POLICY_FAMILY:
+        try:
+            return RotationPolicyManifestV1.model_validate(document)
+        except (ValueError, TypeError) as rotation_exc:
+            click.echo(f"validation failed: typed validation failed: {rotation_exc}", err=True)
+            sys.exit(EXIT_SCHEMA)
+    if family == EPM_POLICY_FAMILY:
+        try:
+            return EpmPolicyManifestV1.model_validate(document)
+        except (ValueError, TypeError) as epm_policy_exc:
+            click.echo(
+                f"validation failed: typed validation failed: {epm_policy_exc}",
+                err=True,
             )
+            sys.exit(EXIT_SCHEMA)
+    _echo_capability_error("capability error", exc)
+    sys.exit(EXIT_CAPABILITY)
+
+
+def _resolve_plan_manifest_name(slots: _PlanManifestSlots, manifest_path: Path) -> str:
+    for attr, resolver in _PLAN_MANIFEST_NAME_RESOLVERS:
+        value = getattr(slots, attr)
+        if value is not None:
+            return resolver(value, manifest_path)
+    return manifest_path.stem
+
+
+def _manifest_name_from_stem(_manifest: Any, manifest_path: Path) -> str:
+    return manifest_path.stem
+
+
+def _manifest_name_siem(manifest: SiemManifestV1, _manifest_path: Path) -> str:
+    return manifest.name or SIEM_FAMILY
+
+
+def _manifest_name_email(manifest: OutboundEmailManifestV1, _manifest_path: Path) -> str:
+    return manifest.name or EMAIL_FAMILY
+
+
+def _manifest_name_manifest_spec(
+    manifest: KeeperManifestSpecManifestV1, _manifest_path: Path
+) -> str:
+    return manifest.name or KEEPER_MANIFEST_SPEC_FAMILY
+
+
+_PLAN_MANIFEST_NAME_RESOLVERS: list[
+    tuple[str, Callable[[Any, Path], str]]
+] = [
+    ("pam", lambda m, _p: m.name),
+    ("msp", lambda m, _p: m.name),
+    ("rotation", lambda m, _p: m.name),
+    ("jit", lambda m, _p: m.name),
+    ("identity", lambda _m, _p: IDENTITY_FAMILY),
+    ("events", lambda m, _p: m.name),
+    ("pam_extended", lambda _m, _p: PAM_EXTENDED_FAMILY),
+    ("epm", lambda _m, _p: EPM_FAMILY),
+    ("terraform", lambda _m, _p: TERRAFORM_FAMILY),
+    ("k8s_eso", lambda _m, _p: K8S_ESO_FAMILY),
+    ("siem", _manifest_name_siem),
+    ("scim", lambda m, _p: m.name),
+    ("workflow", lambda _m, _p: "keeper-workflow"),
+    ("saas_rotation", lambda _m, _p: "keeper-saas-rotation"),
+    ("secrets_sync", lambda _m, _p: "keeper-secrets-sync"),
+    ("email", _manifest_name_email),
+    ("epm_policy", lambda _m, _p: EPM_POLICY_FAMILY),
+    ("ai_act", _manifest_name_from_stem),
+    ("ai_policy", _manifest_name_from_stem),
+    ("ai_token", _manifest_name_from_stem),
+    ("cmmc", _manifest_name_from_stem),
+    ("dora", _manifest_name_from_stem),
+    ("pqc", _manifest_name_from_stem),
+    ("itsm_gate", _manifest_name_from_stem),
+    ("slack_gate", _manifest_name_from_stem),
+    ("mcp_binding", _manifest_name_from_stem),
+    ("spiffe", _manifest_name_from_stem),
+    ("workflow_gate", _manifest_name_from_stem),
+    ("trust_chain", _manifest_name_from_stem),
+    ("connection_profile_m", _manifest_name_from_stem),
+    ("db_access", _manifest_name_from_stem),
+    ("gateway_ha", _manifest_name_from_stem),
+    ("tunnel_m", _manifest_name_from_stem),
+    ("pipeline_env", _manifest_name_from_stem),
+    ("cloud_jit", _manifest_name_from_stem),
+    ("compliance_m", _manifest_name_from_stem),
+    ("cspm", _manifest_name_from_stem),
+    ("evidence_stream", _manifest_name_from_stem),
+    ("secret_scanner", _manifest_name_from_stem),
+    ("device_approval", _manifest_name_from_stem),
+    ("automator", _manifest_name_from_stem),
+    ("keeper_drive_m", _manifest_name_from_stem),
+    ("agent_kit_m", _manifest_name_from_stem),
+    ("policy", lambda m, _p: m.name),
+    ("agentic_skill_policy", lambda m, _p: m.name),
+    ("agent_memory_policy", lambda m, _p: m.name),
+    ("mcp_allowlist", lambda m, _p: m.name),
+    ("admin_bootstrap", lambda _m, _p: MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY),
+    ("manifest_spec_m", _manifest_name_manifest_spec),
+    ("enterprise_api_key", _manifest_name_from_stem),
+]
+
+
+def _plan_order_empty(_ctx: click.Context, _slots: _PlanManifestSlots) -> list[str]:
+    return []
+
+
+def _plan_order_pam(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.pam is not None
+    graph = build_graph(slots.pam)
+    return execution_order(graph)
+
+
+def _plan_order_vault(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.vault is not None
+    return vault_record_apply_order(slots.vault)
+
+
+def _plan_order_msp(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.msp is not None
+    return msp_apply_order(slots.msp)
+
+
+def _plan_order_sharing(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.sharing is not None
+    return sharing_apply_order(slots.sharing)
+
+
+def _plan_order_rotation(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.rotation is not None
+    return _rotation_policy_apply_order(slots.rotation)
+
+
+def _plan_order_jit(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.jit is not None
+    return _jit_apply_order(slots.jit)
+
+
+def _plan_order_scim(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.scim is not None
+    return scim_apply_order(slots.scim)
+
+
+def _plan_order_enterprise(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.enterprise is not None
+    build_enterprise_graph(slots.enterprise)
+    return enterprise_apply_order(slots.enterprise)
+
+
+def _plan_order_enterprise_api_key(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.enterprise_api_key is not None
+    return [row.uid_ref for row in slots.enterprise_api_key.api_keys]
+
+
+def _plan_order_identity(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.identity is not None
+    order = [domain.name for domain in slots.identity.domains]
+    order.extend(uid_ref for uid_ref, _kind in slots.identity.iter_uid_refs())
+    if slots.identity.outbound_email is not None:
+        order.append("outbound_email")
+    return order
+
+
+def _plan_order_ksm(ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.ksm is not None
+    provider_name = ctx.obj.get("provider", "mock")
+    if provider_name == "service":
+        raise CapabilityError(
+            reason=(f"{KSM_FAMILY} plan/apply is not implemented for {provider_name} provider"),
+            next_action=(
+                "use `--provider commander` for supported KSM app lifecycle rows "
+                "or `--provider mock` for full offline simulation"
+            ),
+        )
+    return ksm_apply_order(slots.ksm)
+
+
+def _plan_order_uid_ref_iter(_ctx: click.Context, slots: _PlanManifestSlots, attr: str) -> list[str]:
+    manifest = getattr(slots, attr)
+    assert manifest is not None
+    return [uid_ref for uid_ref, _kind in manifest.iter_uid_refs()]
+
+
+def _plan_order_events(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    return _plan_order_uid_ref_iter(_ctx, slots, "events")
+
+
+def _plan_order_pam_extended(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.pam_extended is not None
+    return [uid_ref for uid_ref, _kind in slots.pam_extended.iter_object_refs()]
+
+
+def _plan_order_epm(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.epm is not None
+    order = [uid_ref for uid_ref, _kind in slots.epm.iter_uid_refs()]
+    if slots.epm.audit_config is not None:
+        order.append("audit_config")
+    return order
+
+
+def _plan_order_epm_policy(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.epm_policy is not None
+    order = [f"default_policies:{category}" for category in slots.epm_policy.default_policies]
+    order.extend(
+        str(getattr(policy, "uid_ref", None) or policy.name)
+        for policy in slots.epm_policy.policies
+    )
+    return order
+
+
+def _plan_order_terraform(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.terraform is not None
+    return [
+        f"{row.keeper_manifest_family}:{row.tf_resource_type}"
+        for row in slots.terraform.resource_mappings
+    ]
+
+
+def _plan_order_workflow(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.workflow is not None
+    return [
+        c.uid_ref
+        for c in slots.workflow.workflows + slots.workflow.approvers + slots.workflow.requests
+        if c.uid_ref
+    ]
+
+
+def _plan_order_saas_rotation(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.saas_rotation is not None
+    return [
+        c.uid_ref
+        for c in (list(slots.saas_rotation.rotations) + list(slots.saas_rotation.bindings))
+        if c.uid_ref
+    ]
+
+
+def _plan_order_secrets_sync(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.secrets_sync is not None
+    return [c.uid_ref for c in slots.secrets_sync.sync_configs if c.uid_ref]
+
+
+def _plan_order_device_approval(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.device_approval is not None
+    return [entry.uid_ref for entry in slots.device_approval.approvals]
+
+
+def _plan_order_automator(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.automator is not None
+    return [entry.uid_ref for entry in slots.automator.automators]
+
+
+def _plan_order_policy(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.policy is not None
+    return policy_apply_order(slots.policy)
+
+
+def _plan_order_admin_bootstrap(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.admin_bootstrap is not None
+    return [row.uid_ref for row in slots.admin_bootstrap.admin_bootstraps]
+
+
+def _plan_order_manifest_spec(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.manifest_spec_m is not None
+    return [entry.uid_ref for entry in slots.manifest_spec_m.specs]
+
+
+def _plan_order_k8s_eso(_ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    assert slots.k8s_eso is not None
+    return k8s_eso_apply_order(slots.k8s_eso)
+
+
+_PLAN_ORDER_BUILDERS: list[tuple[str, Callable[[click.Context, _PlanManifestSlots], list[str]]]] = [
+    ("pam", _plan_order_pam),
+    ("vault", _plan_order_vault),
+    ("msp", _plan_order_msp),
+    ("sharing", _plan_order_sharing),
+    ("rotation", _plan_order_rotation),
+    ("jit", _plan_order_jit),
+    ("scim", _plan_order_scim),
+    ("enterprise", _plan_order_enterprise),
+    ("enterprise_api_key", _plan_order_enterprise_api_key),
+    ("identity", _plan_order_identity),
+    ("ksm", _plan_order_ksm),
+    ("events", _plan_order_events),
+    ("pam_extended", _plan_order_pam_extended),
+    ("epm", _plan_order_epm),
+    ("epm_policy", _plan_order_epm_policy),
+    ("terraform", _plan_order_terraform),
+    ("k8s_eso", _plan_order_k8s_eso),
+    ("siem", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "siem")),
+    ("privileged_access", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "privileged_access")),
+    ("nhi", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "nhi")),
+    ("ai_agent", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "ai_agent")),
+    ("agentic_skill_policy", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "agentic_skill_policy")),
+    ("agent_memory_policy", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "agent_memory_policy")),
+    ("mcp_allowlist", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "mcp_allowlist")),
+    ("workflow", _plan_order_workflow),
+    ("saas_rotation", _plan_order_saas_rotation),
+    ("secrets_sync", _plan_order_secrets_sync),
+    ("ai_act", _plan_order_empty),
+    ("ai_policy", _plan_order_empty),
+    ("ai_token", _plan_order_empty),
+    ("cmmc", _plan_order_empty),
+    ("dora", _plan_order_empty),
+    ("pqc", _plan_order_empty),
+    ("itsm_gate", _plan_order_empty),
+    ("slack_gate", _plan_order_empty),
+    ("mcp_binding", _plan_order_empty),
+    ("spiffe", _plan_order_empty),
+    ("workflow_gate", _plan_order_empty),
+    ("trust_chain", _plan_order_empty),
+    ("connection_profile_m", _plan_order_empty),
+    ("db_access", _plan_order_empty),
+    ("gateway_ha", _plan_order_empty),
+    ("tunnel_m", _plan_order_empty),
+    ("pipeline_env", _plan_order_empty),
+    ("cloud_jit", _plan_order_empty),
+    ("compliance_m", _plan_order_empty),
+    ("cspm", _plan_order_empty),
+    ("evidence_stream", _plan_order_empty),
+    ("secret_scanner", _plan_order_empty),
+    ("device_approval", _plan_order_device_approval),
+    ("automator", _plan_order_automator),
+    ("keeper_drive_m", _plan_order_empty),
+    ("agent_kit_m", _plan_order_empty),
+    ("policy", _plan_order_policy),
+    ("admin_bootstrap", _plan_order_admin_bootstrap),
+    ("manifest_spec_m", _plan_order_manifest_spec),
+]
+
+
+def _build_plan_execution_order(ctx: click.Context, slots: _PlanManifestSlots) -> list[str]:
+    for attr, builder in _PLAN_ORDER_BUILDERS:
+        if getattr(slots, attr) is not None:
+            return builder(ctx, slots)
+    raise CapabilityError(
+        "plan is not supported for this manifest family; "
+        "use `keeper-manifest validate` to check schema only",
+        next_action="keeper-manifest validate <path>",
+    )
+
+
+def _discover_plan_ksm_state(ctx: click.Context, provider: Any) -> dict[str, list[dict[str, Any]]]:
+    try:
+        discover_ksm_state = provider.discover_ksm_state
+    except AttributeError:
+        click.echo(
+            f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} has no KSM discovery support",
+            err=True,
+        )
+        sys.exit(EXIT_CAPABILITY)
+    try:
+        return discover_ksm_state()
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+
+
+def _discover_plan_msp_state(
+    ctx: click.Context, provider: Any, slots: _PlanManifestSlots
+) -> list[dict[str, Any]]:
+    assert slots.msp is not None
+    try:
+        discover_msp = getattr(provider, "discover_msp", None)
+        if discover_msp is not None:
+            return list(discover_msp(slots.msp) or [])
+        return provider.discover_managed_companies()
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+
+
+def _discover_plan_enterprise_state(
+    ctx: click.Context, provider: Any, slots: _PlanManifestSlots
+) -> dict[str, Any] | None:
+    assert slots.enterprise is not None
+    try:
+        discover_ent = provider.discover_enterprise
+    except AttributeError:
+        click.echo(
+            f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
+            "has no keeper-enterprise.v1 discovery support",
+            err=True,
+        )
+        sys.exit(EXIT_CAPABILITY)
+    framed_discover = getattr(provider, "discover_enterprise_for_target_mc", None)
+    try:
+        if framed_discover is not None and slots.enterprise.target_mc is not None:
+            return framed_discover(slots.enterprise.target_mc)
+        return discover_ent()
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+
+
+def _discover_plan_enterprise_api_keys(
+    ctx: click.Context, provider: Any, slots: _PlanManifestSlots
+) -> Any:
+    discover_api_keys = getattr(provider, "discover_enterprise_api_keys", None)
+    if discover_api_keys is None:
+        if ctx.obj.get("provider", "mock") != "mock":
+            click.echo(
+                f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
+                f"has no {ENTERPRISE_API_KEY_FAMILY} discovery support",
+                err=True,
+            )
+            sys.exit(EXIT_CAPABILITY)
+        return {"api_keys": []}
+    try:
+        return {"api_keys": discover_api_keys()}
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+
+
+def _discover_plan_workflow_gates(
+    ctx: click.Context, provider: Any, slots: _PlanManifestSlots
+) -> dict[str, Any]:
+    assert slots.workflow_gate is not None
+    discover_workflow_gates = getattr(provider, "discover_workflow_gates", None)
+    if discover_workflow_gates is None:
+        if ctx.obj.get("provider", "mock") != "mock":
+            click.echo(
+                f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
+                "has no workflow-gate.v1 discovery support",
+                err=True,
+            )
+            sys.exit(EXIT_CAPABILITY)
+        return {}
+    try:
+        return discover_workflow_gates(slots.workflow_gate)
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+
+
+def _discover_plan_siem_alerts(
+    ctx: click.Context, provider: Any, slots: _PlanManifestSlots
+) -> dict[str, Any]:
+    assert slots.siem is not None
+    discover_siem_alerts = getattr(provider, "discover_siem_alerts", None)
+    if discover_siem_alerts is None:
+        return {}
+    try:
+        return discover_siem_alerts(slots.siem)
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+
+
+def _discover_plan_epm_policy_state(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    *,
+    manifest_name: str,
+) -> tuple[dict[str, Any], dict[str, Any], list[Change]]:
+    assert slots.epm_policy is not None
+    live_epm_policies = _discover_optional_plan_state(
+        provider,
+        "discover_epm_policies",
+        slots.epm_policy,
+    )
+    live_epm_policy_rules, live_epm_policy_conflicts = _epm_policy_live_rules_from_snapshot(
+        live_epm_policies,
+        slots.epm_policy,
+        manifest_name=manifest_name,
+    )
+    return live_epm_policies, live_epm_policy_rules, live_epm_policy_conflicts
+
+
+_GENERIC_LIVE_SKIP_SLOT_ATTRS: tuple[str, ...] = (
+    "sharing",
+    "pam_extended",
+    "privileged_access",
+    "nhi",
+    "ai_agent",
+    "agentic_skill_policy",
+    "agent_memory_policy",
+    "mcp_allowlist",
+    "rotation",
+    "jit",
+    "scim",
+    "saas_rotation",
+    "secrets_sync",
+    "email",
+    "tunnel_m",
+    "epm",
+    "epm_policy",
+    "policy",
+    "enterprise_api_key",
+    "device_approval",
+    "automator",
+)
+
+
+def _should_discover_generic_live(slots: _PlanManifestSlots) -> bool:
+    return all(getattr(slots, attr) is None for attr in _GENERIC_LIVE_SKIP_SLOT_ATTRS)
+
+
+_PlanLiveDiscoveryHandler = Callable[
+    [click.Context, Any, _PlanManifestSlots, _PlanLiveState, str], None
+]
+
+
+def _plan_live_optional_handler(
+    slot_attr: str,
+    state_field: str,
+    discover_method: str,
+) -> _PlanLiveDiscoveryHandler:
+    def _handler(
+        _ctx: click.Context,
+        provider: Any,
+        slots: _PlanManifestSlots,
+        state: _PlanLiveState,
+        _manifest_name: str,
+    ) -> None:
+        manifest = getattr(slots, slot_attr)
+        assert manifest is not None
+        setattr(
+            state,
+            state_field,
+            _discover_optional_plan_state(provider, discover_method, manifest),
+        )
+
+    return _handler
+
+
+def _live_discover_admin_bootstrap(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    assert slots.admin_bootstrap is not None
+    state.live_admin_bootstrap_users = _load_admin_bootstrap_context(
+        ctx, provider, slots.admin_bootstrap
+    )
+
+
+def _live_discover_ksm(
+    ctx: click.Context,
+    provider: Any,
+    _slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    state.live_ksm = _discover_plan_ksm_state(ctx, provider)
+
+
+def _live_discover_msp(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    state.live_msp = _discover_plan_msp_state(ctx, provider, slots)
+
+
+def _live_discover_enterprise(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    state.live_enterprise = _discover_plan_enterprise_state(ctx, provider, slots)
+
+
+def _live_discover_enterprise_api_keys(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    state.live_enterprise_api_keys = _discover_plan_enterprise_api_keys(ctx, provider, slots)
+
+
+def _live_discover_epm_policy(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    manifest_name: str,
+) -> None:
+    (
+        state.live_epm_policies,
+        state.live_epm_policy_rules,
+        state.live_epm_policy_conflicts,
+    ) = _discover_plan_epm_policy_state(ctx, provider, slots, manifest_name=manifest_name)
+
+
+def _live_discover_workflow_gates(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    state.live_workflow_gates = _discover_plan_workflow_gates(ctx, provider, slots)
+
+
+def _live_discover_siem(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    state.live_siem_alerts = _discover_plan_siem_alerts(ctx, provider, slots)
+
+
+def _live_discover_generic(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    try:
+        state.live = provider.discover()
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+    if slots.vault is not None:
+        state.live, state.live_record_type_defs = _vault_live_inputs(state.live)
+
+
+_PLAN_LIVE_DISCOVERY_BUILDERS: list[tuple[str, _PlanLiveDiscoveryHandler]] = [
+    ("admin_bootstrap", _live_discover_admin_bootstrap),
+    (
+        "identity",
+        _plan_live_optional_handler(
+            "identity", "live_identity_configuration", "discover_identity_configuration"
+        ),
+    ),
+    (
+        "events",
+        _plan_live_optional_handler(
+            "events", "live_events_configuration", "discover_events_configuration"
+        ),
+    ),
+    ("ksm", _live_discover_ksm),
+    (
+        "pam_extended",
+        _plan_live_optional_handler("pam_extended", "live_pam_extended", "discover_pam_extended"),
+    ),
+    ("msp", _live_discover_msp),
+    ("enterprise", _live_discover_enterprise),
+    ("enterprise_api_key", _live_discover_enterprise_api_keys),
+    (
+        "workflow",
+        _plan_live_optional_handler("workflow", "live_workflows", "discover_workflows"),
+    ),
+    (
+        "epm",
+        _plan_live_optional_handler("epm", "live_epm_policies", "discover_epm_policies"),
+    ),
+    ("epm_policy", _live_discover_epm_policy),
+    ("workflow_gate", _live_discover_workflow_gates),
+    ("siem", _live_discover_siem),
+    (
+        "rotation",
+        _plan_live_optional_handler(
+            "rotation", "live_rotation_policies", "discover_rotation_policies"
+        ),
+    ),
+    (
+        "policy",
+        _plan_live_optional_handler("policy", "live_policies", "discover_policies"),
+    ),
+    (
+        "saas_rotation",
+        _plan_live_optional_handler("saas_rotation", "live_saas_rotation", "discover_saas_rotation"),
+    ),
+    (
+        "secrets_sync",
+        _plan_live_optional_handler("secrets_sync", "live_secrets_sync", "discover_secrets_sync"),
+    ),
+    (
+        "email",
+        _plan_live_optional_handler("email", "live_email_configs", "discover_email_configs"),
+    ),
+    (
+        "scim",
+        _plan_live_optional_handler("scim", "live_scim_endpoints", "discover_scim_endpoints"),
+    ),
+    (
+        "tunnel_m",
+        _plan_live_optional_handler("tunnel_m", "live_tunnel_configs", "discover_tunnel_configs"),
+    ),
+    (
+        "connection_profile_m",
+        _plan_live_optional_handler(
+            "connection_profile_m",
+            "live_connection_profiles",
+            "discover_connection_profile_m",
+        ),
+    ),
+    (
+        "gateway_ha",
+        _plan_live_optional_handler("gateway_ha", "live_gateway_ha", "discover_gateway_ha"),
+    ),
+    (
+        "privileged_access",
+        _plan_live_optional_handler(
+            "privileged_access", "live_privileged_access", "discover_privileged_access"
+        ),
+    ),
+    (
+        "keeper_drive_m",
+        _plan_live_optional_handler(
+            "keeper_drive_m", "live_keeper_drive", "discover_keeper_drive"
+        ),
+    ),
+]
+
+
+def _discover_plan_live_state(
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    *,
+    manifest_name: str,
+) -> _PlanLiveState:
+    state = _PlanLiveState()
+    for attr, handler in _PLAN_LIVE_DISCOVERY_BUILDERS:
+        if getattr(slots, attr) is not None:
+            handler(ctx, provider, slots, state, manifest_name)
+            return state
+    if _should_discover_generic_live(slots):
+        _live_discover_generic(ctx, provider, slots, state, manifest_name)
+    return state
+
+
+
+def _slots_to_provider_kwargs(slots: _PlanManifestSlots) -> dict[str, Any]:
+    return {
+        "pam": slots.pam,
+        "vault": slots.vault,
+        "sharing": slots.sharing,
+        "msp": slots.msp,
+        "identity": slots.identity,
+        "events": slots.events,
+        "ksm": slots.ksm,
+        "rotation": slots.rotation,
+        "jit": slots.jit,
+        "scim": slots.scim,
+        "enterprise": slots.enterprise,
+        "enterprise_api_key": slots.enterprise_api_key,
+        "privileged_access": slots.privileged_access,
+        "nhi": slots.nhi,
+        "ai_agent": slots.ai_agent,
+        "workflow": slots.workflow,
+        "saas_rotation": slots.saas_rotation,
+        "secrets_sync": slots.secrets_sync,
+        "email": slots.email,
+        "ai_act": slots.ai_act,
+        "ai_policy": slots.ai_policy,
+        "ai_token": slots.ai_token,
+        "cmmc": slots.cmmc,
+        "dora": slots.dora,
+        "pqc": slots.pqc,
+        "itsm_gate": slots.itsm_gate,
+        "slack_gate": slots.slack_gate,
+        "mcp_binding": slots.mcp_binding,
+        "spiffe": slots.spiffe,
+        "workflow_gate": slots.workflow_gate,
+        "trust_chain": slots.trust_chain,
+        "connection_profile_m": slots.connection_profile_m,
+        "db_access": slots.db_access,
+        "gateway_ha": slots.gateway_ha,
+        "tunnel_m": slots.tunnel_m,
+        "pipeline_env": slots.pipeline_env,
+        "cloud_jit": slots.cloud_jit,
+        "compliance_m": slots.compliance_m,
+        "cspm": slots.cspm,
+        "evidence_stream": slots.evidence_stream,
+        "secret_scanner": slots.secret_scanner,
+        "device_approval": slots.device_approval,
+        "automator": slots.automator,
+        "keeper_drive_m": slots.keeper_drive_m,
+        "agent_kit_m": slots.agent_kit_m,
+        "policy": slots.policy,
+    }
+
+
+def _load_plan_context(
+    ctx: click.Context,
+    manifest_path: Path,
+    *,
+    make_provider: Callable[..., Any] | None = None,
+) -> PlanLoadBundle:
+    merged_base_path = ctx.obj.get("_merged_manifest_base_path")
+    merged_document = ctx.obj.get("_merged_manifest_document")
+    use_merged_document = (
+        isinstance(merged_document, dict)
+        and isinstance(merged_base_path, Path)
+        and manifest_path.resolve() == merged_base_path.resolve()
+    )
+    _read_plan_lock_intents(ctx, manifest_path, use_merged_document=use_merged_document)
+    typed = _load_plan_typed_manifest(
+        ctx,
+        manifest_path,
+        use_merged_document=use_merged_document,
+        merged_document=merged_document if isinstance(merged_document, dict) else None,
+    )
+    slots = _unpack_typed_manifest(typed)
+    manifest_name = _resolve_plan_manifest_name(slots, manifest_path)
+    try:
+        order = _build_plan_execution_order(ctx, slots)
     except RefError as exc:
         click.echo(f"reference error: {exc}", err=True)
         sys.exit(EXIT_REF)
@@ -812,396 +1409,100 @@ def _load_plan_context(
         sys.exit(EXIT_CAPABILITY)
 
     provider_factory = _make_provider if make_provider is None else make_provider
-    provider = provider_factory(
-        ctx,
-        manifest_path,
-        pam=pam,
-        vault=vault,
-        sharing=sharing,
-        msp=msp,
-        identity=identity,
-        events=events,
-        ksm=ksm,
-        rotation=rotation,
-        jit=jit,
-        scim=scim,
-        enterprise=enterprise,
-        enterprise_api_key=enterprise_api_key,
-        privileged_access=privileged_access,
-        nhi=nhi,
-        ai_agent=ai_agent,
-        workflow=workflow,
-        saas_rotation=saas_rotation,
-        secrets_sync=secrets_sync,
-        email=email,
-        ai_act=ai_act,
-        ai_policy=ai_policy,
-        ai_token=ai_token,
-        cmmc=cmmc,
-        dora=dora,
-        pqc=pqc,
-        itsm_gate=itsm_gate,
-        slack_gate=slack_gate,
-        mcp_binding=mcp_binding,
-        spiffe=spiffe,
-        workflow_gate=workflow_gate,
-        trust_chain=trust_chain,
-        connection_profile_m=connection_profile_m,
-        db_access=db_access,
-        gateway_ha=gateway_ha,
-        tunnel_m=tunnel_m,
-        pipeline_env=pipeline_env,
-        cloud_jit=cloud_jit,
-        compliance_m=compliance_m,
-        cspm=cspm,
-        evidence_stream=evidence_stream,
-        secret_scanner=secret_scanner,
-        device_approval=device_approval,
-        automator=automator,
-        keeper_drive_m=keeper_drive_m,
-        agent_kit_m=agent_kit_m,
-        policy=policy,
+    provider = provider_factory(ctx, manifest_path, **_slots_to_provider_kwargs(slots))
+    live_state = _discover_plan_live_state(
+        ctx, provider, slots, manifest_name=manifest_name
     )
-    live_record_type_defs: list[dict[str, Any]] = []
-    live: list[LiveRecord] = []
-    live_msp: list[dict[str, Any]] = []
-    live_ksm: dict[str, list[dict[str, Any]]] = {}
-    live_enterprise: dict[str, Any] | None = None
-    live_enterprise_api_keys: Any = {"api_keys": []}
-    live_identity_configuration: dict[str, Any] = {}
-    live_events_configuration: dict[str, Any] = {}
-    live_rotation_policies: dict[str, Any] = {}
-    live_policies: dict[str, Any] = {}
-    live_saas_rotation: dict[str, Any] = {}
-    live_secrets_sync: dict[str, Any] = {}
-    live_email_configs: dict[str, Any] = {}
-    live_scim_endpoints: dict[str, Any] = {}
-    live_tunnel_configs: dict[str, Any] = {}
-    live_connection_profiles: dict[str, Any] = {}
-    live_gateway_ha: dict[str, Any] = {}
-    live_privileged_access: dict[str, Any] = {}
-    live_pam_extended: dict[str, Any] = {}
-    live_keeper_drive: dict[str, Any] = {}
-    live_workflows: dict[str, Any] = {}
-    live_workflow_gates: dict[str, Any] = {}
-    live_siem_alerts: dict[str, Any] = {}
-    live_epm_policies: dict[str, Any] = {}
-    live_epm_policy_rules: dict[str, Any] = {}
-    live_epm_policy_conflicts: list[Change] = []
-    live_admin_bootstrap_users: list[dict[str, Any]] = []
-    if admin_bootstrap is not None:
-        live_admin_bootstrap_users = _load_admin_bootstrap_context(ctx, provider, admin_bootstrap)
-    elif identity is not None:
-        live_identity_configuration = _discover_optional_plan_state(
-            provider,
-            "discover_identity_configuration",
-            identity,
-        )
-    elif events is not None:
-        live_events_configuration = _discover_optional_plan_state(
-            provider,
-            "discover_events_configuration",
-            events,
-        )
-    elif ksm is not None:
-        try:
-            discover_ksm_state = provider.discover_ksm_state
-        except AttributeError:
-            click.echo(
-                f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} has no KSM discovery support",
-                err=True,
-            )
-            sys.exit(EXIT_CAPABILITY)
-        try:
-            live_ksm = discover_ksm_state()
-        except CapabilityError as exc:
-            _echo_capability_error("discovery failed", exc)
-            sys.exit(EXIT_CAPABILITY)
-    elif pam_extended is not None:
-        live_pam_extended = _discover_optional_plan_state(
-            provider,
-            "discover_pam_extended",
-            pam_extended,
-        )
-    elif msp is not None:
-        try:
-            discover_msp = getattr(provider, "discover_msp", None)
-            if discover_msp is not None:
-                live_msp = list(discover_msp(msp) or [])
-            else:
-                live_msp = provider.discover_managed_companies()
-        except CapabilityError as exc:
-            _echo_capability_error("discovery failed", exc)
-            sys.exit(EXIT_CAPABILITY)
-    elif enterprise is not None:
-        try:
-            discover_ent = provider.discover_enterprise
-        except AttributeError:
-            click.echo(
-                f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-                "has no keeper-enterprise.v1 discovery support",
-                err=True,
-            )
-            sys.exit(EXIT_CAPABILITY)
-        # When the manifest pins a target_mc, plan-time discover must run inside
-        # ``_with_mc_context`` so the resulting live snapshot reflects the
-        # managed-company tenant, not the MSP-parent session scope.
-        # Providers without target_mc framing support fall through to the
-        # un-wrapped legacy call and are responsible for raising
-        # ``CapabilityError`` if ``target_mc`` is meaningful for them.
-        framed_discover = getattr(provider, "discover_enterprise_for_target_mc", None)
-        try:
-            if framed_discover is not None and enterprise.target_mc is not None:
-                live_enterprise = framed_discover(enterprise.target_mc)
-            else:
-                live_enterprise = discover_ent()
-        except CapabilityError as exc:
-            _echo_capability_error("discovery failed", exc)
-            sys.exit(EXIT_CAPABILITY)
-    elif enterprise_api_key is not None:
-        discover_api_keys = getattr(provider, "discover_enterprise_api_keys", None)
-        if discover_api_keys is None:
-            if ctx.obj.get("provider", "mock") != "mock":
-                click.echo(
-                    f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-                    f"has no {ENTERPRISE_API_KEY_FAMILY} discovery support",
-                    err=True,
-                )
-                sys.exit(EXIT_CAPABILITY)
-        else:
-            try:
-                live_enterprise_api_keys = {"api_keys": discover_api_keys()}
-            except CapabilityError as exc:
-                _echo_capability_error("discovery failed", exc)
-                sys.exit(EXIT_CAPABILITY)
-    elif workflow is not None:
-        live_workflows = _discover_optional_plan_state(
-            provider,
-            "discover_workflows",
-            workflow,
-        )
-    elif epm is not None:
-        live_epm_policies = _discover_optional_plan_state(
-            provider,
-            "discover_epm_policies",
-            epm,
-        )
-    elif epm_policy is not None:
-        live_epm_policies = _discover_optional_plan_state(
-            provider,
-            "discover_epm_policies",
-            epm_policy,
-        )
-        live_epm_policy_rules, live_epm_policy_conflicts = _epm_policy_live_rules_from_snapshot(
-            live_epm_policies,
-            epm_policy,
-            manifest_name=manifest_name,
-        )
-    elif workflow_gate is not None:
-        discover_workflow_gates = getattr(provider, "discover_workflow_gates", None)
-        if discover_workflow_gates is None:
-            if ctx.obj.get("provider", "mock") != "mock":
-                click.echo(
-                    f"discovery failed: provider {ctx.obj.get('provider', 'mock')!r} "
-                    "has no workflow-gate.v1 discovery support",
-                    err=True,
-                )
-                sys.exit(EXIT_CAPABILITY)
-        else:
-            try:
-                live_workflow_gates = discover_workflow_gates(workflow_gate)
-            except CapabilityError as exc:
-                _echo_capability_error("discovery failed", exc)
-                sys.exit(EXIT_CAPABILITY)
-    elif siem is not None:
-        discover_siem_alerts = getattr(provider, "discover_siem_alerts", None)
-        if discover_siem_alerts is not None:
-            try:
-                live_siem_alerts = discover_siem_alerts(siem)
-            except CapabilityError as exc:
-                _echo_capability_error("discovery failed", exc)
-                sys.exit(EXIT_CAPABILITY)
-    elif rotation is not None:
-        live_rotation_policies = _discover_optional_plan_state(
-            provider,
-            "discover_rotation_policies",
-            rotation,
-        )
-    elif policy is not None:
-        live_policies = _discover_optional_plan_state(provider, "discover_policies", policy)
-    elif saas_rotation is not None:
-        live_saas_rotation = _discover_optional_plan_state(
-            provider,
-            "discover_saas_rotation",
-            saas_rotation,
-        )
-    elif secrets_sync is not None:
-        live_secrets_sync = _discover_optional_plan_state(
-            provider,
-            "discover_secrets_sync",
-            secrets_sync,
-        )
-    elif email is not None:
-        live_email_configs = _discover_optional_plan_state(
-            provider,
-            "discover_email_configs",
-            email,
-        )
-    elif scim is not None:
-        live_scim_endpoints = _discover_optional_plan_state(
-            provider,
-            "discover_scim_endpoints",
-            scim,
-        )
-    elif tunnel_m is not None:
-        live_tunnel_configs = _discover_optional_plan_state(
-            provider,
-            "discover_tunnel_configs",
-            tunnel_m,
-        )
-    elif connection_profile_m is not None:
-        live_connection_profiles = _discover_optional_plan_state(
-            provider,
-            "discover_connection_profile_m",
-            connection_profile_m,
-        )
-    elif gateway_ha is not None:
-        live_gateway_ha = _discover_optional_plan_state(
-            provider,
-            "discover_gateway_ha",
-            gateway_ha,
-        )
-    elif privileged_access is not None:
-        live_privileged_access = _discover_optional_plan_state(
-            provider,
-            "discover_privileged_access",
-            privileged_access,
-        )
-    elif keeper_drive_m is not None:
-        live_keeper_drive = _discover_optional_plan_state(
-            provider,
-            "discover_keeper_drive",
-            keeper_drive_m,
-        )
-    elif (
-        sharing is None
-        and pam_extended is None
-        and privileged_access is None
-        and nhi is None
-        and ai_agent is None
-        and agentic_skill_policy is None
-        and agent_memory_policy is None
-        and mcp_allowlist is None
-        and rotation is None
-        and jit is None
-        and scim is None
-        and saas_rotation is None
-        and secrets_sync is None
-        and email is None
-        and tunnel_m is None
-        and epm is None
-        and epm_policy is None
-        and policy is None
-        and enterprise_api_key is None
-        and device_approval is None
-        and automator is None
-    ):
-        try:
-            live = provider.discover()
-        except CapabilityError as exc:
-            _echo_capability_error("discovery failed", exc)
-            sys.exit(EXIT_CAPABILITY)
-        if vault is not None:
-            live, live_record_type_defs = _vault_live_inputs(live)
 
     return PlanLoadBundle(
-        pam=pam,
-        vault=vault,
-        sharing=sharing,
-        msp=msp,
-        identity=identity,
-        ksm=ksm,
-        pam_extended=pam_extended,
-        epm=epm,
-        terraform=terraform,
-        k8s_eso=k8s_eso,
-        siem=siem,
-        rotation=rotation,
-        jit=jit,
-        scim=scim,
-        enterprise=enterprise,
-        enterprise_api_key=enterprise_api_key,
-        privileged_access=privileged_access,
-        nhi=nhi,
-        ai_agent=ai_agent,
-        agentic_skill_policy=agentic_skill_policy,
-        agent_memory_policy=agent_memory_policy,
-        mcp_allowlist=mcp_allowlist,
-        workflow=workflow,
-        saas_rotation=saas_rotation,
-        secrets_sync=secrets_sync,
-        email=email,
-        epm_policy=epm_policy,
-        ai_act=ai_act,
-        ai_policy=ai_policy,
-        ai_token=ai_token,
-        cmmc=cmmc,
-        dora=dora,
-        pqc=pqc,
-        itsm_gate=itsm_gate,
-        slack_gate=slack_gate,
-        mcp_binding=mcp_binding,
-        spiffe=spiffe,
-        workflow_gate=workflow_gate,
-        trust_chain=trust_chain,
-        connection_profile_m=connection_profile_m,
-        db_access=db_access,
-        gateway_ha=gateway_ha,
-        tunnel_m=tunnel_m,
-        pipeline_env=pipeline_env,
-        cloud_jit=cloud_jit,
-        compliance_m=compliance_m,
-        cspm=cspm,
-        evidence_stream=evidence_stream,
-        secret_scanner=secret_scanner,
-        device_approval=device_approval,
-        automator=automator,
-        keeper_drive_m=keeper_drive_m,
-        agent_kit_m=agent_kit_m,
-        policy=policy,
+        pam=slots.pam,
+        vault=slots.vault,
+        sharing=slots.sharing,
+        msp=slots.msp,
+        identity=slots.identity,
+        ksm=slots.ksm,
+        pam_extended=slots.pam_extended,
+        epm=slots.epm,
+        terraform=slots.terraform,
+        k8s_eso=slots.k8s_eso,
+        siem=slots.siem,
+        rotation=slots.rotation,
+        jit=slots.jit,
+        scim=slots.scim,
+        enterprise=slots.enterprise,
+        enterprise_api_key=slots.enterprise_api_key,
+        privileged_access=slots.privileged_access,
+        nhi=slots.nhi,
+        ai_agent=slots.ai_agent,
+        agentic_skill_policy=slots.agentic_skill_policy,
+        agent_memory_policy=slots.agent_memory_policy,
+        mcp_allowlist=slots.mcp_allowlist,
+        workflow=slots.workflow,
+        saas_rotation=slots.saas_rotation,
+        secrets_sync=slots.secrets_sync,
+        email=slots.email,
+        epm_policy=slots.epm_policy,
+        ai_act=slots.ai_act,
+        ai_policy=slots.ai_policy,
+        ai_token=slots.ai_token,
+        cmmc=slots.cmmc,
+        dora=slots.dora,
+        pqc=slots.pqc,
+        itsm_gate=slots.itsm_gate,
+        slack_gate=slots.slack_gate,
+        mcp_binding=slots.mcp_binding,
+        spiffe=slots.spiffe,
+        workflow_gate=slots.workflow_gate,
+        trust_chain=slots.trust_chain,
+        connection_profile_m=slots.connection_profile_m,
+        db_access=slots.db_access,
+        gateway_ha=slots.gateway_ha,
+        tunnel_m=slots.tunnel_m,
+        pipeline_env=slots.pipeline_env,
+        cloud_jit=slots.cloud_jit,
+        compliance_m=slots.compliance_m,
+        cspm=slots.cspm,
+        evidence_stream=slots.evidence_stream,
+        secret_scanner=slots.secret_scanner,
+        device_approval=slots.device_approval,
+        automator=slots.automator,
+        keeper_drive_m=slots.keeper_drive_m,
+        agent_kit_m=slots.agent_kit_m,
+        policy=slots.policy,
         manifest_name=manifest_name,
         order=order,
-        live=live,
-        live_msp=live_msp,
-        live_ksm=live_ksm,
-        live_record_type_defs=live_record_type_defs,
-        live_enterprise=live_enterprise,
-        live_enterprise_api_keys=live_enterprise_api_keys,
-        live_identity_configuration=live_identity_configuration,
-        live_events_configuration=live_events_configuration,
-        live_rotation_policies=live_rotation_policies,
-        live_policies=live_policies,
-        live_saas_rotation=live_saas_rotation,
-        live_secrets_sync=live_secrets_sync,
-        live_email_configs=live_email_configs,
-        live_scim_endpoints=live_scim_endpoints,
-        live_tunnel_configs=live_tunnel_configs,
-        live_connection_profiles=live_connection_profiles,
-        live_gateway_ha=live_gateway_ha,
-        live_privileged_access=live_privileged_access,
-        live_pam_extended=live_pam_extended,
-        live_keeper_drive=live_keeper_drive,
-        live_workflows=live_workflows,
-        live_workflow_gates=live_workflow_gates,
-        live_siem_alerts=live_siem_alerts,
-        live_epm_policies=live_epm_policies,
-        live_epm_policy_rules=live_epm_policy_rules,
-        live_epm_policy_conflicts=live_epm_policy_conflicts,
+        live=live_state.live,
+        live_msp=live_state.live_msp,
+        live_ksm=live_state.live_ksm,
+        live_record_type_defs=live_state.live_record_type_defs,
+        live_enterprise=live_state.live_enterprise,
+        live_enterprise_api_keys=live_state.live_enterprise_api_keys,
+        live_identity_configuration=live_state.live_identity_configuration,
+        live_events_configuration=live_state.live_events_configuration,
+        live_rotation_policies=live_state.live_rotation_policies,
+        live_policies=live_state.live_policies,
+        live_saas_rotation=live_state.live_saas_rotation,
+        live_secrets_sync=live_state.live_secrets_sync,
+        live_email_configs=live_state.live_email_configs,
+        live_scim_endpoints=live_state.live_scim_endpoints,
+        live_tunnel_configs=live_state.live_tunnel_configs,
+        live_connection_profiles=live_state.live_connection_profiles,
+        live_gateway_ha=live_state.live_gateway_ha,
+        live_privileged_access=live_state.live_privileged_access,
+        live_pam_extended=live_state.live_pam_extended,
+        live_keeper_drive=live_state.live_keeper_drive,
+        live_workflows=live_state.live_workflows,
+        live_workflow_gates=live_state.live_workflow_gates,
+        live_siem_alerts=live_state.live_siem_alerts,
+        live_epm_policies=live_state.live_epm_policies,
+        live_epm_policy_rules=live_state.live_epm_policy_rules,
+        live_epm_policy_conflicts=live_state.live_epm_policy_conflicts,
         provider=provider,
-        events=events,
-        admin_bootstrap=admin_bootstrap,
-        live_admin_bootstrap_users=live_admin_bootstrap_users,
+        events=slots.events,
+        admin_bootstrap=slots.admin_bootstrap,
+        live_admin_bootstrap_users=live_state.live_admin_bootstrap_users,
     )
+
 
 
 def _vault_live_inputs(live: list[LiveRecord]) -> tuple[list[LiveRecord], list[dict[str, Any]]]:

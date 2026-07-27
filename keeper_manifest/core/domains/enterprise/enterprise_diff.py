@@ -54,18 +54,7 @@ def compute_enterprise_diff(
     live_user_by_email = _index_users_by_email(live)
     live_role_by_name = _index_roles_by_name(live)
     manifest_name = manifest_name or "keeper-enterprise"
-
-    # Build a mapping from live node uid_refs to manifest uid_refs for
-    # external (adopted) nodes. Commander stores node_uid_ref values as raw
-    # numeric tenant IDs (e.g. ``node.1234567890``) while manifests use
-    # symbolic refs (e.g. ``hc-root``). Without this remap, role/user rows
-    # that reference an external node always show a false UPDATE delta.
     node_ref_remap = _build_node_ref_remap(desired, live)
-
-    # Tracks live keys consumed by a manifest match — either by direct
-    # uid_ref hit (identity comes from ``key in desired`` below) or by the
-    # email-secondary path. The orphan pass at the end uses this to avoid
-    # double-counting email-matched live rows as unmanaged.
     matched_live_keys: set[str] = set()
 
     changes: list[Change] = []
@@ -74,273 +63,53 @@ def compute_enterprise_diff(
             continue
         live_obj = live.get(key)
 
-        # Secondary identity resolution: when a manifest user does not match
-        # any tenant row by uid_ref, try email. Bail out to CONFLICT when both
-        # primary and secondary match different tenant rows — that ambiguity
-        # is a data-integrity red flag the operator must resolve.
-        if desired_obj.block == "users":
-            email_key = (desired_obj.payload.get("email") or "").strip().casefold()
-            secondary = live_user_by_email.get(email_key) if email_key else None
-            if (
-                live_obj is not None
-                and secondary is not None
-                and secondary.uid_ref != live_obj.uid_ref
-            ):
-                changes.append(
-                    Change(
-                        kind=ChangeKind.CONFLICT,
-                        uid_ref=desired_obj.uid_ref,
-                        resource_type=desired_obj.resource_type,
-                        title=desired_obj.title,
-                        keeper_uid=live_obj.keeper_uid,
-                        before={
-                            "primary_uid_ref": live_obj.uid_ref,
-                            "primary_keeper_uid": live_obj.keeper_uid,
-                            "secondary_uid_ref": secondary.uid_ref,
-                            "secondary_keeper_uid": secondary.keeper_uid,
-                        },
-                        after=desired_obj.payload,
-                        reason=(
-                            f"identity ambiguity: manifest uid_ref {desired_obj.uid_ref!r} "
-                            f"matches live row {live_obj.uid_ref!r} but manifest email "
-                            f"{desired_obj.payload.get('email')!r} matches a different live "
-                            f"row {secondary.uid_ref!r}; reconcile before re-running"
-                        ),
-                        manifest_name=manifest_name,
-                    )
-                )
-                # Mark BOTH ambiguous live rows consumed so the orphan pass
-                # does not emit redundant SKIP rows on top of the CONFLICT.
-                matched_live_keys.add(live_obj.uid_ref)
-                matched_live_keys.add(secondary.uid_ref)
-                continue
-            if (
-                live_obj is None
-                and secondary is not None
-                and secondary.uid_ref not in matched_live_keys
-            ):
-                live_obj = secondary
-                matched_live_keys.add(secondary.uid_ref)
+        live_obj, conflict = _resolve_user_live_match(
+            desired_obj,
+            live_obj,
+            live_user_by_email,
+            matched_live_keys,
+            manifest_name,
+        )
+        if conflict is not None:
+            changes.append(conflict)
+            continue
 
-        # Secondary identity resolution for roles: when a manifest role does
-        # not match any live uid_ref, try a case-insensitive name match.
-        # Commander assigns synthetic role.<keeper_uid> uid_refs at creation
-        # time, while manifests use semantic uid_refs (e.g. "platform-engineer"),
-        # so uid_ref-only matching produces false CREATE rows on every re-plan.
-        #
-        # Multiple live roles sharing the same name → CONFLICT (tenant anomaly).
-        # uid_ref match + name match pointing to different rows → CONFLICT (ambiguity).
-        if desired_obj.block == "roles" and not desired_obj.is_external:
-            name_key = (desired_obj.payload.get("name") or "").strip().casefold()
-            name_candidates = live_role_by_name.get(name_key, []) if name_key else []
-            # Filter out already-consumed live rows.
-            name_candidates = [c for c in name_candidates if c.uid_ref not in matched_live_keys]
-            if len(name_candidates) > 1:
-                # Multiple live rows with the same name — tenant data anomaly.
-                changes.append(
-                    Change(
-                        kind=ChangeKind.CONFLICT,
-                        uid_ref=desired_obj.uid_ref,
-                        resource_type=desired_obj.resource_type,
-                        title=desired_obj.title,
-                        keeper_uid=name_candidates[0].keeper_uid,
-                        before={
-                            "name": desired_obj.payload.get("name"),
-                            "candidate_count": len(name_candidates),
-                            "candidate_uid_refs": [c.uid_ref for c in name_candidates],
-                        },
-                        after=desired_obj.payload,
-                        reason=(
-                            f"duplicate live role names for {desired_obj.payload.get('name')!r}; "
-                            f"candidates: {[c.uid_ref for c in name_candidates]}; "
-                            "reconcile duplicates before re-running"
-                        ),
-                        manifest_name=manifest_name,
-                    )
-                )
-                for c in name_candidates:
-                    matched_live_keys.add(c.uid_ref)
-                continue
-            secondary_role = name_candidates[0] if name_candidates else None
-            if (
-                live_obj is not None
-                and secondary_role is not None
-                and secondary_role.uid_ref != live_obj.uid_ref
-            ):
-                # uid_ref and name point to different live rows — identity ambiguity.
-                changes.append(
-                    Change(
-                        kind=ChangeKind.CONFLICT,
-                        uid_ref=desired_obj.uid_ref,
-                        resource_type=desired_obj.resource_type,
-                        title=desired_obj.title,
-                        keeper_uid=live_obj.keeper_uid,
-                        before={
-                            "primary_uid_ref": live_obj.uid_ref,
-                            "primary_keeper_uid": live_obj.keeper_uid,
-                            "secondary_uid_ref": secondary_role.uid_ref,
-                            "secondary_keeper_uid": secondary_role.keeper_uid,
-                        },
-                        after=desired_obj.payload,
-                        reason=(
-                            f"identity ambiguity: manifest uid_ref {desired_obj.uid_ref!r} "
-                            f"matches live row {live_obj.uid_ref!r} but manifest name "
-                            f"{desired_obj.payload.get('name')!r} matches different live "
-                            f"row {secondary_role.uid_ref!r}; reconcile before re-running"
-                        ),
-                        manifest_name=manifest_name,
-                    )
-                )
-                matched_live_keys.add(live_obj.uid_ref)
-                matched_live_keys.add(secondary_role.uid_ref)
-                continue
-            if live_obj is None and secondary_role is not None:
-                live_obj = secondary_role
-                matched_live_keys.add(secondary_role.uid_ref)
+        live_obj, conflict = _resolve_role_live_match(
+            desired_obj,
+            live_obj,
+            live_role_by_name,
+            matched_live_keys,
+            manifest_name,
+        )
+        if conflict is not None:
+            changes.append(conflict)
+            continue
 
         if live_obj is None:
-            if desired_obj.is_external:
-                # `external: true` rows ADOPT a tenant-pre-existing object instead
-                # of creating one. Diff result is NOOP-by-design; apply must not
-                # call EnterpriseRoleCommand / EnterpriseNodeCommand for these.
-                changes.append(
-                    Change(
-                        kind=ChangeKind.NOOP,
-                        uid_ref=desired_obj.uid_ref,
-                        resource_type=desired_obj.resource_type,
-                        title=desired_obj.title,
-                        before={},
-                        after=desired_obj.payload,
-                        reason="external: tenant-pre-existing object adopted by reference",
-                        manifest_name=manifest_name,
-                    )
-                )
-                continue
-            changes.append(
-                Change(
-                    kind=ChangeKind.CREATE,
-                    uid_ref=desired_obj.uid_ref,
-                    resource_type=desired_obj.resource_type,
-                    title=desired_obj.title,
-                    before={},
-                    after=desired_obj.payload,
-                    manifest_name=manifest_name,
-                )
-            )
-            continue
-
-        live_manager = live_obj.manager
-        if live_manager is not None:
-            if live_manager != MANAGER_NAME:
-                changes.append(
-                    Change(
-                        kind=ChangeKind.CONFLICT,
-                        uid_ref=desired_obj.uid_ref,
-                        resource_type=desired_obj.resource_type,
-                        title=desired_obj.title,
-                        keeper_uid=live_obj.keeper_uid,
-                        before={**live_obj.payload, "manager": live_manager},
-                        after=desired_obj.payload,
-                        reason=(
-                            f"managed by other manager {live_manager!r}; expected {MANAGER_NAME!r}"
-                        ),
-                        manifest_name=manifest_name,
-                    )
-                )
-                continue
-            if adopt:
-                changes.append(
-                    Change(
-                        kind=ChangeKind.NOOP,
-                        uid_ref=desired_obj.uid_ref,
-                        resource_type=desired_obj.resource_type,
-                        title=desired_obj.title,
-                        keeper_uid=live_obj.keeper_uid,
-                        before={**live_obj.payload, "manager": live_manager},
-                        after=desired_obj.payload,
-                        reason="already managed by manifest manager",
-                        manifest_name=manifest_name,
-                    )
-                )
-                continue
-
-        if adopt:
-            changes.append(
-                Change(
-                    kind=ChangeKind.UPDATE,
-                    uid_ref=desired_obj.uid_ref,
-                    resource_type=desired_obj.resource_type,
-                    title=desired_obj.title,
-                    keeper_uid=live_obj.keeper_uid,
-                    before=live_obj.payload,
-                    after=desired_obj.payload,
-                    reason="adoption: write ownership marker",
-                    manifest_name=manifest_name,
-                )
-            )
-            continue
-
-        live_payload = _apply_node_ref_remap(live_obj.payload, node_ref_remap)
-        before, after = _field_delta(live_payload, desired_obj.payload)
-        if before or after:
-            changes.append(
-                Change(
-                    kind=ChangeKind.UPDATE,
-                    uid_ref=desired_obj.uid_ref,
-                    resource_type=desired_obj.resource_type,
-                    title=desired_obj.title,
-                    keeper_uid=live_obj.keeper_uid,
-                    before=before,
-                    after=after,
-                    manifest_name=manifest_name,
-                )
-            )
+            changes.append(_change_for_desired_without_live(desired_obj, manifest_name))
             continue
 
         changes.append(
-            Change(
-                kind=ChangeKind.NOOP,
-                uid_ref=desired_obj.uid_ref,
-                resource_type=desired_obj.resource_type,
-                title=desired_obj.title,
-                keeper_uid=live_obj.keeper_uid,
-                before=live_payload,
-                after=desired_obj.payload,
-                reason="no drift",
+            _change_for_desired_with_live(
+                desired_obj,
+                live_obj,
+                adopt=adopt,
                 manifest_name=manifest_name,
+                node_ref_remap=node_ref_remap,
             )
         )
 
-    for key, live_obj in live.items():
-        if key in desired or key in duplicate_live or key in matched_live_keys:
-            continue
-        kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
-        changes.append(
-            Change(
-                kind=kind,
-                uid_ref=live_obj.uid_ref,
-                resource_type=live_obj.resource_type,
-                title=live_obj.title,
-                keeper_uid=live_obj.keeper_uid,
-                before=live_obj.payload,
-                reason=None if allow_delete else _DELETE_SKIP_REASON,
-                manifest_name=manifest_name,
-            )
+    changes.extend(
+        _orphan_live_changes(
+            live,
+            desired,
+            duplicate_live,
+            matched_live_keys,
+            allow_delete,
+            manifest_name,
         )
-
-    for rows in duplicate_live.values():
-        first = rows[0]
-        changes.append(
-            Change(
-                kind=ChangeKind.CONFLICT,
-                uid_ref=first.uid_ref,
-                resource_type=first.resource_type,
-                title=first.title,
-                before={"uid_ref": first.uid_ref, "count": len(rows)},
-                reason=f"duplicate live enterprise uid_ref: {first.uid_ref}",
-                manifest_name=manifest_name,
-            )
-        )
+    )
+    changes.extend(_duplicate_live_conflict_changes(duplicate_live, manifest_name))
 
     return sorted(changes, key=_change_sort_key)
 
@@ -457,6 +226,285 @@ def _index_roles_by_name(
             continue
         by_name.setdefault(key, []).append(obj)
     return by_name
+
+
+def _resolve_user_live_match(
+    desired_obj: _EnterpriseObject,
+    live_obj: _EnterpriseObject | None,
+    live_user_by_email: Mapping[str, _EnterpriseObject],
+    matched_live_keys: set[str],
+    manifest_name: str,
+) -> tuple[_EnterpriseObject | None, Change | None]:
+    """Resolve user rows via email secondary key; return a CONFLICT when ambiguous."""
+    if desired_obj.block != "users":
+        return live_obj, None
+
+    email_key = (desired_obj.payload.get("email") or "").strip().casefold()
+    secondary = live_user_by_email.get(email_key) if email_key else None
+    if (
+        live_obj is not None
+        and secondary is not None
+        and secondary.uid_ref != live_obj.uid_ref
+    ):
+        matched_live_keys.add(live_obj.uid_ref)
+        matched_live_keys.add(secondary.uid_ref)
+        return live_obj, Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=live_obj.keeper_uid,
+            before={
+                "primary_uid_ref": live_obj.uid_ref,
+                "primary_keeper_uid": live_obj.keeper_uid,
+                "secondary_uid_ref": secondary.uid_ref,
+                "secondary_keeper_uid": secondary.keeper_uid,
+            },
+            after=desired_obj.payload,
+            reason=(
+                f"identity ambiguity: manifest uid_ref {desired_obj.uid_ref!r} "
+                f"matches live row {live_obj.uid_ref!r} but manifest email "
+                f"{desired_obj.payload.get('email')!r} matches a different live "
+                f"row {secondary.uid_ref!r}; reconcile before re-running"
+            ),
+            manifest_name=manifest_name,
+        )
+
+    if (
+        live_obj is None
+        and secondary is not None
+        and secondary.uid_ref not in matched_live_keys
+    ):
+        matched_live_keys.add(secondary.uid_ref)
+        return secondary, None
+
+    return live_obj, None
+
+
+def _resolve_role_live_match(
+    desired_obj: _EnterpriseObject,
+    live_obj: _EnterpriseObject | None,
+    live_role_by_name: Mapping[str, list[_EnterpriseObject]],
+    matched_live_keys: set[str],
+    manifest_name: str,
+) -> tuple[_EnterpriseObject | None, Change | None]:
+    """Resolve role rows via case-insensitive name secondary key."""
+    if desired_obj.block != "roles" or desired_obj.is_external:
+        return live_obj, None
+
+    name_key = (desired_obj.payload.get("name") or "").strip().casefold()
+    name_candidates = live_role_by_name.get(name_key, []) if name_key else []
+    name_candidates = [c for c in name_candidates if c.uid_ref not in matched_live_keys]
+    if len(name_candidates) > 1:
+        for candidate in name_candidates:
+            matched_live_keys.add(candidate.uid_ref)
+        return live_obj, Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=name_candidates[0].keeper_uid,
+            before={
+                "name": desired_obj.payload.get("name"),
+                "candidate_count": len(name_candidates),
+                "candidate_uid_refs": [c.uid_ref for c in name_candidates],
+            },
+            after=desired_obj.payload,
+            reason=(
+                f"duplicate live role names for {desired_obj.payload.get('name')!r}; "
+                f"candidates: {[c.uid_ref for c in name_candidates]}; "
+                "reconcile duplicates before re-running"
+            ),
+            manifest_name=manifest_name,
+        )
+
+    secondary_role = name_candidates[0] if name_candidates else None
+    if (
+        live_obj is not None
+        and secondary_role is not None
+        and secondary_role.uid_ref != live_obj.uid_ref
+    ):
+        matched_live_keys.add(live_obj.uid_ref)
+        matched_live_keys.add(secondary_role.uid_ref)
+        return live_obj, Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=live_obj.keeper_uid,
+            before={
+                "primary_uid_ref": live_obj.uid_ref,
+                "primary_keeper_uid": live_obj.keeper_uid,
+                "secondary_uid_ref": secondary_role.uid_ref,
+                "secondary_keeper_uid": secondary_role.keeper_uid,
+            },
+            after=desired_obj.payload,
+            reason=(
+                f"identity ambiguity: manifest uid_ref {desired_obj.uid_ref!r} "
+                f"matches live row {live_obj.uid_ref!r} but manifest name "
+                f"{desired_obj.payload.get('name')!r} matches different live "
+                f"row {secondary_role.uid_ref!r}; reconcile before re-running"
+            ),
+            manifest_name=manifest_name,
+        )
+
+    if live_obj is None and secondary_role is not None:
+        matched_live_keys.add(secondary_role.uid_ref)
+        return secondary_role, None
+
+    return live_obj, None
+
+
+def _change_for_desired_without_live(
+    desired_obj: _EnterpriseObject,
+    manifest_name: str,
+) -> Change:
+    if desired_obj.is_external:
+        return Change(
+            kind=ChangeKind.NOOP,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            before={},
+            after=desired_obj.payload,
+            reason="external: tenant-pre-existing object adopted by reference",
+            manifest_name=manifest_name,
+        )
+    return Change(
+        kind=ChangeKind.CREATE,
+        uid_ref=desired_obj.uid_ref,
+        resource_type=desired_obj.resource_type,
+        title=desired_obj.title,
+        before={},
+        after=desired_obj.payload,
+        manifest_name=manifest_name,
+    )
+
+
+def _change_for_desired_with_live(
+    desired_obj: _EnterpriseObject,
+    live_obj: _EnterpriseObject,
+    *,
+    adopt: bool,
+    manifest_name: str,
+    node_ref_remap: dict[str, str],
+) -> Change:
+    live_manager = live_obj.manager
+    if live_manager is not None:
+        if live_manager != MANAGER_NAME:
+            return Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=live_obj.keeper_uid,
+                before={**live_obj.payload, "manager": live_manager},
+                after=desired_obj.payload,
+                reason=(
+                    f"managed by other manager {live_manager!r}; expected {MANAGER_NAME!r}"
+                ),
+                manifest_name=manifest_name,
+            )
+        if adopt:
+            return Change(
+                kind=ChangeKind.NOOP,
+                uid_ref=desired_obj.uid_ref,
+                resource_type=desired_obj.resource_type,
+                title=desired_obj.title,
+                keeper_uid=live_obj.keeper_uid,
+                before={**live_obj.payload, "manager": live_manager},
+                after=desired_obj.payload,
+                reason="already managed by manifest manager",
+                manifest_name=manifest_name,
+            )
+
+    if adopt:
+        return Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=live_obj.keeper_uid,
+            before=live_obj.payload,
+            after=desired_obj.payload,
+            reason="adoption: write ownership marker",
+            manifest_name=manifest_name,
+        )
+
+    live_payload = _apply_node_ref_remap(live_obj.payload, node_ref_remap)
+    before, after = _field_delta(live_payload, desired_obj.payload)
+    if before or after:
+        return Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref=desired_obj.uid_ref,
+            resource_type=desired_obj.resource_type,
+            title=desired_obj.title,
+            keeper_uid=live_obj.keeper_uid,
+            before=before,
+            after=after,
+            manifest_name=manifest_name,
+        )
+
+    return Change(
+        kind=ChangeKind.NOOP,
+        uid_ref=desired_obj.uid_ref,
+        resource_type=desired_obj.resource_type,
+        title=desired_obj.title,
+        keeper_uid=live_obj.keeper_uid,
+        before=live_payload,
+        after=desired_obj.payload,
+        reason="no drift",
+        manifest_name=manifest_name,
+    )
+
+
+def _orphan_live_changes(
+    live: Mapping[str, _EnterpriseObject],
+    desired: Mapping[str, _EnterpriseObject],
+    duplicate_live: Mapping[str, list[_EnterpriseObject]],
+    matched_live_keys: set[str],
+    allow_delete: bool,
+    manifest_name: str,
+) -> list[Change]:
+    changes: list[Change] = []
+    for key, live_obj in live.items():
+        if key in desired or key in duplicate_live or key in matched_live_keys:
+            continue
+        kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
+        changes.append(
+            Change(
+                kind=kind,
+                uid_ref=live_obj.uid_ref,
+                resource_type=live_obj.resource_type,
+                title=live_obj.title,
+                keeper_uid=live_obj.keeper_uid,
+                before=live_obj.payload,
+                reason=None if allow_delete else _DELETE_SKIP_REASON,
+                manifest_name=manifest_name,
+            )
+        )
+    return changes
+
+
+def _duplicate_live_conflict_changes(
+    duplicate_live: Mapping[str, list[_EnterpriseObject]],
+    manifest_name: str,
+) -> list[Change]:
+    changes: list[Change] = []
+    for rows in duplicate_live.values():
+        first = rows[0]
+        changes.append(
+            Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=first.uid_ref,
+                resource_type=first.resource_type,
+                title=first.title,
+                before={"uid_ref": first.uid_ref, "count": len(rows)},
+                reason=f"duplicate live enterprise uid_ref: {first.uid_ref}",
+                manifest_name=manifest_name,
+            )
+        )
+    return changes
 
 
 def _normalise_payload(payload: dict[str, Any]) -> dict[str, Any]:

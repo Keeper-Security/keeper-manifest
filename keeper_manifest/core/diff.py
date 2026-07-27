@@ -292,6 +292,86 @@ def _strip_unowned_pam_settings_options(
     return {k: v for k, v in live_ps.items() if k != "options"}
 
 
+def _pam_rotation_enabled_or_plain_equivalent(got: Any, want: Any) -> bool:
+    got_norm = _normalize_rotation_enabled(got)
+    want_norm = _normalize_rotation_enabled(want)
+    if got_norm is not None or want_norm is not None:
+        return got_norm == want_norm
+    return got == want
+
+
+def _pam_ai_connection_settings_equivalent(got: Any, want: Mapping[str, Any]) -> bool:
+    if not isinstance(got, dict):
+        return False
+    for ai_key, ai_want in want.items():
+        if ai_want is None:
+            continue
+        ai_got = got.get(ai_key)
+        if ai_got is None:
+            continue
+        if not _pam_rotation_enabled_or_plain_equivalent(ai_got, ai_want):
+            return False
+    return True
+
+
+def _pam_write_only_connection_key_equivalent(key: str, got: Any, want: Any) -> bool | None:
+    """Return ``None`` when the live value is absent and the key should be skipped."""
+    if got is None:
+        return None
+    if key == "ai" and isinstance(want, dict):
+        return _pam_ai_connection_settings_equivalent(got, want)
+    return _pam_rotation_enabled_or_plain_equivalent(got, want)
+
+
+def _pam_connection_section_equivalent(
+    live_sec: Mapping[str, Any], desired_sec: Mapping[str, Any]
+) -> bool:
+    for k, want in desired_sec.items():
+        if want is None:
+            continue
+        got = live_sec.get(k)
+        if k in _PAM_WRITE_ONLY_CONNECTION_KEYS:
+            equiv = _pam_write_only_connection_key_equivalent(k, got, want)
+            if equiv is None:
+                continue
+            if not equiv:
+                return False
+            continue
+        if got != want:
+            return False
+    return True
+
+
+def _pam_resource_section_equivalent(
+    section: str,
+    live_ps: Mapping[str, Any],
+    desired_ps: Mapping[str, Any],
+    *,
+    skip_absent_sections: bool,
+) -> bool:
+    desired_sec = desired_ps.get(section)
+    if not isinstance(desired_sec, dict):
+        return True
+    live_sec = live_ps.get(section)
+    if live_sec is None and skip_absent_sections:
+        return True
+    live_sec = live_sec if isinstance(live_sec, dict) else {}
+    if section != "connection":
+        return _dict_overlay_matches(live_sec, desired_sec)
+    return _pam_connection_section_equivalent(live_sec, desired_sec)
+
+
+def _pam_resource_scalar_keys_equivalent(
+    live_ps: Mapping[str, Any], desired_ps: Mapping[str, Any]
+) -> bool:
+    for scalar_key in ("allow_supply_host",):
+        if desired_ps.get(scalar_key) is not None and live_ps.get(scalar_key) != desired_ps.get(
+            scalar_key
+        ):
+            return False
+    return True
+
+
 def _pam_resource_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
     """``pam_settings`` for ``pamMachine`` / ``pamDatabase`` / ``pamDirectory`` — overlay match.
 
@@ -312,57 +392,14 @@ def _pam_resource_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
     # When live_ps is {}, the PAM settings were never applied at all; detect drift normally.
     skip_absent_sections = bool(live_ps)
     for section in ("options", "connection", "port_forward"):
-        desired_sec = desired_ps.get(section)
-        if not isinstance(desired_sec, dict):
-            continue
-        live_sec = live_ps.get(section)
-        if live_sec is None and skip_absent_sections:
-            continue
-        live_sec = live_sec if isinstance(live_sec, dict) else {}
-        if section != "connection":
-            if not _dict_overlay_matches(live_sec, desired_sec):
-                return False
-            continue
-        for k, want in desired_sec.items():
-            if want is None:
-                continue
-            got = live_sec.get(k)
-            if k in _PAM_WRITE_ONLY_CONNECTION_KEYS:
-                if got is None:
-                    continue
-                if k == "ai" and isinstance(want, dict):
-                    if not isinstance(got, dict):
-                        return False
-                    for ai_key, ai_want in want.items():
-                        if ai_want is None:
-                            continue
-                        ai_got = got.get(ai_key)
-                        if ai_got is None:
-                            continue
-                        ai_got_norm = _normalize_rotation_enabled(ai_got)
-                        ai_want_norm = _normalize_rotation_enabled(ai_want)
-                        if ai_got_norm is not None or ai_want_norm is not None:
-                            if ai_got_norm != ai_want_norm:
-                                return False
-                        elif ai_got != ai_want:
-                            return False
-                    continue
-                got_norm = _normalize_rotation_enabled(got)
-                want_norm = _normalize_rotation_enabled(want)
-                if got_norm is not None or want_norm is not None:
-                    if got_norm != want_norm:
-                        return False
-                elif got != want:
-                    return False
-                continue
-            if got != want:
-                return False
-    for scalar_key in ("allow_supply_host",):
-        if desired_ps.get(scalar_key) is not None and live_ps.get(scalar_key) != desired_ps.get(
-            scalar_key
+        if not _pam_resource_section_equivalent(
+            section,
+            live_ps,
+            desired_ps,
+            skip_absent_sections=skip_absent_sections,
         ):
             return False
-    return True
+    return _pam_resource_scalar_keys_equivalent(live_ps, desired_ps)
 
 
 def _pam_remote_browser_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
@@ -925,6 +962,129 @@ def _field_diff_vault_login(live: dict[str, Any], desired: dict[str, Any]) -> li
     return sorted(changed)
 
 
+def _classify_create_change(
+    *,
+    uid_ref: str,
+    resource_type: str,
+    title: str,
+    payload: dict[str, Any],
+) -> Change:
+    return Change(
+        kind=ChangeKind.CREATE,
+        uid_ref=uid_ref or None,
+        resource_type=resource_type,
+        title=title,
+        after=payload,
+    )
+
+
+def _classify_foreign_marker_conflict(
+    *,
+    uid_ref: str,
+    resource_type: str,
+    title: str,
+    live: LiveRecord,
+    marker: Mapping[str, Any],
+) -> Change | None:
+    manager = marker.get("manager")
+    if marker and manager and manager != MANAGER_NAME:
+        return Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=uid_ref or None,
+            resource_type=resource_type,
+            title=title,
+            keeper_uid=live.keeper_uid,
+            reason=f"record managed by '{manager}', refusing to touch",
+        )
+    return None
+
+
+def _raise_unsupported_marker_version(
+    *,
+    marker: Mapping[str, Any],
+    uid_ref: str,
+    resource_type: str,
+    live: LiveRecord,
+) -> None:
+    if marker and marker.get("version") not in (None, MARKER_VERSION):
+        raise OwnershipError(
+            reason=f"marker version {marker.get('version')} not supported by core v{MARKER_VERSION}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            live_identifier=live.keeper_uid,
+            next_action="upgrade the declarative core or rewrite the marker",
+        )
+
+
+def _classify_adoption_or_title_conflict(
+    *,
+    uid_ref: str,
+    resource_type: str,
+    title: str,
+    payload: dict[str, Any],
+    live: LiveRecord,
+    by_title: dict[tuple[str, str], LiveRecord],
+    adopt: bool,
+    marker: Mapping[str, Any],
+) -> Change | None:
+    if not marker and by_title.get((resource_type, title)) is live:
+        if not adopt:
+            return Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=uid_ref or None,
+                resource_type=resource_type,
+                title=title,
+                keeper_uid=live.keeper_uid,
+                reason="unmanaged record with matching title; pass --adopt or use an import workflow to claim it",
+            )
+        return Change(
+            kind=ChangeKind.UPDATE,
+            uid_ref=uid_ref or None,
+            resource_type=resource_type,
+            title=title,
+            keeper_uid=live.keeper_uid,
+            before=live.payload,
+            after=payload,
+            reason="adoption: write ownership marker",
+        )
+    return None
+
+
+def _compute_diff_fields_for_resource(
+    *,
+    resource_type: str,
+    live: LiveRecord,
+    payload: dict[str, Any],
+    vault_login_diff: bool,
+    uid_ref: str,
+) -> list[str]:
+    if vault_login_diff and resource_type == "login":
+        return _field_diff_vault_login(live.payload, payload)
+    if resource_type == "pamRemoteBrowser":
+        return _field_diff_pam_remote_browser(live.payload, payload)
+    if resource_type in ("pamMachine", "pamDatabase", "pamDirectory"):
+        return _field_diff_pam_settings_resource(live.payload, payload)
+    if resource_type == "pamUser":
+        return _field_diff_pam_user(
+            live.payload,
+            payload,
+            marker=live.marker,
+            uid_ref=uid_ref,
+        )
+    if resource_type == "pam_configuration":
+        return _field_diff_pam_configuration(live.payload, payload)
+    return _field_diff(live.payload, payload)
+
+
+def _normalize_vault_login_custom_before_after(
+    before: dict[str, Any], after: dict[str, Any]
+) -> None:
+    if "custom" in before and before["custom"] is None:
+        before["custom"] = []
+    if "custom" in after and after["custom"] is None:
+        after["custom"] = []
+
+
 def _classify_desired(
     *,
     uid_ref: str,
@@ -947,71 +1107,49 @@ def _classify_desired(
       * field drift → UPDATE; otherwise NOOP
     """
     if live is None:
-        return Change(
-            kind=ChangeKind.CREATE,
-            uid_ref=uid_ref or None,
+        return _classify_create_change(
+            uid_ref=uid_ref,
             resource_type=resource_type,
             title=title,
-            after=payload,
+            payload=payload,
         )
 
     marker = live.marker or {}
-    manager = marker.get("manager")
-    if marker and manager and manager != MANAGER_NAME:
-        return Change(
-            kind=ChangeKind.CONFLICT,
-            uid_ref=uid_ref or None,
-            resource_type=resource_type,
-            title=title,
-            keeper_uid=live.keeper_uid,
-            reason=f"record managed by '{manager}', refusing to touch",
-        )
-    if marker and marker.get("version") not in (None, MARKER_VERSION):
-        raise OwnershipError(
-            reason=f"marker version {marker.get('version')} not supported by core v{MARKER_VERSION}",
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            live_identifier=live.keeper_uid,
-            next_action="upgrade the declarative core or rewrite the marker",
-        )
-    if not marker and by_title.get((resource_type, title)) is live:
-        if not adopt:
-            return Change(
-                kind=ChangeKind.CONFLICT,
-                uid_ref=uid_ref or None,
-                resource_type=resource_type,
-                title=title,
-                keeper_uid=live.keeper_uid,
-                reason="unmanaged record with matching title; pass --adopt or use an import workflow to claim it",
-            )
-        return Change(
-            kind=ChangeKind.UPDATE,
-            uid_ref=uid_ref or None,
-            resource_type=resource_type,
-            title=title,
-            keeper_uid=live.keeper_uid,
-            before=live.payload,
-            after=payload,
-            reason="adoption: write ownership marker",
-        )
+    conflict = _classify_foreign_marker_conflict(
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        title=title,
+        live=live,
+        marker=marker,
+    )
+    if conflict is not None:
+        return conflict
+    _raise_unsupported_marker_version(
+        marker=marker,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        live=live,
+    )
+    adoption = _classify_adoption_or_title_conflict(
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        title=title,
+        payload=payload,
+        live=live,
+        by_title=by_title,
+        adopt=adopt,
+        marker=marker,
+    )
+    if adoption is not None:
+        return adoption
 
-    if vault_login_diff and resource_type == "login":
-        diff_fields = _field_diff_vault_login(live.payload, payload)
-    elif resource_type == "pamRemoteBrowser":
-        diff_fields = _field_diff_pam_remote_browser(live.payload, payload)
-    elif resource_type in ("pamMachine", "pamDatabase", "pamDirectory"):
-        diff_fields = _field_diff_pam_settings_resource(live.payload, payload)
-    elif resource_type == "pamUser":
-        diff_fields = _field_diff_pam_user(
-            live.payload,
-            payload,
-            marker=live.marker,
-            uid_ref=uid_ref,
-        )
-    elif resource_type == "pam_configuration":
-        diff_fields = _field_diff_pam_configuration(live.payload, payload)
-    else:
-        diff_fields = _field_diff(live.payload, payload)
+    diff_fields = _compute_diff_fields_for_resource(
+        resource_type=resource_type,
+        live=live,
+        payload=payload,
+        vault_login_diff=vault_login_diff,
+        uid_ref=uid_ref,
+    )
     if not diff_fields:
         return Change(
             kind=ChangeKind.NOOP,
@@ -1023,10 +1161,7 @@ def _classify_desired(
     before = {k: live.payload.get(k) for k in diff_fields}
     after = {k: payload.get(k) for k in diff_fields}
     if vault_login_diff and resource_type == "login":
-        if "custom" in before and before["custom"] is None:
-            before["custom"] = []
-        if "custom" in after and after["custom"] is None:
-            after["custom"] = []
+        _normalize_vault_login_custom_before_after(before, after)
     return Change(
         kind=ChangeKind.UPDATE,
         uid_ref=uid_ref or None,
