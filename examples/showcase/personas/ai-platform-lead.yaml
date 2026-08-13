@@ -1,0 +1,45 @@
+# =============================================================================
+# PERSONA · AI PLATFORM LEAD
+# =============================================================================
+# WHO: governs AI/agent access to PAM sessions + AI session monitoring.
+# AUTH CONTEXT: MC-ADMIN / platform auth.
+# FAMILY: keeper-ai-policy.v1 - REST/env-only (NOT a Commander apply path).
+#   Pairs with ai-token.v1 (see ../per-mc/saas/ai-token-broker.yaml).
+# SANITIZED: pam_config uid_refs logical.
+# =============================================================================
+schema: keeper-ai-policy.v1
+name: persona-ai-session-policies
+version: "1"
+manager: keeper-manifest-showcase
+
+policies:
+  - name: prod-high-sensitivity
+    description: "Production PAM sessions: high anomaly sensitivity, terminate on geo anomaly"
+    applies_to_pam_config_uid_refs:
+      - cfg.meridian.core
+      - cfg.aurea.warehouse
+    recording_required: true
+    baseline_window_days: 30
+    anomaly_rules:
+      - name: unusual-access-hour
+        pattern: unusual_hour
+        sensitivity: high
+        actions: [alert, notify_approver]
+        cooldown_minutes: 30
+      - name: geo-anomaly-terminate
+        pattern: geo_anomaly
+        sensitivity: medium
+        actions: [alert, terminate]
+        cooldown_minutes: 0
+
+  - name: dev-baseline-monitoring
+    description: "Dev/staging: baseline monitoring, alert only"
+    applies_to_pam_config_uid_refs: []
+    recording_required: false
+    baseline_window_days: 14
+    anomaly_rules:
+      - name: sensitive-data-flag
+        pattern: sensitive_data_access
+        sensitivity: low
+        actions: [alert]
+        cooldown_minutes: 60

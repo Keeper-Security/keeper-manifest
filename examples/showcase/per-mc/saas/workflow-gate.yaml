@@ -1,0 +1,53 @@
+# =============================================================================
+# SHOWCASE · SaaS (Aurea) · WORKFLOW GATE
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   workflow-gate.v1 ............ Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Aurea). Multi-step approval gate on the warehouse
+#   PAM config + a break-glass auto-audit path.
+#
+# SANITIZED: @example.com approver emails; pam_config_uid_ref logical.
+# =============================================================================
+schema: workflow-gate.v1
+name: aurea-workflow-gates
+version: "1"
+manager: keeper-manifest-showcase
+
+workflows:
+  - name: warehouse-db-access
+    description: "Two-step approval for production warehouse DB access"
+    trigger:
+      pam_config_uid_ref: cfg.aurea.warehouse
+      require_justification: true
+      max_session_minutes: 60
+    steps:
+      - name: data-lead-approval
+        approval_type: any_approver
+        timeout_minutes: 30
+        auto_deny_on_timeout: false
+        approvers:
+          - email: "data-lead@aurea.example.com"
+            notify: both
+          - email: "platform-eng@aurea.example.com"
+            notify: push
+            fallback_email: "cto@aurea.example.com"
+      - name: security-sign-off
+        approval_type: any_approver
+        timeout_minutes: 60
+        auto_deny_on_timeout: true
+        approvers:
+          - email: "security@aurea.example.com"
+            notify: both
+    audit_log: true
+    notify_requester: true
+
+  - name: break-glass-auto-audit
+    description: "Break-glass: auto-approve but full audit trail"
+    trigger:
+      pam_config_uid_ref: cfg.aurea.break-glass
+      require_justification: true
+      max_session_minutes: 30
+    steps: []
+    audit_log: true
+    notify_requester: true

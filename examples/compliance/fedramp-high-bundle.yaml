@@ -1,0 +1,40 @@
+schema: compliance-bundle.v1
+name: acme-fedramp-high
+version: "1"
+manager: keeper-manifest
+frameworks:
+  - fedramp-high
+  - soc2-type2
+
+scope:
+  manifest_paths:
+    - manifests/aws-production.yaml
+    - manifests/database-rotation.yaml
+  node: null   # all nodes
+
+output_dir: compliance-evidence/fedramp-high/
+
+controls:
+  - control_id: AC-2
+    description: "Account Management - all privileged accounts declared and managed"
+    report: compliance-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: ac-2-account-management.json
+
+  - control_id: AC-17
+    description: "Remote Access - PAM gateway configurations documented"
+    report: security-audit-report
+    report_args: ["--sanitize-uids", "--quiet"]
+    evidence_file: ac-17-remote-access.json
+
+  - control_id: IA-5
+    description: "Authenticator Management - password rotation compliance"
+    report: password-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: ia-5-password-rotation.json
+
+  - control_id: CC6.1
+    description: "SOC2 - logical and physical access controls"
+    report: compliance-report
+    report_args: []
+    evidence_file: cc61-logical-access.json

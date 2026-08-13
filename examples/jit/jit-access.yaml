@@ -1,0 +1,23 @@
+# Example: jit-access.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: JitAccess metadata.name: prod-server-jit
+schema: jit-access.v1
+name: prod-server-jit
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: prod-ssh-emergency
+    description: "JIT ephemeral admin on production SSH - 1h window, one approver"
+    resources:
+      - uid_ref: res.prod-api-primary
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 60
+      max_extensions: 0
+    approval:
+      mode: single
+      approvers:
+        - "sre-oncall@example.com"
+    audit_log: true
+    auto_revoke: true

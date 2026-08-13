@@ -1,0 +1,49 @@
+# =============================================================================
+# SHOWCASE · Retail (Prism Marketplace) · KSM
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-ksm.v1 ............... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Prism). AWS Lambda + webhook secret consumers.
+#
+# FOOTGUN (ksm re-plan marker): re-run plan after first apply; residual token
+#   row is convergence, not drift.
+#
+# SANITIZED: REPLACE_WITH_YOUR_RECORD_UID for record_shares.
+# =============================================================================
+schema: keeper-ksm.v1
+
+target_mc: "Prism Marketplace"
+
+metadata:
+  description: "Prism B2B platform - Lambda + webhook KSM apps"
+
+apps:
+  - uid_ref: ksm.prism.lambda
+    name: "prism-aws-lambda"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+  - uid_ref: ksm.prism.webhooks
+    name: "prism-stripe-webhook"
+    scopes:
+      - RECORD
+
+clients:
+  - uid_ref: dev.prism.lambda
+    app_uid_ref: keeper-ksm:apps:ksm.prism.lambda
+    name: "prism-lambda-runtime"
+    count: 1
+
+tokens:
+  - uid_ref: tok.prism.lambda-bootstrap
+    name: "prism-lambda-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.prism.lambda
+    one_time: true
+    expiry: "24h"
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.prism.stripe-webhook-secret
+    app_uid_ref: keeper-ksm:apps:ksm.prism.webhooks
+    editable: false

@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap - Cardeon Medical Systems (Healthcare)
+# Domain: @example.com
+# Admin email: admin-cardeon@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Healthcare demo - PAM for a cardiac device manufacturer"
+  operator: "reviewer-lab.invalid"
+  vertical: "healthcare"
+
+target_mc: "Cardeon Medical Systems"
+
+admin_bootstraps:
+  - uid_ref: cardeon-it-admin
+    email: admin-cardeon@example.com
+    name: "Cardeon IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "CardeonMedical"

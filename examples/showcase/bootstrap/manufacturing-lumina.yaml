@@ -1,0 +1,33 @@
+# =============================================================================
+# SHOWCASE · MC ADMIN BOOTSTRAP - Lumina Packaging (Manufacturing)
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   msp-target-admin-bootstrap.v1 ... Commander-backed (LIVE-capable)
+#
+# Mints the first MC administrator for this Managed Company and enrols TOTP.
+# AUTH CONTEXT: apply against the MSP PARENT account AFTER 00-msp-universe.yaml
+#   has created the MC. Commander generates the admin password - passwords are
+#   NEVER carried in this manifest (schema additionalProperties:false).
+#
+# `enrol_totp: true` stashes the TOTP seed into the MSP-admin vault on apply.
+# Reserved-domain placeholder emails (@augenblik.eu) - NOT real users; replace
+# with your own reserved-domain identities before any live apply.
+#
+# Usage (offline):  keeper-manifest validate examples/showcase/bootstrap/manufacturing-lumina.yaml
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Manufacturing - PLC/SCADA automated packaging"
+  operator: "reviewer-lab.invalid"
+  vertical: "manufacturing"
+
+target_mc: "Lumina Packaging"
+
+admin_bootstraps:
+  - uid_ref: lumina-mc-admin
+    email: admin-lumina@augenblik.eu
+    name: "Lumina Packaging - MC Administrator"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "LuminaPackaging"

@@ -1,0 +1,11 @@
+                            Plan: acme-mcp-allowlist                            
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref        ┃ Title         ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ mcp_server_al… │ mcp.acme.inte… │ ACME internal │ -          │      │
+│        │                │                │ docs MCP      │            │      │
+└────────┴────────────────┴────────────────┴───────────────┴────────────┴──────┘
++1 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+
+EXIT=2

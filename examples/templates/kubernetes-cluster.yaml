@@ -1,0 +1,164 @@
+# =============================================================================
+# Keeper Manifest Template: Kubernetes admin access pattern
+# Use case: Secure admin paths to control plane + worker fleets over SSH with tunnel-forwarded kube API.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: none
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# Declarative PAM models SSH/RDP endpoints - kubectl remains the cluster admin tool.
+# Operators usually map `pam tunnel` or local port forwards (see port_forward) to reach
+# private API servers without exposing 6443 on the Internet.
+
+schema: pam-environment.v1
+version: "1"
+name: corp-platform-k8s-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.corp-k8s.users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.corp-k8s.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.corp-k8s.edge
+    name: "Corporate Platform - Kubernetes PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.corp-k8s.local
+    environment: local
+    title: "Corporate Platform - K8s Admin PAM Configuration"
+    gateway_uid_ref: gw.corp-k8s.edge
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "on"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: corp-k8s-net
+    network_cidr: 10.50.0.0/16
+    port_mapping:
+      - "2222=ssh"
+      - "26443=https"
+
+resources:
+  # Control plane node - break-glass host for etcd/kubelet debugging (use sparingly).
+  - uid_ref: res.corp-k8s.cp-01
+    type: pamMachine
+    title: "corp-prod-k8s-cp-01"
+    notes: "Matched pair to private API LB - prefer bastion for day-to-day kubectl."
+    pam_configuration_uid_ref: cfg.corp-k8s.local
+    shared_folder: resources
+    host: 10.50.0.11
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      allow_supply_host: false
+      port_forward:
+        port: "26443"
+        reuse_port: true
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.corp-k8s.cp-root
+    users:
+      - uid_ref: pamuser.corp-k8s.cp-root
+        type: pamUser
+        title: "corp-k8s-cp-breakglass"
+        login: root
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: on-demand
+          password_complexity: "40,10,10,10,5"
+
+  # General bastion - platform engineers run kubectl through SSH SOCKS / forwarded API port.
+  - uid_ref: res.corp-k8s.bastion-ops
+    type: pamMachine
+    title: "corp-prod-k8s-bastion-ops"
+    pam_configuration_uid_ref: cfg.corp-k8s.local
+    shared_folder: resources
+    host: 10.50.0.21
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      allow_supply_host: false
+      port_forward:
+        port: "2222"
+        reuse_port: true
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.corp-k8s.ops-sudo
+    users:
+      - uid_ref: pamuser.corp-k8s.ops-sudo
+        type: pamUser
+        title: "corp-k8s-ops-sudo"
+        login: platform-ops
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "15 9 * * *"
+          password_complexity: "32,5,5,5,5"
+
+  # Worker pool representative - same PAM config; expand uid_refs for each rack/AZ.
+  - uid_ref: res.corp-k8s.worker-gen01
+    type: pamMachine
+    title: "corp-prod-k8s-worker-gen01"
+    pam_configuration_uid_ref: cfg.corp-k8s.local
+    shared_folder: resources
+    host: 10.50.1.31
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.corp-k8s.worker-admin
+    users:
+      - uid_ref: pamuser.corp-k8s.worker-admin
+        type: pamUser
+        title: "corp-k8s-worker-admin"
+        login: node-admin
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "30 10 * * *"
+          password_complexity: "32,5,5,5,5"

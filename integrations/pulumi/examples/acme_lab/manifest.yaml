@@ -1,0 +1,3 @@
+schema: pam-environment.v1
+name: acme-lab
+resources: []

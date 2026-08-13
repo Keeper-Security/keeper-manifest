@@ -1,0 +1,19 @@
+schema: keeper-manifest-apply-envelope.v1
+name: acme-msp-vault-envelope
+contexts:
+  - name: msp
+    manifest:
+      schema: msp-environment.v1
+      name: acme-msp
+      manager: keeper-manifest-example
+      managed_companies:
+        - name: Acme FinTech
+          plan: Enterprise
+          seats: 5
+  - name: vault
+    manifest:
+      schema: keeper-vault.v1
+      records:
+        - uid_ref: example-note
+          type: generalNote
+          title: "Example vault note"

@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap - Tethys Controls (Manufacturing)
+# Domain: @example.com
+# Admin email: admin-tethys@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Manufacturing demo - PAM + OT isolation for an industrial controls supplier"
+  operator: "reviewer-lab.invalid"
+  vertical: "manufacturing"
+
+target_mc: "Tethys Controls"
+
+admin_bootstraps:
+  - uid_ref: tethys-it-admin
+    email: admin-tethys@example.com
+    name: "Tethys IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "TethysControls"

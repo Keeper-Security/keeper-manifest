@@ -1,0 +1,65 @@
+# =============================================================================
+# SHOWCASE · Manufacturing (Tethys) · CMMC PROFILE
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   cmmc-profile.v1 ............. PARTIAL (live with caveats - evidence is
+#                                rendered from local reports, not formally
+#                                attested; pair with continuous-evidence-stream).
+#
+# AUTH CONTEXT: MC-admin auth (Tethys). CMMC Level 2 for a defense-supply OT shop.
+#
+# SANITIZED: cage_code + c3pao illustrative; keeper_resources logical refs.
+# =============================================================================
+schema: cmmc-profile.v1
+name: tethys-cmmc-l2
+version: "1"
+manager: keeper-manifest-showcase
+
+target_level: level-2
+cage_code: "9Z8Y7"
+
+scope:
+  cui_systems:
+    - res.tethys.historian-01
+    - res.tethys.scada-web
+  assessment_date: "2026-09-01"
+  c3pao_org: "Defense Assessors LLC"
+
+evidence_output_dir: "cmmc-evidence/tethys/"
+
+controls:
+  - practice_id: "3.1.1"
+    domain: AC
+    description: >
+      Limit system access to authorized users, processes, and devices.
+    status: met
+    keeper_resources:
+      - gw.ot-01
+      - cfg.tethys.ot
+    evidence_artifacts:
+      - session_log
+      - config_snapshot
+
+  - practice_id: "3.5.3"
+    domain: IA
+    description: >
+      Use multifactor authentication for privileged account access.
+    status: met
+    keeper_resources:
+      - gw.ot-01
+    evidence_artifacts:
+      - mfa_record
+      - session_log
+
+  - practice_id: "3.1.6"
+    domain: AC
+    description: >
+      Use non-privileged accounts when accessing non-security functions.
+    status: partially_met
+    keeper_resources:
+      - res.tethys.historian-01
+    evidence_artifacts:
+      - config_snapshot
+    c3pao_notes: >
+      JIT ephemeral accounts planned for OT targets; break-glass standing
+      account remains. Remediation: migrate to JIT checkout by Q3 2026.

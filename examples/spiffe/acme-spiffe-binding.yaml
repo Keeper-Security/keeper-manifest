@@ -1,0 +1,28 @@
+schema: spiffe-binding.v1
+name: acme-lab-spiffe
+version: "1"
+manager: keeper-manifest
+trust_domain: acme.com
+allowed_audiences:
+  - keeper-manifest
+
+rules:
+  - spiffe_id: "spiffe://acme.com/ns/prod/sa/ci-runner"
+    match: exact
+    trust_domain: acme.com
+    resources:
+      - uid_ref: res.ci-secrets
+        role: read
+        ttl_seconds: 900
+    allow_jit: false
+    audit_log: true
+
+  - spiffe_id: "spiffe://acme.com/ns/prod/sa/"
+    match: prefix
+    trust_domain: acme.com
+    resources:
+      - uid_ref: res.db-prod
+        role: read
+        ttl_seconds: 3600
+    allow_jit: true
+    audit_log: true

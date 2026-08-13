@@ -1,0 +1,78 @@
+# KSM Owner / DevSecOps - SDK apps, configs, downstream automation identities
+
+**Who this is for:** DevSecOps leads who onboard CI clusters, ephemeral agents, and platform services onto Keeper Secrets Manager. They marry vault records consumed by manifests with Keeper Manifest families that advertise `keeper-ksm.v1` ownership.
+
+## Current operating surface
+
+`bootstrap-ksm` is the supported CLI runway for provisioning a KSM application, sharing the admin credential, emitting `ksm-config.json`, and validating OTAT scaffolding. **`keeper-ksm.v1` itself is Commander-backed for app create/delete + share updates per** [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md), while richer declarative client/token graphs remain incrementally gated (preview bullets in [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)). When docs disagree, defer to Capability Status plus the matrix.
+
+## Snapshot your existing tenant
+
+Use [`examples/use-cases/ksm-owner/acme-ksm-apps.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/acme-ksm-apps.yaml) as the copy-paste `keeper-ksm.v1` baseline with ACME record pointers; [`evidence/bootstrap-help.txt`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/evidence/bootstrap-help.txt) snapshots `bootstrap-ksm --help` without touching a tenant.
+
+Run `bootstrap-ksm` whenever you bootstrap a lab or production-grade app envelope:
+
+```
+python3 -m keeper_manifest.cli bootstrap-ksm \
+  --app-name platform-manifest-ci \
+  --admin-record-uid <LOGIN_UID> \
+  --config-out ~/.keeper/platform-manifest-ci-ksm-config.json
+```
+
+After Keeper Commander exports PAM envelopes for edge connectivity, flatten them declaratively (`keeper-manifest export pam-project.json -o infra/pam.yaml`) so infra + secret planes live beside each other under Git governance.
+
+Steady-state automation typically exports:
+
+```
+export KEEPER_MANIFEST_LOGIN_HELPER=ksm
+export KEEPER_MANIFEST_KSM_CREDS_RECORD_UID=<admin-login-uid>
+export KEEPER_MANIFEST_KSM_CONFIG=~/.keeper/platform-manifest-ci-ksm-config.json
+```
+
+See [`../families/KSM_BOOTSTRAP.md`](../families/KSM_BOOTSTRAP.md) for full bootstrap caveats (`--with-bus`, `--first-access-minutes`, IP lock toggles).
+
+Treat `examples/templates/ksm-application.yaml` plus [`examples/templates/vault-records-basic.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/templates/vault-records-basic.yaml) as pairing references for UID graphs.
+
+## A first apply
+
+```
+keeper-manifest --provider commander validate ksm/stack.yaml
+keeper-manifest --provider commander plan ksm/stack.yaml --json
+keeper-manifest --provider commander apply ksm/stack.yaml --dry-run
+keeper-manifest --provider commander apply ksm/stack.yaml --auto-approve
+```
+
+When Commander raises `CapabilityError`, read `stderr` carefully - Capability Status documents which payloads still await Commander readback proofs.
+
+## Combining families
+
+**KSM reads + Vault records.**
+
+```
+schema: keeper-vault.v1
+records:
+  - uid_ref: rec.vault.agent.control-plane
+    type: login
+```
+
+```
+schema: keeper-ksm.v1
+applications:
+  - uid_ref: ksm.app.platform-automation
+    name: automation-plane
+```
+
+**Pre-commit interception.** Hook `keeper-manifest pre-commit scan` (see [`../integrations/PRE_COMMIT_INTERCEPT.md`](../integrations/PRE_COMMIT_INTERCEPT.md)) before commits land plaintext secrets destined for Keeper records.
+
+**MCP binding.** Declare `mcp-secrets-binding.v1` intents next to MCP server manifests so auditors know which MCP processes can touch which records (Commander-backed apply remains upstream-gap for that family).
+
+## Where to go next
+
+- [`../families/KSM_BOOTSTRAP.md`](../families/KSM_BOOTSTRAP.md)
+- [`../families/KSM_INTEGRATION.md`](../families/KSM_INTEGRATION.md)
+- [`../mcp/MCP_SECRETS_BINDING.md`](../mcp/MCP_SECRETS_BINDING.md)
+- [`../integrations/PRE_COMMIT_INTERCEPT.md`](../integrations/PRE_COMMIT_INTERCEPT.md)
+
+## Verification status
+
+[`examples/use-cases/ksm-owner/evidence/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/evidence/)

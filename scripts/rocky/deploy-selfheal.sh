@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# deploy-selfheal.sh - push keeper-gw-selfheal onto Rocky and enable the timer
+#
+# Usage (run from your Mac, PAM tunnel must be active):
+#   bash scripts/rocky/deploy-selfheal.sh
+#
+# Or with a custom tunnel port:
+#   ROCKY_PORT=2222 bash scripts/rocky/deploy-selfheal.sh
+
+set -euo pipefail
+
+ROCKY_HOST="${ROCKY_HOST:-REPLACE_WITH_ROCKY_HOST}"
+ROCKY_USER="${ROCKY_USER:-ec2-user}"
+ROCKY_PORT="${ROCKY_PORT:-22}"
+SSH_KEY="${SSH_KEY:-$HOME/.ssh/REPLACE_WITH_ROCKY_KEY}"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+SSH="ssh -i $SSH_KEY -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -p $ROCKY_PORT ${ROCKY_USER}@${ROCKY_HOST}"
+SCP="scp -i $SSH_KEY -o StrictHostKeyChecking=accept-new -P $ROCKY_PORT"
+
+echo "Deploying Keeper gateway self-heal to ${ROCKY_USER}@${ROCKY_HOST}:${ROCKY_PORT}"
+echo ""
+
+# Test connectivity
+if ! $SSH "echo ok" >/dev/null 2>&1; then
+  echo "ERROR: Cannot reach Rocky. Ensure PAM tunnel is active."
+  echo ""
+  echo "  keeper pam tunnel start <tunnel-uid>"
+  echo "  OR set ROCKY_HOST=127.0.0.1 ROCKY_PORT=2222 if tunneled locally"
+  exit 1
+fi
+
+echo "✓ SSH reachable"
+
+# Upload selfheal script
+$SCP "$DIR/keeper-gw-selfheal.sh" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.sh"
+$SCP "$DIR/keeper-gw-selfheal.service" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.service"
+$SCP "$DIR/keeper-gw-selfheal.timer" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.timer"
+
+echo "✓ Files uploaded"
+
+# Install
+$SSH "
+  sudo cp /tmp/keeper-gw-selfheal.sh /usr/local/bin/keeper-gw-selfheal.sh
+  sudo chmod +x /usr/local/bin/keeper-gw-selfheal.sh
+  sudo cp /tmp/keeper-gw-selfheal.service /etc/systemd/system/keeper-gw-selfheal.service
+  sudo cp /tmp/keeper-gw-selfheal.timer /etc/systemd/system/keeper-gw-selfheal.timer
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now keeper-gw-selfheal.timer
+  sudo systemctl list-timers keeper-gw-selfheal.timer --no-pager
+"
+
+echo ""
+echo "✓ Selfheal timer installed and enabled on Rocky"
+echo "  Runs every 5 minutes. Logs: /var/log/keeper-gw-selfheal.log"
+echo ""
+echo "To check manually on Rocky:"
+echo "  sudo /usr/local/bin/keeper-gw-selfheal.sh"
+echo "  sudo journalctl -u keeper-gw-selfheal.service -n 20"

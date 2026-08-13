@@ -1,0 +1,42 @@
+# =============================================================================
+# PERSONA · IDENTITY / COMPLIANCE OFFICER
+# =============================================================================
+# WHO: governs identity lifecycle (nodes/roles/teams/users) + provisioning.
+# AUTH CONTEXT: MC-ADMIN auth.
+# FAMILY: keeper-scim.v1 - Commander-backed (LIVE-capable).
+# SANITIZED: @example.com emails.
+# =============================================================================
+schema: keeper-scim.v1
+name: persona-identity-compliance
+description: "Identity lifecycle + SCIM convergence for an MC."
+
+nodes:
+  - uid_ref: node.persona.root
+    name: "Persona Corp"
+    parent_uid_ref: null
+  - uid_ref: node.persona.compliance
+    name: "Compliance"
+    parent_uid_ref: node.persona.root
+
+roles:
+  - uid_ref: role.persona.compliance-officer
+    name: "Compliance Officers"
+    node_uid_ref: node.persona.compliance
+    enforce_2fa: true
+
+teams:
+  - uid_ref: team.persona.compliance
+    name: "Compliance"
+    node_uid_ref: node.persona.compliance
+    member_uid_refs:
+      - user.persona.cco
+    restrict_edit: false
+    restrict_share: true
+
+users:
+  - uid_ref: user.persona.cco
+    email: cco@persona.example.com
+    display_name: "Chief Compliance Officer"
+    role_uid_refs: [role.persona.compliance-officer]
+    team_uid_refs: [team.persona.compliance]
+    node_uid_ref: node.persona.compliance

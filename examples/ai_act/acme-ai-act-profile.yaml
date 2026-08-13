@@ -1,0 +1,71 @@
+schema: ai-act-profile.v1
+name: acme-eu-ai-act-compliance
+version: "1"
+manager: keeper-manifest
+
+risk_tier: high_risk
+annex_iii_category: essential_services
+enforcement_deadline: "2026-08-02"
+evidence_output_dir: "ai-act-evidence/"
+
+logging_requirements:
+  - uid_ref: mcp.acme-ai-orchestrator
+    retain_days: 730
+    log_inputs: true
+    log_outputs: true
+    log_credential_access: true
+    log_human_overrides: true
+
+  - uid_ref: ai-token.acme-agent-pool
+    retain_days: 365
+    log_inputs: false
+    log_outputs: true
+    log_credential_access: true
+    log_human_overrides: true
+
+oversight_gates:
+  - name: ai-prod-human-override
+    ai_system_uid_ref: mcp.acme-ai-orchestrator
+    approval_gate_ref: slack-gate.prod-secops
+    override_allowed: true
+    stop_button: true
+
+controls:
+  - article: art-9
+    obligation: >
+      Establish, implement, document and maintain a risk management system
+      for the AI system throughout its lifecycle
+    status: compliant
+    keeper_manifest_families_used:
+      - ai-token.v1
+      - ai-agent-trust-chain.v1
+      - mcp-secrets-binding.v1
+
+  - article: art-12
+    obligation: >
+      High-risk AI systems shall be designed to automatically generate logs;
+      logs shall be kept for minimum period appropriate to purpose
+    status: compliant
+    keeper_manifest_families_used:
+      - mcp-secrets-binding.v1
+      - continuous-evidence-stream.v1
+
+  - article: art-14
+    obligation: >
+      High-risk AI systems shall be designed to allow natural persons to
+      oversee the system's functioning; operators shall implement human oversight
+    status: partially_compliant
+    keeper_manifest_families_used:
+      - slack-approval-gate.v1
+      - itsm-approval-gate.v1
+    remediation_note: >
+      Human override gate implemented for AI orchestrator. Legacy batch AI job
+      (res.batch-scoring) does not yet have stop-button capability - remediation
+      planned before August 2 2026 deadline.
+
+  - article: art-10
+    obligation: >
+      Data governance - training, validation, and testing data used for
+      high-risk AI systems shall be subject to appropriate data governance
+    status: not_applicable
+    keeper_manifest_families_used: []

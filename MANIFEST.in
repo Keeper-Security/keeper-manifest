@@ -1,0 +1,21 @@
+include README.md
+include LICENSE
+include SECURITY.md
+include CHANGELOG.md
+include pyproject.toml
+
+recursive-include keeper_manifest *.py *.pyi py.typed *.json
+recursive-include typings *.pyi
+
+prune .internal
+prune demo
+prune keeper-alignment
+prune preview
+prune dist
+prune build
+
+global-exclude .DS_Store
+global-exclude SCAFFOLD.md
+global-exclude LLM_SCAFFOLD*
+global-exclude *.py[cod]
+global-exclude __pycache__

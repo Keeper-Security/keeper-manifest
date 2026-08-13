@@ -1,0 +1,37 @@
+# =============================================================================
+# PERSONA · CUSTOMER (per-MC) ADMIN
+# =============================================================================
+# WHO: the administrator inside a single Managed Company (Apex Payments).
+# AUTH CONTEXT: MC-ADMIN auth (NOT MSP-parent). Manages only their own org.
+# FAMILY: keeper-enterprise.v1 - Commander-backed (LIVE-capable).
+# FOOTGUN: apply with --plan-ignore-fields enforcements (role enforcement drift).
+# SANITIZED: @example.com emails.
+# =============================================================================
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: node.apex.root
+    name: "Apex Payment Solutions"
+  - uid_ref: node.apex.payments
+    name: Payments Platform
+    parent_uid_ref: keeper-enterprise:nodes:node.apex.root
+
+users:
+  - uid_ref: user.apex.admin
+    email: admin@apex-payments.example.com
+    name: "Apex Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.apex.payments
+    role_uid_refs:
+      - keeper-enterprise:roles:role.apex.platform-admin
+
+roles:
+  - uid_ref: role.apex.platform-admin
+    name: "Apex Platform Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.apex.payments
+    user_uid_refs:
+      - keeper-enterprise:users:user.apex.admin
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.apex.payments
+    privileges:
+      - manage_users
+      - manage_roles

@@ -1,0 +1,32 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Northwind Industries · KSM
+# =============================================================================
+# FAMILY: keeper-ksm.v1 - Commander-backed (LIVE-capable).
+# AUTH CONTEXT: Northwind's own enterprise-admin auth (NO target_mc - standalone).
+# FOOTGUN: re-run plan after first apply (token residual = convergence).
+# SANITIZED: REPLACE_WITH_YOUR_RECORD_UID for record_shares.
+# =============================================================================
+schema: keeper-ksm.v1
+
+metadata:
+  description: "Northwind ERP-integration KSM app"
+
+apps:
+  - uid_ref: ksm.northwind.erp
+    name: "northwind-erp-integration"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+clients:
+  - uid_ref: dev.northwind.erp-svc
+    app_uid_ref: keeper-ksm:apps:ksm.northwind.erp
+    name: "northwind-erp-service"
+    count: 1
+
+tokens:
+  - uid_ref: tok.northwind.erp-bootstrap
+    name: "northwind-erp-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.northwind.erp
+    one_time: true
+    expiry: "24h"

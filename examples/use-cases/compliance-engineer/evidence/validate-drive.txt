@@ -1,0 +1,3 @@
+ok: schema-valid (keeper-drive.v1); uid_ref graph + online stages skipped (PAM-only until docs/PAM_PARITY_PROGRAM.md provider slices land).
+
+EXIT=0

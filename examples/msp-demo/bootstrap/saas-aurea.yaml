@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap - Aurea Analytics (SaaS & Tech)
+# Domain: @example.com
+# Admin email: admin-aurea@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "SaaS demo - PAM + KSM for a data analytics SaaS platform"
+  operator: "reviewer-lab.invalid"
+  vertical: "saas-tech"
+
+target_mc: "Aurea Analytics"
+
+admin_bootstraps:
+  - uid_ref: aurea-it-admin
+    email: admin-aurea@example.com
+    name: "Aurea IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "AureaAnalytics"

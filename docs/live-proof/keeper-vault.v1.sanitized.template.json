@@ -1,0 +1,15 @@
+{
+  "template": true,
+  "family": "keeper-vault.v1",
+  "kind": "machine",
+  "schema_version": "1",
+  "summary": {
+    "create": 0,
+    "update": 0,
+    "delete": 0,
+    "noop": 0
+  },
+  "records": [],
+  "shared_folders": [],
+  "notes": "Structural template. Real run transcripts redact UIDs, secret values, and tenant identifiers before commit."
+}

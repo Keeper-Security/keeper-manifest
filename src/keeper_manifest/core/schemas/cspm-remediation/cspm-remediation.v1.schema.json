@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/cspm-remediation/cspm-remediation.v1.schema.json",
+  "title": "cspm-remediation.v1",
+  "description": "CSPM remediation bridge - declare cloud security posture management remediation policies. Receives Wiz / Orca / Lacework webhook findings and maps them to Keeper Manifest remediation actions. Keeper-side apply is bridge-only (webhook receiver); offline plan/validate is fully wired.",
+  "x-keeper-live-proof": {
+    "status": "partial",
+    "evidence": "memo:cspm-remediation.v1-bridge-wired",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "cspm_bridge.py: Wiz/Orca/Lacework webhook normalization, HMAC verification, and remediation stub generation are fully wired. Plan/validate works offline. Live Commander apply awaits upstream CSPM API GA; bridge routing and manifest stub generation work today."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "cspm-remediation.v1",
+      "description": "Must be 'cspm-remediation.v1'"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Manifest name (slug, no spaces)"
+    },
+    "version": {
+      "type": "string",
+      "default": "1",
+      "description": "Manifest version"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest",
+      "description": "Tool managing this manifest"
+    },
+    "webhook": {
+      "type": "object",
+      "description": "CSPM webhook receiver configuration",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "type": "string",
+          "enum": ["wiz", "orca", "lacework", "generic"],
+          "default": "generic",
+          "description": "CSPM platform sending webhooks"
+        },
+        "listen_port": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535,
+          "default": 8087,
+          "description": "Port for the webhook HTTP receiver"
+        },
+        "secret_env_var": {
+          "type": "string",
+          "default": "CSPM_WEBHOOK_SECRET",
+          "description": "Env var name containing the HMAC-SHA256 webhook secret"
+        },
+        "finding_rules": {
+          "type": "array",
+          "description": "Ordered list of finding-type-to-action mappings",
+          "items": {
+            "type": "object",
+            "required": ["finding_type"],
+            "additionalProperties": false,
+            "properties": {
+              "finding_type": {
+                "type": "string",
+                "description": "CSPM finding type string, e.g. 'EXPOSED_VM', 'OVERPRIVILEGED_ROLE'"
+              },
+              "min_severity": {
+                "type": "string",
+                "enum": ["critical", "high", "medium", "low", "informational"],
+                "default": "high",
+                "description": "Minimum finding severity to trigger this rule"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "add_pam_gateway",
+                  "enforce_rotation",
+                  "add_to_manifest",
+                  "create_jit_policy",
+                  "alert_only"
+                ],
+                "default": "alert_only",
+                "description": "Remediation action to take when finding matches"
+              },
+              "target_manifest": {
+                "type": "string",
+                "description": "Path to the Keeper Manifest file to update for add_pam_gateway / add_to_manifest / create_jit_policy actions"
+              },
+              "auto_approve": {
+                "type": "boolean",
+                "default": false,
+                "description": "Apply remediation automatically without human review (use with caution)"
+              },
+              "create_pr": {
+                "type": "boolean",
+                "default": true,
+                "description": "Open a GitHub PR with the remediation manifest change"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "cspm-remediation.v1",
+      "name": "acme-cspm-remediation",
+      "version": "1",
+      "manager": "keeper-manifest",
+      "webhook": {
+        "source": "wiz",
+        "listen_port": 8087,
+        "secret_env_var": "CSPM_WEBHOOK_SECRET",
+        "finding_rules": [
+          {
+            "finding_type": "EXPOSED_VM",
+            "min_severity": "high",
+            "action": "add_pam_gateway",
+            "target_manifest": "manifests/aws-production.yaml",
+            "auto_approve": false,
+            "create_pr": true
+          },
+          {
+            "finding_type": "OVERPRIVILEGED_ROLE",
+            "min_severity": "critical",
+            "action": "create_jit_policy",
+            "target_manifest": "manifests/jit-policies.yaml",
+            "auto_approve": false,
+            "create_pr": true
+          },
+          {
+            "finding_type": "STALE_CREDENTIALS",
+            "min_severity": "medium",
+            "action": "enforce_rotation",
+            "target_manifest": "manifests/rotation-policies.yaml",
+            "auto_approve": false,
+            "create_pr": true
+          }
+        ]
+      }
+    }
+  ]
+}

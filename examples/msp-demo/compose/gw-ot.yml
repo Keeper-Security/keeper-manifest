@@ -1,0 +1,26 @@
+version: "3.8"
+name: gw-ot
+
+# GW-OT-01 - Keeper PAM Gateway for Manufacturing / OT MCs
+# Token: supplied via GATEWAY_CONFIG env from vault KSM app keeper-manifest-gw-ot-01
+# Start: docker compose -f /opt/dsk-demo/compose/gw-ot.yml up -d
+
+services:
+  gateway-ot:
+    image: ${KEEPER_GATEWAY_IMAGE:?set an immutable Keeper Gateway image reference}
+    container_name: gw-ot-01
+    environment:
+      - GATEWAY_CONFIG=${GW_OT_TOKEN:?token-required}
+    networks:
+      - gateway-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/gateway.pid && kill -0 $(cat /tmp/gateway.pid) 2>/dev/null || curl -sf http://127.0.0.1:8180/health 2>/dev/null"]
+      interval: 30s
+      retries: 3
+      start_period: 60s
+
+networks:
+  gateway-net:
+    name: ${GATEWAY_NETWORK_NAME:-ec2-user_gateway-net}
+    external: true

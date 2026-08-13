@@ -1,0 +1,37 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Atlas Logistics · ENTERPRISE STRUCTURE
+# =============================================================================
+# Direct Keeper enterprise customer (logistics / 3PL). No MSP parent.
+# FAMILY: keeper-enterprise.v1 - Commander-backed (LIVE-capable).
+# FOOTGUN: apply with --plan-ignore-fields enforcements.
+# SANITIZED: @example.com emails.
+# =============================================================================
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: node.atlas.root
+    name: "Atlas Logistics"
+  - uid_ref: node.atlas.ops
+    name: "Operations"
+    parent_uid_ref: keeper-enterprise:nodes:node.atlas.root
+
+users:
+  - uid_ref: user.atlas.secops
+    email: secops@atlas-logistics.example.com
+    name: "Atlas SecOps"
+    node_uid_ref: keeper-enterprise:nodes:node.atlas.ops
+    role_uid_refs:
+      - keeper-enterprise:roles:role.atlas.security-admin
+
+roles:
+  - uid_ref: role.atlas.security-admin
+    name: "Atlas Security Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.atlas.ops
+    user_uid_refs:
+      - keeper-enterprise:users:user.atlas.secops
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.atlas.root
+    privileges:
+      - manage_nodes
+      - manage_roles
+    visible_below: true

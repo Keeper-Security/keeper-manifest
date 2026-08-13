@@ -1,0 +1,14 @@
+schema: keeper-drive.v1
+folders:
+  - uid_ref: folder.root
+    name: Engineering
+files:
+  - uid_ref: file.runbook
+    name: incident-runbook.md
+    folder_uid_ref: keeper-drive:folders:folder.root
+    source_path: docs/incident-runbook.md
+shares:
+  - uid_ref: share.runbook-security
+    file_uid_ref: keeper-drive:files:file.runbook
+    grantee: security@example.com
+    permission: read

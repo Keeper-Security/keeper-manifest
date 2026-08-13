@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Keeper Gateway self-heal every 5 minutes
+Requires=keeper-gw-selfheal.service
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=5min
+AccuracySec=30
+
+[Install]
+WantedBy=timers.target

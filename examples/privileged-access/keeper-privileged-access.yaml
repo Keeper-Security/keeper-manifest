@@ -1,0 +1,24 @@
+# Example: keeper-privileged-access.v1 | docs.keeper.io
+# Operator: apiVersion: keeper.io/v1 kind: KeeperPrivilegedAccess metadata.name: prod-cloud-restricted (scope via cloud IAM on groups)
+schema: keeper-privileged-access.v1
+
+users:
+  - uid_ref: priv.breakglass.user
+    principal: breakglass-ci-role
+    provider: aws
+
+groups:
+  - uid_ref: priv.gr.prod-readonly
+    name: ProductionReadOnly
+    provider: aws
+  - uid_ref: priv.gr.prod-restricted
+    name: ProductionAPIRestricted
+    provider: aws
+
+group_memberships:
+  - uid_ref: priv.mem.bg-readonly
+    user_uid_ref: keeper-privileged-access:users:priv.breakglass.user
+    group_uid_ref: keeper-privileged-access:groups:priv.gr.prod-readonly
+  - uid_ref: priv.mem.bg-restricted
+    user_uid_ref: keeper-privileged-access:users:priv.breakglass.user
+    group_uid_ref: keeper-privileged-access:groups:priv.gr.prod-restricted

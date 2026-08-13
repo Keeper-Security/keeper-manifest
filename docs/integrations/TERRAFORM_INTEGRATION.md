@@ -1,0 +1,79 @@
+# Terraform and OpenTofu - infra plus Keeper intent side by side
+
+**Integration target:** Terraform / OpenTofu (registry Keeper provider or in-repo scaffolding under `terraform/`)  
+**Support classification:** `keeper-terraform.v1` shells out to **`terraform` CLI** - **not Commander-backed**. Core PAM/Vault manifests remain Commander-backed independently. [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) (**Not planned**) documents this split.
+
+## What this gives you
+
+Use Terraform/OpenTofu for cloud infrastructure primitives and selectively use Keeper Manifest for Keeper tenant semantics (`pam-environment.v1`, `keeper-vault.v1`, `keeper-ksm.v1`, MSP families, …) with clear writer ownership markers. `keeper-terraform.v1` documents directional mappings (`tf_source`, `keeper_manifest_source`, declared **bidirectional** comparisons) while still delegating execution to Terraform’s **`plan`/`apply`**.
+
+Flows are **intent out** toward Terraform artifacts (generated HCL) without Keeper Manifest rewriting Terraform state.
+
+## When you'd reach for it
+
+Reach for pairing when infra facts (VPC IDs, DNS names, autoscaling identifiers) originate in Terraform but governance over Keeper-hosted records belongs in Keeper Manifest manifests under Git review.
+
+Treat overlapping ownership - the same Keeper record UID manipulated from both stores - as an operational defect; converge on exactly one authoritative writer before applies.
+
+## Shape
+
+Declarative boundaries (conceptual excerpt):
+
+```yaml
+schema: keeper-terraform.v1
+version: "1"
+name: acme-mapping
+manager: keeper-manifest
+
+resource_mappings:
+  - keeper_manifest_family: keeper-vault.v1
+    tf_resource_type: secretsmanager_login
+    direction: keeper_manifest_source
+  - keeper_manifest_family: pam-environment.v1
+    tf_resource_type: secretsmanager_pam_machine
+    direction: tf_source
+```
+
+Operational hand-off:
+
+```bash
+terraform -chdir=terraform/acme output -json > /tmp/acme.tfoutputs.json
+# Values feed YAML via your templating; then:
+keeper-manifest validate manifests/acme-pam.yaml
+keeper-manifest --provider commander plan manifests/acme-pam.yaml --json
+```
+
+## What's supported today
+
+- Module scaffolds, examples, and bridges under [`terraform/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/terraform/) (see [`terraform/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/terraform/README.md)).
+- Official registry provider documentation for Keeper’s Terraform offerings, including “Commander provider” lineage where named by the registry.
+- `keeper-terraform.v1` mapping manifest validation + codegen path that feeds Terraform workspaces after operator review (**matrix marks `partial`/`warning` interplay**).
+
+## What's still upstream
+
+Declarative `apply(commander)` does **not** exist for `keeper-terraform.v1`; Terraform/OpenTofu remain the reconciliation engine behind generated files. Keeper Manifest **never** substitutes Terraform drift detection (`terraform plan`) for Keeper drift (`keeper-manifest plan`).
+
+## How it combines
+
+- Feed non-secret `terraform output` values into manifests as hostnames, tags, attachment metadata (`pam-environment` anchors like `gw.acme.prod`).
+- Compose with **GitOps** (`GITOPS_INTEGRATION.md`) so Terraform stacks and Keeper Manifest directories share review cadences but separate apply jobs.
+- Cross-check families using [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) before promising automation parity.
+
+## Try it
+
+```bash
+keeper-manifest validate terraform/examples/acme-keeper-mapping.yaml  # illustrative path - adjust to repo fixtures
+terraform -chdir=terraform/acme plan
+ keeper-manifest --provider mock plan manifests/acme-shared-intent.yaml --json | jq '.summary'
+```
+
+## Where to go next
+
+- **Persona walkthrough:** [`docs/use-cases/pam-administrator.md`](../use-cases/pam-administrator.md), [`docs/use-cases/msp-administrator.md`](../use-cases/msp-administrator.md)
+- **Related family briefs:** [`docs/families/`](../families/) for each Keeper-side family Terraform must not mutate
+- **Capability tour:** [`TOUR.md`](../capabilities/TOUR.md#plug-keeper-into-your-existing-toolchain)
+- **Capability status:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
+
+## Design notes
+
+Migration recipe when Terraform owns Keeper-shaped resources: **`terraform state list` → `terraform state rm`** only post-stakeholder sign-off → adopt manifests via `keeper-manifest import` / marker flows → converge with **`plan`/`apply`**. Never mix marker ownership concurrently. Outputs handed to Keeper Manifest YAML omit secret payloads; prefer vault references or KSM references. Maintain architecture diagrams aligning pipeline stages (`terraform apply` precedes deterministic manifest hydration) where ordering affects availability of machine registration data.

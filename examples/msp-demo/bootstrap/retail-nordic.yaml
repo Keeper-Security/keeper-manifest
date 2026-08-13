@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap - Nordic Goods Co (Retail)
+# Domain: @example.com
+# Admin email: admin-nordic@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Retail demo - simple businessPlus vault for a Scandinavian goods importer"
+  operator: "reviewer-lab.invalid"
+  vertical: "retail"
+
+target_mc: "Nordic Goods Co"
+
+admin_bootstraps:
+  - uid_ref: nordic-it-admin
+    email: admin-nordic@example.com
+    name: "Nordic IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "NordicGoods"

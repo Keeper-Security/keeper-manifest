@@ -1,0 +1,18 @@
+apiVersion: keeper-manifest.dev/v1
+kind: Manifest
+metadata:
+  name: "${KEEPER_MANIFEST_DEMO_PREFIX}-semantic-after"
+records:
+  - uid_ref: record.prod-db
+    name: prod-db
+    type: database
+    principals:
+      - bob@acme.example
+      - alice@acme.example
+    scopes:
+      - production
+      - staging
+    fields:
+      username: app_prod
+      password: new-redacted-value
+

@@ -1,0 +1,98 @@
+# Flux GitOps - Keeper Manifest sync CronJob
+# Runs keeper-manifest apply on a schedule or when triggered by Flux.
+# Pair with a Flux ImageUpdateAutomation or GitRepository watch.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: keeper-manifest-gitops-sync
+  namespace: keeper-system
+spec:
+  schedule: "*/15 * * * *"   # Every 15 minutes
+  concurrencyPolicy: Forbid   # Never run two syncs concurrently (matches Keeper Manifest FileLock)
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: keeper-manifest-sync-sa
+          containers:
+            - name: keeper-manifest-sync
+              # Pinned by digest (multi-arch index), not mutable tag, so a repointed
+              # "3.11.11-slim-bookworm" tag can't silently change what this job runs.
+              image: python:3.11.11-slim-bookworm@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -euo pipefail
+                  apt-get update && apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u2
+                  # -c pins every transitive dependency to the exact version tracked in
+                  # this repo's examples/deploy/requirements-pinned.txt, so a compromised/confused
+                  # transitive package can't silently resolve to a malicious newer release
+                  # at container start. Populate the ConfigMap from that file at release time.
+                  pip install --quiet --no-cache-dir -c /pinned-deps/requirements-pinned.txt "keeper-manifest==0.1.0"
+                  case "$GIT_REPO_URL" in
+                    https://*) ;;
+                    *) echo "GIT_REPO_URL must start with https://" >&2; exit 1 ;;
+                  esac
+                  git clone --depth 1 "$GIT_REPO_URL" /git-repo
+                  cd /git-repo
+                  bash /scripts/sync.sh manifests/ --dry-run
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: "1", memory: 512Mi}
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              env:
+                # Restrict git to the https transport only. This blocks git's ext:: (and other
+                # non-https) transports, which can otherwise execute arbitrary commands - closing
+                # off an RCE path for anyone who can only write to the GIT_REPO_URL ConfigMap.
+                # Keep this in THIS block: a second `env:` key on the same mapping silently
+                # replaced an earlier one (YAML last-key-wins), which had been dropping this var.
+                - name: GIT_ALLOW_PROTOCOL
+                  value: "https"
+                - name: GIT_REPO_URL
+                  valueFrom:
+                    configMapKeyRef:
+                      name: keeper-manifest-sync-config
+                      key: git_repo_url
+                - name: KEEPER_EMAIL
+                  valueFrom:
+                    secretKeyRef:
+                      name: keeper-credentials
+                      key: email
+                - name: KEEPER_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: keeper-credentials
+                      key: password
+                # SECURITY: sourced from a distinct Secret so that read access to
+                # `keeper-credentials` alone does not also expose the TOTP seed,
+                # which would otherwise defeat MFA. Operators must provision
+                # `keeper-credentials-totp` separately with tighter RBAC than
+                # `keeper-credentials`.
+                - name: KEEPER_TOTP_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: keeper-credentials-totp
+                      key: totpSecret
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                - name: pinned-deps
+                  mountPath: /pinned-deps
+          volumes:
+            - name: scripts
+              configMap:
+                name: keeper-manifest-scripts
+                items:
+                  - key: sync.sh
+                    path: sync.sh
+                    mode: 0755
+            - name: pinned-deps
+              configMap:
+                # Populate from this repo's examples/deploy/requirements-pinned.txt at release time.
+                name: keeper-manifest-pinned-deps

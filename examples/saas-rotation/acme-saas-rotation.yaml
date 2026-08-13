@@ -1,0 +1,27 @@
+schema: keeper-saas-rotation.v1
+
+rotations:
+  - uid_ref: okta-svc-accounts
+    name: okta-service-accounts-90d
+    provider: okta
+    gateway_uid_ref: gw.acme-prod
+    schedule: "0 2 1 */3 *"   # quarterly at 02:00 on 1st
+    enabled: true
+
+  - uid_ref: github-tokens
+    name: github-pat-rotation-30d
+    provider: github
+    gateway_uid_ref: gw.acme-prod
+    schedule: "0 3 1 * *"     # monthly at 03:00 on 1st
+    enabled: true
+
+bindings:
+  - uid_ref: bind-okta-ci
+    rotation_uid_ref: keeper-saas-rotation:rotations:okta-svc-accounts
+    record_uid_ref: keeper-vault:records:acme-okta-ci-svc-account
+    account: ci-service-account@acme.com
+
+  - uid_ref: bind-github-ci
+    rotation_uid_ref: keeper-saas-rotation:rotations:github-tokens
+    record_uid_ref: keeper-vault:records:acme-github-ci-pat
+    account: ci-bot-github-pat

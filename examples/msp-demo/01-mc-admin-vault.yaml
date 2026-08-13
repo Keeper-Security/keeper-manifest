@@ -1,0 +1,407 @@
+# =============================================================================
+# MC ADMIN CREDENTIAL VAULT - example lab Keeper vault
+# =============================================================================
+# All 18 MC admin login records organised under the "Keeper Manifest" folder
+# in the personal vault.  keeper-vault.v1 shared_folders is Phase-7 planned,
+# so we place records in the personal vault for now and use Commander to move
+# them into the correct subfolder after apply.
+#
+# Folder layout after Commander post-processing (see apply-demo-library.sh):
+#   Keeper Manifest/
+#     MC Admin Credentials/
+#       FinTech/
+#       Healthcare/
+#       Retail/
+#       SaaS & Tech/
+#       Manufacturing/
+#       Legal & Professional/
+#
+# Usage:
+#   keeper-manifest validate examples/msp-demo/01-mc-admin-vault.yaml
+#   keeper-manifest apply    examples/msp-demo/01-mc-admin-vault.yaml
+# =============================================================================
+
+schema: keeper-vault.v1
+
+records:
+
+  # ── FinTech / Banking ────────────────────────────────────────────────────────
+
+  - uid_ref: rec.mc.meridian-trust-admin
+    type: login
+    title: "Meridian Trust Partners - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / FinTech
+      Plan: enterprise  |  Seats: 200  |  PAM seats: 150  |  Compliance: 200
+      Vertical: Wealth Management / RIA
+      Gateway: GW-MSP-CORE (lab · ec2-user_gateway-net)
+      PAM targets: bastion-01 (SSH), db-advisory-01 (PostgreSQL)
+      Compliance: SOC 2 Type II, SEC RIA safeguards rule
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@meridian-trust.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=meridian-trust"]
+
+  - uid_ref: rec.mc.apex-payments-admin
+    type: login
+    title: "Apex Payment Solutions - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / FinTech
+      Plan: enterprise  |  Seats: 85  |  PAM: 50  |  KSM: 50
+      Vertical: Payment Processing / PCI-DSS Level 1
+      Gateway: GW-MSP-CORE (lab)
+      PAM targets: db-transactions-01 (MySQL), api-gateway-01 (SSH)
+      KSM apps: ci-pipeline, payment-processor, fraud-engine
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@apex-payments.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=apex-payments"]
+
+  - uid_ref: rec.mc.cornerstone-cu-admin
+    type: login
+    title: "Cornerstone Credit Union - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / FinTech
+      Plan: enterprise  |  Seats: 320  |  PAM: 100  |  Compliance: 320
+      Vertical: Credit Union / Core Banking  |  NCUA regulated
+      Gateway: GW-MSP-CORE (lab)
+      PAM targets: db-core-banking-01 (PostgreSQL), teller-jump-01 (SSH)
+      Compliance: NCUA, FFIEC CAT, SOC 2
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@cornerstone-cu.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=cornerstone-cu"]
+
+  # ── Healthcare / MedTech ─────────────────────────────────────────────────────
+
+  - uid_ref: rec.mc.helix-dx-admin
+    type: login
+    title: "Helix Diagnostics Inc - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Healthcare
+      Plan: enterprise  |  Seats: 150  |  PAM: 75  |  Compliance: 150
+      Vertical: Clinical Laboratory / CAP-accredited
+      Gateway: GW-HEALTHCARE-01 (lab)
+      PAM targets: lims-server-01 (SSH), db-results-01 (MySQL)
+      Compliance: HIPAA, CAP, CLIA
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@helix-dx.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=helix-dx"]
+
+  - uid_ref: rec.mc.cardeon-med-admin
+    type: login
+    title: "Cardeon Medical Systems - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Healthcare
+      Plan: businessPlus  |  Seats: 90  |  PAM: 40
+      Vertical: Cardiac Monitoring / SaaS Medical Device
+      Gateway: GW-HEALTHCARE-01 (lab)
+      PAM targets: device-mgmt-01 (SSH), iot-dashboard (RBI)
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@cardeon-med.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=cardeon-med"]
+
+  - uid_ref: rec.mc.pacificcare-admin
+    type: login
+    title: "PacificCare Clinics - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Healthcare
+      Plan: enterprise  |  Seats: 410  |  PAM: 200  |  Compliance: 410
+      Vertical: Outpatient Clinic Network (12 locations)
+      Gateway: GW-HEALTHCARE-01 (lab)
+      PAM targets: db-patients-01 (MySQL), ehr-portal (RBI), ldap-staff-01
+      Compliance: HIPAA, HITECH, 21 CFR Part 11
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@pacificcare.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=pacificcare"]
+
+  # ── Retail / eCommerce ───────────────────────────────────────────────────────
+
+  - uid_ref: rec.mc.elevate-admin
+    type: login
+    title: "Elevate Commerce Group - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Retail
+      Plan: businessPlus  |  Seats: 75  |  KSM: 30
+      Vertical: DTC Fashion Brand / Shopify Plus
+      KSM apps: shopify-webhook, payment-vault, cdn-signing-key
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@elevate-commerce.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=elevate-commerce"]
+
+  - uid_ref: rec.mc.nordic-goods-admin
+    type: login
+    title: "Nordic Goods Co - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Retail
+      Plan: businessPlus  |  Seats: 45
+      Vertical: Specialty Retail / WooCommerce
+      Upgrade candidate → PAM + KSM upsell opportunity
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@nordic-goods.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=nordic-goods"]
+
+  - uid_ref: rec.mc.prism-marketplace-admin
+    type: login
+    title: "Prism Marketplace - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Retail
+      Plan: enterprise  |  Seats: 180  |  PAM: 80  |  KSM: 80
+      Vertical: B2B Wholesale Platform / AWS
+      Gateway: GW-SAAS-01 (lab)
+      PAM targets: db-catalog-01 (PostgreSQL), api-cluster-01 (SSH)
+      KSM apps: aws-lambda-secrets, stripe-webhook, sendgrid-api
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@prism-marketplace.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=prism-marketplace"]
+
+  # ── SaaS & Tech ──────────────────────────────────────────────────────────────
+
+  - uid_ref: rec.mc.stackwise-admin
+    type: login
+    title: "Stackwise Labs - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / SaaS & Tech
+      Plan: businessPlus  |  Seats: 60  |  KSM: 60
+      Vertical: DevOps Tooling / GitHub-native
+      KSM apps: github-actions, docker-registry, npm-publish, argocd
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@stackwise-labs.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=stackwise-labs"]
+
+  - uid_ref: rec.mc.aurea-analytics-admin
+    type: login
+    title: "Aurea Analytics - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / SaaS & Tech
+      Plan: enterprise  |  Seats: 95  |  PAM: 60  |  KSM: 60
+      Vertical: Data Platform / Snowflake + dbt
+      Gateway: GW-SAAS-01 (lab)
+      PAM targets: db-warehouse-01 (PostgreSQL), spark-head-01 (SSH)
+      KSM apps: snowflake-etl, dbt-cloud, databricks-token, openai-api
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@aurea-analytics.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=aurea-analytics"]
+
+  - uid_ref: rec.mc.nexbridge-admin
+    type: login
+    title: "Nexbridge Systems - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / SaaS & Tech
+      Plan: enterprise  |  Seats: 120  |  PAM: 80
+      Vertical: Integration Middleware / MuleSoft partner
+      Gateway: GW-SAAS-01 (lab)
+      PAM targets: mule-runtime-01 (SSH), db-config-01 (MySQL), anypoint-portal (RBI)
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@nexbridge.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=nexbridge"]
+
+  # ── Manufacturing / OT ────────────────────────────────────────────────────────
+
+  - uid_ref: rec.mc.irongate-admin
+    type: login
+    title: "Irongate Fabrication - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Manufacturing
+      Plan: enterprise  |  Seats: 280  |  PAM: 120  |  Compliance: 280
+      Vertical: Precision Parts / CNC / ISO 9001
+      Gateway: GW-OT-01 (lab)
+      PAM targets: cnc-controller-01 (SSH), ldap-factory-01, erp-portal (RBI)
+      Compliance: ISO 27001, CMMC Level 1, NIST CSF
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@irongate-fab.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=irongate-fab"]
+
+  - uid_ref: rec.mc.lumina-admin
+    type: login
+    title: "Lumina Packaging - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Manufacturing
+      Plan: enterprise  |  Seats: 195  |  PAM: 90
+      Vertical: Automated Packaging / PLC + SCADA
+      Gateway: GW-OT-01 (lab)
+      PAM targets: plc-line-01 (SSH), scada-historian-01 (SSH), hmi-01 (RBI)
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@lumina-packaging.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=lumina-packaging"]
+
+  - uid_ref: rec.mc.tethys-admin
+    type: login
+    title: "Tethys Controls - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Manufacturing
+      Plan: enterprise  |  Seats: 110  |  PAM: 60  |  Compliance: 110
+      Vertical: SCADA / ICS / Critical Infrastructure
+      Gateway: GW-OT-01 (lab)
+      PAM targets: ad-corp-01 (LDAP), historian-01 (SSH), scada-web (RBI)
+      Compliance: IEC 62443, NERC CIP, CMMC Level 2
+      JIT access enforced - zero standing privilege on all OT targets
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@tethys-controls.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=tethys-controls"]
+
+  # ── Legal & Professional Services ────────────────────────────────────────────
+
+  - uid_ref: rec.mc.hartwell-admin
+    type: login
+    title: "Hartwell & Crane LLP - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Legal & Professional
+      Plan: businessPlus  |  Seats: 65  |  PAM: 35  |  KSM: 35
+      Vertical: M&A Legal / BigLaw
+      Gateway: GW-HEALTHCARE-01 (lab, shared with Healthcare MCs)
+      PAM targets: dms-server-01 (SSH, iManage), client-portal (RBI)
+      KSM apps: docusign-api, legal-tracker-token, dataroom-signing-key
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@hartwell-crane.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=hartwell-crane"]
+
+  - uid_ref: rec.mc.veritas-admin
+    type: login
+    title: "Veritas Compliance Group - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Legal & Professional
+      Plan: enterprise  |  Seats: 85  |  PAM: 40  |  Compliance: 85
+      Vertical: Regulatory Consulting / GRC
+      Gateway: GW-HEALTHCARE-01 (lab)
+      PAM targets: grc-platform-01 (SSH), audit-portal (RBI)
+      Compliance: ISO 27001, SOC 2 Type II
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@veritas-compliance.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=veritas-compliance"]
+
+  - uid_ref: rec.mc.quorum-admin
+    type: login
+    title: "Quorum Advisory Partners - Admin"
+    notes: |
+      Folder: Keeper Manifest / MC Admin Credentials / Legal & Professional
+      Plan: businessPlus  |  Seats: 130  |  PAM: 70
+      Vertical: Management Consulting
+      Gateway: GW-HEALTHCARE-01 (lab)
+      PAM targets: sharepoint-01 (RBI), crm-server-01 (SSH)
+    fields:
+      - type: login
+        label: Login
+        value: ["admin@quorum-advisory.keeper-demo.com"]
+      - type: password
+        label: Password
+        value: ["REPLACE_ME"]
+      - type: url
+        label: Keeper Console
+        value: ["https://keepersecurity.com/console/#company=quorum-advisory"]

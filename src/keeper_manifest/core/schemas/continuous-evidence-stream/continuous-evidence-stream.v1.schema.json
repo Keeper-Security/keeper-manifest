@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/continuous-evidence-stream/continuous-evidence-stream.v1.schema.json",
+  "title": "continuous-evidence-stream.v1",
+  "description": "Scheduled evidence export declaration. Despite the historical family name, this is Commander report -> file export -> optional vault reference, not a streaming API.",
+  "x-keeper-live-proof": {
+    "status": "scheduled-export-pattern",
+    "evidence": "Commander report commands plus external scheduler",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Commander has no scheduler or streaming apply verb. Use cron, CI, drift-watch, or another scheduler to run exports."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "continuous-evidence-stream.v1",
+      "description": "Must be 'continuous-evidence-stream.v1'"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string",
+      "default": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "frameworks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": []
+    },
+    "schedule": {
+      "enum": ["hourly", "daily", "weekly", "cron"],
+      "default": "daily"
+    },
+    "cron": {
+      "type": ["string", "null"]
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "backend": {
+          "enum": ["s3", "gcs", "azure_blob", "local"],
+          "default": "local"
+        },
+        "bucket": {
+          "type": ["string", "null"]
+        },
+        "prefix": {
+          "type": "string",
+          "default": "keeper-manifest-evidence/"
+        },
+        "region": {
+          "type": ["string", "null"]
+        },
+        "credential_env_var": {
+          "type": "string",
+          "default": "CLOUD_STORAGE_CREDENTIALS"
+        },
+        "local_path": {
+          "type": ["string", "null"]
+        },
+        "retention_days": {
+          "type": "integer",
+          "minimum": 30,
+          "default": 365
+        }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["control_id", "description", "report", "evidence_file_prefix"],
+        "additionalProperties": true,
+        "properties": {
+          "control_id": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "report": {
+            "enum": [
+              "password-report",
+              "compliance-report",
+              "risk-report",
+              "security-audit",
+              "security-audit-report"
+            ]
+          },
+          "report_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "evidence_file_prefix": {
+            "type": "string"
+          },
+          "attestation_record_uid_ref": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "alert_on_failure": {
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

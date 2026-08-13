@@ -1,0 +1,56 @@
+# =============================================================================
+# SHOWCASE · Legal (Hartwell & Crane) · KEEPER MANIFEST SPEC (vault-edited)
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-manifest-spec.v1 ..... Commander-backed (LIVE-capable)
+#
+# Stores manifest YAML as clear-text vault records the operator can edit in the
+# Web Vault UI; `keeper-manifest pull` round-trips edits + SHA-256 tamper check.
+#
+# AUTH CONTEXT: MC-admin auth (Hartwell). Spec records sealed by the platform
+#   team; partner edits flow back via the GitOps watcher.
+#
+# SANITIZED: synced paths are repo-relative; embedded manifests are minimal.
+# =============================================================================
+schema: keeper-manifest-spec.v1
+name: hartwell-vault-spec-bundle
+
+specs:
+  - uid_ref: spec.hartwell.dataroom-rotation
+    title: "Dataroom signing-key rotation (vault-edited)"
+    source_path: examples/showcase/per-mc/legal/synced/dataroom-rotation.yaml
+    family: rotation-policy.v1
+    notes: |
+      Quarterly rotation of the M&A dataroom signing key. Compliance partners
+      tweak the cadence from the Web Vault UI for the standard Keeper audit trail.
+    manifest_yaml: |
+      schema: rotation-policy.v1
+      name: hartwell-dataroom-rotation
+      version: "1"
+      manager: keeper-manifest-showcase
+      policies:
+        - name: dataroom-signing-key
+          description: "Quarterly dataroom signing-key rotation"
+          applies_to:
+            - keeper-vault:records:rec.hartwell.dataroom-signing-key
+          schedule:
+            type: cron
+            cron: "0 6 1 */3 *"
+
+  - uid_ref: spec.hartwell.docusign-broker
+    title: "DocuSign token broker (vault-edited)"
+    source_path: examples/showcase/per-mc/legal/synced/docusign-broker.yaml
+    family: ai-token.v1
+    notes: |
+      Short-lived read scope for the DocuSign integration key. Sealed by the
+      platform team; edits auto-pulled by the watcher every 5 minutes.
+    manifest_yaml: |
+      schema: ai-token.v1
+      name: hartwell-docusign-broker
+      tokens:
+        - name: docusign-read
+          agent_uid_ref: nhi.hartwell-docusign
+          resources: []
+          ttl_seconds: 900
+          revocation: any
+          audit_log: true

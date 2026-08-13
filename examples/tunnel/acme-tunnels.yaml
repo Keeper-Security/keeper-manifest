@@ -1,0 +1,32 @@
+schema: keeper-tunnel.v1
+
+tunnels:
+  - uid_ref: tun.db-prod
+    name: prod-postgres-tunnel
+    protocol: tcp
+    enabled: true
+
+  - uid_ref: tun.redis-cache
+    name: prod-redis-tunnel
+    protocol: tcp
+    enabled: true
+
+  - uid_ref: tun.dev-debug
+    name: dev-debug-tunnel
+    protocol: tcp
+    enabled: false
+
+  - uid_ref: tun.db-prod
+    name: prod-postgres-tunnel
+    protocol: tcp
+    enabled: true
+
+  - uid_ref: tun.redis-cache
+    name: prod-redis-tunnel
+    protocol: tcp
+    enabled: true
+
+  - uid_ref: tun.dev-debug
+    name: dev-debug-tunnel
+    protocol: tcp
+    enabled: false

@@ -1,0 +1,27 @@
+schema: device-approval.v1
+name: acme-device-auto-approval
+version: "1"
+manager: keeper-manifest
+
+# Declare which enterprise users should have pending Keeper device requests
+# auto-approved when this manifest is applied via:
+#   keeper-manifest apply device-approval manifests/device-approval.yaml
+#
+# Each approval entry calls enterprise/approve_user_devices for the named
+# email. dry_run mode logs what would be approved without making Commander calls.
+
+approvals:
+  - uid_ref: approval.ci.deploy-runner
+    email: deploy-runner@acme.com
+    device_id: "DeployRunner7"
+    note: CI/CD service account - approve only the registered runner device prefix
+
+  - uid_ref: approval.ops.alice
+    email: alice@acme.com
+    device_id: "AliceWorkstation7"
+    note: On-call SRE - approve only the registered onboarding workstation prefix
+
+  - uid_ref: approval.ops.bob
+    email: bob@acme.com
+    device_id: "Abc123XYZ"
+    note: Specific device token prefix for Bob's new workstation

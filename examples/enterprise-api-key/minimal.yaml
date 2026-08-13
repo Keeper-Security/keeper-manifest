@@ -1,0 +1,9 @@
+# Minimal keeper-enterprise-api-key.v1 manifest for schema validation.
+schema: keeper-enterprise-api-key.v1
+api_keys:
+  - uid_ref: api.example.siem-read
+    name: Example SIEM Reader
+    roles:
+      - name: SIEM
+        action: read
+    expires: 24h

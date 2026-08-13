@@ -1,0 +1,123 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian) · PAM ENVIRONMENT
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   pam-environment.v1 ........... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Meridian). Targets GW-MSP-CORE from
+#   ../../shared/01-gateways.yaml (gateway must already be online).
+#
+# FOOTGUN (BUG-22 nested pamUser): an administrative_credentials pamUser nested
+#   under a resource may not bind on the FIRST apply - Commander needs a
+#   post-apply step (`keeper pam config edit` / re-apply) to attach the admin
+#   credential. Expect one re-apply for the credential binding to settle.
+#
+# SANITIZED: REPLACE_ME passwords; RFC-5737 hosts (192.0.2.0/24).
+# =============================================================================
+schema: pam-environment.v1
+version: "1"
+name: meridian-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.meridian.pam-users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.meridian.pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+# The gateway itself is created in ../../shared/01-gateways.yaml; referenced here
+# as reference_existing so this file resolves + validates standalone.
+gateways:
+  - uid_ref: gw.msp.core
+    name: "GW-MSP-CORE"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.meridian.core
+    environment: local
+    title: "Meridian - Core PAM Configuration"
+    gateway_uid_ref: gw.msp.core
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      text_session_recording: "on"
+    network_id: meridian-net
+    network_cidr: 192.0.2.0/24
+
+resources:
+  - uid_ref: res.meridian.bastion-01
+    type: pamMachine
+    title: "meridian-bastion-01"
+    pam_configuration_uid_ref: cfg.meridian.core
+    shared_folder: resources
+    host: 192.0.2.11
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        rotation: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        # BUG-22: this admin credential may need a post-apply re-bind.
+        administrative_credentials_uid_ref: pamuser.meridian.bastion-root
+    users:
+      - uid_ref: pamuser.meridian.bastion-root
+        type: pamUser
+        title: "meridian-bastion-root"
+        login: root
+        generate: true
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 3 * * 0"
+          password_complexity: "32,5,5,5,5"
+
+  - uid_ref: res.meridian.db-advisory-01
+    type: pamDatabase
+    title: "meridian-advisory-pg"
+    pam_configuration_uid_ref: cfg.meridian.core
+    shared_folder: resources
+    database_type: postgresql
+    database_id: meridian-advisory
+    host: 192.0.2.20
+    port: "5432"
+    use_ssl: true
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        rotation: "on"
+      connection:
+        protocol: postgresql
+        port: "5432"
+        default_database: advisory
+        administrative_credentials_uid_ref: pamuser.meridian.pg-admin
+    users:
+      - uid_ref: pamuser.meridian.pg-admin
+        type: pamUser
+        title: "meridian-pg-admin"
+        login: pg_admin
+        generate: true
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 4 * * 0"
+          password_complexity: "32,5,5,5,5"

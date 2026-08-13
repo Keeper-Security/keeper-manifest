@@ -1,0 +1,35 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Blackpeak Capital · VAULT RECORDS
+# =============================================================================
+# FAMILY: keeper-vault.v1 - Commander-backed (LIVE-capable).
+# AUTH CONTEXT: Blackpeak's own enterprise-admin auth.
+# FOOTGUN (BUG-01): new-shared-folder records land in personal vault on
+#   Commander - move with `keeper mv` post-apply. Host = {hostName, port}.
+# SANITIZED: REPLACE_ME passwords; RFC-5737 hosts.
+# =============================================================================
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.blackpeak.trading-db
+    type: login
+    title: "Blackpeak - Trading PostgreSQL (admin)"
+    notes: "Mirrors the rotation target below."
+    fields:
+      - type: login
+        value: ["pg_trading"]
+      - type: password
+        generate: true
+      - type: host
+        value:
+          - hostName: "192.0.2.60"
+            port: "5432"
+
+  - uid_ref: rec.blackpeak.rotation-target
+    type: login
+    title: "Blackpeak - rotation policy target"
+    notes: "Attached to rotation-policy.v1 schedule (rotation.yaml)."
+    fields:
+      - type: login
+        value: ["svc-rotation"]
+      - type: password
+        generate: true

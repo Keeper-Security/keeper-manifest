@@ -1,0 +1,15 @@
+{
+  "uid": "SRC006",
+  "record_uid": "TGT006",
+  "title": "Synthetic Membership",
+  "$type": "membership",
+  "fields": [
+    {
+      "type": "accountNumber",
+      "value": [
+        "MEM-0006"
+      ]
+    }
+  ],
+  "custom": []
+}

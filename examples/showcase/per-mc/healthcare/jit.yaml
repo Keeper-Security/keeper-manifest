@@ -1,0 +1,36 @@
+# =============================================================================
+# SHOWCASE · Healthcare (PacificCare) · JIT ACCESS
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   jit-access.v1 ............... PARTIAL (live with caveats).
+#
+# FOOTGUN (jit-access rotation_on_release): apply emits a CONFLICT row outside
+#   KEEPER_MANIFEST_PREVIEW=1 because the Commander rotation-on-release hook is
+#   pending. This slice does NOT set rotation_on_release; it stays clean.
+#
+# AUTH CONTEXT: MC-admin auth (PacificCare). Ephemeral admin on EHR targets with
+#   single-approver gate + auto-revoke.
+#
+# SANITIZED: @example.com approver; resource uid_ref logical.
+# =============================================================================
+schema: jit-access.v1
+name: pacificcare-jit
+version: "1"
+manager: keeper-manifest-showcase
+
+policies:
+  - name: ehr-emergency-access
+    description: "JIT ephemeral admin on the EHR jump host - 1h window, one approver"
+    resources:
+      - uid_ref: res.pacificcare.ehr-jump
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 60
+      max_extensions: 1
+    approval:
+      mode: single
+      approvers:
+        - "it-lead@pacificcare.example.com"
+    audit_log: true
+    auto_revoke: true

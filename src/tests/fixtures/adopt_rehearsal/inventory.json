@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "tenant": "rehearsal-16",
+  "run_id": "rehearsal-16-anon",
+  "exported_at": "2026-05-09T01:00:00Z",
+  "record_count": 4,
+  "records": [
+    {
+      "uid": "R001aaaaaaaaaaaaaaa",
+      "title": "Rehearsal-Login-1",
+      "type": "login",
+      "folder_path": "/Shared/Engineering",
+      "shared_folder_uid": "SF_ENG_001",
+      "owner_email": "alice@rehearsal.anon",
+      "custom_fields": {}
+    },
+    {
+      "uid": "R002bbbbbbbbbbbbbbb",
+      "title": "Rehearsal-Login-2",
+      "type": "login",
+      "folder_path": "/Shared/Engineering",
+      "shared_folder_uid": "SF_ENG_001",
+      "owner_email": "bob@rehearsal.anon",
+      "custom_fields": {}
+    },
+    {
+      "uid": "R003ccccccccccccccc",
+      "title": "Rehearsal-Note-1",
+      "type": "secureNote",
+      "folder_path": "/Shared/HR",
+      "shared_folder_uid": "SF_HR_001",
+      "owner_email": "carol@rehearsal.anon",
+      "custom_fields": {}
+    },
+    {
+      "uid": "R004ddddddddddddddd",
+      "title": "Rehearsal-Legacy",
+      "type": "login",
+      "folder_path": "/Shared/Engineering",
+      "shared_folder_uid": "SF_ENG_001",
+      "owner_email": "dave@rehearsal.anon",
+      "custom_fields": {},
+      "dsk_adoptable": false
+    }
+  ]
+}

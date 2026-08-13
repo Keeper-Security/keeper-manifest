@@ -1,0 +1,57 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · keeper-ai-policy.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: REST/env-only
+# PURPOSE: AI session anomaly policy.
+#
+# STATUS: REST/env-only (NOT a Commander apply path)
+# Consumed via REST/env at runtime (e.g. `keeper-manifest run`), not via
+# `apply`. validate + mock plan here; do not expect a Commander apply.
+# Treat as ROADMAP for the declarative apply lifecycle.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/keeper-ai-policy.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: keeper-ai-policy.v1
+name: acme-ai-session-policies
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: prod-high-sensitivity
+    description: "Production PAM sessions: high anomaly sensitivity, terminate on geo anomaly"
+    applies_to_pam_config_uid_refs:
+      - cfg.aws-prod
+      - cfg.azure-prod
+    recording_required: true
+    baseline_window_days: 30
+    anomaly_rules:
+      - name: unusual-access-hour
+        pattern: unusual_hour
+        sensitivity: high
+        actions: [alert, notify_approver]
+        cooldown_minutes: 30
+
+      - name: geo-anomaly-terminate
+        pattern: geo_anomaly
+        sensitivity: medium
+        actions: [alert, terminate]
+        cooldown_minutes: 0
+
+      - name: high-command-rate
+        pattern: high_command_rate
+        sensitivity: medium
+        actions: [alert, record]
+        cooldown_minutes: 15
+
+  - name: dev-baseline-monitoring
+    description: "Dev/staging: baseline monitoring, alert only"
+    applies_to_pam_config_uid_refs: []   # all configs
+    recording_required: false
+    baseline_window_days: 14
+    anomaly_rules:
+      - name: sensitive-data-flag
+        pattern: sensitive_data_access
+        sensitivity: low
+        actions: [alert]
+        cooldown_minutes: 60

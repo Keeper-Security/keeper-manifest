@@ -1,0 +1,26 @@
+Usage: python -m keeper_manifest.cli bootstrap-ksm [OPTIONS]
+
+  Provision a KSM application, admin-record share, client token, and config.
+
+Options:
+  --app-name TEXT                 KSM application name, 64 characters max
+                                  [required]
+  --admin-record-uid TEXT         Existing admin login record UID
+  --create-admin-record           Create a placeholder admin login record
+  --config-out PATH               Output ksm-config.json path (defaults to
+                                  ~/.keeper/<app-name>-ksm-config.json)
+  --first-access-minutes INTEGER RANGE
+                                  Client token first-access expiry in minutes
+                                  [default: 10; 0<=x<=1440]
+  --unlock-ip                     Create the KSM client without IP lock
+  --with-bus                      Create or reuse the Phase B bus directory
+                                  record
+  --bus-title TEXT                [default: keeper-manifest-agent-bus-
+                                  directory]
+  --overwrite                     Overwrite an existing --config-out file
+  --login-helper TEXT             Source admin session: commander, ksm, or
+                                  /path/to/custom_helper.py  [default:
+                                  commander]
+  -h, --help                      Show this message and exit.
+
+EXIT=0

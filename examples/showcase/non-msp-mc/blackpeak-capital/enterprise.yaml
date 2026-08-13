@@ -1,0 +1,37 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Blackpeak Capital · ENTERPRISE STRUCTURE
+# =============================================================================
+# Direct Keeper enterprise customer (FinTech / asset management). No MSP parent.
+# FAMILY: keeper-enterprise.v1 - Commander-backed (LIVE-capable).
+# FOOTGUN: apply with --plan-ignore-fields enforcements.
+# SANITIZED: @example.com emails.
+# =============================================================================
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: node.blackpeak.root
+    name: "Blackpeak Capital"
+  - uid_ref: node.blackpeak.trading
+    name: "Trading Desk"
+    parent_uid_ref: keeper-enterprise:nodes:node.blackpeak.root
+
+users:
+  - uid_ref: user.blackpeak.secops
+    email: secops@blackpeak.example.com
+    name: "Blackpeak SecOps"
+    node_uid_ref: keeper-enterprise:nodes:node.blackpeak.root
+    role_uid_refs:
+      - keeper-enterprise:roles:role.blackpeak.security-admin
+
+roles:
+  - uid_ref: role.blackpeak.security-admin
+    name: "Blackpeak Security Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.blackpeak.root
+    user_uid_refs:
+      - keeper-enterprise:users:user.blackpeak.secops
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.blackpeak.root
+    privileges:
+      - manage_nodes
+      - manage_roles
+    visible_below: true

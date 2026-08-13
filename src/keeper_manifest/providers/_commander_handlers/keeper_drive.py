@@ -1,0 +1,780 @@
+"""Handler for the ``keeper-drive.v1`` Commander resource family.
+
+Holds the Commander-touching keeper-drive logic previously carried by
+``keeper_manifest.providers._commander_mixins.keeper_drive._KeeperDriveMixin``. All
+provider state and cross-method dispatch is constructor-injected as
+callables so class- or instance-level monkeypatches on
+``CommanderCliProvider`` keep working exactly as before the extraction.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
+from keeper_manifest.core.planner import Plan
+
+# ---------------------------------------------------------------------------
+# Module-level constants
+# ---------------------------------------------------------------------------
+
+_KEEPER_DRIVE_FAMILY = "keeper-drive.v1"
+_FOLDER_TYPE = "keeper_drive_folder"
+_FILE_TYPE = "keeper_drive_file"
+_SHARE_TYPE = "keeper_drive_share"
+_PERMISSION_ROLE_NAMES = {
+    "read": "viewer",
+    "write": "content_manager",
+    "owner": "full_manager",
+}
+_PERMISSION_ROLE_TYPES = {
+    "read": 2,
+    "write": 4,
+    "owner": 6,
+}
+_ROLE_TYPE_TO_PERMISSION = {
+    1: "read",
+    2: "read",
+    3: "read",
+    4: "write",
+    5: "write",
+    6: "owner",
+}
+
+# ---------------------------------------------------------------------------
+# Module-level pure helpers (moved from the mixin module)
+# ---------------------------------------------------------------------------
+
+
+def _permission_to_commander_role(kd_module: Any, permission: str) -> tuple[str, int]:
+    key = (permission or "read").strip().lower()
+    role_name = _PERMISSION_ROLE_NAMES.get(key)
+    if role_name is None:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="resolve_role_name",
+            reason=f"keeper-drive.v1 unsupported share permission: {permission}",
+            next_action="use one of: read, write, owner",
+        )
+    resolve = getattr(kd_module, "resolve_role_name", None)
+    if callable(resolve):
+        return role_name, int(resolve(role_name))
+    return role_name, _PERMISSION_ROLE_TYPES[key]
+
+
+def _permission_from_access_role(role_type: Any) -> str:
+    try:
+        value = int(role_type or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return _ROLE_TYPE_TO_PERMISSION.get(value, "read")
+
+
+def _resolve_uid_from_run_cache(uid_to_keeper_uid: Mapping[str, str], uid_ref: str) -> str | None:
+    if not uid_ref:
+        return None
+    candidates = [uid_ref, uid_ref.rsplit(":", 1)[-1]]
+    for candidate in candidates:
+        uid = uid_to_keeper_uid.get(candidate)
+        if uid:
+            return uid
+    return None
+
+
+def _remember_created_uid(
+    uid_to_keeper_uid: dict[str, str],
+    resource_type: str,
+    uid_ref: str | None,
+    keeper_uid: str,
+) -> None:
+    if not uid_ref or not keeper_uid:
+        return
+    uid_to_keeper_uid[uid_ref] = keeper_uid
+    leaf = uid_ref.rsplit(":", 1)[-1]
+    uid_to_keeper_uid[leaf] = keeper_uid
+    if resource_type == _FOLDER_TYPE:
+        uid_to_keeper_uid[_namespaced_ref("folders", uid_ref)] = keeper_uid
+    elif resource_type == _FILE_TYPE:
+        uid_to_keeper_uid[_namespaced_ref("files", uid_ref)] = keeper_uid
+
+
+def _namespaced_ref(kind: str, uid_ref: str) -> str:
+    prefix = f"keeper-drive:{kind}:"
+    return uid_ref if uid_ref.startswith(prefix) else f"{prefix}{uid_ref.rsplit(':', 1)[-1]}"
+
+
+def _resolve_keeper_drive_record_uid(kd_module: Any, params: Any, *identifiers: str) -> str | None:
+    resolver = getattr(kd_module, "resolve_nested_share_record_uid", None)
+    if not callable(resolver):
+        resolver = getattr(kd_module, "resolve_kd_record_uid", None)
+    if not callable(resolver):
+        return None
+    for identifier in _identifier_candidates(*identifiers):
+        uid = resolver(params, identifier)
+        if uid:
+            return str(uid)
+    return None
+
+
+def _resolve_keeper_drive_folder_uid(kd_module: Any, params: Any, *identifiers: str) -> str | None:
+    resolver = getattr(kd_module, "resolve_nested_share_folder_uid", None)
+    if not callable(resolver):
+        resolver = getattr(kd_module, "resolve_kd_folder_uid", None)
+    if not callable(resolver):
+        resolver = getattr(kd_module, "resolve_folder_identifier", None)
+    if not callable(resolver):
+        return None
+    for identifier in _identifier_candidates(*identifiers):
+        uid = resolver(params, identifier)
+        if uid:
+            return str(uid)
+    return None
+
+
+def _identifier_candidates(*identifiers: str) -> list[str]:
+    out: list[str] = []
+    for raw in identifiers:
+        if not raw:
+            continue
+        for candidate in (str(raw), str(raw).rsplit(":", 1)[-1]):
+            if candidate and candidate not in out:
+                out.append(candidate)
+    return out
+
+
+def _share_result_success(result: Any) -> bool:
+    if isinstance(result, Mapping):
+        return bool(result.get("success", True))
+    return True
+
+
+def _share_result_message(result: Any) -> str:
+    if isinstance(result, Mapping):
+        if result.get("message"):
+            return str(result["message"])
+        statuses = result.get("results")
+        if isinstance(statuses, list) and statuses:
+            messages = [
+                str(item.get("message"))
+                for item in statuses
+                if isinstance(item, Mapping) and item.get("message")
+            ]
+            if messages:
+                return "; ".join(messages)
+    return "Commander returned unsuccessful share status"
+
+
+def _share_result_summary(result: Any) -> dict[str, Any]:
+    if not isinstance(result, Mapping):
+        return {"success": True}
+    summary: dict[str, Any] = {"success": bool(result.get("success", True))}
+    statuses = result.get("results")
+    if isinstance(statuses, list):
+        summary["statuses"] = [
+            {
+                "status": item.get("status"),
+                "pending": item.get("pending", False),
+            }
+            for item in statuses
+            if isinstance(item, Mapping)
+        ]
+    return summary
+
+
+def _manifest_items(source: Any, attr: str) -> list[Any]:
+    if source is None:
+        return []
+    if isinstance(source, Mapping):
+        value = source.get(attr)
+    else:
+        value = getattr(source, attr, None)
+    if value is None:
+        return []
+    return list(value)
+
+
+def _item_value(item: Any, key: str) -> str:
+    if isinstance(item, Mapping):
+        value = item.get(key)
+    else:
+        value = getattr(item, key, None)
+    return "" if value is None else str(value)
+
+
+def _record_accesses_by_uid(
+    kd_module: Any,
+    params: Any,
+    record_uids: list[str],
+) -> dict[str, list[dict[str, Any]]]:
+    if not record_uids:
+        return {}
+    getter = getattr(kd_module, "get_record_accesses_v3", None)
+    if not callable(getter):
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="get_record_accesses_v3",
+            reason="keeper-drive.v1 share readback requires get_record_accesses_v3",
+            next_action="upgrade keepercommander to a version with Keeper Drive access helpers",
+        )
+    result = getter(params, sorted(set(record_uids)))
+    rows = result.get("record_accesses") if isinstance(result, Mapping) else None
+    if not isinstance(rows, list):
+        return {}
+    access_by_record: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        record_uid = str(row.get("record_uid") or "")
+        if not record_uid:
+            continue
+        access_by_record.setdefault(record_uid, []).append(dict(row))
+    return access_by_record
+
+
+def _matching_record_access(rows: list[dict[str, Any]], grantee: str) -> dict[str, Any] | None:
+    target = grantee.casefold()
+    for row in rows:
+        accessor = str(row.get("accessor_name") or row.get("grantee") or "").casefold()
+        if accessor == target:
+            return row
+    return None
+
+
+def _sync_after_folder_create(
+    commander_api: Any,
+    params: Any,
+    *,
+    uid_ref: str,
+    resource_type: str,
+) -> None:
+    try:
+        commander_api.sync_down(params)
+    except Exception as exc:
+        raise CapabilityError.from_command(
+            family=_KEEPER_DRIVE_FAMILY,
+            command="sync_down",
+            reason=(
+                f"keeper-drive.v1 sync after folder create failed: {type(exc).__name__}: {exc}"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="run Commander sync-down before creating Keeper Drive file records",
+        ) from exc
+
+
+def _is_folder_key_missing_error(exc: Exception) -> bool:
+    text = str(exc)
+    return "Folder key not found" in text and "sync-down" in text
+
+
+# ---------------------------------------------------------------------------
+# Type aliases for injected callables
+# ---------------------------------------------------------------------------
+
+GetKeeperParams = Callable[[], Any]
+
+
+class KeeperDriveHandler:
+    """Commander plan/apply + discover helpers for ``keeper-drive.v1``.
+
+    Cross-method dispatch routes through injected provider-bound callables so
+    monkeypatched provider methods stay effective, mirroring the historical
+    mixin's dynamic ``self`` dispatch.
+    """
+
+    def __init__(
+        self,
+        *,
+        get_keeper_params: GetKeeperParams,
+    ) -> None:
+        self._get_keeper_params = get_keeper_params
+
+    def apply_keeper_drive_m_plan(
+        self,
+        plan: Plan,
+        *,
+        dry_run: bool = False,
+    ) -> list[ApplyOutcome]:
+        """Apply a keeper-drive.v1 plan using Commander nested share folder helpers.
+
+        Creates folders in topological order (parents before children) using
+        ``create_folder_v3``, creates file records using ``create_record_v3``,
+        then grants or updates record shares using ``share_record_v3`` /
+        ``update_record_share_v3``.
+
+        Returns one :class:`ApplyOutcome` per change row.
+        """
+        try:
+            import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
+            from keepercommander import api as _commander_api  # noqa: PLC0415
+        except ImportError as exc:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nested_share_folder",
+                reason="keeper-drive.v1 apply requires keepercommander.nested_share_folder",
+                next_action="upgrade keepercommander to a version that provides nested_share_folder helpers",
+            ) from exc
+
+        params = self._get_keeper_params()
+
+        # uid_ref → actual Keeper UID for folders created in this plan run.
+        # Used to resolve parent_folder_uid_ref before creating child folders.
+        uid_to_keeper_uid: dict[str, str] = {}
+
+        outcomes: list[ApplyOutcome] = []
+
+        for change in plan.ordered():
+            rt = change.resource_type
+            payload = change.after or {}
+
+            if change.kind is ChangeKind.CONFLICT:
+                outcomes.append(
+                    conflict_outcome(
+                        change,
+                        details={"reason": change.reason or "conflict"},
+                        keeper_uid="",
+                    )
+                )
+                continue
+
+            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                outcomes.append(
+                    noop_outcome(
+                        change,
+                        {"skipped": change.kind.value},
+                    )
+                )
+                continue
+
+            if rt == _SHARE_TYPE:
+                file_ref = str(payload.get("file_uid_ref") or "")
+                grantee = str(payload.get("grantee") or "")
+                permission = str(payload.get("permission") or "read")
+                role_name, role_type = _permission_to_commander_role(_kd, permission)
+                file_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref)
+
+                if dry_run:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "create" if change.kind is ChangeKind.CREATE else "update",
+                            {
+                                "family": _KEEPER_DRIVE_FAMILY,
+                                "file_uid": file_uid,
+                                "grantee": grantee,
+                                "permission": permission,
+                                "role": role_name,
+                                "dry_run": True,
+                            },
+                            keeper_uid=file_uid or "",
+                        )
+                    )
+                    continue
+
+                command_name = (
+                    "share_record_v3"
+                    if change.kind is ChangeKind.CREATE
+                    else "update_record_share_v3"
+                )
+                command = getattr(_kd, command_name, None)
+                if not callable(command):
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command=command_name,
+                        reason=(
+                            f"keeper-drive.v1 share apply requires "
+                            f"keepercommander.nested_share_folder.{command_name}"
+                        ),
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action="upgrade keepercommander to a version with Keeper Drive share helpers",
+                    )
+                if file_uid is None:
+                    file_uid = _resolve_keeper_drive_record_uid(_kd, params, file_ref)
+                if not file_uid:
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command="resolve_nested_share_record_uid",
+                        reason=f"keeper-drive.v1 share target could not be resolved: {file_ref}",
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action="create the file record first or use a file uid_ref resolvable by Commander",
+                    )
+                if not grantee:
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command="share_record_v3",
+                        reason="keeper-drive.v1 share row missing grantee",
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action="set shares[].grantee to a Keeper user email",
+                    )
+
+                try:
+                    result = command(
+                        params,
+                        record_uid=file_uid,
+                        recipient_email=grantee,
+                        access_role_type=role_type,
+                    )
+                except Exception as exc:
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command=command_name,
+                        reason=(f"keeper-drive.v1 share apply failed: {type(exc).__name__}: {exc}"),
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action="verify the grantee exists and Keeper Drive sharing is enabled",
+                    ) from exc
+
+                if not _share_result_success(result):
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command=command_name,
+                        reason=f"keeper-drive.v1 share apply failed: {_share_result_message(result)}",
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action="inspect Commander Keeper Drive share status for the grantee",
+                    )
+
+                outcomes.append(
+                    outcome(
+                        change,
+                        "create" if change.kind is ChangeKind.CREATE else "update",
+                        {
+                            "family": _KEEPER_DRIVE_FAMILY,
+                            "file_uid": file_uid,
+                            "grantee": grantee,
+                            "permission": permission,
+                            "role": role_name,
+                            "result": _share_result_summary(result),
+                        },
+                        keeper_uid=file_uid,
+                    )
+                )
+                continue
+
+            if rt == _FOLDER_TYPE:
+                folder_name = str(payload.get("name") or change.uid_ref or "")
+                parent_ref = payload.get("parent_folder_uid_ref")
+                parent_uid: str | None = None
+                if parent_ref:
+                    # Resolve using both the full ref and the leaf uid
+                    # (manifests may use either "keeper-drive:folders:X" or "X").
+                    parent_uid = uid_to_keeper_uid.get(str(parent_ref))
+                    if parent_uid is None:
+                        leaf = str(parent_ref).rsplit(":", 1)[-1]
+                        parent_uid = uid_to_keeper_uid.get(leaf)
+
+                if dry_run:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "create",
+                            {
+                                "family": _KEEPER_DRIVE_FAMILY,
+                                "folder_name": folder_name,
+                                "parent_uid": parent_uid,
+                                "dry_run": True,
+                            },
+                            keeper_uid="",
+                        )
+                    )
+                    continue
+
+                try:
+                    result = _kd.create_folder_v3(
+                        params,
+                        folder_name=folder_name,
+                        parent_uid=parent_uid,
+                    )
+                except Exception as exc:
+                    raise CapabilityError.from_command(
+                        family=_KEEPER_DRIVE_FAMILY,
+                        command="create_folder_v3",
+                        reason=f"keeper-drive.v1 folder create failed: {type(exc).__name__}: {exc}",
+                        uid_ref=change.uid_ref or "",
+                        resource_type=rt,
+                        next_action="verify Commander session has KeeperDrive write access",
+                    ) from exc
+
+                # The result object carries the new folder UID.
+                new_uid: str = ""
+                if result is not None:
+                    if isinstance(result, str):
+                        new_uid = result
+                    elif hasattr(result, "folder_uid"):
+                        new_uid = str(result.folder_uid)
+                    elif hasattr(result, "uid"):
+                        new_uid = str(result.uid)
+                    elif isinstance(result, dict):
+                        new_uid = str(result.get("folder_uid") or result.get("uid") or "")
+
+                _remember_created_uid(uid_to_keeper_uid, _FOLDER_TYPE, change.uid_ref, new_uid)
+                _sync_after_folder_create(
+                    _commander_api,
+                    params,
+                    uid_ref=change.uid_ref or "",
+                    resource_type=rt,
+                )
+
+                outcomes.append(
+                    outcome(
+                        change,
+                        "create",
+                        {
+                            "family": _KEEPER_DRIVE_FAMILY,
+                            "folder_name": folder_name,
+                            "parent_uid": parent_uid or "",
+                        },
+                        keeper_uid=new_uid,
+                    )
+                )
+                continue
+
+            if rt == _FILE_TYPE:
+                file_name = str(payload.get("name") or change.uid_ref or "")
+                folder_ref = payload.get("folder_uid_ref")
+                folder_uid: str | None = None
+                if folder_ref:
+                    folder_uid = uid_to_keeper_uid.get(str(folder_ref))
+                    if folder_uid is None:
+                        leaf = str(folder_ref).rsplit(":", 1)[-1]
+                        folder_uid = uid_to_keeper_uid.get(leaf)
+
+                if dry_run:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "create",
+                            {
+                                "family": _KEEPER_DRIVE_FAMILY,
+                                "file_name": file_name,
+                                "folder_uid": folder_uid,
+                                "dry_run": True,
+                            },
+                            keeper_uid="",
+                        )
+                    )
+                    continue
+
+                requested_folder_uid: str | None = None
+                try:
+                    result = _kd.create_record_v3(
+                        params,
+                        title=file_name,
+                        record_type="file",
+                        folder_uid=folder_uid,
+                    )
+                except Exception as exc:
+                    if folder_uid and _is_folder_key_missing_error(exc):
+                        try:
+                            result = _kd.create_record_v3(
+                                params,
+                                title=file_name,
+                                record_type="file",
+                                folder_uid=None,
+                            )
+                        except Exception as retry_exc:
+                            raise CapabilityError.from_command(
+                                family=_KEEPER_DRIVE_FAMILY,
+                                command="create_record_v3",
+                                reason=(
+                                    "keeper-drive.v1 file record create failed after "
+                                    f"root fallback: {type(retry_exc).__name__}: {retry_exc}"
+                                ),
+                                uid_ref=change.uid_ref or "",
+                                resource_type=rt,
+                                next_action="verify Commander session has KeeperDrive write access",
+                            ) from retry_exc
+                        requested_folder_uid = folder_uid
+                        folder_uid = None
+                    else:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="create_record_v3",
+                            reason=(
+                                f"keeper-drive.v1 file record create failed: "
+                                f"{type(exc).__name__}: {exc}"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="verify Commander session has KeeperDrive write access",
+                        ) from exc
+                else:
+                    requested_folder_uid = None
+
+                new_uid = ""
+                if result is not None:
+                    if isinstance(result, str):
+                        new_uid = result
+                    elif hasattr(result, "record_uid"):
+                        new_uid = str(result.record_uid)
+                    elif hasattr(result, "uid"):
+                        new_uid = str(result.uid)
+                    elif isinstance(result, dict):
+                        new_uid = str(result.get("record_uid") or result.get("uid") or "")
+
+                _remember_created_uid(uid_to_keeper_uid, _FILE_TYPE, change.uid_ref, new_uid)
+
+                outcomes.append(
+                    outcome(
+                        change,
+                        "create",
+                        {
+                            "family": _KEEPER_DRIVE_FAMILY,
+                            "file_name": file_name,
+                            "folder_uid": folder_uid or "",
+                            "note": "file content (source_path) not uploaded; record created as placeholder",
+                            **(
+                                {
+                                    "requested_folder_uid": requested_folder_uid,
+                                    "placement": (
+                                        "root fallback: Commander did not expose the "
+                                        "Keeper Drive folder key after folder create"
+                                    ),
+                                }
+                                if requested_folder_uid
+                                else {}
+                            ),
+                        },
+                        keeper_uid=new_uid,
+                    )
+                )
+                continue
+
+            outcomes.append(
+                noop_outcome(
+                    change,
+                    {"skipped_resource_type": rt},
+                    keeper_uid="",
+                )
+            )
+
+        return outcomes
+
+    def discover_keeper_drive(self, manifest_source: Any) -> dict[str, Any]:
+        """Return manifest-scoped Keeper Drive readback for plan/re-plan.
+
+        Commander exposes resolver/detail helpers but not a tenant-wide Drive
+        inventory. This method therefore only reads rows named by the manifest.
+        Missing rows are omitted, causing the diff to keep CREATE rows.
+        """
+        try:
+            import keepercommander.nested_share_folder as _kd  # noqa: PLC0415
+            from keepercommander import api as _api  # noqa: PLC0415
+        except ImportError as exc:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nested_share_folder",
+                reason="keeper-drive.v1 discover requires keepercommander nested share folder helpers",
+                next_action="upgrade keepercommander to a version that provides nested_share_folder helpers",
+            ) from exc
+
+        params = self._get_keeper_params()
+        try:
+            _api.sync_down(params)
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="sync_down",
+                reason=f"keeper-drive.v1 discover sync failed: {type(exc).__name__}: {exc}",
+                next_action="verify Commander session before keeper-drive.v1 plan",
+            ) from exc
+
+        live_folders: list[dict[str, Any]] = []
+        live_files: list[dict[str, Any]] = []
+        live_shares: list[dict[str, Any]] = []
+        uid_to_keeper_uid: dict[str, str] = {}
+
+        for folder in _manifest_items(manifest_source, "folders"):
+            uid_ref = _item_value(folder, "uid_ref")
+            name = _item_value(folder, "name")
+            keeper_uid = _resolve_keeper_drive_folder_uid(_kd, params, uid_ref, name)
+            if not keeper_uid:
+                continue
+            _remember_created_uid(uid_to_keeper_uid, _FOLDER_TYPE, uid_ref, keeper_uid)
+            live_folders.append(
+                {
+                    "uid_ref": uid_ref,
+                    "keeper_uid": keeper_uid,
+                    "name": name,
+                    "parent_folder_uid_ref": _item_value(folder, "parent_folder_uid_ref"),
+                }
+            )
+
+        record_uids: list[str] = []
+        for file in _manifest_items(manifest_source, "files"):
+            uid_ref = _item_value(file, "uid_ref")
+            name = _item_value(file, "name")
+            keeper_uid = _resolve_keeper_drive_record_uid(_kd, params, uid_ref, name)
+            if not keeper_uid:
+                continue
+            _remember_created_uid(uid_to_keeper_uid, _FILE_TYPE, uid_ref, keeper_uid)
+            record_uids.append(keeper_uid)
+            live_files.append(
+                {
+                    "uid_ref": uid_ref,
+                    "keeper_uid": keeper_uid,
+                    "name": name,
+                    "folder_uid_ref": _item_value(file, "folder_uid_ref"),
+                }
+            )
+
+        shares = _manifest_items(manifest_source, "shares")
+        if shares:
+            access_by_record = _record_accesses_by_uid(_kd, params, record_uids)
+            for share in shares:
+                uid_ref = _item_value(share, "uid_ref")
+                file_ref = _item_value(share, "file_uid_ref")
+                grantee = _item_value(share, "grantee")
+                record_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref)
+                if not record_uid:
+                    continue
+                row = _matching_record_access(access_by_record.get(record_uid, []), grantee)
+                if row is None:
+                    continue
+                live_shares.append(
+                    {
+                        "uid_ref": uid_ref,
+                        "keeper_uid": record_uid,
+                        "file_uid_ref": file_ref,
+                        "grantee": grantee,
+                        "permission": _permission_from_access_role(row.get("access_role_type")),
+                    }
+                )
+
+        return {"folders": live_folders, "files": live_files, "shares": live_shares}
+
+
+__all__ = [
+    "_FILE_TYPE",
+    "_FOLDER_TYPE",
+    "_KEEPER_DRIVE_FAMILY",
+    "_PERMISSION_ROLE_NAMES",
+    "_PERMISSION_ROLE_TYPES",
+    "_ROLE_TYPE_TO_PERMISSION",
+    "_SHARE_TYPE",
+    "KeeperDriveHandler",
+    "_identifier_candidates",
+    "_is_folder_key_missing_error",
+    "_item_value",
+    "_manifest_items",
+    "_matching_record_access",
+    "_namespaced_ref",
+    "_permission_from_access_role",
+    "_permission_to_commander_role",
+    "_record_accesses_by_uid",
+    "_remember_created_uid",
+    "_resolve_keeper_drive_folder_uid",
+    "_resolve_keeper_drive_record_uid",
+    "_resolve_uid_from_run_cache",
+    "_share_result_message",
+    "_share_result_success",
+    "_share_result_summary",
+    "_sync_after_folder_create",
+]

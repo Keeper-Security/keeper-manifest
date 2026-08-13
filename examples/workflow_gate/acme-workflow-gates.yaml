@@ -1,0 +1,34 @@
+schema: workflow-gate.v1
+name: acme-workflow-gates
+version: "1"
+manager: keeper-manifest
+
+workflows:
+  - name: prod-access-approval
+    description: "Production PAM access requires manager + security approval"
+    trigger:
+      pam_configuration_uid_ref: cfg.pam-prod
+      require_justification: true
+      max_session_minutes: 60
+    steps:
+      - name: production-approval
+        approval_type: all_approvers
+        approvers:
+          - email: manager@example.invalid
+          - email: security@example.invalid
+    audit_log: true
+    notify_requester: true
+
+  - name: db-write-approval
+    description: "Database write access requires DBA approval"
+    trigger:
+      pam_configuration_uid_ref: cfg.pam-db
+      require_justification: true
+      max_session_minutes: 30
+    steps:
+      - name: dba-approval
+        approval_type: any_approver
+        approvers:
+          - email: dba@example.invalid
+    audit_log: true
+    notify_requester: true

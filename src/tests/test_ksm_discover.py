@@ -1,0 +1,442 @@
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from typing import Any
+
+from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.ksm_diff import compute_ksm_diff
+from keeper_manifest.core.models_ksm import load_ksm_manifest
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers import commander_cli
+from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+
+def _provider_with_ksm_json(manifest_source: dict[str, Any]) -> CommanderCliProvider:
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    provider._manifest_name = "ksm"
+    provider._manifest_source = manifest_source
+    provider._ksm_app_rows_cache = None
+    provider._vault_record_ref_for_uid = lambda uid: f"keeper-vault:records:{uid}"
+    provider._ksm_test_calls = []
+
+    payloads = {
+        ("secrets-manager", "app", "list", "--format", "json"): {
+            "applications": [
+                {
+                    "app_name": "API Service",
+                    "app_uid": "APP_UID",
+                    "records": 1,
+                    "devices": 1,
+                }
+            ]
+        },
+        ("secrets-manager", "app", "get", "APP_UID", "--format", "json"): {
+            "app_name": "API Service",
+            "app_uid": "APP_UID",
+            "client_devices": [
+                {
+                    "device_name": "bootstrap",
+                    "short_id": "CLIENTID",
+                    "client_id": "CLIENT_ID",
+                    "ip_lock_enabled": False,
+                    "ip_address": None,
+                }
+            ],
+            "shares": [
+                {
+                    "share_type": "SHARE_TYPE_RECORD",
+                    "uid": "REC_UID",
+                    "editable": True,
+                }
+            ],
+        },
+        ("secrets-manager", "client", "list", "--format", "json"): {
+            "clients": [
+                {
+                    "app_uid": "APP_UID",
+                    "app_name": "API Service",
+                    "device_name": "bootstrap",
+                    "short_id": "CLIENTID",
+                    "client_id": "CLIENT_ID",
+                    "lock_ip": False,
+                    "allowed_ips": ["203.0.113.10/32"],
+                }
+            ]
+        },
+        ("get", "APP_UID", "--format", "json"): {},
+    }
+
+    def fake_run_cmd(argv: list[str]) -> str:
+        provider._ksm_test_calls.append(list(argv))
+        return json.dumps(payloads[tuple(argv)])
+
+    provider._run_cmd = fake_run_cmd
+    return provider
+
+
+def _manifest_doc() -> dict[str, Any]:
+    return {
+        "schema": "keeper-ksm.v1",
+        "apps": [{"uid_ref": "app.api", "name": "API Service"}],
+        "clients": [
+            {
+                "uid_ref": "client.bootstrap",
+                "app_uid_ref": "keeper-ksm:apps:app.api",
+                "name": "bootstrap",
+                "unlock_ip": True,
+            }
+        ],
+        "record_shares": [
+            {
+                "app_uid_ref": "keeper-ksm:apps:app.api",
+                "record_uid_ref": "keeper-vault:records:REC_UID",
+                "editable": True,
+            }
+        ],
+    }
+
+
+def test_discover_ksm_state_returns_apps_and_clients() -> None:
+    provider = _provider_with_ksm_json(_manifest_doc())
+
+    state = provider.discover_ksm_state()
+
+    assert state["apps"] == [
+        {
+            "uid_ref": "app.api",
+            "name": "API Service",
+            "keeper_uid": "APP_UID",
+            "scopes": [],
+            "allowed_ips": [],
+        }
+    ]
+    assert state["clients"] == [
+        {
+            "uid_ref": "client.bootstrap",
+            "app_uid_ref": "keeper-ksm:apps:app.api",
+            "name": "bootstrap",
+            "client_id": "CLIENT_ID",
+            "short_id": "CLIENTID",
+            "unlock_ip": True,
+            "allowed_ips": ["203.0.113.10/32"],
+            "keeper_uid": "APP_UID|CLIENT_ID",
+        }
+    ]
+    assert state["record_shares"] == [
+        {
+            "record_uid_ref": "keeper-vault:records:REC_UID",
+            "app_uid_ref": "keeper-ksm:apps:app.api",
+            "editable": True,
+            "keeper_uid": "APP_UID|REC_UID",
+        }
+    ]
+    assert state["shares"] == [
+        {
+            "record_uid": "REC_UID",
+            "app_uid": "APP_UID",
+            "app_uid_ref": "keeper-ksm:apps:app.api",
+            "editable": True,
+        }
+    ]
+    assert ["secrets-manager", "client", "list", "--format", "json"] in provider._ksm_test_calls
+
+
+def test_ksm_diff_noops_when_app_exists() -> None:
+    manifest = load_ksm_manifest({"schema": "keeper-ksm.v1", "apps": _manifest_doc()["apps"]})
+    provider = _provider_with_ksm_json(manifest.model_dump(mode="python", by_alias=True))
+
+    changes = compute_ksm_diff(
+        manifest,
+        provider.discover_ksm_state(),
+        manifest_name="ksm",
+    )
+    app_change = next(change for change in changes if change.resource_type == "ksm_app")
+
+    assert (app_change.kind, app_change.uid_ref) == (ChangeKind.NOOP, "app.api")
+    assert not any(
+        change.kind is ChangeKind.CREATE and change.resource_type == "ksm_app" for change in changes
+    )
+
+
+def test_ksm_diff_ignores_app_declarative_only_fields() -> None:
+    manifest = load_ksm_manifest(
+        {
+            "schema": "keeper-ksm.v1",
+            "apps": [
+                {
+                    "uid_ref": "app.api",
+                    "name": "API Service",
+                    "owner_user_uid_ref": "keeper-enterprise:users:user.api-owner",
+                    "scopes": ["CONFIGURATION", "RECORD"],
+                    "allowed_ips": ["203.0.113.10/32"],
+                }
+            ],
+        }
+    )
+    live = {
+        "apps": [
+            {
+                "uid_ref": "app.api",
+                "name": "API Service",
+                "keeper_uid": "APP_UID",
+                "scopes": [],
+                "allowed_ips": [],
+            }
+        ],
+    }
+
+    changes = compute_ksm_diff(manifest, live, manifest_name="ksm")
+    app_change = next(change for change in changes if change.resource_type == "ksm_app")
+
+    assert (app_change.kind, app_change.uid_ref) == (ChangeKind.NOOP, "app.api")
+
+
+def test_discover_ksm_state_parses_camelcase_app_share_detail() -> None:
+    doc = _manifest_doc()
+    provider = _provider_with_ksm_json(doc)
+    payloads = {
+        ("secrets-manager", "app", "list", "--format", "json"): {
+            "applications": [{"app_name": "API Service", "app_uid": "APP_UID"}]
+        },
+        ("secrets-manager", "app", "get", "APP_UID", "--format", "json"): {
+            "app_name": "API Service",
+            "app_uid": "APP_UID",
+            "shares": [
+                {
+                    "shareType": "SHARE_TYPE_RECORD",
+                    "secretUid": "REC_UID",
+                    "editable": True,
+                }
+            ],
+        },
+        ("secrets-manager", "client", "list", "--format", "json"): {"clients": []},
+        ("get", "APP_UID", "--format", "json"): {},
+        ("get", "REC_UID", "--format", "json"): {},
+    }
+
+    def fake_run_cmd(argv: list[str]) -> str:
+        return json.dumps(payloads[tuple(argv)])
+
+    provider._run_cmd = fake_run_cmd
+
+    assert provider.discover_ksm_state()["record_shares"] == [
+        {
+            "record_uid_ref": "keeper-vault:records:REC_UID",
+            "app_uid_ref": "keeper-ksm:apps:app.api",
+            "editable": True,
+            "keeper_uid": "APP_UID|REC_UID",
+        }
+    ]
+
+
+def test_discover_ksm_state_uses_app_info_fallback_when_detail_has_no_shares() -> None:
+    provider = _provider_with_ksm_json(_manifest_doc())
+    provider._ksm_app_share_rows = lambda app_uid, *, app_uid_ref: [
+        {
+            "record_uid_ref": "keeper-vault:records:REC_UID",
+            "app_uid_ref": f"keeper-ksm:apps:{app_uid_ref}",
+            "editable": True,
+            "keeper_uid": f"{app_uid}|REC_UID",
+        }
+    ]
+    payloads = {
+        ("secrets-manager", "app", "list", "--format", "json"): {
+            "applications": [{"app_name": "API Service", "app_uid": "APP_UID"}]
+        },
+        ("secrets-manager", "app", "get", "APP_UID", "--format", "json"): {
+            "app_name": "API Service",
+            "app_uid": "APP_UID",
+        },
+        ("secrets-manager", "client", "list", "--format", "json"): {"clients": []},
+        ("get", "APP_UID", "--format", "json"): {},
+    }
+
+    def fake_run_cmd(argv: list[str]) -> str:
+        return json.dumps(payloads[tuple(argv)])
+
+    provider._run_cmd = fake_run_cmd
+
+    assert provider.discover_ksm_state()["record_shares"] == [
+        {
+            "record_uid_ref": "keeper-vault:records:REC_UID",
+            "app_uid_ref": "keeper-ksm:apps:app.api",
+            "editable": True,
+            "keeper_uid": "APP_UID|REC_UID",
+        }
+    ]
+
+
+def test_ksm_client_allowed_ips_validates() -> None:
+    doc = deepcopy(_manifest_doc())
+    doc["clients"][0]["allowed_ips"] = ["203.0.113.10/32"]
+
+    manifest = load_ksm_manifest(doc)
+
+    assert manifest.clients[0].allowed_ips == ["203.0.113.10/32"]
+
+
+def test_ksm_diff_updates_existing_client_by_name_instead_of_create() -> None:
+    doc = deepcopy(_manifest_doc())
+    doc["clients"][0]["allowed_ips"] = ["198.51.100.7/32"]
+    manifest = load_ksm_manifest(doc)
+    provider = _provider_with_ksm_json(manifest.model_dump(mode="python", by_alias=True))
+
+    changes = compute_ksm_diff(
+        manifest,
+        provider.discover_ksm_state(),
+        manifest_name="ksm",
+    )
+    client_change = next(change for change in changes if change.resource_type == "ksm_client")
+
+    assert (client_change.kind, client_change.uid_ref) == (ChangeKind.UPDATE, "client.bootstrap")
+    assert client_change.keeper_uid == "APP_UID|CLIENT_ID"
+    assert not any(
+        change.kind is ChangeKind.CREATE and change.resource_type == "ksm_client"
+        for change in changes
+    )
+
+
+def test_ksm_client_update_uses_client_edit(monkeypatch) -> None:
+    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    provider._ksm_app_rows_cache = None
+    calls: list[list[str]] = []
+
+    def fake_run_cmd(argv: list[str]) -> str:
+        calls.append(list(argv))
+        return ""
+
+    provider._run_cmd = fake_run_cmd
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="client.bootstrap",
+        resource_type="ksm_client",
+        title="bootstrap",
+        keeper_uid="APP_UID|CLIENT_ID",
+        before={
+            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "name": "bootstrap",
+            "client_id": "CLIENT_ID",
+            "unlock_ip": False,
+        },
+        after={
+            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "name": "bootstrap",
+            "client_id": "CLIENT_ID",
+            "unlock_ip": True,
+        },
+    )
+
+    outcomes = provider.apply_ksm_plan(Plan("ksm", [change], []))
+
+    assert outcomes[0].action == "update"
+    assert calls == [
+        [
+            "secrets-manager",
+            "client",
+            "edit",
+            "--app",
+            "APP_UID",
+            "--client",
+            "CLIENT_ID",
+            "--unlock-ip",
+        ]
+    ]
+
+
+def test_ksm_client_update_passes_allowed_ips_to_client_edit(monkeypatch) -> None:
+    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    provider._ksm_app_rows_cache = None
+    calls: list[list[str]] = []
+
+    def fake_run_cmd(argv: list[str]) -> str:
+        calls.append(list(argv))
+        return ""
+
+    provider._run_cmd = fake_run_cmd
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="client.bootstrap",
+        resource_type="ksm_client",
+        title="bootstrap",
+        keeper_uid="APP_UID|CLIENT_ID",
+        before={
+            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "name": "bootstrap",
+            "client_id": "CLIENT_ID",
+            "allowed_ips": [],
+        },
+        after={
+            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "name": "bootstrap",
+            "client_id": "CLIENT_ID",
+            "allowed_ips": ["203.0.113.10/32", "198.51.100.7/32"],
+        },
+    )
+
+    outcomes = provider.apply_ksm_plan(Plan("ksm", [change], []))
+
+    assert outcomes[0].action == "update"
+    assert calls == [
+        [
+            "secrets-manager",
+            "client",
+            "edit",
+            "--app",
+            "APP_UID",
+            "--client",
+            "CLIENT_ID",
+            "--allowed-ip",
+            "203.0.113.10/32",
+            "--allowed-ip",
+            "198.51.100.7/32",
+        ]
+    ]
+
+
+# ---------------------------------------------------------------------------
+# KSM app-detail graceful degradation (regression for Commander 18.0 gap)
+# ---------------------------------------------------------------------------
+
+
+def test_ksm_app_detail_degrades_gracefully_when_format_json_unsupported() -> None:
+    """When Commander 18.0 returns non-JSON from ``secrets-manager app get …
+    --format json``, ``_ksm_app_detail`` must return ``{}`` instead of raising
+    a CapabilityError that aborts discovery.
+    """
+    from keeper_manifest.providers._commander_mixins.ksm import _KsmMixin
+
+    class FakeProvider(_KsmMixin):
+        def _run_cmd(self, argv: list[str]) -> str:
+            if argv[:3] == ["secrets-manager", "app", "get"]:
+                # Simulate Commander 18.0 returning a plain-text table instead
+                # of JSON (the exact output that triggers the non-JSON path).
+                return "Application UID  Name\n-----------  ----\nAPP_UID  my-app\n"
+            return "[]"
+
+    provider = FakeProvider()
+    result = provider._ksm_app_detail("APP_UID")
+    assert result == {}, f"Expected empty dict, got {result!r}"
+
+
+def test_ksm_app_detail_returns_empty_on_capability_error_from_run_cmd() -> None:
+    """CapabilityError raised by _run_cmd (e.g. command not found) must also
+    degrade gracefully.
+    """
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_mixins.ksm import _KsmMixin
+
+    class FakeProvider(_KsmMixin):
+        def _run_cmd(self, argv: list[str]) -> str:
+            if argv[:3] == ["secrets-manager", "app", "get"]:
+                raise CapabilityError(
+                    reason="secrets-manager app get not available",
+                    next_action="upgrade Commander",
+                )
+            return "[]"
+
+    provider = FakeProvider()
+    result = provider._ksm_app_detail("APP_UID")
+    assert result == {}

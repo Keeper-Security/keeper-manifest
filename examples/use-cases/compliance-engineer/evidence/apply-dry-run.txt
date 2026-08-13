@@ -1,0 +1,13 @@
+                     Plan: acme-compliance-policy-baseline                      
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ password_poli… │ policy.acme.… │ ACME           │ -          │      │
+│        │                │               │ SOC2-oriented  │            │      │
+│        │                │               │ password       │            │      │
+│        │                │               │ posture        │            │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++1 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+
+EXIT=2

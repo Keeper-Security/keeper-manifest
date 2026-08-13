@@ -1,0 +1,26 @@
+# =============================================================================
+# SHOWCASE · SaaS (Aurea Analytics) · ENTERPRISE API KEY
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-enterprise-api-key.v1 ... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Aurea). Scoped enterprise API keys for SIEM read
+#   + a short-lived reporting key.
+#
+# SANITIZED: key names illustrative; no real key material (keys minted on apply).
+# =============================================================================
+schema: keeper-enterprise-api-key.v1
+api_keys:
+  - uid_ref: api.aurea.siem-read
+    name: "Aurea SIEM Reader"
+    roles:
+      - name: SIEM
+        action: read
+    expires: 30d
+
+  - uid_ref: api.aurea.reporting
+    name: "Aurea Reporting (short-lived)"
+    roles:
+      - name: SIEM
+        action: read
+    expires: 24h

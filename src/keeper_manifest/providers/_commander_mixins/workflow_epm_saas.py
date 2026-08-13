@@ -1,0 +1,249 @@
+"""SaaS rotation discovery and apply helpers for the workflow/EPM mixin."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.saas import (
+    _saas_config_kwargs,
+    _saas_dry_run_outcome,
+    _saas_remove_kwargs,
+    _saas_set_kwargs,
+    _saas_update_kwargs,
+)
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_keepercommander_version_for_apply,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
+    _run_commander_verb,
+)
+from keeper_manifest.providers.commander_cli import _plan_changes
+
+_SAAS_CONFIG_COMMAND_MODULE = "keepercommander.commands.pam_saas.config"
+_SAAS_SET_COMMAND_MODULE = "keepercommander.commands.pam_saas.set"
+_SAAS_UPDATE_COMMAND_MODULE = "keepercommander.commands.pam_saas.update"
+_SAAS_REMOVE_COMMAND_MODULE = "keepercommander.commands.pam_saas.remove"
+_UPGRADE_KEEPERCOMMANDER = (
+    "upgrade keepercommander to 18.0.0+ and verify Commander session permissions"
+)
+
+
+def apply_saas_rotation_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``keeper-saas-rotation.v1`` rows through Commander ``pam action saas``."""
+    outcomes: list[ApplyOutcome] = []
+    command_classes: dict[str, Any] = {}
+    for change in _plan_changes(plan):
+        if change.kind is ChangeKind.CONFLICT:
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid or "",
+                    action="conflict",
+                    details={"reason": change.reason or "blocked"},
+                )
+            )
+            continue
+
+        if change.kind is ChangeKind.CREATE and change.resource_type == "saas_rotation_config":
+            kwargs = _saas_config_kwargs(change)
+            if dry_run:
+                outcomes.append(_saas_dry_run_outcome(change, kwargs, "create"))
+                continue
+            _run_commander_verb(
+                provider._with_keeper_session_refresh,
+                provider._get_keeper_params,
+                command_module=_SAAS_CONFIG_COMMAND_MODULE,
+                command_name="PAMActionSaasConfigCommand",
+                kwargs=kwargs,
+                change=change,
+                cache=command_classes,
+                cache_key="config",
+                failure_label="keeper-saas-rotation.v1 config create",
+                next_action=_UPGRADE_KEEPERCOMMANDER,
+            )
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid or "",
+                    action="create",
+                    details={"dry_run": False, "kwargs": kwargs},
+                )
+            )
+            continue
+
+        if change.kind is ChangeKind.CREATE and change.resource_type == "saas_rotation_binding":
+            kwargs = _saas_set_kwargs(change)
+            if dry_run:
+                outcomes.append(_saas_dry_run_outcome(change, kwargs, "set"))
+                continue
+            _run_commander_verb(
+                provider._with_keeper_session_refresh,
+                provider._get_keeper_params,
+                command_module=_SAAS_SET_COMMAND_MODULE,
+                command_name="PAMActionSaasSetCommand",
+                kwargs=kwargs,
+                change=change,
+                cache=command_classes,
+                cache_key="set",
+                failure_label="keeper-saas-rotation.v1 binding set",
+                next_action=_UPGRADE_KEEPERCOMMANDER,
+            )
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=str(kwargs["user_uid"]),
+                    action="create",
+                    details={"dry_run": False, "kwargs": kwargs},
+                )
+            )
+            continue
+
+        if change.kind is ChangeKind.UPDATE:
+            kwargs = _saas_update_kwargs(change)
+            if dry_run:
+                outcomes.append(_saas_dry_run_outcome(change, kwargs, "update"))
+                continue
+            _run_commander_verb(
+                provider._with_keeper_session_refresh,
+                provider._get_keeper_params,
+                command_module=_SAAS_UPDATE_COMMAND_MODULE,
+                command_name="PAMActionSaasUpdateCommand",
+                kwargs=kwargs,
+                change=change,
+                cache=command_classes,
+                cache_key="update",
+                failure_label="keeper-saas-rotation.v1 update",
+                next_action=_UPGRADE_KEEPERCOMMANDER,
+            )
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid or "",
+                    action="update",
+                    details={"dry_run": False, "kwargs": kwargs},
+                )
+            )
+            continue
+
+        if change.kind is ChangeKind.DELETE:
+            kwargs = _saas_remove_kwargs(change)
+            if dry_run:
+                outcomes.append(_saas_dry_run_outcome(change, kwargs, "delete"))
+                continue
+            _run_commander_verb(
+                provider._with_keeper_session_refresh,
+                provider._get_keeper_params,
+                command_module=_SAAS_REMOVE_COMMAND_MODULE,
+                command_name="PAMActionSaasRemoveCommand",
+                kwargs=kwargs,
+                change=change,
+                cache=command_classes,
+                cache_key="remove",
+                failure_label="keeper-saas-rotation.v1 remove",
+                next_action=_UPGRADE_KEEPERCOMMANDER,
+            )
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=str(kwargs["user_uid"]),
+                    action="delete",
+                    details={"dry_run": False, "kwargs": kwargs},
+                )
+            )
+            continue
+
+        outcomes.append(
+            ApplyOutcome(
+                uid_ref=change.uid_ref or "",
+                keeper_uid=change.keeper_uid or "",
+                action="noop",
+                details={"dry_run": dry_run, "skipped": change.kind.value},
+            )
+        )
+    return outcomes
+
+
+def discover_saas_rotation(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Return live SaaS rotation configs keyed by config_uid."""
+    import importlib
+    import json
+
+    try:
+        params = provider._get_keeper_params()
+        _ensure_keepercommander_version_for_apply()
+        mod = importlib.import_module(_SAAS_CONFIG_COMMAND_MODULE)
+        cmd = mod.PAMActionSaasConfigCommand()
+    except (ImportError, AttributeError) as exc:
+        raise CapabilityError(
+            reason=f"Commander SaaS rotation discovery is unavailable: {exc}",
+            next_action="upgrade keepercommander or use --provider mock for offline planning",
+        ) from exc
+    except Exception as exc:
+        raise CapabilityError(
+            reason=(
+                "Commander session unavailable for SaaS rotation discovery: "
+                f"{type(exc).__name__}: {exc}"
+            ),
+            next_action="run keeper login or provide a valid Commander/KSM login helper",
+        ) from exc
+
+    result: dict[str, Any] = {}
+    if isinstance(manifest_source, dict):
+        source_dict = manifest_source
+    elif hasattr(manifest_source, "model_dump"):
+        source_dict = manifest_source.model_dump(mode="python", exclude_none=True)
+    else:
+        source_dict = {}
+
+    gateway_values: list[str] = []
+    for gw in source_dict.get("gateways") or []:
+        if not isinstance(gw, dict):
+            continue
+        gw_uid = gw.get("gateway_uid") or gw.get("keeper_uid") or gw.get("uid_ref")
+        if gw_uid not in (None, ""):
+            gateway_values.append(str(gw_uid))
+    for rotation in source_dict.get("rotations") or []:
+        if not isinstance(rotation, dict):
+            continue
+        gw_uid = (
+            rotation.get("gateway_uid")
+            or rotation.get("gateway_uid_ref")
+            or rotation.get("gateway")
+        )
+        if gw_uid not in (None, ""):
+            gateway_values.append(str(gw_uid))
+
+    for gw_uid in dict.fromkeys(gateway_values):
+        if not gw_uid:
+            continue
+        try:
+            raw = cmd.execute(params, gateway=gw_uid, do_list=True)
+            if isinstance(raw, str):
+                data = json.loads(raw)
+            elif isinstance(raw, dict):
+                data = raw
+            else:
+                continue
+            for cfg in data.get("configs") or []:
+                uid = cfg.get("config_uid")
+                if uid:
+                    result[uid] = cfg
+        except Exception as exc:
+            raise CapabilityError(
+                reason=(
+                    "Commander SaaS rotation discovery failed for gateway "
+                    f"{gw_uid}: {type(exc).__name__}: {exc}"
+                ),
+                next_action="verify the gateway UID exists and Commander can list SaaS rotation configs",
+                live_identifier=gw_uid,
+            ) from exc
+    return result

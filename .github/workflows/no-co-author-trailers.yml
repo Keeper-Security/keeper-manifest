@@ -1,0 +1,32 @@
+name: No Co-Author Tool Trailers
+
+on:
+  pull_request:
+  push:
+
+# Least privilege: without this the job inherits the repo/org default GITHUB_TOKEN
+# scope, which on many orgs is still read-write-all. This job only reads git log.
+permissions:
+  contents: read
+
+jobs:
+  no-tool-coauthor-trailers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Warn on AI-tool Co-Authored-By trailers
+        shell: bash
+        run: |
+          # Warn (do not fail) when commits in this PR carry
+          # `Co-Authored-By: ... (Cursor|Claude|Codex|Copilot)` trailers.
+          # Authorship belongs to the human author; AI tooling is a tool, not
+          # a co-author.
+          git fetch origin main --quiet || true
+          matches="$(git log --pretty=%B origin/main..HEAD 2>/dev/null | grep -iE 'Co-?[Aa]uthored-?[Bb]y:.*(Cursor|Claude|Codex|Copilot)' || true)"
+          if [ -n "$matches" ]; then
+            echo "::warning title=AI-tool co-author trailer detected::AI tooling should not appear as a co-author. Strip the trailer before merge."
+            printf '%s\n' "$matches"
+          fi
+          exit 0

@@ -1,0 +1,39 @@
+# Example: keeper-scim.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperScim metadata.name: okta-acme-provisioning
+schema: keeper-scim.v1
+name: okta-acme-provisioning
+description: "SCIM intent for Okta - users, groups, roles mapped to Keeper nodes"
+
+nodes:
+  - uid_ref: node.root
+    name: "Acme Corp"
+  - uid_ref: node.okta-bridge
+    name: "Okta IdP Bridge"
+    parent_uid_ref: node.root
+
+roles:
+  - uid_ref: role.okta-user
+    name: "Okta provisioned user"
+    node_uid_ref: node.okta-bridge
+    enforce_2fa: true
+
+teams:
+  - uid_ref: team.okta-engineering
+    name: "Engineering (Okta group)"
+    node_uid_ref: node.okta-bridge
+    member_uid_refs:
+      - user.okta.alice
+
+users:
+  - uid_ref: user.okta.alice
+    email: alice@acme.com
+    display_name: "Alice Nguyen"
+    role_uid_refs: [role.okta-user]
+    team_uid_refs: [team.okta-engineering]
+    node_uid_ref: node.okta-bridge
+
+endpoints:
+  - uid_ref: scim.push.okta
+    node_id: "okta-scim-acme-tenant"
+    push_type: all
+    source: record

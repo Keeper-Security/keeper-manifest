@@ -1,0 +1,32 @@
+# =============================================================================
+# SHOWCASE · Healthcare (PacificCare) · DEVICE APPROVAL
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   device-approval.v1 .......... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (PacificCare). Auto-approves pending device
+#   requests for named service / on-call identities. `dry_run` logs would-be
+#   approvals without Commander calls.
+#
+# SANITIZED: @example.com emails; device_id prefix illustrative.
+# =============================================================================
+schema: device-approval.v1
+name: pacificcare-device-approval
+version: "1"
+manager: keeper-manifest-showcase
+
+approvals:
+  - uid_ref: approval.pacificcare.ehr-sync
+    email: ehr-sync-svc@pacificcare.example.com
+    device_id: "EhrSync7"
+    note: "EHR integration service account - approve only the registered sync host prefix"
+
+  - uid_ref: approval.pacificcare.oncall
+    email: it-lead@pacificcare.example.com
+    device_id: "ItLead7"
+    note: "On-call IT lead - approve only the registered onboarding device prefix"
+
+  - uid_ref: approval.pacificcare.kiosk
+    email: kiosk-svc@pacificcare.example.com
+    device_id: "Kiosk7"
+    note: "Specific clinic kiosk device prefix"

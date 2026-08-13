@@ -1,0 +1,31 @@
+# Intentionally advisory (warn-only): deptry findings are reviewed manually
+# rather than blocking merges while dependency hygiene rules are calibrated.
+name: Dependency hygiene
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  deptry:
+    name: deptry warn-only
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          enable-cache: true
+          python-version: "3.11"
+      - run: uv sync --extra dev
+      - name: Run deptry
+        run: >
+          uv run deptry src/keeper_manifest
+          --optional-dependencies-dev-groups dev
+          --known-first-party keeper_manifest
+          --package-module-name-map PyJWT=jwt,protobuf=google
+          --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|keeper_manifest_webui|scripts|boto3|azure,DEP002=mcp|python-hcl2,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server|keeper_manifest_webui'

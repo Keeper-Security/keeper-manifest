@@ -1,0 +1,160 @@
+# =============================================================================
+# LEGAL & PROFESSIONAL SERVICES PAM PACK - Vantage Legal · Arbor Advisory
+# =============================================================================
+# Rotated DB/SSH users nested under their resource (GA path).
+# Autofill-only users (RBI portals) kept at top level as type: login.
+# Shares the Healthcare gateway (GW-HEALTHCARE-01) as legal typically runs
+# alongside healthcare compliance infrastructure in this demo scenario.
+# =============================================================================
+
+schema: pam-environment.v1
+version: "1"
+name: acme-demo-legal-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.legal.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: false
+
+# Reference the shared PAM configuration created via Commander CLI.
+# mode: reference_existing registers the uid_ref without trying to create or
+# modify the PAM config - it anchors cfg.legal.core for resources below.
+pam_configurations:
+  - uid_ref: cfg.legal.core
+    mode: reference_existing
+    title: "Legal & Professional - PAM Configuration"
+    # Real UID in reviewer-lab.invalid - created via pam project import 2026-05-15
+    keeper_uid: Poe6RlBLMyg0DdNwP106YA
+
+resources:
+
+  # ── Vantage Legal LLP ────────────────────────────────────────────────────────
+
+  - uid_ref: res.vantage.jump-server
+    type: pamMachine
+    title: "jump-server-01 · Vantage Legal LLP"
+    pam_configuration_uid_ref: cfg.legal.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        text_session_recording: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: false
+    # pamUser svc-matter added post-apply via pam rotation edit
+
+  - uid_ref: res.vantage.db-matters
+    type: pamDatabase
+    title: "db-matters-01 · Vantage Legal (PostgreSQL)"
+    pam_configuration_uid_ref: cfg.legal.core
+    shared_folder: resources
+    host: dsk-demo-f2-pg-01
+    port: "5432"
+    database_type: postgresql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: postgresql
+        port: "5432"
+    # pamUsers cases_svc + readonly added post-apply via pam rotation edit
+
+  - uid_ref: res.vantage.dms-portal
+    type: pamRemoteBrowser
+    title: "dms-portal (RBI) · Vantage Legal Document Mgmt"
+    pam_configuration_uid_ref: cfg.legal.core
+    shared_folder: resources
+    url: "https://rbi-target-portal:8443/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.vantage.dms-admin
+        autofill_targets: "input[name='username']"
+
+  - uid_ref: res.vantage.ad-staff
+    type: pamDirectory
+    title: "ad-staff-01 · Vantage Legal (Active Directory)"
+    pam_configuration_uid_ref: cfg.legal.core
+    shared_folder: resources
+    directory_type: active_directory
+    host: dsk-demo-f2-ldap-01
+    port: "389"
+    ssl_verification: false
+
+  # ── Arbor Advisory Group ──────────────────────────────────────────────────────
+
+  - uid_ref: res.arbor.bastion
+    type: pamMachine
+    title: "bastion-01 · Arbor Advisory Group"
+    pam_configuration_uid_ref: cfg.legal.core
+    shared_folder: resources
+    host: dsk-demo-f2-linux-01
+    port: "2222"
+    ssl_verification: false
+    operating_system: Linux
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: ssh
+        port: "2222"
+        allow_supply_user: true
+
+  - uid_ref: res.arbor.client-portal
+    type: pamRemoteBrowser
+    title: "client-portal (RBI) · Arbor Advisory"
+    pam_configuration_uid_ref: cfg.legal.core
+    shared_folder: resources
+    url: "https://rbi-target-portal:8443/"
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.arbor.portal-admin
+        autofill_targets: "input[name='username']"
+
+  - uid_ref: res.arbor.db-engagements
+    type: pamDatabase
+    title: "db-engagements-01 · Arbor Advisory (MySQL)"
+    pam_configuration_uid_ref: cfg.legal.core
+    shared_folder: resources
+    host: dsk-demo-f2-mysql-01
+    port: "3306"
+    database_type: mysql
+    ssl_verification: false
+    pam_settings:
+      options:
+        connections: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+    # pamUser eng_svc added post-apply via pam rotation edit
+
+users:
+  - uid_ref: pamuser.vantage.dms-admin
+    type: login
+    title: "dms-admin · Vantage Legal document portal"
+    login: "dms-admin@vantage-legal.keeper-demo.com"
+    generate: true
+
+  - uid_ref: pamuser.arbor.portal-admin
+    type: login
+    title: "portal-admin · Arbor Advisory client portal"
+    login: "portal-admin@arbor-advisory.keeper-demo.com"
+    generate: true

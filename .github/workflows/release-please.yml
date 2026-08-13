@@ -1,0 +1,27 @@
+# Watches pushes to main, opens/updates a "chore(main): release X.Y.Z" PR from
+# Conventional Commit history, and on merge of that PR creates the GA git tag
+# + GitHub Release that triggers publish.yml and sbom.yml.
+# See docs/operations/RELEASING.md for the full runbook.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

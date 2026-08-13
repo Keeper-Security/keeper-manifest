@@ -1,0 +1,167 @@
+# =============================================================================
+# Keeper Manifest Template: Database rotation programs
+# Use case: Heterogeneous DB fleet with explicit schedules + Commander script hooks on the PAM configuration.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: none (avoid pam_configurations[].default_rotation_schedule unless KEEPER_MANIFEST_PREVIEW=1)
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# Nested rotation_settings under each pamUser is the GA Commander path. Use `scripts[]`
+# on the pam_configuration for org-wide hooks (notifications, CMDB tags) that must run
+# adjacent to rotation events.
+
+schema: pam-environment.v1
+version: "1"
+name: corp-data-rotation-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.corp-data.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.corp-data.hub
+    name: "Corporate Data Platform - PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.corp-data.local
+    environment: local
+    title: "Corporate Data - Rotation-focused PAM Configuration"
+    gateway_uid_ref: gw.corp-data.hub
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "off"
+      text_session_recording: "off"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: corp-data-net
+    network_cidr: 10.60.0.0/22
+    # Hook dictionaries are Commander-specific - keep IDs aligned with your gateway build.
+    scripts:
+      - id: corp-data-pre-rotate-notify
+        type: webhook
+        description: "Ping data-platform Slack + CMDB maintenance window"
+      - id: corp-data-post-rotate-verify
+        type: command
+        description: "Run SQL connectivity smoke as the new secret lands"
+    port_mapping:
+      - "35432=postgresql"
+      - "33306=mysql"
+      - "11433=mssql"
+
+resources:
+  - uid_ref: res.corp-data.pg-ledger
+    type: pamDatabase
+    title: "corp-data-pg-ledger-prd"
+    pam_configuration_uid_ref: cfg.corp-data.local
+    shared_folder: resources
+    database_type: postgresql
+    database_id: ledger-prd
+    host: pg-ledger.corp-data.example
+    port: "5432"
+    use_ssl: true
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      port_forward:
+        port: "35432"
+        reuse_port: true
+      connection:
+        protocol: postgresql
+        port: "5432"
+        administrative_credentials_uid_ref: pamuser.corp-data.pg-owner
+        default_database: ledger
+    users:
+      - uid_ref: pamuser.corp-data.pg-owner
+        type: pamUser
+        title: "corp-data-pg-ledger-owner"
+        login: pam_ledger_owner
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "10 8 * * 1"
+          password_complexity: "40,10,10,10,5"
+
+  - uid_ref: res.corp-data.mysql-payments
+    type: pamDatabase
+    title: "corp-data-mysql-payments-prd"
+    pam_configuration_uid_ref: cfg.corp-data.local
+    shared_folder: resources
+    database_type: mysql
+    database_id: payments-prd
+    host: mysql-payments.corp-data.example
+    port: "3306"
+    use_ssl: true
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      port_forward:
+        port: "33306"
+        reuse_port: true
+      connection:
+        protocol: mysql
+        port: "3306"
+        administrative_credentials_uid_ref: pamuser.corp-data.mysql-app
+        default_database: payments
+    users:
+      - uid_ref: pamuser.corp-data.mysql-app
+        type: pamUser
+        title: "corp-data-mysql-payments-app"
+        login: pam_payments_app
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "40 7 * * 4"
+          password_complexity: "32,5,5,5,5"
+
+  - uid_ref: res.corp-data.mssql-reporting
+    type: pamDatabase
+    title: "corp-data-mssql-reporting-prd"
+    pam_configuration_uid_ref: cfg.corp-data.local
+    shared_folder: resources
+    database_type: mssql
+    database_id: reporting-prd
+    host: sql-reporting.corp-data.example
+    port: "1433"
+    use_ssl: true
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      port_forward:
+        port: "11433"
+        reuse_port: true
+      connection:
+        protocol: mssql
+        port: "1433"
+        administrative_credentials_uid_ref: pamuser.corp-data.mssql-sa
+        default_database: ReportingDW
+    users:
+      - uid_ref: pamuser.corp-data.mssql-sa
+        type: pamUser
+        title: "corp-data-mssql-reporting-sa"
+        login: pam_reporting_sa
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: scripts_only
+          enabled: "on"
+          schedule:
+            type: on-demand
+          password_complexity: "32,5,5,5,5"

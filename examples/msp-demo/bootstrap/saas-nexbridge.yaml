@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap - Nexbridge Systems (SaaS & Tech)
+# Domain: @example.com
+# Admin email: admin-nexbridge@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "SaaS demo - PAM for cloud infrastructure managed by a network SaaS company"
+  operator: "reviewer-lab.invalid"
+  vertical: "saas-tech"
+
+target_mc: "Nexbridge Systems"
+
+admin_bootstraps:
+  - uid_ref: nexbridge-it-admin
+    email: admin-nexbridge@example.com
+    name: "Nexbridge IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "NexbridgeSystems"

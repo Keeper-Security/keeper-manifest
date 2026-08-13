@@ -1,0 +1,53 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · ai-agent-trust-chain.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: AI agent attestation trust chain.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet - the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/ai-agent-trust-chain.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: ai-agent-trust-chain.v1
+name: acme-agent-trust-chains
+version: "1"
+manager: keeper-manifest
+
+rules:
+  - name: langchain-supervisor-to-workers
+    description: "LangChain supervisor delegates read-only DB access to worker agents"
+    orchestrator_uid_ref: nhi.langchain-supervisor
+    sub_agent_uid_refs:
+      - nhi.worker-agent-retrieval
+      - nhi.worker-agent-analysis
+    mode: attenuation
+    attestation: signed_jwt
+    scope:
+      uid_refs:
+        - res.docs-vault
+        - res.db-readonly
+      max_ttl_seconds: 900
+      allow_re_delegation: false
+      scopes: [read]
+    audit_log: true
+    revoke_on_orchestrator_exit: true
+
+  - name: ci-orchestrator-to-deploy-agent
+    description: "CI pipeline orchestrator delegates deploy credentials to deploy sub-agent"
+    orchestrator_uid_ref: nhi.ci-pipeline-orchestrator
+    sub_agent_uid_refs:
+      - nhi.deploy-agent
+    mode: projection
+    attestation: spiffe
+    scope:
+      uid_refs:
+        - res.k8s-prod
+      max_ttl_seconds: 600
+      allow_re_delegation: false
+      scopes: [execute]
+    audit_log: true
+    revoke_on_orchestrator_exit: true

@@ -1,0 +1,315 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/ksm/v1.json",
+  "title": "keeper-ksm.v1",
+  "description": "KSM declarative manifest v1 for applications, client tokens, client devices, record shares, and config-output redemption. Schema, typed load, graph, diff, Commander app/client/share readback, client allowed-IP drift, and supported Commander apply paths are wired; live-proof evidence remains pending.",
+  "x-keeper-live-proof": {
+    "status": "partial-live",
+    "evidence": "docs/capabilities/LIVE_TEST_RESULTS.md",
+    "provider": "commander",
+    "tested": "2026-05-17",
+    "test_environment": "lab",
+    "since_pin": "89047920a0df857e01fb59adcb0bfb9fa6db70bf",
+    "last_verified": "2026-05-17",
+    "notes": "KSM applications are wired via Commander KSM commands, but the ownership marker is not yet persisted for ApplicationRecord, so re-plan still shows CREATE. A clean NOOP re-smoke is pending, so the family remains partial-live rather than live-proven; live apply/re-plan re-smoke is still pending."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-ksm.v1"
+    },
+    "target_mc": {
+      "description": "Optional MSP managed-company scope. When set, the entire manifest is applied inside the named MC's session context via Commander switch-to-mc. Required posture: caller is logged in as an MSP admin. Accepts the MC name (case-insensitive) or numeric mc_enterprise_id. Omit for direct-enterprise apply (non-MSP or apply against the MSP parent itself).",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Free-form author metadata (owner, ticket id, etc.). Not consumed by the apply path."
+    },
+    "apps": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/app"
+      }
+    },
+    "tokens": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/token"
+      }
+    },
+    "clients": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/client"
+      }
+    },
+    "record_shares": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/record_share"
+      }
+    },
+    "config_outputs": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/config_output"
+      }
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "app_ref": {
+      "type": "string",
+      "pattern": "^keeper-ksm:apps:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "record_ref": {
+      "type": "string",
+      "pattern": "^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "shared_folder_ref": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^keeper-vault-sharing:shared_folders:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        {
+          "type": "string",
+          "pattern": "^keeper-vault:shared[-_]folders:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        }
+      ]
+    },
+    "secret_ref": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/record_ref"
+        },
+        {
+          "$ref": "#/$defs/shared_folder_ref"
+        }
+      ]
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "app": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "owner_user_uid_ref": {
+          "description": "Optional cross-manifest uid_ref for the enterprise user who should own this KSM app. Format: `<family>:<collection>:<uid_ref>`, e.g. `msp-target-admin-bootstrap:admin_bootstraps:corp-power-user`. When set, the diff engine compares intended vs. live ownership (gap-D). The provider wire sets the KSM app owner at creation time if the Commander API supports an owner parameter; otherwise ownership is tracked declaratively for audit. Null or omitted means no ownership preference (app is owned by the apply identity).",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scopes": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          }
+        },
+        "allowed_ips": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          }
+        }
+      }
+    },
+    "token": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "app_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "app_uid_ref": {
+          "$ref": "#/$defs/app_ref"
+        },
+        "one_time": {
+          "type": "boolean",
+          "default": true
+        },
+        "expiry": {
+          "$ref": "#/$defs/non_empty_string"
+        }
+      }
+    },
+    "client": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "app_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "app_uid_ref": {
+          "$ref": "#/$defs/app_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "allowed_ips": {
+          "type": "array",
+          "default": [],
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          }
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "unlock_ip": {
+          "type": "boolean",
+          "default": false
+        },
+        "first_access_expires_in_min": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440,
+          "default": 60
+        },
+        "access_expires_in_min": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "config_init": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "client_type": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      }
+    },
+    "record_share": {
+      "type": "object",
+      "required": [
+        "app_uid_ref"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "record_uid_ref"
+          ]
+        },
+        {
+          "required": [
+            "secret_uid_ref"
+          ]
+        },
+        {
+          "required": [
+            "shared_folder_uid_ref"
+          ]
+        }
+      ],
+      "properties": {
+        "record_uid_ref": {
+          "$ref": "#/$defs/record_ref"
+        },
+        "secret_uid_ref": {
+          "$ref": "#/$defs/secret_ref"
+        },
+        "shared_folder_uid_ref": {
+          "$ref": "#/$defs/shared_folder_ref"
+        },
+        "app_uid_ref": {
+          "$ref": "#/$defs/app_ref"
+        },
+        "editable": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "config_output": {
+      "type": "object",
+      "required": [
+        "app_uid_ref",
+        "format",
+        "output_path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "app_uid_ref": {
+          "$ref": "#/$defs/app_ref"
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "json",
+            "base64"
+          ]
+        },
+        "output_path": {
+          "$ref": "#/$defs/non_empty_string"
+        }
+      }
+    }
+  }
+}

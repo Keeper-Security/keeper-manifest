@@ -1,0 +1,74 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Northwind Industries · PAM ENVIRONMENT
+# =============================================================================
+# FAMILY: pam-environment.v1 - Commander-backed (LIVE-capable).
+# AUTH CONTEXT: Northwind's own enterprise-admin auth (no MSP, no target_mc).
+# Northwind owns its own gateway (mode: create).
+# FOOTGUN (BUG-22): nested admin pamUser may need a post-apply re-bind.
+# SANITIZED: REPLACE_ME passwords; RFC-5737 hosts.
+# =============================================================================
+schema: pam-environment.v1
+version: "1"
+name: northwind-pam
+
+shared_folders:
+  resources:
+    uid_ref: sf.northwind.pam-resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.northwind-prod
+    name: "Northwind - PAM Gateway"
+    mode: create
+    ksm_application_name: "northwind-pam-gateway"
+
+pam_configurations:
+  - uid_ref: cfg.northwind.core
+    environment: local
+    title: "Northwind - Core PAM Configuration"
+    gateway_uid_ref: gw.northwind-prod
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      text_session_recording: "on"
+    network_id: northwind-net
+    network_cidr: 192.0.2.0/24
+
+resources:
+  - uid_ref: res.northwind.erp-db
+    type: pamDatabase
+    title: "northwind-erp-mysql"
+    pam_configuration_uid_ref: cfg.northwind.core
+    shared_folder: resources
+    database_type: mysql
+    database_id: northwind-erp
+    host: 192.0.2.50
+    port: "3306"
+    use_ssl: true
+    pam_settings:
+      options:
+        connections: "on"
+        tunneling: "on"
+        rotation: "on"
+      connection:
+        protocol: mysql
+        port: "3306"
+        default_database: erp
+        administrative_credentials_uid_ref: pamuser.northwind.erp-admin
+    users:
+      - uid_ref: pamuser.northwind.erp-admin
+        type: pamUser
+        title: "northwind-erp-admin"
+        login: erp_admin
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 4 * * 0"
+          password_complexity: "32,5,5,5,5"

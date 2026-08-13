@@ -1,0 +1,10 @@
+{
+  "grantee": {
+    "kind": "user",
+    "user_email": "user@example.com"
+  },
+  "permissions": {
+    "manage_records": true
+  },
+  "nsf": true
+}

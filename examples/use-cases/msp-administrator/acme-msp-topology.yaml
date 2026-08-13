@@ -1,0 +1,34 @@
+
+# MSP parent registry modelling three ACME managed companies (generic handles).
+schema: msp-environment.v1
+name: acme-msp-topology
+manager: keeper-manifest-msp-governance
+
+managed_companies:
+  - name: "ACME Corp HQ"
+    plan: enterprise
+    seats: 500
+    file_plan: storage_unlimited
+    addons:
+      - name: secure_addon_pam
+        seats: 150
+      - name: secure_addon_compliance
+        seats: 500
+
+  - name: "ACME West Division"
+    plan: enterprise
+    seats: 250
+    file_plan: storage_unlimited
+    addons:
+      - name: secure_addon_pam
+        seats: 80
+
+  - name: "ACME East Division"
+    plan: businessPlus
+    seats: 180
+    file_plan: storage_1tb
+    addons:
+      - name: secure_addon_pam
+        seats: 60
+
+policies: {}

@@ -1,0 +1,3 @@
+ok: msp-environment.v1 (3 managed_companies)
+
+EXIT=0

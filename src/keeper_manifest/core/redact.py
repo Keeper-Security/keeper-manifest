@@ -1,0 +1,585 @@
+"""Secret redaction for plan/diff rendering and logs."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Iterator
+from typing import Any, Generic, TypeAlias, TypeVar
+
+T = TypeVar("T")
+
+
+class Redacted(Generic[T]):
+    """A secure wrapper type that prevents accidental exposure of sensitive values."""
+
+    def __init__(self, value: T) -> None:
+        self._value = value
+
+    def __str__(self) -> str:
+        return "***redacted***"
+
+    def __repr__(self) -> str:
+        return "Redacted(***redacted***)"
+
+    def reveal(self) -> T:
+        """Explicitly access the underlying raw value."""
+        return self._value
+
+
+# Field substrings that must never be rendered (dict *keys*, substring match).
+# Distinct from ``_SECRET_FIELD_TYPES`` (exact Keeper vault ``type`` strings) and
+# ``sealed._SENSITIVE_VAULT_FIELD_TYPES`` (parity doc set - see sealed.py).
+# Rule: any dict key whose .lower() contains one of these substrings is secret.
+# Keep sorted for readability.
+_SECRET_TOKENS = (
+    # Auth & passwords
+    "password",
+    "passphrase",
+    "pass_phrase",
+    "pincode",
+    "pin_code",
+    # Secrets & tokens
+    "secret",
+    "securityquestion",
+    "security_question",
+    "token",
+    "api key",
+    "api_key",
+    "app_key",
+    "application_key",
+    "api_token",
+    "access_key",
+    "access_token",
+    "auth_key",
+    "auth_token",
+    "bearer",
+    "client_key",
+    "client_id",
+    "clone_code",
+    "webhook",
+    "webhook_url",
+    "signing_key",
+    "encryption_key",
+    "credential",
+    "client_secret",
+    "device_token",
+    "refresh_token",
+    "session_token",
+    "aws_secret",
+    "config_base64",
+    "config_json",
+    "service_account_key",
+    "admin_private_key",
+    "ksm_config",
+    "ksm_config_base64",
+    # Private keys & certs
+    "private_key",
+    "private_pem_key",
+    "pem_key",
+    "ssh_key",
+    # OTP / 2FA
+    "otp",
+    "onetimecode",
+    "one_time_code",
+    "onetime",
+    "totp_seed",
+    "totp_secret",
+    "mfa_code",
+    "mfa_seed",
+    "backup_code",
+    "recovery_code",
+    "recovery_phrase",
+    "recovery_key",
+    # Financial / PII
+    "account_number",
+    "bank_account",
+    "routing_number",
+    "card_number",
+    "cvv",
+    "cvc",
+    "ssn",
+    "social_security",
+    "tax_id",
+    "national_id",
+    # Licensing
+    "license_key",
+    "activation_code",
+    "product_key",
+    "serial_number",
+)
+
+_SECRET_FIELD_TYPES = {
+    # Credentials
+    "password",
+    "pincode",
+    "secret",
+    # Security questions
+    "securityquestion",
+    "secretquestion",
+    # Keys & certs
+    "keypair",
+    "apikey",
+    "appkey",
+    "applicationkey",
+    "privatekey",
+    "sshkey",
+    "sshkeys",
+    # Financial
+    "bankaccount",
+    "paymentcard",
+    "creditcard",
+    # Identity / PII
+    "ssncard",
+    "address",
+    "healthinsurance",
+    "identity",
+    # Licensing
+    "softwarelicense",
+    # Free-form (may contain anything the user typed)
+    "encryptednotes",
+    "note",
+    "multiline",
+    # File references
+    "fileref",
+    "file",
+}
+
+# Explicit allow-list for keys that *match the substring sweep* but carry
+# non-secret material (intent flags, user-visible labels, opaque references
+# to a secret rather than the secret itself). Without this, e.g. `enrol_totp`
+# matches via "otp" and `secret_ref` matches via "secret", and both get
+# clobbered. Membership is checked with `key.lower() in _NON_SECRET_KEYS`.
+_NON_SECRET_KEYS = frozenset(
+    {
+        "enrol_totp",
+        "enable_totp",
+        "totp_issuer",
+        "totp_label",
+        "max_otp_retries",
+        "otp_skew_seconds",
+        "totp_skew_seconds",
+        "password_policy_id",
+        "password_policy",
+        "password_complexity",
+        "master_password_minimum_length",
+        "master_password_minimum_digits",
+        "master_password_minimum_upper",
+        "master_password_minimum_lower",
+        "master_password_minimum_special",
+        "master_password_maximum_days_before_change",
+        "master_password_restrict_days_before_reuse",
+        "master_password_expired_as_of",
+        "allow_alternate_passwords",
+        "mask_passwords_while_editing",
+        "require_security_key_pin",
+        "secret_path",
+        "secret_ref",
+        "allow_secret_fetch",
+        "credential_ref",
+        "require_mfa",
+        "account_type",
+        "account_id",
+        "account_name",
+        "pin_required",
+        "recovery_email",
+        "client_name",
+        "content_type",
+        "max_context_tokens",
+        "resource_type",
+        "token_id",
+        "token_ttl",
+        "max_token_lifetime_seconds",
+        "ttl_seconds",
+        # Tier-2 credential refs - these hold reference notations (e.g. "AbCdEf:password"),
+        # not the actual credential values, so they must never be masked.
+        "password_ksm_ref",
+        "password_env_ref",
+        "otp_ksm_ref",
+        "otp_env_ref",
+        "value_ksm_ref",
+        "value_env_ref",
+        "ksm_config_path",
+    }
+)
+
+REDACTED = "***redacted***"
+_INLINE_REDACTED = "***"
+_ARGV_REDACTED = "<redacted>"
+# Minimum value length to trigger redaction for the *generic* token/secret
+# key pattern (pattern 2 in _PATTERNS).  Kept at 4 rather than 0 so that
+# boolean strings ("true", "yes", "none") appearing under a generic "secret:"
+# or "token:" key are not masked - those are flag values, not credentials.
+# Real tokens shorter than 4 characters don't exist in practice, and the
+# higher-specificity pattern (pattern 1) has NO length guard so password:,
+# api_key:, access_token: etc. are always fully redacted regardless of value
+# length.
+MIN_SECRET_LENGTH = 4
+
+_Replacement: TypeAlias = str | Callable[[re.Match[str]], str]
+
+_SENSITIVE_ARG_FLAGS: frozenset[str] = frozenset(
+    {
+        "--password",
+        "--passphrase",
+        "--token",
+        "--api-token",
+        "--api-key",
+        "--github-token",
+        "--slack-webhook",
+        "--servicenow-api-key",
+        "--secret",
+        "--client-secret",
+        "--access-token",
+        "--refresh-token",
+        "--id-token",
+        "--private-key",
+        "--ssh-key",
+        "--key",
+        "--bearer",
+        "--auth",
+        "--totp",
+        "--totp-secret",
+        "--otp",
+        "--one-time-code",
+        "-p",
+        # redis-cli/valkey auth flag. Deliberately redacts the following token
+        # even though `-a` means "all" in some tools: over-redacting one audit
+        # field is preferable to writing a cache password into the audit sink.
+        "-a",
+    }
+)
+# Short options whose value may be *attached* rather than separated, e.g. the
+# canonical mysql/mariadb `-phunter2` and redis-cli `-ahunter2`. `_is_sensitive_arg_flag`
+# matches whole tokens only, so these need an explicit two-character prefix check.
+_SENSITIVE_SHORT_ARG_FLAG_PREFIXES: frozenset[str] = frozenset({"-p", "-a"})
+_SENSITIVE_ARG_FLAG_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "-token",
+        "-secret",
+        "-webhook",
+        "-webhook-url",
+        "-api-key",
+        "-key",
+        "-password",
+        "-passphrase",
+    }
+)
+_NON_SECRET_ARG_FLAGS: frozenset[str] = frozenset(
+    {
+        "--public-key",
+        "--ssh-public-key",
+        "--key-id",
+        "--kms-key-id",
+        "--sort-key",
+    }
+)
+
+
+def _key_token(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+_SECRET_TOKENS_COMPACT = tuple(_key_token(token) for token in _SECRET_TOKENS)
+_NON_SECRET_KEYS_COMPACT = frozenset(_key_token(key) for key in _NON_SECRET_KEYS)
+
+
+def _mask_token(token: str) -> str:
+    if token.startswith("eyJ") and "." in token:
+        return f"{token.split('.', 1)[0]}{_INLINE_REDACTED}"
+    return f"{token[:4]}{_INLINE_REDACTED}"
+
+
+def _mask_base32(secret: str) -> str:
+    if len(secret) <= 4:
+        return _INLINE_REDACTED
+    return f"{secret[:2]}{_INLINE_REDACTED}{secret[-2:]}"
+
+
+def _redact_auth(match: re.Match[str]) -> str:
+    return f"{match.group(1)}{_mask_token(match.group(2))}"
+
+
+def _redact_jwt(match: re.Match[str]) -> str:
+    return f"{match.group(1)[:6]}{_INLINE_REDACTED}"
+
+
+def _redact_ksm_url(match: re.Match[str]) -> str:
+    suffix = match.group("suffix")
+    if not suffix:
+        return match.group(0)
+    return f"{match.group('host')}/{_INLINE_REDACTED}"
+
+
+def _redact_otpauth_secret(match: re.Match[str]) -> str:
+    return f"{match.group(1)}{_mask_base32(match.group(2))}"
+
+
+def _redact_env_assignment(match: re.Match[str]) -> str:
+    return f"{match.group(1)}{_INLINE_REDACTED}"
+
+
+def _redact_secret_assignment(match: re.Match[str]) -> str:
+    value = match.group(2)
+    # Skip already-redacted values to prevent cascade double-redaction when
+    # an earlier specific pattern (e.g. otpauth secret → JB***XP) has already
+    # applied a partial mask that a later generic pattern would collapse to ***.
+    if _INLINE_REDACTED in value:
+        return match.group(0)
+    if len(value) < MIN_SECRET_LENGTH:
+        return match.group(0)
+    return f"{match.group(1)}{_INLINE_REDACTED}{match.group(3)}"
+
+
+def _redact_base32(match: re.Match[str]) -> str:
+    return _mask_base32(match.group(0))
+
+
+_PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE|ENCRYPTED) KEY-----.*",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        REDACTED,
+    ),
+    (
+        re.compile(r"(?i)\b(otpauth://[^\s;]*?[?&]secret=)([A-Z2-7]+)(?=(&|[\s;]|$))"),
+        _redact_otpauth_secret,
+    ),
+    (
+        re.compile(r"(?i)\b(?P<host>ksm://[^/\s?#;]+)(?P<suffix>(?:/[^\s?;]*)?(?:\?[^\s;]*)?)"),
+        _redact_ksm_url,
+    ),
+    (
+        re.compile(r"(?i)\b(?P<host>keeper://[^/\s?#;]+)(?P<suffix>(?:/[^\s?;]*)?(?:\?[^\s;]*)?)"),
+        _redact_ksm_url,
+    ),
+    (
+        re.compile(
+            r"\b((?:KSM_CONFIG_BASE64|KEEPER_CREDENTIAL|KEEPER_(?:PASSWORD|TOTP_SECRET|EMAIL)|"
+            r"KSM_CONFIG|KEEPER_MANIFEST_KSM_CONFIG(?:_(?:BASE64|JSON))?)=)([^\s;]+)"
+        ),
+        _redact_env_assignment,
+    ),
+    (
+        re.compile(
+            # A leading `\b` alone would anchor on the secret keyword itself and
+            # therefore miss every prefixed / camelCase form (`DB_PASSWORD=`,
+            # `adminPassword=`, `GH_TOKEN=`). Absorb any identifier prefix into
+            # group 1 so it is echoed back verbatim while the value is redacted.
+            r"(?i)\b([A-Za-z0-9_.\[\]-]*(?:account[_-]?number|activation[_-]?code|"
+            r"admin[_-]?private[_-]?key|app(?:lication)?[_-]?key|"
+            r"access[_-]?key(?:[_-]?id)?|access[_-]?token|api[_-]?key|"
+            r"api[_-]?token|auth[_-]?key|auth[_-]?token|"
+            r"aws[_-]?access[_-]?key(?:[_-]?id)?|"
+            r"aws[_-]?secret(?:[_-]?access)?[_-]?key|bearer|backup[_-]?code|"
+            r"card[_-]?number|client[_-]?id|client[_-]?key|client[_-]?secret|"
+            r"clone[_-]?code|config[_-]?(?:base64|json)|credential|device[_-]?token|"
+            r"keeper[_-]?credential|ksm[_-]?config(?:[_-]?(?:base64|json))?|"
+            r"mfa[_-]?(?:code|seed)|"
+            r"cvc|cvv|encryption[_-]?key|"
+            r"gcp[_-]?service[_-]?account[_-]?key|license[_-]?key|"
+            r"oci[_-]?admin[_-]?private[_-]?key|one[_-]?time[_-]?code|"
+            r"onetimecode|otp(?:[_-]?(?:code|seed|secret))?|passphrase|"
+            r"pass[_-]?phrase|password|pem[_-]?key|pin(?:[_-]?code)?|"
+            r"private(?:[_-]?pem)?[_-]?key|product[_-]?key|"
+            r"recovery[_-]?(?:code|key|phrase)|refresh[_-]?token|"
+            r"routing[_-]?number|secret[_-]key|serial[_-]?number|"
+            r"service[_-]?account[_-]?key|session[_-]?token|signing[_-]?key|"
+            r"ssh[_-]?key|totp(?:[_-]?(?:code|seed|secret))?|"
+            r"(?:slack[_-]?)?webhook(?:[_-]?url)?)"
+            r"[\"']?\s*(?:=>|[:=])\s*[\"']?)([^,\"'\s)}\];&]+)([\"']?)"
+        ),
+        lambda m: f"{m.group(1)}{_INLINE_REDACTED}{m.group(3)}",
+    ),
+    (
+        re.compile(
+            r"(?i)\b([A-Za-z0-9_.\[\]-]*(?:access[_-]?token|api[_-]?key|api[_-]?token|"
+            r"auth[_-]?token|bearer|"
+            r"client[_-]?id|client[_-]?key|clone[_-]?code|device[_-]?token|ksm[_-]?config|"
+            r"password|private[_-]?key|refresh[_-]?token|secret(?:[_-]?key)?|session[_-]?token|"
+            r"token|(?:slack[_-]?)?webhook(?:[_-]?url)?)"
+            r"[\"']?\s*(?:=>|[:=])\s*[\"']?)([^,\"'\s)}\];&]+)([\"']?)"
+        ),
+        _redact_secret_assignment,
+    ),
+    (
+        re.compile(r"\b(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{12,}\b"),
+        REDACTED,
+    ),
+    (
+        re.compile(r"(?i)\b((?:Authorization:\s*)?(?:Bearer|Token)\s+)([A-Za-z0-9._~+/=-]{3,})"),
+        _redact_auth,
+    ),
+    (
+        re.compile(r"\b(eyJ[A-Za-z0-9_-]*)(?:\.[A-Za-z0-9_-]+){2}\b"),
+        _redact_jwt,
+    ),
+    (
+        re.compile(r"\b(?:US|EU|AU|JP|CA|GOV):[A-Za-z0-9_-]{20,}\b"),
+        REDACTED,
+    ),
+    (
+        re.compile(r"\b[A-Z2-7]{16,}\b"),
+        _redact_base32,
+    ),
+)
+
+
+def _is_secret(key: str) -> bool:
+    lower = key.lower()
+    compact = _key_token(key)
+    if lower in _NON_SECRET_KEYS:
+        return False
+    if compact in _NON_SECRET_KEYS_COMPACT:
+        return False
+    return any(token in lower for token in _SECRET_TOKENS) or any(
+        token in compact for token in _SECRET_TOKENS_COMPACT
+    )
+
+
+def is_secret_key(key: str) -> bool:
+    """Return True when a structured field name should be treated as secret-bearing."""
+    return _is_secret(key)
+
+
+_SECRET_FIELD_TYPE_FRAGMENTS = (
+    "password",
+    "secret",
+    "token",
+    "pincode",
+    "privatekey",
+    "privatepemkey",
+    "sshkey",
+    "keypair",
+    "apikey",
+    "appkey",
+    "applicationkey",
+    "ssn",
+    "card",
+    "bank",
+    "license",
+)
+
+
+def _field_type_key(value: Any) -> str:
+    return str(value or "").replace("_", "").replace("-", "").casefold()
+
+
+def is_secret_field_type(field_type: str) -> bool:
+    """Return True when a Keeper record field type should have its value redacted."""
+    normalized = _field_type_key(field_type)
+    return normalized in _SECRET_FIELD_TYPES or any(
+        token in normalized for token in _SECRET_FIELD_TYPE_FRAGMENTS
+    )
+
+
+def _is_secret_typed_field(value: dict[Any, Any]) -> bool:
+    field_type = _field_type_key(value.get("type"))
+    if is_secret_field_type(field_type):
+        return True
+    for label_key in ("label", "name", "key"):
+        label = value.get(label_key)
+        if isinstance(label, str) and _is_secret(label):
+            return True
+    return False
+
+
+def _redact_field_value(value: Any) -> Any:
+    if value in (None, ""):
+        return value
+    if isinstance(value, list):
+        return [REDACTED if item not in (None, "") else item for item in value]
+    return REDACTED
+
+
+def _redact_string(value: str) -> str:
+    for pattern, replacement in _PATTERNS:
+        value = pattern.sub(replacement, value)
+    return value
+
+
+def _is_sensitive_arg_flag(flag: str) -> bool:
+    if flag in _NON_SECRET_ARG_FLAGS:
+        return False
+    return flag in _SENSITIVE_ARG_FLAGS or any(
+        flag.endswith(suffix) for suffix in _SENSITIVE_ARG_FLAG_SUFFIXES
+    )
+
+
+def _redact_argv(argv: list[str]) -> list[str]:
+    """Return argv with sensitive option values and inline secret text redacted.
+
+    Handles both space-separated (``--token VALUE``) and equals-joined
+    (``--token=VALUE``) forms.  Non-option arguments still pass through the
+    shared string redactor so values such as ``token=...`` do not leak.
+    """
+    result: list[str] = []
+    redact_next = False
+    for arg in argv:
+        if redact_next:
+            result.append(_ARGV_REDACTED)
+            redact_next = False
+            continue
+
+        if "=" in arg:
+            flag, _, _ = arg.partition("=")
+            if _is_sensitive_arg_flag(flag):
+                result.append(f"{flag}={_ARGV_REDACTED}")
+                continue
+
+        if _is_sensitive_arg_flag(arg):
+            result.append(arg)
+            redact_next = True
+            continue
+
+        # Attached short-option value: `-phunter2` -> `-p<redacted>`. Guard against
+        # long options (`--password...`) by requiring a single leading dash.
+        if (
+            len(arg) > 2
+            and arg[0] == "-"
+            and arg[1] != "-"
+            and arg[:2] in _SENSITIVE_SHORT_ARG_FLAG_PREFIXES
+        ):
+            result.append(f"{arg[:2]}{_ARGV_REDACTED}")
+            continue
+
+        result.append(_redact_string(arg))
+    return result
+
+
+def _redact_secret_value(value: Any) -> Any:
+    if value in (None, "", "<redacted>", REDACTED):
+        return value
+    # Bool values under secret-matching field names are intent flags, not
+    # credential material. Numeric values are not bypassed here: YAML parses
+    # unquoted OTP/PIN/card/account values as ints, so they must be redacted
+    # unless the key is explicitly allow-listed as non-secret.
+    if isinstance(value, bool):
+        return value
+    return REDACTED
+
+
+def redact(value: Any) -> Any:
+    """Deep-copy with any secret-flavored field replaced by the sentinel."""
+    if isinstance(value, dict):
+        if _is_secret_typed_field(value) and "value" in value:
+            return {
+                k: (_redact_field_value(v) if k == "value" else redact(v)) for k, v in value.items()
+            }
+        return {
+            k: (_redact_secret_value(v) if _is_secret(k) else redact(v)) for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact(item) for item in value)
+    if isinstance(value, str):
+        return _redact_string(value)
+    return value
+
+
+def redact_lines(lines: Iterable[str]) -> Iterator[str]:
+    """Yield redacted text lines without materializing the full input."""
+    for line in lines:
+        yield _redact_string(line)

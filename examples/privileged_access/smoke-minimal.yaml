@@ -1,0 +1,17 @@
+# Minimal keeper-privileged-access.v1 for offline smoke (validate + mock plan).
+schema: keeper-privileged-access.v1
+
+users:
+  - uid_ref: priv.user.admin
+    principal: alice
+    provider: aws
+
+groups:
+  - uid_ref: priv.gr.ops
+    name: Operators
+    provider: aws
+
+group_memberships:
+  - uid_ref: priv.mem.admops
+    user_uid_ref: keeper-privileged-access:users:priv.user.admin
+    group_uid_ref: keeper-privileged-access:groups:priv.gr.ops

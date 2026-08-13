@@ -1,0 +1,63 @@
+# Author once on disk. Edit in the Web Vault UI. Pull back. Re-apply.
+#
+# This manifest declares two Keeper Manifest specs that should live as
+# clear-text records in your Keeper vault. The Web Vault UI renders the
+# `manifest_yaml` field as an in-place multiline textarea, so any operator
+# with read+write on the spec folder can edit the YAML directly from the
+# browser. The provider stores a SHA-256 alongside the YAML for tamper
+# detection on `keeper-manifest pull` - drift is logged WARN, not error,
+# because the operator may have intentionally edited.
+#
+# Apply:
+#
+#   keeper-manifest apply examples/use-cases/manifests-in-vault/specs.yaml \
+#       --provider commander
+#
+# Pull back after an edit in the Web UI:
+#
+#   keeper-manifest pull examples/use-cases/manifests-in-vault/specs.yaml \
+#       --provider commander --json
+#
+# See docs/families/keeper-manifest-spec.v1.md for the full contract.
+
+schema: keeper-manifest-spec.v1
+name: acme-vault-spec-bundle
+
+specs:
+  - uid_ref: spec.ai-token-broker
+    title: "AI token broker policy (vault-edited)"
+    source_path: examples/use-cases/manifests-in-vault/synced/ai-token-broker.yaml
+    family: ai-token.v1
+    notes: |
+      Sealed by the platform team. Edits in the Web Vault UI are
+      auto-pulled into the synced/ directory by the GitOps watcher
+      every 5 minutes. See the runbook in docs/families/keeper-manifest-spec.v1.md.
+    manifest_yaml: |
+      schema: ai-token.v1
+      name: acme-ssh-bastion-broker
+      tokens:
+        - name: ssh-bastion
+          agent_uid_ref: agent.ai-bastion
+          resources: []
+          ttl_seconds: 900
+          revocation: any
+          audit_log: true
+
+  - uid_ref: spec.rotation-policy
+    title: "Rotation policy (vault-edited)"
+    source_path: examples/use-cases/manifests-in-vault/synced/rotation-policy.yaml
+    family: rotation-policy.v1
+    notes: |
+      Quarterly rotation cadence for service-account credentials. The
+      compliance team prefers to tweak the cadence from the Web Vault UI
+      so changes get the standard Keeper audit trail.
+    manifest_yaml: |
+      schema: rotation-policy.v1
+      name: acme-quarterly-rotation
+      version: "1"
+      manager: keeper_manifest
+      policies:
+        - uid_ref: pol.quarterly
+          name: "Quarterly rotation"
+          rotation_interval_days: 90
+          rotation_window_days: 7

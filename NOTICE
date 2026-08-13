@@ -1,0 +1,54 @@
+Keeper Manifest incorporates the following third-party libraries; their licenses and attributions are reproduced or referenced below.
+
+Name: click
+License: BSD-3-Clause
+Copyright holder: Pallets
+Project URL: https://github.com/pallets/click
+
+Name: cryptography
+License: Apache-2.0 OR BSD-3-Clause
+Copyright holder: The Python Cryptographic Authority and individual contributors
+Project URL: https://github.com/pyca/cryptography
+
+Name: pydantic
+License: MIT
+Copyright holder: Samuel Colvin
+Project URL: https://github.com/pydantic/pydantic
+
+Name: networkx
+License: BSD-3-Clause
+Copyright holder: NetworkX Developers
+Project URL: https://github.com/networkx/networkx
+
+Name: pyyaml
+License: MIT
+Copyright holder: Kirill Simonov
+Project URL: https://github.com/yaml/pyyaml
+
+Name: rich
+License: MIT
+Copyright holder: Will McGugan
+Project URL: https://github.com/Textualize/rich
+
+Name: jsonschema
+License: MIT
+Copyright holder: Julian Berman
+Project URL: https://github.com/python-jsonschema/jsonschema
+
+Name: keepercommander
+License: MIT
+Copyright holder: Keeper Security Inc.
+Project URL: https://github.com/Keeper-Security/Commander
+
+Name: protobuf
+License: BSD-3-Clause
+Copyright holder: Google LLC
+Project URL: https://github.com/protocolbuffers/protobuf
+
+Name: pyotp
+License: MIT
+Copyright holder: Mark Percival and PyOTP contributors
+Project URL: https://github.com/pyauth/pyotp
+
+This notice is provided for attribution convenience and does not replace the
+license files distributed by the third-party projects.

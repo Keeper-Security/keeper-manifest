@@ -1,0 +1,58 @@
+schema: pam-connection-profile.v1
+name: acme-connection-profiles
+version: "1"
+manager: keeper-manifest
+
+profiles:
+  - name: linux-ssh-standard
+    description: "Standard Linux SSH profile - high fidelity recording, 1h timeout"
+    protocol: ssh
+    launch_credentials: pamUser.example-launch-creds
+    recording_quality: high
+    session_timeout_minutes: 60
+    idle_timeout_minutes: 15
+    max_concurrent_sessions: 10
+    ssh:
+      port: 22
+      host_key_checking: true
+      compression: true
+      keepalive_interval: 30
+
+  - name: windows-rdp-secure
+    description: "Secure Windows RDP - 1080p, no drive redirect, full recording"
+    protocol: rdp
+    recording_quality: high
+    session_timeout_minutes: 120
+    idle_timeout_minutes: 30
+    rdp:
+      port: 3389
+      color_depth: 24
+      width: 1920
+      height: 1080
+      enable_drive_redirection: false
+
+  - name: postgres-prod
+    description: "Production PostgreSQL - SSL required, 30 connection limit"
+    protocol: postgres
+    recording_quality: medium
+    session_timeout_minutes: 30
+    idle_timeout_minutes: 5
+    max_concurrent_sessions: 30
+    database:
+      ssl_mode: verify-full
+      connection_timeout_seconds: 10
+      max_connections: 30
+
+  - name: ssh-via-proxy
+    description: "SSH through SOCKS5 proxy for air-gapped environments"
+    protocol: ssh
+    recording_quality: medium
+    session_timeout_minutes: 60
+    idle_timeout_minutes: 10
+    proxy:
+      type: socks5
+      host: proxy-placeholder.example.invalid
+      port: 1080
+    ssh:
+      port: 22
+      host_key_checking: true

@@ -1,0 +1,45 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · ai-token.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: REST/env-only
+# PURPOSE: Process-scoped AI token broker (consumed by `keeper-manifest run`).
+#
+# STATUS: REST/env-only (NOT a Commander apply path)
+# Consumed via REST/env at runtime (e.g. `keeper-manifest run`), not via
+# `apply`. validate + mock plan here; do not expect a Commander apply.
+# Treat as ROADMAP for the declarative apply lifecycle.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/ai-token.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: ai-token.v1
+name: acme-ai-capability-tokens
+version: "1"
+manager: keeper-manifest
+
+tokens:
+  - name: langchain-retrieval-token
+    description: "Short-lived read token for LangChain retrieval agent accessing docs vault"
+    agent_uid_ref: nhi.langchain-retrieval-agent
+    resources:
+      - uid_ref: res.docs-vault
+        scope: read
+        allow_secret_fetch: true
+        allow_connection: false
+    ttl_seconds: 300
+    revocation: any
+    audit_log: true
+    max_issuances_per_hour: 20
+
+  - name: ci-pipeline-execute-token
+    description: "Execute token for CI pipeline agent - PAM tunnel access, 15 min"
+    agent_uid_ref: nhi.ci-pipeline-agent
+    resources:
+      - uid_ref: res.db-prod
+        scope: execute
+        allow_secret_fetch: true
+        allow_connection: true
+    ttl_seconds: 900
+    revocation: task_complete
+    audit_log: true
+    max_issuances_per_hour: 5

@@ -1,0 +1,29 @@
+
+# Keeper Enterprise slice: nodes, users, roles, teams (ACME handles).
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: node.acme.root
+    name: ACME Root
+
+users:
+  - uid_ref: user.acme.pam-admin
+    email: admin@acme.com
+    name: "ACME PAM Admin"
+    node_uid_ref: keeper-enterprise:nodes:node.acme.root
+
+roles:
+  - uid_ref: role.acme.pam-operator
+    name: ACME PAM Operator
+    node_uid_ref: keeper-enterprise:nodes:node.acme.root
+    user_uid_refs:
+      - keeper-enterprise:users:user.acme.pam-admin
+
+teams:
+  - uid_ref: team.acme.platform
+    name: Platform Engineering
+    node_uid_ref: keeper-enterprise:nodes:node.acme.root
+    user_uid_refs:
+      - keeper-enterprise:users:user.acme.pam-admin
+    role_uid_refs:
+      - keeper-enterprise:roles:role.acme.pam-operator

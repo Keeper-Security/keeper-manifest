@@ -1,0 +1,59 @@
+# =============================================================================
+# Keeper Manifest Template: Non-human identity governance scaffold
+# Use case: Model AI agents, automation principals, and CI identities with scoped capabilities before credentials land in vault/KSM.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+) for future apply surfaces
+# Preview: nhi-agent.v1 (upstream apply gap - treat as design + validation aid)
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# Requires: KEEPER_MANIFEST_PREVIEW=nhi - opt into private preview gates when your toolchain enforces them.
+# =============================================================================
+# Credential_ref strings are pointers to vault/KSM rows - align names with companion manifests in this folder.
+
+schema: nhi-agent.v1
+
+resources:
+  - uid_ref: nhi.corp-ml.inference-tier2
+    name: "Corporate ML - Tier-2 Inference Agent"
+    type: ai_agent
+    purpose: "Serves signed prompts for finance analytics workspace; no direct PAM SSH."
+    scope:
+      - vault:record:rec.vault.shared.support-api
+      - siem:channel:corp-sec-notify
+    allowed_tools:
+      - openai_compatible_api
+      - internal_metrics
+    expiration: "2026-12-31"
+    credential_ref: "keeper-vault:records:rec.nhi.ml-runtime"
+    tags:
+      owner_team: ml-platform
+      data_class: internal
+      cost_center: "8820"
+
+  - uid_ref: nhi.corp-ci.deploy-prod
+    name: "Corporate CI - Production Release Identity"
+    type: automation
+    purpose: "GitHub Actions OIDC-mapped principal allowed to promote signed artifacts only."
+    scope:
+      - pam:resource:res.corp-ent.pg-core
+      - registry:corp.azurecr.io/prod/*
+    allowed_tools:
+      - github_actions
+      - cosign
+    credential_ref: "keeper-vault:records:rec.vault.ci.deploy-key"
+    tags:
+      environment: production
+      pipeline: release-main
+
+  - uid_ref: nhi.corp-saas.billing-worker
+    name: "Corporate SaaS - Billing Reconciliation Worker"
+    type: service_account
+    purpose: "Nightly batch worker with API keys to ERP + data lake read-only roles."
+    scope:
+      - api:erp.corp.example
+      - warehouse:read:finance_curated
+    allowed_tools:
+      - jdbc
+      - s3_readonly
+    credential_ref: "keeper-ksm:apps:ksm.app.platform-automation"
+    tags:
+      workload: scheduled-batch
+      criticality: high

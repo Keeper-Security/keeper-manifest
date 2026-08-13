@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-enterprise-api-key/keeper-enterprise-api-key.v1.schema.json",
+  "title": "keeper-enterprise-api-key.v1",
+  "description": "Enterprise public API key lifecycle. CREATE generates a key; DELETE revokes it by token_id. Secret token material is never stored in desired state.",
+  "x-keeper-live-proof": {
+    "status": "live-proven",
+    "evidence": [
+      "tests/test_enterprise_api_key_apply.py",
+      "docs/capabilities/LIVE_TEST_RESULTS.md"
+    ],
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Enterprise API key lifecycle wired via ApiKeyGenerateCommand/ApiKeyRevokeCommand. L04 lab apply on 2026-05-17 created key.lab-test (keeper-manifest-e2e-test-key, SIEM:read, expires=24h); generated token material was redacted. Re-plan still returns CREATE because Commander key discovery does not match the generated key by name.",
+    "tested": "2026-05-17",
+    "test_environment": "lab"
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-enterprise-api-key.v1"
+    },
+    "api_keys": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/api_key"
+      }
+    }
+  },
+  "$defs": {
+    "api_key": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "roles"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "keeper_uid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Commander enterprisePublicApiTokenId for adopted keys; required for DELETE."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/role"
+          }
+        },
+        "expires": {
+          "type": "string",
+          "enum": [
+            "24h",
+            "7d",
+            "30d",
+            "1y",
+            "never"
+          ],
+          "default": "never"
+        },
+        "external": {
+          "type": "boolean",
+          "default": false,
+          "description": "If true, discover/adopt only; do not revoke on allow_delete."
+        }
+      }
+    },
+    "role": {
+      "type": "object",
+      "required": [
+        "name",
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "SIEM",
+            "CSPM",
+            "BILLING"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "read_write"
+          ],
+          "default": "read"
+        }
+      }
+    },
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

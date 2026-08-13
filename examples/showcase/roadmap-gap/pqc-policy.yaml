@@ -1,0 +1,48 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · pqc-policy.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: Post-quantum crypto policy.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet - the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/pqc-policy.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: pqc-policy.v1
+name: acme-pqc-migration
+version: "1"
+manager: keeper-manifest
+
+frameworks:
+  - nsm-10
+  - nist-pqc
+
+default_algorithm: kyber-768
+migration_deadline: "2027-12-31"
+audit_log: true
+
+requirements:
+  - uid_ref: res.db-prod
+    required_algorithm: kyber-768
+    migration_deadline: "2026-12-31"
+    current_status: in_progress
+
+  - uid_ref: res.break-glass-admin
+    required_algorithm: kyber-1024
+    migration_deadline: "2026-06-30"
+    current_status: completed
+
+  - uid_ref: res.legacy-mainframe
+    required_algorithm: hybrid-classical-pqc
+    migration_deadline: "2028-12-31"
+    current_status: not_started
+    exemption_justification: null
+
+  - uid_ref: ksm.ci-api-key
+    required_algorithm: kyber-768
+    current_status: exempt
+    exemption_justification: "Short-lived token rotated hourly - PQC adds no material benefit"

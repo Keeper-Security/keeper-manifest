@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.models_k8s_eso import K8sEsoManifestV1
+from keeper_manifest.core.schema import load_schema_for_family
+from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider, k8s_eso_apply_order
+
+
+def _k8s_eso_manifest() -> K8sEsoManifestV1:
+    return K8sEsoManifestV1.model_validate(
+        {
+            "schema": "keeper-k8s-eso.v1",
+            "eso_stores": [
+                {"name": "keeper-store", "ks_uid": "KSM_CONFIG_UID", "namespace": "prod"}
+            ],
+            "external_secrets": [
+                {
+                    "name": "database-secret",
+                    "store_ref": "keeper-store",
+                    "target_k8s_secret": "database-secret",
+                    "data": [
+                        {
+                            "keeper_uid_ref": "keeper-vault:records:DB_UID",
+                            "remote_key": "password",
+                            "property": "password",
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+
+
+def test_k8s_eso_schema_loads() -> None:
+    blob = load_schema_for_family("keeper-k8s-eso.v1")
+
+    assert blob["title"]
+    assert blob["properties"]["schema"]["const"] == "keeper-k8s-eso.v1"
+    assert blob["x-keeper-live-proof"]["status"] in (
+        "partial",
+        "wired",
+        "partial-live",
+        "live-proven",
+    )
+
+
+def test_k8s_eso_diff_produces_plan() -> None:
+    plan = K8sEsoProvider.offline_plan(_k8s_eso_manifest())
+
+    assert [change.kind for change in plan.changes] == [ChangeKind.CREATE, ChangeKind.CREATE]
+    assert [change.resource_type for change in plan.changes] == [
+        "ClusterSecretStore",
+        "ExternalSecret",
+    ]
+    assert plan.changes[1].after["metadata"]["namespace"] == "prod"
+
+
+def test_k8s_eso_cli_shim_apply_order_is_store_first() -> None:
+    # CLI shim path: keeper_manifest.cli.main routes keeper-k8s-eso.v1 to K8sEsoProvider.
+    order = k8s_eso_apply_order(_k8s_eso_manifest())
+
+    assert order == [
+        "ClusterSecretStore:keeper-store",
+        "ExternalSecret:prod/database-secret",
+    ]

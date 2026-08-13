@@ -1,0 +1,38 @@
+# =============================================================================
+# PERSONA · KSM OWNER / DEVSECOPS
+# =============================================================================
+# WHO: owns the KSM apps that vend secrets to CI/CD + runtime workloads.
+# AUTH CONTEXT: MC-ADMIN auth (or platform identity for shared apps).
+# FAMILY: keeper-ksm.v1 - Commander-backed (LIVE-capable).
+# FOOTGUN: re-run plan after first apply (token row residual = convergence).
+# SANITIZED: REPLACE_WITH_YOUR_RECORD_UID for record_shares.
+# =============================================================================
+schema: keeper-ksm.v1
+
+metadata:
+  description: "DevSecOps CI app + one-time bootstrap token"
+
+apps:
+  - uid_ref: ksm.persona.ci
+    name: "persona-devsecops-ci"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+clients:
+  - uid_ref: dev.persona.ci-runner
+    app_uid_ref: keeper-ksm:apps:ksm.persona.ci
+    name: "persona-ci-runner"
+    count: 1
+
+tokens:
+  - uid_ref: tok.persona.ci-bootstrap
+    name: "persona-ci-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.persona.ci
+    one_time: true
+    expiry: "24h"
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.persona.api-token
+    app_uid_ref: keeper-ksm:apps:ksm.persona.ci
+    editable: false

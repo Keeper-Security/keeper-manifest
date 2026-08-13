@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap - Irongate Fabrication (Manufacturing)
+# Domain: @example.com
+# Admin email: admin-irongate@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Manufacturing demo - PAM + OT/SCADA access for a metal fabrication plant"
+  operator: "reviewer-lab.invalid"
+  vertical: "manufacturing"
+
+target_mc: "Irongate Fabrication"
+
+admin_bootstraps:
+  - uid_ref: irongate-it-admin
+    email: admin-irongate@example.com
+    name: "Irongate IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "IrongateFab"

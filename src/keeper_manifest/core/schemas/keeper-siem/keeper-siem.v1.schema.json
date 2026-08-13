@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-siem/keeper-siem.v1.schema.json",
+  "title": "keeper-siem.v1",
+  "description": "Declarative audit-alert SIEM routing - configure event-driven webhooks, email, and SMS recipients for any Keeper audit event type via Commander audit-alert rules.",
+  "x-keeper-live-proof": {
+    "status": "live-proven",
+    "evidence": [
+      "tests/test_siem_apply.py",
+      "docs/capabilities/LIVE_TEST_RESULTS.md"
+    ],
+    "provider": "commander",
+    "tested": "2026-05-17",
+    "test_environment": "lab",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "last_verified": "2026-05-17",
+    "notes": "Audit-alert alerts[] configuration is wired via Commander; planning warms enterprise settings before AuditAlertAdd and avoids a generic vault discover. sinks[] and routes[] are declaration-only catalogue rows in live apply. Re-plan can still return UPDATE because Commander readback normalizes fields differently."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-siem.v1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "sinks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SiemSink"
+      }
+    },
+    "routes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SiemRoute"
+      }
+    },
+    "alerts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SiemAlertRule"
+      }
+    }
+  },
+  "$defs": {
+    "SiemFilter": {
+      "type": "object",
+      "properties": {
+        "event_types": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "severity_min": {
+          "type": "string",
+          "enum": ["low", "medium", "high", "critical"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SiemSink": {
+      "type": "object",
+      "required": ["uid_ref", "name", "type", "endpoint"],
+      "properties": {
+        "uid_ref": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "type": "string",
+          "enum": ["splunk", "datadog", "elk", "webhook", "s3"]
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "token": {
+          "type": "string",
+          "pattern": "^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+        },
+        "filter": {
+          "$ref": "#/$defs/SiemFilter"
+        },
+        "batch_size": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 500
+        },
+        "flush_interval_sec": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30
+        }
+      },
+      "additionalProperties": false
+    },
+    "SiemRoute": {
+      "type": "object",
+      "required": ["uid_ref", "event_type_patterns", "sink_uid_refs"],
+      "properties": {
+        "uid_ref": {
+          "type": "string"
+        },
+        "event_type_patterns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sink_uid_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "SiemAlertRule": {
+      "type": "object",
+      "required": ["uid_ref", "name"],
+      "properties": {
+        "uid_ref": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "frequency": {
+          "type": "string",
+          "default": "1:event"
+        },
+        "audit_events": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "active": {
+          "type": "boolean",
+          "default": true
+        },
+        "recipients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SiemRecipient"
+          }
+        }
+      }
+    },
+    "SiemRecipient": {
+      "type": "object",
+      "required": ["type", "endpoint"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["webhook", "email", "phone"]
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "http_body": {
+          "type": "string"
+        },
+        "cert_errors": {
+          "type": "string",
+          "enum": ["ignore", "enforce"]
+        },
+        "generate_token": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}

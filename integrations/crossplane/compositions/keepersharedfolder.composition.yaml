@@ -1,0 +1,39 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: keepersharedfolder.keeper-manifest-cli
+  labels:
+    crossplane.io/xrd: keepersharedfolders.keeper.keeper_manifest.io
+  annotations:
+    keeper_manifest.keeper.io/status: preview-gated
+    keeper_manifest.keeper.io/reconciler: keeper-manifest-cli
+spec:
+  compositeTypeRef:
+    apiVersion: keeper.keeper_manifest.io/v1alpha1
+    kind: KeeperSharedFolder
+  mode: Pipeline
+  pipeline:
+    - step: reconcile-with-keeper-manifest
+      functionRef:
+        name: function-keeper-manifest-cli
+      input:
+        apiVersion: keeper_manifest.keeper.io/v1alpha1
+        kind: KeeperManifestCliReconcile
+        spec:
+          preview: true
+          command: keeper-manifest
+          lifecycle:
+            observe: plan
+            create: apply
+            update: apply
+            delete: apply --allow-delete
+          manifestTemplate:
+            schema: keeper-vault-sharing.v1
+            shared_folders:
+              - uid_ref: "$(spec.parameters.uidRef)"
+                path: "$(spec.parameters.path)"
+                defaults:
+                  manage_users: "$(spec.parameters.defaults.manageUsers)"
+                  manage_records: "$(spec.parameters.defaults.manageRecords)"
+                  can_edit: "$(spec.parameters.defaults.canEdit)"
+                  can_share: "$(spec.parameters.defaults.canShare)"

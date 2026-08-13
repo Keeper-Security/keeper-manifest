@@ -1,0 +1,62 @@
+# =============================================================================
+# SHOWCASE · SHARED GATEWAY INFRASTRUCTURE
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   pam-environment.v1 ............ Commander-backed (LIVE-capable)
+#
+# Four PAM gateways shared across the 18 MCs by vertical affinity:
+#   GW-MSP-CORE       → FinTech MCs
+#   GW-HEALTHCARE-01  → Healthcare + Legal MCs
+#   GW-SAAS-01        → SaaS + Retail MCs
+#   GW-OT-01          → Manufacturing / OT MCs
+#
+# AUTH CONTEXT: apply against the account that OWNS the gateways (MSP parent or
+#   a dedicated infra MC). Per-MC PAM stacks (../per-mc/<vertical>/) reference
+#   these gateways by name.
+#
+# FOOTGUN (gateway/config ordering): a NEW gateway and a pam_configuration that
+#   targets it CANNOT be created in the same manifest - the gateway must exist
+#   in Keeper before the config import resolves. Create gateways here first,
+#   then add configs in the per-mc stacks via mode/reference once online.
+#
+# SANITIZED: ksm_application_name values are illustrative; no real gateway UIDs.
+#
+# Usage (offline):  keeper-manifest validate examples/showcase/shared/01-gateways.yaml
+# Live: keeper-manifest apply --provider commander examples/showcase/shared/01-gateways.yaml
+# =============================================================================
+schema: pam-environment.v1
+version: "1"
+name: showcase-shared-gateways
+
+shared_folders:
+  resources:
+    uid_ref: sf.showcase.gw-infrastructure
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.msp.core
+    name: "GW-MSP-CORE"
+    mode: create
+    ksm_application_name: keeper-manifest-showcase-gw-msp-core
+
+  - uid_ref: gw.healthcare-01
+    name: "GW-HEALTHCARE-01"
+    mode: create
+    ksm_application_name: keeper-manifest-showcase-gw-healthcare-01
+
+  - uid_ref: gw.saas-01
+    name: "GW-SAAS-01"
+    mode: create
+    ksm_application_name: keeper-manifest-showcase-gw-saas-01
+
+  - uid_ref: gw.ot-01
+    name: "GW-OT-01"
+    mode: create
+    ksm_application_name: keeper-manifest-showcase-gw-ot-01
+
+# After the gateways come online, register each container with the OTT emitted
+# into the gateway vault record, then add per-MC pam_configurations that set
+# gateway_uid_ref to one of the gateways above (see ../per-mc/*/pam-environment.yaml).

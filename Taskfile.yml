@@ -1,0 +1,87 @@
+version: '3'
+
+vars:
+  PYTHON: python3
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list
+    silent: true
+
+  install:
+    desc: Sync the uv workspace, install local dev tooling hooks (prek), and generate agent rule files (rulesync)
+    cmds:
+      - uv sync --all-extras --dev
+      - uv run prek install --hook-type pre-commit --hook-type commit-msg
+      - task: rulesync
+
+  check:
+    desc: Ruff lint + format, applying all autofixes
+    cmds:
+      - uv run ruff check --fix .
+      - uv run ruff format .
+
+  typecheck:
+    desc: mypy over keeper_manifest
+    cmds:
+      - uv run mypy -p keeper_manifest
+
+  test:
+    desc: Run the pytest suite
+    cmds:
+      - uv run pytest -q
+
+  gates:
+    desc: Full local gate - mirrors CI (ruff, mypy, pytest, capability audit, strict docs build)
+    cmds:
+      - bash scripts/local_gates/run_local_gates.sh
+
+  docs:
+    desc: Build the mkdocs site (strict)
+    cmds:
+      - uv run mkdocs build --strict
+
+  rulesync:
+    desc: Regenerate agent rule/config files from .rulesync/ via rulesync
+    cmds:
+      - npx -y rulesync generate
+
+  sbom:
+    desc: Generate a CycloneDX SBOM (sbom.json)
+    cmds:
+      - |
+        if uv run cyclonedx-py environment --help >/dev/null 2>&1; then
+          uv run cyclonedx-py environment "$(uv run {{.PYTHON}} -c 'import sys; print(sys.executable)')" \
+            --pyproject pyproject.toml \
+            --of JSON \
+            -o sbom.json
+        else
+          uv run cyclonedx-py -o sbom.json -F json
+        fi
+
+  deptry:
+    desc: Unused/undeclared-dependency sweep (warn-only in CI)
+    cmds:
+      - >
+        uv run deptry src/keeper_manifest
+        --optional-dependencies-dev-groups dev
+        --known-first-party keeper_manifest
+        --package-module-name-map PyJWT=jwt,protobuf=google
+        --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|keeper_manifest_webui|scripts|boto3|azure,DEP002=mcp|python-hcl2,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server|keeper_manifest_webui'
+
+  release:cut:
+    desc: 'Cut a release branch + rc1 tag from main (usage: task release:cut -- 0.2.0)'
+    cmds:
+      - bash scripts/release/cut_release.sh {{.CLI_ARGS}}
+
+  release:bump-rc:
+    desc: Bump the rc number on the current release branch
+    cmds:
+      - bash scripts/release/cut_release.sh --bump-rc
+
+  release:finalize:
+    desc: Strip the rc suffix on the current release branch, ready for the merge PR into main
+    cmds:
+      - bash scripts/release/cut_release.sh --finalize

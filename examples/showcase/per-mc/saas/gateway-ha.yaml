@@ -1,0 +1,48 @@
+# =============================================================================
+# SHOWCASE · SaaS (Aurea) · GATEWAY HA
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   gateway-ha.v1 .............. PARTIAL (live with caveats - HA topology is
+#                               declared; actual failover orchestration depends
+#                               on gateway runtime support).
+#
+# AUTH CONTEXT: MC-admin / infra auth. Active/passive HA cluster across regions
+#   for the SaaS gateway fleet.
+#
+# SANITIZED: member gateway uid_refs logical; regions illustrative.
+# =============================================================================
+schema: gateway-ha.v1
+name: aurea-gateway-clusters
+version: "1"
+manager: keeper-manifest-showcase
+
+clusters:
+  - name: saas-prod-gw-cluster
+    description: "SaaS production gateway HA - active/passive, 3 members"
+    strategy: active_passive
+    members:
+      - uid_ref: gw.saas-01
+        priority: 300
+        weight: 1
+        labels:
+          region: us-east-1
+          role: primary
+      - uid_ref: gw.saas-02
+        priority: 200
+        weight: 1
+        labels:
+          region: us-east-1
+          role: secondary
+      - uid_ref: gw.saas-dr
+        priority: 100
+        weight: 1
+        labels:
+          region: us-west-2
+          role: dr
+    health_check:
+      interval_seconds: 30
+      timeout_seconds: 10
+      failure_threshold: 3
+      recovery_threshold: 2
+    failover_delay_seconds: 0
+    session_persistence: false

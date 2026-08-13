@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/ai-agent/ai-agent.v1.schema.json",
+  "title": "ai-agent.v1",
+  "description": "AI agent \u2014 declare AI agents bound to Keeper vault resources with scoped capabilities. Offline validation; Commander apply awaits Keeper AI agent API GA.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:ai-agent.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "ai-agent.v1",
+      "description": "Must be 'ai-agent.v1'"
+    }
+  }
+}
