@@ -13,7 +13,7 @@ charset-normalizer==3.4.7
 click==8.3.3
 colorama==0.4.6
 coverage==7.13.5
-cryptography==47.0.0
+cryptography==50.0.0
 # Local install will use the local directory instead of git clone
 # -e git+https://github.com/Keeper-Security/keeper-manifest.git@c5a25d727d2e1b3d87a20eadb01cf0b0bc6bd05d#egg=keeper_manifest
 defusedxml==0.7.1
@@ -27,7 +27,7 @@ fpdf2==2.8.7
 ghp-import==2.1.0
 googleapis-common-protos==1.74.0
 id==1.6.1
-idna==3.13
+idna==3.15
 iniconfig==2.3.0
 itsdangerous==2.2.0
 jaraco.classes==3.4.0
@@ -63,7 +63,7 @@ ordered-set==4.1.0
 packaging==26.2
 paginate==0.5.7
 pathspec==1.1.0
-pillow==12.2.0
+pillow==12.3.0
 platformdirs==4.9.6
 pluggy==1.6.0
 prompt_toolkit==3.0.52
@@ -74,7 +74,7 @@ pycryptodomex==3.23.0
 pydantic==2.13.3
 pydantic_core==2.46.3
 Pygments==2.20.0
-pymdown-extensions==10.21.2
+pymdown-extensions==11.0.1
 pyngrok==8.0.0
 # pyobjc-core==12.1 (macOS only, commented for Linux compatibility)
 # pyobjc-framework-Cocoa==12.1
@@ -106,7 +106,7 @@ types-PyYAML==6.0.12.20260408
 typing-inspection==0.4.2
 typing_extensions==4.15.0
 uc-micro-py==2.0.0
-urllib3==2.6.3
+urllib3==2.7.0
 watchdog==6.0.0
 wcwidth==0.6.0
 websockets==16.0
