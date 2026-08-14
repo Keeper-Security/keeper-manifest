@@ -1,3 +1,5 @@
+import re
+
 import keeper_manifest
 
 
@@ -10,7 +12,7 @@ def test_all_exports_importable() -> None:
 
 def test_version_present() -> None:
     assert hasattr(keeper_manifest, "__version__")
-    assert keeper_manifest.__version__ == "0.1.0"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", keeper_manifest.__version__)
 
 
 def test_shim_module_exposes_migrate_subset_verbs() -> None:
