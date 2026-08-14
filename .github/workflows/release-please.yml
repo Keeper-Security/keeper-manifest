@@ -21,7 +21,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # IMPORTANT: without `token:` this defaults to the ambient GITHUB_TOKEN,
+      # and GitHub Actions never lets an event authenticated by that token
+      # cascade into other workflows - the GA tag/release this action creates
+      # would never fire publish.yml or sbom.yml's `release: published`
+      # trigger (confirmed on the v0.2.0 release: no such runs were queued).
+      # RELEASE_PLEASE_TOKEN must be a PAT (classic: repo scope; fine-grained:
+      # Contents read/write + Pull requests read/write) from an account with
+      # write access, stored as a repo or org secret. Without it, GA releases
+      # still get created and tagged correctly, but publish.yml/sbom.yml must
+      # be triggered manually via their workflow_dispatch (tag input) instead
+      # of firing automatically.
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json

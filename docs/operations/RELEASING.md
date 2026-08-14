@@ -29,14 +29,32 @@ main ──●──●──●────────────────
    watches pushes to `main`. It reads the Conventional Commit history since
    the last release, opens (or updates) a `chore(main): release X.Y.Z` PR
    with the computed version bump and generated `CHANGELOG.md` entry. When a
-   maintainer merges *that* PR, release-please creates the `vX.Y.Z` git tag
-   and a GitHub Release.
-6. **Publish (automatic)**: that GitHub Release's `published` event triggers
-   `.github/workflows/publish.yml`, which builds sdist + wheels for all four
-   distributions, runs `twine check --strict`, attaches the artifacts to the
-   Release, and publishes `keeper-manifest` to PyPI via the existing OIDC
-   Trusted Publisher. `.github/workflows/sbom.yml` also fires on the same
-   event and attaches a CycloneDX SBOM.
+   maintainer merges *that* PR, release-please creates the `keeper-manifest-vX.Y.Z`
+   git tag (the package-name-prefixed tag format release-please uses for this
+   single-package config, not a bare `vX.Y.Z`) and a GitHub Release.
+6. **Publish (automatic, requires `RELEASE_PLEASE_TOKEN`)**: that GitHub
+   Release's `published` event triggers `.github/workflows/publish.yml`,
+   which builds sdist + wheels for all four distributions, runs `twine check
+   --strict`, attaches the artifacts to the Release, and publishes
+   `keeper-manifest` to PyPI via the existing OIDC Trusted Publisher.
+   `.github/workflows/sbom.yml` also fires on the same event and attaches a
+   CycloneDX SBOM.
+
+   This cascade only fires if `release-please.yml` authenticates with a real
+   PAT via the `RELEASE_PLEASE_TOKEN` repo/org secret. GitHub Actions never
+   lets an event created by the ambient `GITHUB_TOKEN` trigger *other*
+   workflows (an anti-recursion rule) - without that secret, release-please
+   still tags and creates the GA Release correctly, but `publish.yml` and
+   `sbom.yml` never run automatically. Set `RELEASE_PLEASE_TOKEN` to a PAT
+   (classic: `repo` scope; fine-grained: Contents + Pull requests
+   read/write) from an account with write access to unblock the automatic
+   path. Until then, or if a release ever gets created without triggering
+   the build, run both manually:
+
+   ```bash
+   gh workflow run publish.yml -f tag=keeper-manifest-vX.Y.Z
+   gh workflow run sbom.yml -f tag=keeper-manifest-vX.Y.Z
+   ```
 
 ## RC tags are internal only
 
