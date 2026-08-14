@@ -5,6 +5,13 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.1.0...keeper-manifest-v0.2.0) (2026-08-14)
+
+
+### Features
+
+* Enhance security audits and address findings from Codex ([#3](https://github.com/Keeper-Security/keeper-manifest/issues/3)) ([0e117bc](https://github.com/Keeper-Security/keeper-manifest/commit/0e117bce9cf68c10edc9aa9fecfaf2c602318b94))
+
 ## [Unreleased]
 
 ### Added
