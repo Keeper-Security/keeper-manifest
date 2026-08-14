@@ -1,0 +1,36 @@
+schema: jit-access.v1
+name: acme-lab-jit
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: db-prod-emergency
+    description: "Emergency break-glass access to production DB - dual approver + auto-revoke"
+    resources:
+      - uid_ref: res.db-prod
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 60
+      max_extensions: 1
+      extension_minutes: 30
+    approval:
+      mode: dual
+      approvers:
+        - "security-lead@acme.com"
+        - "dba-lead@acme.com"
+    audit_log: true
+    auto_revoke: true
+
+  - name: ci-pipeline-readonly
+    description: "CI pipeline read-only access - auto-approved, 15-minute window"
+    resources:
+      - uid_ref: res.ci-secrets
+        role: read
+        justification_required: false
+    window:
+      duration_minutes: 15
+    approval:
+      mode: auto
+    audit_log: true
+    auto_revoke: true

@@ -1,0 +1,51 @@
+# Declarative governance for AI coding agents - Keeper Manifest example
+# Maps to: VentureBeat AI coding agent security hardening (April 2026)
+# Run: keeper-manifest plan examples/ai-coding-agents/acme-agents.yaml
+
+schema: nhi-agent.v1
+
+resources:
+  - uid_ref: nhi.codex-cicd
+    name: OpenAI Codex CI/CD Agent
+    type: ai_agent
+    purpose: Automated code review and PR triage for acme-backend
+    scope:
+      - github:repo:read
+      - github:pr:write
+    allowed_tools:
+      - github
+    expiration: "2026-12-31"
+    credential_ref: rec.codex-oauth-token
+    tags:
+      team: platform-eng
+      risk: medium
+
+  - uid_ref: nhi.claude-code-dev
+    name: Anthropic Claude Code (dev workspace)
+    type: ai_agent
+    purpose: Local code assistance - read-only vault access only
+    scope:
+      - vault:record:read
+    allowed_tools:
+      - keeper-secrets
+    expiration: "2026-09-01"
+    credential_ref: rec.claude-code-ksm-token
+    tags:
+      team: dev
+      risk: low
+
+  - uid_ref: nhi.copilot-enterprise
+    name: GitHub Copilot Enterprise
+    type: ai_agent
+    purpose: In-IDE code suggestions and PR reviews
+    scope:
+      - github:repo:read
+      - github:pr:read
+    allowed_tools:
+      - github
+    expiration: "2026-12-31"
+    credential_ref: rec.copilot-github-token
+    tags:
+      team: all-eng
+      risk: high
+      cve_watch: "CVE-2025-53773,RoguePilot"

@@ -1,0 +1,63 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · db-access-policy.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: Fine-grained database access policy.
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet - the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/db-access-policy.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: db-access-policy.v1
+name: acme-db-access-policy
+version: "1"
+manager: keeper-manifest
+
+default_audit:
+  record_queries: true
+  retain_days: 365
+  alert_on_ddl: true
+  alert_on_bulk_export: true
+
+rules:
+  - uid_ref: res.db-prod-mysql
+    db_engine: mysql
+    account_mode: jit_ephemeral
+    jit_ttl_minutes: 60
+    allowed_users:
+      - alice@acme.example
+      - bob@acme.example
+    sql_assist: read_only_assist
+    max_concurrent_sessions: 3
+    db_proxy_enabled: true
+    db_proxy_local_port: 3307
+    idle_timeout_minutes: 30
+    max_session_duration_minutes: 120
+    audit:
+      record_queries: true
+      retain_days: 730
+      alert_on_ddl: true
+      alert_on_bulk_export: true
+
+  - uid_ref: res.db-analytics-pg
+    db_engine: postgresql
+    account_mode: jit_checkout
+    jit_ttl_minutes: 240
+    allowed_users:
+      - data-team@acme.example
+    sql_assist: full_assist
+    audit:
+      record_queries: true
+      retain_days: 365
+      alert_on_ddl: true
+      alert_on_bulk_export: false
+
+  - uid_ref: res.db-legacy-oracle
+    db_engine: oracle
+    account_mode: standing
+    sql_assist: disabled
+    max_concurrent_sessions: 1

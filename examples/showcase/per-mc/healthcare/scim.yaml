@@ -1,0 +1,62 @@
+# =============================================================================
+# SHOWCASE · Healthcare (PacificCare Clinics) · SCIM PROVISIONING
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-scim.v1 ............... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (PacificCare). Declarative node/role/team/user
+#   convergence - addresses SCIM async-delay pain for a 12-site clinic network.
+#
+# SANITIZED: @example.com user emails; structure illustrative.
+# =============================================================================
+schema: keeper-scim.v1
+name: pacificcare-provisioning
+description: >
+  Declarative SCIM provisioning for PacificCare Clinics (12 outpatient sites).
+
+nodes:
+  - uid_ref: node.pacificcare.root
+    name: "PacificCare Clinics"
+    parent_uid_ref: null
+
+  - uid_ref: node.pacificcare.clinical
+    name: "Clinical Operations"
+    parent_uid_ref: node.pacificcare.root
+
+  - uid_ref: node.pacificcare.it
+    name: "IT & Security"
+    parent_uid_ref: node.pacificcare.root
+
+roles:
+  - uid_ref: role.pacificcare.ehr-admin
+    name: "EHR Administrators"
+    node_uid_ref: node.pacificcare.it
+    enforce_2fa: true
+
+  - uid_ref: role.pacificcare.clinician
+    name: "Clinician Read"
+    node_uid_ref: node.pacificcare.clinical
+    enforce_2fa: true
+
+teams:
+  - uid_ref: team.pacificcare.it
+    name: "IT & Security"
+    node_uid_ref: node.pacificcare.it
+    member_uid_refs:
+      - user.pacificcare.itlead
+    restrict_edit: false
+    restrict_share: true
+
+users:
+  - uid_ref: user.pacificcare.itlead
+    email: it-lead@pacificcare.example.com
+    display_name: "PacificCare IT Lead"
+    role_uid_refs: [role.pacificcare.ehr-admin]
+    team_uid_refs: [team.pacificcare.it]
+    node_uid_ref: node.pacificcare.it
+
+  - uid_ref: user.pacificcare.nurse
+    email: charge-nurse@pacificcare.example.com
+    display_name: "Charge Nurse"
+    role_uid_refs: [role.pacificcare.clinician]
+    node_uid_ref: node.pacificcare.clinical

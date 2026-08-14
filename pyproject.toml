@@ -1,0 +1,262 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keeper-manifest"
+version = "0.1.0"
+description = "Declarative validate → plan → apply control plane for Keeper Security tenants"
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Keeper Security Engineering" }]
+maintainers = [{ name = "Keeper Security Engineering" }]
+keywords = [
+    "keeper",
+    "vault",
+    "pam",
+    "ksm",
+    "enterprise",
+    "declarative",
+    "iac",
+    "agents",
+    "llm",
+    "terraform-like",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+]
+dependencies = [
+    "click>=8.1",
+    "cryptography>=42,<49",
+    "pydantic>=2.0",
+    "networkx>=3.0",
+    "pyyaml>=6.0",
+    "rich>=13.0",
+    "jsonschema>=4.21",
+    "keepercommander==18.0.13",
+    "protobuf>=4.25,<7",
+    "pyotp",
+]
+
+[project.urls]
+Homepage = "https://github.com/Keeper-Security/keeper-manifest"
+Repository = "https://github.com/Keeper-Security/keeper-manifest"
+Documentation = "https://github.com/Keeper-Security/keeper-manifest#readme"
+Issues = "https://github.com/Keeper-Security/keeper-manifest/issues"
+Changelog = "https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md"
+Security = "https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md"
+License = "https://github.com/Keeper-Security/keeper-manifest/blob/main/LICENSE"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov",
+    "mypy",
+    "ruff==0.15.10",
+    "bandit>=1.9",
+    "build",
+    "twine",
+    "types-PyYAML",
+    "types-jsonschema",
+    "hypothesis",
+    "pytest-benchmark",
+    "mutmut",
+    "deptry",
+    "mkdocs",
+    "mkdocs-material",
+    "cyclonedx-bom",
+    "prek",
+    "detect-secrets",
+]
+ksm = [
+    "keeper-secrets-manager-core>=17.2.0,<18",
+]
+hcl = ["python-hcl2>=4.0.0"]
+spiffe = [
+    "PyJWT>=2.8,<3",
+    "requests>=2.31,<3",
+]
+slack = [
+    "requests>=2.31,<3",
+]
+langchain = [
+    "langchain>=0.3,<2",
+]
+service = [
+    "cryptography>=42,<49",
+]
+integrations = []
+mcp = [
+    "mcp[cli]>=1.0.0",
+    "keeper-manifest-mcp-server>=0.1.0,<0.2.0",
+]
+full = ["keeper-manifest[integrations,hcl,spiffe,slack,langchain,ksm,mcp]"]
+
+[project.scripts]
+keeper-manifest = "keeper_manifest.cli:main"
+
+
+[tool.uv.workspace]
+members = [
+    "src/keeper-manifest-mcp-server",
+    "src/keeper-manifest-drift-watch",
+    "src/keeper-manifest-webui",
+]
+
+[tool.uv.sources]
+keeper-manifest = { workspace = true }
+keeper-manifest-mcp-server = { workspace = true }
+keeper-manifest-drift-watch = { workspace = true }
+keeper-manifest-webui = { workspace = true }
+
+[tool.setuptools]
+include-package-data = true
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["keeper_manifest*"]
+exclude = ["tests*"]
+
+
+[tool.setuptools.package-data]
+"keeper_manifest" = ["py.typed"]
+"keeper_manifest.core.schemas" = ["*.json", "**/*.json"]
+
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src/typings"
+check_untyped_defs = true
+disallow_untyped_defs = true
+strict_equality = true
+# yaml stubs live in types-PyYAML (dev dep); silence on systems where
+# someone runs mypy without installing the dev extra.
+[[tool.mypy.overrides]]
+module = ["yaml", "yaml.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = [
+    "azure",
+    "azure.*",
+    "boto3",
+    "boto3.*",
+    "google",
+    "google.*",
+    "keeper_manifest.providers.commander_service_provider",
+    "keeper_manifest_drift_watch",
+    "keeper_manifest_drift_watch.*",
+    "keeper_manifest_webui",
+    "keeper_manifest_webui.*",
+    "keeper_secrets_manager_core",
+    "keeper_secrets_manager_core.*",
+    "langchain",
+    "langchain.*",
+    "networkx",
+    "networkx.*",
+    "requests",
+    "requests.*",
+]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+module = ["keepercommander", "keepercommander.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "T201"]
+ignore = [
+    "E501",
+    # Extended-lint triage 2026-07-02
+    "PLC0415",  # lazy imports for heavy/optional deps
+    "SLF001",  # intra-package private member access by design
+    "S603",  # subprocess: argv-list calls triaged in SEC review
+    "S607",  # partial executable path: triaged in SEC review
+    "S310",  # urlopen: triaged; real fix tracked as SEC-003
+    "S108",  # hardcoded tmp paths in tests/tooling
+    "S105",  # dict field names, not secrets (bandit B105 overlap)
+    "S110",  # try/except/pass: triaged per COR/SEC
+    "S112",  # try/except/continue: triaged per COR/SEC
+    "ARG001",  # handler/interface signature placeholders
+    "ARG002",  # handler/interface signature placeholders
+    "C901",  # complexity: Phase 5 refactors
+    "PLR0912",  # branches: Phase 5 refactors
+    "PLR0915",  # statements: Phase 5 refactors
+    "PLR0911",  # returns: Phase 5 refactors
+    "PLR0913",  # arguments: Phase 5 refactors
+    "PLW0108",  # bound-method lambdas in _commander_mixins; conversion breaks tests
+    "N806",  # names mirror external Keeper API payload field casing
+    "N802",  # names mirror external Keeper API payload field casing
+    "N815",  # names mirror external Keeper API payload field casing
+    "TRY003",  # stylistic; not in project select
+    "TRY300",  # stylistic; not in project select
+    "TRY301",  # stylistic; not in project select
+    "TRY004",  # stylistic; not in project select
+    "SIM114",  # stylistic; not in project select
+    "FURB167",  # stylistic; not in project select
+]
+
+
+[tool.ruff.lint.per-file-ignores]
+"src/tests/**/*.py" = ["T201"]
+".internal/tests-hygiene/**/*.py" = ["T201"]
+"examples/**/*.py" = ["T201"]
+"scripts/**/*.py" = ["T201"]
+"audit/artifacts/**/*.py" = ["I001", "T201"]
+
+[tool.bandit]
+exclude_dirs = ["src/tests", "build", "site", "htmlcov"]
+# `tests = [...]` is an ALLOWLIST in bandit: naming three checks there silently
+# disabled every other one (subprocess, YAML, crypto, injection, urlopen). Use
+# `skips` so new check classes are enabled by default and an outside contributor
+# cannot land an unsafe pattern unnoticed.
+skips = [
+    "B101", # assert_used - asserts are invariants here, and tests/ is excluded anyway
+    "B404", # import subprocess - subprocess use is core to the Commander transport
+    "B603", # subprocess_without_shell_equals_true - every call site is an argv list
+    "B607", # start_process_with_partial_path - resolving `keeper`/`git` on PATH is intended
+    "B110", # try_except_pass - intentional, each occurrence carries a justifying comment
+    "B112", # try_except_continue - same
+]
+
+[tool.isort]
+profile = "black"
+
+[tool.pytest.ini_options]
+testpaths = ["src/tests"]
+pythonpath = ["."]
+markers = [
+    "integration: cross-component integration tests; live tests live under tests/live",
+    "benchmark: pytest-benchmark performance baselines",
+    "property: Hypothesis property tests for parser/model surfaces",
+    "slow: perf / long tests (deselect with '-m \"not slow\"' for fast CI subset)",
+    "lab: requires live Keeper lab credentials/environment (skip unless --lab is passed)",
+    "subprocess: spawns a child process (slower than pure-Python tests)",
+]
+filterwarnings = []
+
+[tool.coverage.run]
+# Coverage configuration
+relative_files = true
+source = ["keeper_manifest"]
+
+[tool.coverage.report]
+fail_under = 81

@@ -1,0 +1,24 @@
+schema: keeper-agent-kit.v1
+name: acme-agent-kit
+manager: keeper-manifest
+
+policies:
+  - uid_ref: sak.cursor-dev
+    enabled_skills:
+      - keeper-secrets
+      - keeper-admin
+    enabled_agents:
+      - cursor
+      - codex
+    ksm_binding:
+      ksm_app_uid_ref: ksm.dev-app
+      allowed_secret_refs:
+        - rec.dev-db-password
+        - rec.dev-api-key
+    commander_binding:
+      allowed_commands:
+        - pam tunnel
+        - record get
+        - rm
+    audit_log_enabled: true
+    session_timeout_minutes: 120

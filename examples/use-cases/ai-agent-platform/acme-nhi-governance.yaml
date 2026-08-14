@@ -1,0 +1,30 @@
+
+# Non-human identity graph with ACME scopes (NHI family packaged in this tree).
+schema: nhi-agent.v1
+
+resources:
+  - uid_ref: nhi.acme.ml.inference
+    name: "ACME ML inference agent"
+    type: ai_agent
+    purpose: "Signed retrieval over internal docs - no direct SSH."
+    scope:
+      - vault:record:rec.acme.shared.api
+    allowed_tools:
+      - openai_compatible_api
+    expiration: "2026-12-31"
+    credential_ref: "keeper-vault:records:rec.acme.ml.cred"
+    tags:
+      owner_team: ml-platform
+      data_class: internal
+
+  - uid_ref: nhi.acme.ci.deploy
+    name: "ACME CI production identity"
+    type: automation
+    purpose: "Pipeline principal promoting signed builds only."
+    scope:
+      - pam:resource:res.acme.bastion
+    allowed_tools:
+      - github_actions
+    credential_ref: "keeper-vault:records:rec.acme.ci.deploy-key"
+    tags:
+      environment: production

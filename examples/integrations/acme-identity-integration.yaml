@@ -1,0 +1,40 @@
+# Example: keeper-integrations-identity.v1 | SCIM, domain, and API key
+schema: keeper-integrations-identity.v1
+
+domains:
+  - name: acme.example.com
+    verified: true
+    primary: true
+
+scim:
+  - uid_ref: identity.scim.okta
+    name: Okta workforce SCIM
+    provider: okta
+    node_id: "12345"
+    prefix: OKTA-
+    unique_groups: true
+    sync_groups: true
+
+api_keys:
+  - uid_ref: identity.api.okta
+    name: Okta Service Account API
+    roles:
+      - name: SIEM
+        action: read
+    expires: 30d
+
+automators:
+  - uid_ref: identity.automator.primary
+    name: Acme SSO Automator
+    node_id: "12345"
+    url: https://automator.acme.example.com
+    skills:
+      - device
+      - team
+
+sso_providers:
+  - uid_ref: identity.sso.primary
+    name: Acme SAML
+    type: saml
+    entity_id: https://sso.acme.example.com/saml/metadata
+    metadata_url: https://sso.acme.example.com/metadata.xml

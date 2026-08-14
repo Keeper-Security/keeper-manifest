@@ -1,0 +1,9 @@
+{
+  "command_family": "pam",
+  "subcommand_path": [
+    "pam",
+    "action",
+    "rotate"
+  ],
+  "notes": "NSF-aware pam action surface; no live apply claim."
+}

@@ -1,0 +1,3 @@
+ok: acme-pam-baseline (4 uid_refs)
+
+EXIT=0

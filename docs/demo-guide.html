@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Keeper Manifest - Reviewer Guide</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --bg-elev: #1a2129;
+    --bg-card: #1f2731;
+    --border: #2a3441;
+    --border-strong: #3a4658;
+    --text: #e4e9f0;
+    --text-dim: #95a3b6;
+    --text-faint: #6c7a8f;
+    --accent: #ffae34;
+    --accent-dim: #c98722;
+    --green: #4ade80;
+    --red: #f87171;
+    --amber: #fbbf24;
+    --blue: #60a5fa;
+    --purple: #a78bfa;
+    --code-bg: #0a0e13;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f7f8fa;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --border: #e2e6ec;
+      --border-strong: #c9d0db;
+      --text: #1a2129;
+      --text-dim: #4a5568;
+      --text-faint: #718096;
+      --accent: #c2410c;
+      --accent-dim: #9a3412;
+      --green: #16a34a;
+      --red: #dc2626;
+      --amber: #d97706;
+      --blue: #2563eb;
+      --purple: #7c3aed;
+      --code-bg: #f1f3f6;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif; font-size: 15px; line-height: 1.55; }
+  .layout { display: grid; grid-template-columns: 260px 1fr; min-height: 100vh; }
+  aside { background: var(--bg-elev); border-right: 1px solid var(--border); padding: 24px 16px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+  aside h1 { font-size: 16px; margin: 0 0 4px; color: var(--text); }
+  aside .sub { font-size: 12px; color: var(--text-faint); margin-bottom: 24px; }
+  aside nav { display: flex; flex-direction: column; gap: 2px; }
+  aside nav a { color: var(--text-dim); text-decoration: none; padding: 7px 10px; border-radius: 6px; font-size: 14px; border-left: 2px solid transparent; }
+  aside nav a:hover { background: var(--bg-card); color: var(--text); }
+  aside nav a.section-head { color: var(--text-faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin-top: 14px; padding: 6px 10px 4px; pointer-events: none; }
+  main { padding: 32px 48px 80px; max-width: 1100px; }
+  .hero { padding: 24px 28px; background: linear-gradient(135deg, var(--bg-card), var(--bg-elev)); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 32px; }
+  .hero h2 { margin: 0 0 8px; font-size: 24px; letter-spacing: -0.01em; }
+  .hero p { margin: 0; color: var(--text-dim); font-size: 14px; }
+  .hero-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .chip { background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 12px; color: var(--text-dim); }
+  .chip.accent { color: var(--accent); border-color: var(--accent); }
+  .chip.green { color: var(--green); border-color: var(--green); }
+  .chip.purple { color: var(--purple); border-color: var(--purple); }
+  section { margin-bottom: 40px; }
+  section > h3 { font-size: 18px; margin: 0 0 4px; color: var(--text); display: flex; align-items: center; gap: 10px; }
+  section > h3 .step-num { background: var(--accent); color: var(--bg); width: 26px; height: 26px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
+  section > .blurb { color: var(--text-dim); margin: 0 0 16px; font-size: 14px; }
+  .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 18px 20px; margin-bottom: 14px; }
+  .card h4 { margin: 0 0 8px; font-size: 15px; color: var(--text); }
+  .card .desc { color: var(--text-dim); font-size: 13.5px; margin: 0 0 12px; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; margin: 8px 0; overflow-x: auto; font-family: "SF Mono", "Menlo", "Monaco", "Consolas", monospace; font-size: 13px; line-height: 1.5; }
+  pre code { color: var(--text); }
+  code:not(pre code) { background: var(--code-bg); padding: 1px 6px; border-radius: 4px; font-size: 13px; font-family: "SF Mono", "Menlo", monospace; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13.5px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-dim); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; background: var(--bg); }
+  td code { background: var(--code-bg); padding: 1px 6px; border-radius: 4px; font-size: 12.5px; font-family: "SF Mono", "Menlo", monospace; }
+  .callout { border-left: 3px solid var(--accent); background: var(--bg-card); padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 14px; }
+  .callout.warn { border-color: var(--amber); }
+  .callout.danger { border-color: var(--red); }
+  .callout.info { border-color: var(--blue); }
+  .callout.privacy { border-color: var(--purple); }
+  .callout strong { color: var(--accent); }
+  .callout.warn strong { color: var(--amber); }
+  .callout.danger strong { color: var(--red); }
+  .callout.info strong { color: var(--blue); }
+  .callout.privacy strong { color: var(--purple); }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+  .badge.ok { background: rgba(74, 222, 128, 0.15); color: var(--green); }
+  .badge.warn { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
+  .badge.live { background: rgba(96, 165, 250, 0.15); color: var(--blue); }
+  .badge.pam { background: rgba(167, 139, 250, 0.15); color: var(--purple); }
+  ol.numbered { padding-left: 22px; color: var(--text-dim); font-size: 14px; }
+  ol.numbered li { margin: 6px 0; color: var(--text); }
+  ol.numbered li code { color: var(--text); }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    aside { position: static; height: auto; }
+    main { padding: 24px 18px 80px; }
+  }
+  /* Print-friendly layout: hide sidebar, force light palette, paginate by section. */
+  @media print {
+    @page { size: A4; margin: 18mm 16mm; }
+    :root, html, body {
+      background: #ffffff !important;
+      color: #1a2129 !important;
+      --bg: #ffffff;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --border: #d8dde4;
+      --border-strong: #b8c0cc;
+      --text: #1a2129;
+      --text-dim: #4a5568;
+      --text-faint: #6b7280;
+      --accent: #c2410c;
+      --accent-dim: #9a3412;
+      --green: #16a34a;
+      --red: #dc2626;
+      --amber: #d97706;
+      --blue: #2563eb;
+      --purple: #7c3aed;
+      --code-bg: #f3f4f6;
+    }
+    aside { display: none !important; }
+    .layout { display: block !important; }
+    main { padding: 0 !important; max-width: none !important; }
+    .hero { background: #f7f8fa !important; }
+    section { page-break-inside: avoid; break-inside: avoid; margin-bottom: 24px !important; }
+    section > h3 { page-break-after: avoid; break-after: avoid; }
+    section[id="vault"], section[id="webui"], section[id="shell"], section[id="mcp"] {
+      page-break-before: auto;
+    }
+    pre, table, .card, .callout { page-break-inside: avoid; break-inside: avoid; }
+    pre { background: #f3f4f6 !important; border-color: #d8dde4 !important; }
+    a { color: #c2410c !important; text-decoration: none; }
+    .badge.ok, .badge.warn, .badge.live, .badge.pam {
+      background: #f3f4f6 !important;
+      border: 1px solid currentColor;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <h1>Keeper Manifest</h1>
+    <div class="sub">Reviewer Guide</div>
+    <nav>
+      <a class="section-head">Start here</a>
+      <a href="#tldr">TL;DR</a>
+      <a href="#privacy">Privacy model</a>
+      <a href="#performance">Performance &amp; API defense</a>
+      <a href="#access">What you got access to</a>
+
+      <a class="section-head">Tours</a>
+      <a href="#vault">1. Vault tour</a>
+      <a href="#webui">2. WebUI tour</a>
+      <a href="#shell">3. Rocky shell tour</a>
+      <a href="#mcp">4. MCP tour (optional)</a>
+
+      <a class="section-head">Reference</a>
+      <a href="#source">Source-code reading list</a>
+      <a href="#glossary">Glossary</a>
+      <a href="#caveats">What's NOT in this demo</a>
+      <a href="#feedback">How to give feedback</a>
+    </nav>
+  </aside>
+  <main>
+    <div class="hero">
+      <h2>Keeper Manifest - Reviewer Guide</h2>
+      <p>Ten-minute first-look. You should be able to evaluate the diff engine, the schema coverage, and the apply lifecycle - including <strong>batched Commander execution</strong>, <strong>Managed Company context reuse</strong>, and <strong>quota-aware pacing</strong> - without ever seeing a raw secret.</p>
+      <div class="hero-meta">
+        <span class="chip accent">v0.1.0</span>
+        <span class="chip">chore/initial-drop</span>
+        <span class="chip green">55 manifest families</span>
+        <span class="chip purple">PAM-mediated access</span>
+      </div>
+    </div>
+
+    <section id="tldr">
+      <h3><span class="step-num">!</span> TL;DR</h3>
+      <p class="blurb">What you have, in one paragraph.</p>
+      <div class="card">
+        <p style="margin:0">You logged into a Keeper reviewer sandbox account. Your vault contains <strong>one shared folder</strong> with demo records, plus <strong>two top-level PAM records</strong>: a sandbox SSH (click <em>Connect</em>) and the WebUI (click <em>Launch</em>). Both are gateway-mediated - the SSH key and WebUI bearer token live in the lab vault and are <strong>never shared to your account</strong>. Click through the four tours below in order. None of them require you to handle a credential.</p>
+      </div>
+    </section>
+
+    <section id="privacy">
+      <h3><span class="step-num">P</span> Privacy model</h3>
+      <p class="blurb">Why this demo eats its own dog food.</p>
+      <div class="callout privacy">
+        <strong>You will not see any raw secrets.</strong> The bearer token for the WebUI and the SSH private key for the sandbox live in the lab tenant. The Keeper PAM gateway injects them into your sessions on demand. They are never written to your clipboard, your DOM, your shell history, or your local disk. RBI clipboard egress is blocked on the WebUI record. This is exactly the model we expect production customers to adopt - if it doesn't work for you, we want to know.
+      </div>
+    </section>
+
+    <section id="performance">
+      <h3><span class="step-num">S</span> Performance &amp; API defense</h3>
+      <p class="blurb">Commander tenants sit under Enforcement API limits - on the order of <strong>~100-200 calls/min</strong> with sliding windows and a <strong>10 mutations / 10 s</strong> micro-burst bucket. Keeper Manifest treats that as first-class surface area.</p>
+      <div class="card">
+        <h4>Execution layer (apply path)</h4>
+        <p class="desc" style="margin-bottom:8px">Compatible mutating verbs (<code>share-folder</code>, <code>share-record</code>, <code>rm</code>, etc.) are <strong>coalesced</strong> and streamed into a single long-lived <code>keeper --batch-mode</code> subprocess over <strong>stdin</strong>, eliminating repeated process spin-up and auth handshakes. Between flush windows the runtime applies cooperative <strong>~1.1 s</strong> pacing so batches stay under the burst curve - avoiding <strong>403</strong> throttles and Commander SDK thread-lock stalls on large sharing graphs.</p>
+        <h4>Managed Company (MC) context caching</h4>
+        <p class="desc" style="margin-bottom:8px">Back-to-back operations against the <strong>same MC</strong> reuse the active switched session in-process, shrinking redundant <code>switch_mc</code> / resolver work from the <strong>multi-second</strong> band to <strong>milliseconds</strong> on warm paths (MSP and multi-tenant automation loops).</p>
+        <h4>Drift-watch adaptive polling</h4>
+        <p class="desc" style="margin-bottom:0">The <code>keeper-manifest-drift-watch</code> daemon multiplies its sleep by <strong>1.5×</strong> after clean passes, capped at <strong>10×</strong> the configured base interval or <strong>one hour</strong>, and <strong>snaps back to the base interval immediately</strong> when drift reappears so reconciliation stays responsive without hammering read APIs during quiet periods.</p>
+      </div>
+      <div class="callout info">
+        <strong>Reviewer angle:</strong> These are not marketing claims - they are observable behaviors in the Commander transport path (<code>keeper_manifest/providers/_commander_mixins/transport.py</code>, pacing helpers, drift-watch tests). See <code>DEMO_BUNDLE.md</code> § High-Scale Optimization for the condensed engineering brief.
+      </div>
+    </section>
+
+    <section id="access">
+      <h3><span class="step-num">1</span> What you got access to</h3>
+      <p class="blurb">Three things, total. Two PAM records and one shared folder.</p>
+
+      <h4 style="margin-top:18px">Shared folder</h4>
+      <table>
+        <thead><tr><th>Folder</th><th>What's inside</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>/Keeper Manifest Demo/<br>Keeper Manifest - Demo Records</code></td>
+            <td>10 records: 7 manifest spec records prefixed <code>01 / 02 / 03 / 04 / 08 / 09 / 11</code>, 2 <code>Demo Login</code> records (CI deployer credentials, illustrative only), and 1 <code>Cursor / Claude - MCP Drop-in Config</code></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h4 style="margin-top:18px">PAM records (top-level in your vault)</h4>
+      <table>
+        <thead><tr><th>Record</th><th>Type</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>Keeper Manifest - Sandbox SSH (click Connect)</code></td>
+            <td><span class="badge pam">pamMachine</span></td>
+            <td>Click <strong>Connect</strong> in the vault. The gateway opens an SSH session to the Rocky sandbox as <code>ec2-user</code>. The SSH key never leaves the gateway. Session is recorded.</td>
+          </tr>
+          <tr>
+            <td><code>Keeper Manifest - WebUI (click Launch)</code></td>
+            <td><span class="badge pam">pamRemoteBrowser</span></td>
+            <td>Click <strong>Launch</strong>. The gateway opens the WebUI inside Keeper RBI with the bearer auto-filled via HTTP Basic. The bearer never appears in your DOM, address bar, or clipboard.</td>
+          </tr>
+          <tr>
+            <td><code>Keeper Manifest - Demo Guide (click Launch)</code></td>
+            <td><span class="badge pam">pamRemoteBrowser</span></td>
+            <td>Click <strong>Launch</strong>. Opens this guide inside RBI. (You probably got here by clicking it - hi.)</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="callout info" style="margin-top:14px">
+        <strong>That's it.</strong> No <code>.pem</code> files to download, no bearer tokens to paste, no credentials to rotate when you're done. Closing the RBI tab is the cleanup.
+      </div>
+    </section>
+
+    <section id="vault">
+      <h3><span class="step-num">1</span> Vault tour <span class="badge ok">5 min, no shell</span></h3>
+      <p class="blurb">Browse the manifest archive. Every applied manifest is stored as a vault record - the YAML lives in the Notes field, the metadata lives in custom fields.</p>
+      <ol class="numbered">
+        <li>Log in at <code>https://keepersecurity.com/vault</code> with the credentials Martin shared.</li>
+        <li>Side panel - expand <code>/Keeper Manifest Demo/Keeper Manifest - Demo Records</code>. Records are sorted naturally:
+          <ul style="margin:6px 0; padding-left:22px">
+            <li><code>01 - PAM Environment (manifest spec)</code></li>
+            <li><code>02 - Vault Records + KSM (manifest spec)</code></li>
+            <li><code>03 - Vault Sharing (manifest spec)</code></li>
+            <li><code>04 - KSM CI Pipeline (manifest spec)</code></li>
+            <li><code>08 - Rocky SSH PAM Access (manifest spec)</code></li>
+            <li><code>09 - WebUI KSM App (manifest spec)</code></li>
+            <li><code>11 - Cursor MCP KSM App (manifest spec)</code></li>
+            <li><code>Demo Login - AWS IAM Access Key (CI Deployer)</code></li>
+            <li><code>Demo Login - CI/CD Deploy Token</code></li>
+            <li><code>Cursor / Claude - MCP Drop-in Config</code></li>
+          </ul>
+        </li>
+        <li>Open any <code>0X -</code> record. These are the <code>keeper-manifest-spec.v1</code> family. The full YAML is in the <strong>Notes</strong> field. Custom fields show <code>schema</code>, <code>version</code>, <code>family</code>, <code>applied_at</code>. Every applied manifest is archived this way.</li>
+        <li>Open <code>Cursor / Claude - MCP Drop-in Config</code>. Read the <code>manifest_yaml</code> custom field - it's a literal <code>mcp.json</code> snippet you'll paste in the MCP tour below.</li>
+        <li>Note the two/three PAM records at the top of the panel. The next tours use them.</li>
+      </ol>
+    </section>
+
+    <section id="webui">
+      <h3><span class="step-num">2</span> WebUI tour <span class="badge ok">3 min, browser only</span></h3>
+      <p class="blurb">Browse manifests, run live plans, view structured diffs - all in an isolated remote browser.</p>
+      <ol class="numbered">
+        <li>In your vault, open <code>Keeper Manifest - WebUI (click Launch)</code>.</li>
+        <li>Click <strong>Launch</strong> (top-right of the record). Keeper opens the WebUI inside RBI; the bearer is auto-filled.</li>
+        <li>Click through the sidebar:
+          <ul style="margin:6px 0; padding-left:22px">
+            <li><strong>Manifests</strong> - browses the workspace. Should list ~160 manifest files. Non-manifest YAMLs (docker-compose, GitHub Actions) are filtered out.</li>
+            <li><strong>Validate</strong> - pick any manifest, hit Validate. Schema check, no provider needed.</li>
+            <li><strong>Plan</strong> - pick <code>02-vault-and-ksm.yaml</code>, leave provider on <code>commander</code>, hit Plan. Live diff against the lab tenant; reconciliation stays proportional to modeled change - the same Enforcement API quotas <code>apply</code> defends bound read traffic where Commander batches allow.</li>
+            <li><strong>Diff</strong> - field-level comparison view of pending changes.</li>
+            <li><strong>Migrate</strong> - paste a path under <code>demo/showcase/migrate-demo</code> or upload a small <code>.env</code> - SARIF output of any hardcoded secrets it finds.</li>
+            <li><strong>Reports</strong> - read-only operation timeline.</li>
+            <li><strong>Interactive CLI</strong> - type and execute direct <code>keeper-manifest</code> and <code>keeper</code> (Commander) CLI commands in-browser inside our secure terminal window, tied to your active provider context environment variables.</li>
+          </ul>
+        </li>
+        <li>When done, just close the RBI tab. There is no local state to clean up.</li>
+      </ol>
+      <div class="callout">
+        <strong>What to look for:</strong> field-level diff table, ownership markers (only manifest-owned records are touched), exit codes printed in-page, sealed-field redaction on secrets. On mutating workloads (outside this gated demo) <code>apply</code> would stream compatible commands through the <strong>single <code>keeper --batch-mode</code> stdin queue</strong> with MC context reuse plus <strong>~1.1 s</strong> cooperative pacing versus the mutation micro-bucket.
+      </div>
+      <div class="callout warn">
+        <strong>What you will NOT see:</strong> the bearer token. RBI blocks clipboard egress on this record (<code>disableCopy</code>/<code>disablePaste</code>). This is the same posture an end-user RBI shop gets.
+      </div>
+    </section>
+
+    <section id="shell">
+      <h3><span class="step-num">3</span> Rocky shell tour <span class="badge ok">5 commands, gateway-tunneled</span></h3>
+      <p class="blurb">Drop into the sandbox shell and run the CLI directly.</p>
+      <ol class="numbered">
+        <li>In your vault, open <code>Keeper Manifest - Sandbox SSH (click Connect)</code>.</li>
+        <li>Click <strong>Connect</strong> (or "Launch Tunnel" if you'd rather use your local SSH client). Keeper Tunnel routes the session through the gateway; the SSH key is injected by the gateway.</li>
+        <li>Once the shell is open, paste:</li>
+      </ol>
+<pre><code>cd /opt/dsk-demo/sdk-src    # repo checkout, pre-installed
+source .venv-keeper-manifest/bin/activate  # activate virtual environment
+
+# 1. Validate every demo manifest (offline, no creds)
+for f in demo/showcase/0[0-9]-*.yaml demo/showcase/1[0-9]-*.yaml; do
+  echo -n "$(basename $f): "
+  keeper-manifest validate "$f"
+done
+
+# 2. Mock-plan one manifest
+keeper-manifest plan --provider mock \
+  demo/showcase/02-vault-and-ksm.yaml --explain
+
+# 3. Live-plan against your reviewer account (read-only)
+keeper-manifest plan --provider commander \
+  demo/showcase/02-vault-and-ksm.yaml
+
+# 4. Migration scan on a "legacy app" (intentionally has hardcoded secrets)
+keeper-manifest migrate scan demo/showcase/migrate-demo \
+  --format sarif | head -40
+
+# 5. Doctor - environment health check
+keeper-manifest doctor</code></pre>
+      <div class="callout info">
+        <strong>Apply is gated for you.</strong> You can <code>plan</code>, <code>validate</code>, <code>diff</code>, and <code>migrate scan</code> but you cannot <code>apply</code>. Production <code>apply</code> on this tree uses the Commander defense stack: compatible sharing/removals batch through one subprocess, MCP MC switches hit the warm cache path, and flush boundaries obey the Enforcement burst curve so operators do not see spurious failures from rate policy. Ping Martin if you want a live apply screenshare against a disposable folder tree.
+      </div>
+    </section>
+
+    <section id="mcp">
+      <h3><span class="step-num">4</span> MCP tour <span class="badge live">3 min, optional, requires Cursor or Claude Desktop</span></h3>
+      <p class="blurb">Add the MCP server to your AI host and ask questions in natural language.</p>
+      <ol class="numbered">
+        <li>Open <code>Cursor / Claude - MCP Drop-in Config</code> in your vault.</li>
+        <li>Copy the <code>manifest_yaml</code> custom field - it's a literal JSON snippet for <code>~/.cursor/mcp.json</code> (or Claude Desktop's <code>claude_desktop_config.json</code>).</li>
+        <li>Merge it under <code>"mcpServers"</code> and restart your AI host.</li>
+        <li>Try these prompts:
+          <ul style="margin:6px 0; padding-left:22px">
+            <li>"List all keeper-manifest families."</li>
+            <li>"Show me the manifest record for <code>02-vault-and-ksm.yaml</code>."</li>
+            <li>"Run plan on <code>09-webui-ksm.yaml</code> and explain the diff."</li>
+            <li>"Propose a rotation for <code>vault.demo.aws-iam-key</code>."</li>
+            <li>"What is the blast radius of <code>Demo - App Database Password</code>?"</li>
+          </ul>
+        </li>
+      </ol>
+      <div class="callout danger">
+        <strong>Apply is structurally blocked in MCP.</strong> The MCP server has 14 read/propose-only tools; <code>apply</code> is not exposed. See <code>assert_no_apply()</code> in <code>keeper-manifest-mcp-server/keeper_manifest_mcp_server/server.py</code>. The MCP process never imports <code>keepercommander</code> and cannot mutate state. This is a structural guarantee, not a runtime check.
+      </div>
+    </section>
+
+    <section id="source">
+      <h3><span class="step-num">#</span> Source-code reading list</h3>
+      <p class="blurb">If you'd rather read code than click buttons, these are the most informative reads in roughly this order.</p>
+      <table>
+        <thead><tr><th>File</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td><code>README.md</code></td><td>One-screen pitch + quickstart</td></tr>
+          <tr><td><code>DEMO_BUNDLE.md</code></td><td>Long-form reviewer guide (companion to this page)</td></tr>
+          <tr><td><code>LIBRARY_API.md</code></td><td>Module-by-module walk for SDK consumers</td></tr>
+          <tr><td><code>docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md</code></td><td>All 55 families x 6 verbs</td></tr>
+          <tr><td><code>docs/capabilities/COMMANDER_ROADMAP.md</code></td><td>What's gated on upstream Commander</td></tr>
+          <tr><td><code>docs/security/credential-handling.md</code></td><td>Three-tier credential model</td></tr>
+          <tr><td><code>docs/SECURITY_RED_TEAM_REPORT.md</code></td><td>Adversarial review findings</td></tr>
+          <tr><td><code>keeper_manifest/core/diff.py</code></td><td>The diff engine (~1.5k lines)</td></tr>
+          <tr><td><code>keeper_manifest/providers/_commander_mixins/transport.py</code></td><td><code>keeper --batch-mode</code> stdin transport, cooperative flush pacing versus Commander limits</td></tr>
+          <tr><td><code>keeper_manifest/providers/_commander_pace.py</code></td><td>Bucket-aware cooldown helpers shared by batch consumers</td></tr>
+          <tr><td><code>keeper-manifest-drift-watch/keeper_manifest_drift_watch/drift_watch.py</code></td><td>Adaptive polling backoff (clean-run multiplier, caps, drift reset)</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="glossary">
+      <h3><span class="step-num">G</span> Glossary</h3>
+      <table>
+        <tbody>
+          <tr><td><strong>Manifest</strong></td><td>A YAML file declaring the desired state of one resource family (e.g. <code>pam-environment.v1</code>).</td></tr>
+          <tr><td><strong>Family</strong></td><td>The schema namespace - 55 are registered. Each has a JSON Schema and a typed Pydantic model.</td></tr>
+          <tr><td><strong>Plan</strong></td><td>A read-only diff: what would change if this manifest were applied.</td></tr>
+          <tr><td><strong>Apply</strong></td><td>Writes the diff through Keeper Commander using a quota-aware pipeline: MC context caching, stdin-fed <code>keeper --batch-mode</code> for compatible mutations, ~1.1 s pacing at bucket boundaries (10 mutations / 10 s). Idempotent semantics unchanged.</td></tr>
+          <tr><td><strong>Ownership marker</strong></td><td>A <code>manager: keeper-manifest</code> tag on each record. Apply only touches records it owns.</td></tr>
+          <tr><td><strong>RBI</strong></td><td>Remote Browser Isolation. Keeper renders the WebUI inside an isolated session and disables clipboard egress.</td></tr>
+          <tr><td><strong>PAM gateway</strong></td><td>The Keeper component that brokers SSH/RDP/HTTP sessions and injects credentials. You never see them.</td></tr>
+          <tr><td><strong>uid_ref</strong></td><td>Manifest-local logical ID. Resolves to a live Keeper UID at apply time.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="caveats">
+      <h3><span class="step-num">!</span> What's NOT in this demo</h3>
+      <ul style="padding-left:22px; color:var(--text); font-size:14px">
+        <li><strong>The 03 vault-sharing migration is unfinished.</strong> Two parallel folder trees exist on the lab side because two prior applies were interrupted. You see only the consolidated <code>Keeper Manifest - Demo Records</code> folder; the other half is hidden from the reviewer view on purpose. It's an honest demo of how partial applies look in the wild.</li>
+        <li><strong>Live apply is gated for you.</strong> You can <code>plan</code> everything but you cannot <code>apply</code>. If you want to see apply work, ping Martin.</li>
+        <li><strong>MSP topology</strong> lives in <code>demo/msp-lab/</code> on the box but is not shared into your vault. Ask if you want a tour.</li>
+        <li><strong>Some examples reference upstream-gap features</strong> (Vendor PAM API, EPM rotation hooks) that aren't yet in shipped Commander. The capability matrix marks these clearly.</li>
+      </ul>
+    </section>
+
+    <section id="feedback">
+      <h3><span class="step-num">F</span> How to give feedback</h3>
+      <div class="card">
+        <p>Reply to the email thread you got the credentials on, or open an issue on the public mirror with the <code>reviewer-feedback</code> label. Specifically helpful framings:</p>
+        <ul style="padding-left:22px; color:var(--text); font-size:14px">
+          <li>"I expected X to do Y but it did Z."</li>
+          <li>"I couldn't find docs for X."</li>
+          <li>"X is confusingly named; I'd call it Y."</li>
+          <li>"I'd never use X because Y."</li>
+        </ul>
+        <p style="color:var(--text-dim); margin-top:10px; margin-bottom:0">Thank you for evaluating Keeper Manifest.</p>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

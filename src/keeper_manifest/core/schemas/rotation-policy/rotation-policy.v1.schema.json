@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/rotation-policy/v1.json",
+  "title": "rotation-policy.v1",
+  "description": "Declarative credential rotation schedules and password rules - decoupled from PAM resource manifests. Offline validation; Commander apply wiring pending.",
+  "x-keeper-live-proof": {
+    "status": "partial",
+    "evidence": "memo:rotation-policy-v1-scaffold",
+    "since_pin": "99b4fd2",
+    "notes": "Per-record rotation policy wired via PAMRotationEditCommand (Commander 18.0.0). Lab plan on 2026-05-17 produced an UPDATE row for examples/rotation/rotation-policy.yaml; apply was not run because no confirmed lab PAM user record UID was available. pam_extended_rotation_schedule rows raise CapabilityError (named schedule API absent in 18.0.0).",
+    "tested": "2026-05-17"
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "rotation-policy.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "manager": {
+      "type": "string"
+    },
+    "policies": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/policy"
+      }
+    }
+  },
+  "$defs": {
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "cron",
+            "interval",
+            "on_use",
+            "manual",
+            "configuration"
+          ],
+          "default": "interval"
+        },
+        "cron": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schedule_config": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "interval_hours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "window_start": {
+          "type": "string",
+          "minLength": 1
+        },
+        "window_end": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "password": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_length": {
+          "type": "integer",
+          "minimum": 12,
+          "default": 20
+        },
+        "max_length": {
+          "type": "integer",
+          "maximum": 256,
+          "default": 64
+        },
+        "require_uppercase": {
+          "type": "boolean",
+          "default": true
+        },
+        "require_lowercase": {
+          "type": "boolean",
+          "default": true
+        },
+        "require_digits": {
+          "type": "boolean",
+          "default": true
+        },
+        "require_special": {
+          "type": "boolean",
+          "default": true
+        },
+        "excluded_special": {
+          "type": "string",
+          "default": "'\"\\`"
+        },
+        "complexity_regex": {
+          "type": "string"
+        }
+      }
+    },
+    "notification": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "slack",
+            "email",
+            "servicenow"
+          ],
+          "default": "none"
+        },
+        "target": {
+          "type": "string"
+        },
+        "on_success": {
+          "type": "boolean",
+          "default": false
+        },
+        "on_failure": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "applies_to": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          }
+        },
+        "rotation_profile": {
+          "type": "string",
+          "enum": [
+            "general",
+            "iam_user",
+            "scripts_only"
+          ]
+        },
+        "config_uid_ref": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "resource_uid_ref": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "password_complexity": {
+          "type": "string",
+          "pattern": "^\\d+,\\d+,\\d+,\\d+,\\d+(?:,[^,]*)?$"
+        },
+        "schedule": {
+          "$ref": "#/$defs/schedule"
+        },
+        "password": {
+          "$ref": "#/$defs/password"
+        },
+        "notification": {
+          "$ref": "#/$defs/notification"
+        },
+        "pause_on_failure": {
+          "type": "boolean",
+          "default": true
+        },
+        "max_consecutive_failures": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3
+        }
+      }
+    }
+  }
+}

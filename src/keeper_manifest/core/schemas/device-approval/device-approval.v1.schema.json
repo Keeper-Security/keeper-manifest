@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/device-approval/device-approval.v1.schema.json",
+  "title": "device-approval.v1",
+  "description": "Device approval policy - declare which enterprise users and device types receive automatic Keeper device approval via Commander enterprise/approve_user_devices. Enables GitOps-style zero-touch device onboarding without manual Admin Console approval.",
+  "x-keeper-live-proof": {
+    "status": "wired",
+    "evidence": "memo:device-approval.v1-approve-user-devices",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Backed by enterprise/approve_user_devices REST endpoint (Commander 17.2.x+). approve_user_devices() helper in _commander_mixins/device_approval.py wraps ApproveUserDevicesRequest proto. Apply method calls the helper for each declared approval entry; dry_run is respected."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "device-approval.v1",
+      "description": "Must be 'device-approval.v1'"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Manifest name"
+    },
+    "version": {
+      "type": "string",
+      "default": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "approvals": {
+      "type": "array",
+      "description": "List of device approval declarations. When apply runs, each entry's pending device requests are approved via Commander.",
+      "items": {
+        "type": "object",
+        "required": ["uid_ref", "email"],
+        "additionalProperties": false,
+        "properties": {
+          "uid_ref": {
+            "type": "string",
+            "description": "Logical identifier for this approval entry, e.g. 'approval.ops-team.alice'"
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "description": "Enterprise user email whose pending device requests to approve"
+          },
+          "device_id": {
+            "type": "string",
+            "description": "Optional encrypted_device_token prefix (base64). If omitted, all pending devices for the user are approved."
+          },
+          "note": {
+            "type": "string",
+            "description": "Human-readable note explaining why auto-approval is appropriate"
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "device-approval.v1",
+      "name": "acme-device-auto-approval",
+      "version": "1",
+      "manager": "keeper-manifest",
+      "approvals": [
+        {
+          "uid_ref": "approval.ops.alice",
+          "email": "alice@acme.com",
+          "note": "CI/CD service account - all devices auto-approved"
+        },
+        {
+          "uid_ref": "approval.ops.bob",
+          "email": "bob@acme.com",
+          "note": "On-call engineer - pending devices approved on manifest apply"
+        }
+      ]
+    }
+  ]
+}

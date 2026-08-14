@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/cmmc-profile/cmmc-profile.v1.schema.json",
+  "title": "cmmc-profile.v1",
+  "description": "CMMC Level 2/3 mapping profile. Maps Keeper capabilities and generated evidence to CMMC practices; Commander has no CMMC policy apply verb.",
+  "x-keeper-live-proof": {
+    "status": "mapping-report-only",
+    "evidence": "Keeper Manifest CMMC mapping report",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Mock apply returns mapping-report outcomes. Commander apply is not a policy write path."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "cmmc-profile.v1",
+      "description": "Must be 'cmmc-profile.v1'"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string",
+      "default": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "target_level": {
+      "enum": ["level-1", "level-2", "level-3"],
+      "default": "level-2"
+    },
+    "cage_code": {
+      "type": ["string", "null"]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "controls": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["practice_id", "domain", "description", "status"],
+        "additionalProperties": true,
+        "properties": {
+          "practice_id": {
+            "type": "string"
+          },
+          "domain": {
+            "enum": ["AC", "IA", "AU", "CM", "IR", "RA", "SC", "SI"]
+          },
+          "description": {
+            "type": "string"
+          },
+          "status": {
+            "enum": ["met", "partially_met", "not_met", "not_applicable"]
+          },
+          "keeper_resources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "evidence_artifacts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "c3pao_notes": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "evidence_output_dir": {
+      "type": "string",
+      "default": "cmmc-evidence/"
+    },
+    "mapping_report_only": {
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

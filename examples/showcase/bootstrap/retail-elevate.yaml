@@ -1,0 +1,33 @@
+# =============================================================================
+# SHOWCASE · MC ADMIN BOOTSTRAP - Elevate Commerce Group (Retail)
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   msp-target-admin-bootstrap.v1 ... Commander-backed (LIVE-capable)
+#
+# Mints the first MC administrator for this Managed Company and enrols TOTP.
+# AUTH CONTEXT: apply against the MSP PARENT account AFTER 00-msp-universe.yaml
+#   has created the MC. Commander generates the admin password - passwords are
+#   NEVER carried in this manifest (schema additionalProperties:false).
+#
+# `enrol_totp: true` stashes the TOTP seed into the MSP-admin vault on apply.
+# Reserved-domain placeholder emails (@augenblik.eu) - NOT real users; replace
+# with your own reserved-domain identities before any live apply.
+#
+# Usage (offline):  keeper-manifest validate examples/showcase/bootstrap/retail-elevate.yaml
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Retail - DTC Shopify Plus brand, KSM secrets"
+  operator: "reviewer-lab.invalid"
+  vertical: "retail"
+
+target_mc: "Elevate Commerce Group"
+
+admin_bootstraps:
+  - uid_ref: elevate-mc-admin
+    email: admin-elevate@augenblik.eu
+    name: "Elevate Commerce Group - MC Administrator"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "ElevateCommerce"

@@ -1,0 +1,84 @@
+schema: cmmc-profile.v1
+name: acme-defense-cmmc-l2
+version: "1"
+manager: keeper-manifest
+
+target_level: level-2
+cage_code: "1A2B3"
+
+scope:
+  cui_systems:
+    - res.db-cui-store
+    - res.k8s-classified
+    - res.windows-workstation
+  assessment_date: "2026-09-01"
+  c3pao_org: "CyberShield Assessors LLC"
+
+evidence_output_dir: "cmmc-evidence/"
+
+controls:
+  - practice_id: "3.1.1"
+    domain: AC
+    description: >
+      Limit system access to authorized users, processes acting on behalf
+      of authorized users, and devices (including other systems)
+    status: met
+    keeper_resources:
+      - gw.prod-gateway
+      - cfg.prod-pam-config
+    evidence_artifacts:
+      - session_log
+      - config_snapshot
+
+  - practice_id: "3.1.2"
+    domain: AC
+    description: >
+      Limit system access to the types of transactions and functions that
+      authorized users are permitted to execute
+    status: met
+    keeper_resources:
+      - res.db-cui-store
+      - res.k8s-classified
+    evidence_artifacts:
+      - session_log
+      - rotation_log
+
+  - practice_id: "3.5.3"
+    domain: IA
+    description: >
+      Use multifactor authentication for local and network access to privileged
+      accounts and for network access to non-privileged accounts
+    status: met
+    keeper_resources:
+      - gw.prod-gateway
+    evidence_artifacts:
+      - mfa_record
+      - session_log
+
+  - practice_id: "3.1.6"
+    domain: AC
+    description: >
+      Use non-privileged accounts or roles when accessing non-security functions
+    status: partially_met
+    keeper_resources:
+      - res.windows-workstation
+    evidence_artifacts:
+      - config_snapshot
+    c3pao_notes: >
+      JIT ephemeral accounts implemented for DB and K8s. Windows workstation
+      PAM session recording enabled but standing admin account still exists
+      for break-glass. Remediation: migrate to JIT checkout by Q3 2026.
+
+  - practice_id: "3.3.1"
+    domain: AU
+    description: >
+      Create and retain system audit logs and records to the extent needed
+      to enable the monitoring, analysis, investigation, and reporting of
+      unlawful or unauthorized system activity
+    status: met
+    keeper_resources:
+      - res.db-cui-store
+      - res.k8s-classified
+    evidence_artifacts:
+      - session_log
+      - rotation_log

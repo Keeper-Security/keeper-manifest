@@ -1,0 +1,46 @@
+# =============================================================================
+# Keeper Manifest Template: Multi-customer MSP registry
+# Use case: MSP operator models each child company’s Keeper footprint before per-tenant PAM manifests.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: msp slice 1 is scaffold/registry - plan/apply to Commander may be limited; see docs/MSP_FAMILY_DESIGN.md
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# This file is intentionally **not** a pam-environment: it is the MSP parent row
+# that names managed companies, SKUs, and add-on seats. Pair each customer with its
+# own pam-environment.v1 project manifest for gateways/machines/databases.
+
+schema: msp-environment.v1
+name: corp-msp-northwind-regional
+manager: keeper-manifest-msp-governance
+managed_companies:
+  # Aerospace subsidiary - baseline PAM + compliance bundle for ITAR-aware teams.
+  - name: "Horizon Aerospace Ltd"
+    plan: enterprise
+    seats: 400
+    file_plan: storage_unlimited
+    addons:
+      - name: secure_addon_pam
+        seats: 120
+      - name: secure_addon_compliance
+        seats: 400
+
+  - name: "Silverline Financial Services"
+    plan: businessPlus
+    seats: 250
+    file_plan: storage_1tb
+    addons:
+      - name: secure_addon_pam
+        seats: 80
+
+  # Regional health system - stricter seat math on clinical workstation PAM only.
+  - name: "Lakeside Health Cooperative"
+    plan: enterprise
+    seats: 900
+    file_plan: storage_unlimited
+    addons:
+      - name: secure_addon_pam
+        seats: 220
+      - name: secure_addon_compliance
+        seats: 900
+
+policies: {}

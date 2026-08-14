@@ -1,0 +1,38 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · keeper-agent-kit.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
+# PURPOSE: Agent kit bundle (identity + scopes).
+#
+# STATUS: ROADMAP (mock/plan only, no live apply)
+# This family has NO Commander backing yet - the upstream API does not
+# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
+# live tenant; label it ROADMAP in any demo.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/keeper-agent-kit.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+schema: keeper-agent-kit.v1
+name: acme-agent-kit
+manager: keeper-manifest
+
+policies:
+  - uid_ref: sak.cursor-dev
+    enabled_skills:
+      - keeper-secrets
+      - keeper-admin
+    enabled_agents:
+      - cursor
+      - codex
+    ksm_binding:
+      ksm_app_uid_ref: ksm.dev-app
+      allowed_secret_refs:
+        - rec.dev-db-password
+        - rec.dev-api-key
+    commander_binding:
+      allowed_commands:
+        - pam tunnel
+        - record get
+        - rm
+    audit_log_enabled: true
+    session_timeout_minutes: 120

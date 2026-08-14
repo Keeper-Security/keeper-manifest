@@ -1,0 +1,14 @@
+                            Plan: acme-msp-topology                             
+┏━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━┓
+┃ Action ┃ Type           ┃ uid_ref       ┃ Title          ┃ Keeper UID ┃ Note ┃
+┡━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━┩
+│ create │ managed_compa… │ ACME Corp HQ  │ ACME Corp HQ   │ -          │      │
+│ create │ managed_compa… │ ACME East     │ ACME East      │ -          │      │
+│        │                │ Division      │ Division       │            │      │
+│ create │ managed_compa… │ ACME West     │ ACME West      │ -          │      │
+│        │                │ Division      │ Division       │            │      │
+└────────┴────────────────┴───────────────┴────────────────┴────────────┴──────┘
++3 create, ~0 update, -0 delete, !0 conflict, ·0 noop
+
+
+EXIT=2

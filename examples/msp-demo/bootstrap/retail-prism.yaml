@@ -1,0 +1,21 @@
+# =============================================================================
+# MC Admin Bootstrap - Prism Marketplace (Retail)
+# Domain: @example.com
+# Admin email: admin-prism@example.com
+# =============================================================================
+schema: msp-target-admin-bootstrap.v1
+
+metadata:
+  purpose: "Retail demo - PAM + KSM for a multi-vendor marketplace platform"
+  operator: "reviewer-lab.invalid"
+  vertical: "retail"
+
+target_mc: "Prism Marketplace"
+
+admin_bootstraps:
+  - uid_ref: prism-it-admin
+    email: admin-prism@example.com
+    name: "Prism IT Admin"
+    admin: true
+    enrol_totp: true
+    totp_issuer: "PrismMarketplace"

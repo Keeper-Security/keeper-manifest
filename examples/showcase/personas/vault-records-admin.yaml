@@ -1,0 +1,37 @@
+# =============================================================================
+# PERSONA · VAULT / RECORDS ADMIN
+# =============================================================================
+# WHO: curates shared credential records + folder structure for an MC.
+# AUTH CONTEXT: MC-ADMIN auth.
+# FAMILY: keeper-vault.v1 - Commander-backed (LIVE-capable).
+# FOOTGUN (BUG-01): records into a NEW shared_folder land in personal vault on
+#   Commander - move via `keeper mv` post-apply. Host fields use {hostName,port}.
+# SANITIZED: REPLACE_ME passwords; RFC-5737 hosts.
+# =============================================================================
+schema: keeper-vault.v1
+
+records:
+  - uid_ref: rec.persona.shared-svc
+    type: login
+    title: "Shared service account (mirror)"
+    notes: "Target folder: Platform / Service Accounts (move via Commander - BUG-01)."
+    fields:
+      - type: login
+        value: ["svc-platform"]
+      - type: password
+        generate: true
+      - type: host
+        value:
+          - hostName: "192.0.2.40"
+            port: "22"
+
+  - uid_ref: rec.persona.api-token
+    type: login
+    title: "Partner API token (mirror)"
+    fields:
+      - type: login
+        value: ["partner-api"]
+      - type: password
+        generate: true
+      - type: url
+        value: ["https://api.partner.example.com/v1"]

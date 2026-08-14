@@ -1,0 +1,12 @@
+
+# MSP session bootstraps a delegated admin inside a named managed company.
+# target_mc string matches MSP naming; swap for your MC id in live runs.
+schema: msp-target-admin-bootstrap.v1
+metadata:
+  namespace: examples-use-cases
+  name: acme-msp-admin-bootstrap
+target_mc: acme-west
+admin_bootstraps:
+  - uid_ref: acme-west-admin
+    email: admin@acme.com
+    name: "ACME West Onboarding Admin"

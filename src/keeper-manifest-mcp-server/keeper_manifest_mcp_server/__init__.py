@@ -1,0 +1,16 @@
+"""Keeper Manifest MCP server package."""
+
+from __future__ import annotations
+
+from importlib import metadata
+
+
+def _package_version() -> str:
+    try:
+        return metadata.version("keeper-manifest-mcp-server")
+    except metadata.PackageNotFoundError:
+        pass
+    return "0.1.0"
+
+
+__version__ = _package_version()

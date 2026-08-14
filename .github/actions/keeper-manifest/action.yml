@@ -1,0 +1,137 @@
+name: 'Keeper Manifest - Declarative PAM'
+description: 'Run keeper-manifest validate / plan / apply against a Keeper PAM manifest'
+author: 'keeper-manifest'
+
+inputs:
+  manifest-path:
+    description: 'Path to the Keeper Manifest manifest YAML/JSON file'
+    required: true
+  command:
+    description: 'Keeper Manifest command to run: validate | plan | apply | diff'
+    required: false
+    default: 'plan'
+  dry-run:
+    description: 'Pass --dry-run to apply (ignored for validate/plan/diff)'
+    required: false
+    default: 'true'
+  keeper-email:
+    description: 'Keeper account email (for live provider; leave empty for offline/mock)'
+    required: false
+    default: ''
+  keeper-password:
+    description: 'Keeper account password'
+    required: false
+    default: ''
+  keeper-totp-secret:
+    description: 'Keeper TOTP secret (base32)'
+    required: false
+    default: ''
+  python-version:
+    description: 'Python version to use'
+    required: false
+    default: '3.11'
+  keeper-manifest-version:
+    description: 'Keeper Manifest version to install (immutable tag or commit; never use latest)'
+    required: false
+    default: 'v0.1.0'
+
+outputs:
+  plan-summary:
+    description: 'JSON plan summary (create/update/delete/conflict/noop counts)'
+    value: ${{ steps.run-keeper-manifest.outputs.plan-summary }}
+  exit-code:
+    description: 'Keeper Manifest exit code (0=clean, 2=changes, 3=ref-error, 4=conflict, 5=provider-error)'
+    value: ${{ steps.run-keeper-manifest.outputs.exit-code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install Keeper Manifest
+      shell: bash
+      env:
+        INPUT_KEEPER_MANIFEST_VERSION: ${{ inputs.keeper-manifest-version }}
+      run: |
+        if [[ -n "$INPUT_KEEPER_MANIFEST_VERSION" ]]; then
+          pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@${INPUT_KEEPER_MANIFEST_VERSION}"
+        else
+          pip install --quiet "keeper-manifest==0.1.0"
+        fi
+        keeper-manifest --version
+
+    - name: Run Keeper Manifest
+      id: run-keeper-manifest
+      shell: bash
+      env:
+        KEEPER_EMAIL: ${{ inputs.keeper-email }}
+        KEEPER_PASSWORD: ${{ inputs.keeper-password }}
+        KEEPER_TOTP_SECRET: ${{ inputs.keeper-totp-secret }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_MANIFEST_PATH: ${{ inputs.manifest-path }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set +e
+        case "$INPUT_COMMAND" in
+          validate|plan|apply|diff) ;;
+          *)
+            echo "::error::command must be one of: validate, plan, apply, diff"
+            exit 1
+            ;;
+        esac
+        CMD="$INPUT_COMMAND"
+        MANIFEST="$INPUT_MANIFEST_PATH"
+        EXTRA=""
+        if [[ "$CMD" == "apply" && "$INPUT_DRY_RUN" == "true" ]]; then
+          EXTRA="--dry-run"
+        fi
+        if [[ "$CMD" == "plan" ]]; then
+          EXTRA="--json"
+        fi
+
+        OUTPUT=$(keeper-manifest "$CMD" "$MANIFEST" $EXTRA 2>&1)
+        EXIT_CODE=$?
+
+        echo "$OUTPUT"
+        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+
+        # Extract plan summary JSON if available
+        SUMMARY=$(echo "$OUTPUT" | python3 -c "
+        import sys, json, re
+        text = sys.stdin.read()
+        m = re.search(r'(\{[^{}]*\"summary\"[^{}]*\})', text, re.DOTALL)
+        if m:
+            try:
+                data = json.loads(m.group(1))
+                print(json.dumps(data.get('summary', {})))
+            except Exception:
+                print('{}')
+        else:
+            print('{}')
+        " 2>/dev/null || echo '{}')
+
+        echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+
+        # Write step summary
+        echo "## Keeper Manifest \`$CMD\` result" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
+        echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Manifest | \`$MANIFEST\` |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Command | \`keeper-manifest $CMD\` |" >> "$GITHUB_STEP_SUMMARY"
+        echo "| Exit code | \`$EXIT_CODE\` |" >> "$GITHUB_STEP_SUMMARY"
+        if [[ "$SUMMARY" != "{}" ]]; then
+          echo "| Plan summary | \`$SUMMARY\` |" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo "<details><summary>Full output</summary>" >> "$GITHUB_STEP_SUMMARY"
+        echo "" >> "$GITHUB_STEP_SUMMARY"
+        echo '```' >> "$GITHUB_STEP_SUMMARY"
+        echo "$OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+        echo '```' >> "$GITHUB_STEP_SUMMARY"
+        echo "</details>" >> "$GITHUB_STEP_SUMMARY"
+
+        exit $EXIT_CODE

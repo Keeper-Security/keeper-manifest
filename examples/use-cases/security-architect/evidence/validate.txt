@@ -1,0 +1,3 @@
+ok: acme-refusal-pack (4 uid_refs)
+
+EXIT=0

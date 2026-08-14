@@ -1,0 +1,28 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Blackpeak Capital · ROTATION POLICY
+# =============================================================================
+# FAMILY: rotation-policy.v1 - Commander-backed (LIVE-capable).
+# AUTH CONTEXT: Blackpeak's own enterprise-admin auth.
+# SANITIZED: @example.com notification target.
+# =============================================================================
+schema: rotation-policy.v1
+name: blackpeak-rotation
+version: "1"
+manager: keeper-manifest-showcase
+
+policies:
+  - name: blackpeak-trading-rotation
+    description: "Weekly rotation on the trading rotation-target record"
+    applies_to:
+      - keeper-vault:records:rec.blackpeak.rotation-target
+    schedule:
+      type: cron
+      cron: "0 5 * * 1"
+      window_start: "04:00"
+      window_end: "06:00"
+    notification:
+      mode: email
+      target: "secops@blackpeak.example.com"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true

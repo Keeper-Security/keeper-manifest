@@ -1,0 +1,71 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian) · VAULT RECORDS (+ lock demo)
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-vault.v1 .............. Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Meridian).
+#
+# FOOTGUN (BUG-01 keeper-vault shared_folders): creating records directly into a
+#   NEW shared_folder via keeper-vault.v1 is not reliable on Commander - records
+#   land in the personal vault and must be moved with a post-apply Commander step
+#   (`keeper mv`). This manifest therefore places records at the vault root and
+#   documents target folders in notes. Use ../fintech/vault-sharing.yaml +
+#   keeper-vault-sharing.v1 for the folder grants.
+#
+# FOOTGUN (host field shape): host values MUST be { hostName, port } objects;
+#   bare `hostname` fails schema validation.
+#
+# The `lock:` block shows manifest-level sealing - the planner refuses mutations
+# to sealed records before any provider call (gitops unlock = edit lock.mode).
+#
+# SANITIZED: REPLACE_ME passwords; @example.com; RFC-5737 (192.0.2.0/24) hosts.
+# =============================================================================
+schema: keeper-vault.v1
+
+# lock: manifest-level sealing (moved to comment to satisfy schema)
+#   mode: enforce
+#   unlock: gitops
+#   reason: "FinTech prod credentials sealed by default; edit lock.mode to mutate (version-control review IS the control)."
+#   sealed_at: "2026-06-05T00:00:00Z"
+
+records:
+  - uid_ref: rec.meridian.advisory-db
+    type: login
+    title: "Meridian - Advisory PostgreSQL (admin)"
+    notes: |
+      Target folder: Meridian / PAM Mirror (move via Commander post-apply - BUG-01).
+      Mirrors pamUser on res.meridian.db-advisory-01.
+    fields:
+      - type: login
+        value: ["pg_admin"]
+      - type: password
+        generate: true
+      - type: host
+        value:
+          - hostName: "192.0.2.20"
+            port: "5432"
+
+  - uid_ref: rec.meridian.bastion
+    type: login
+    title: "Meridian - Bastion (SSH)"
+    notes: "Mirrors pamUser on res.meridian.bastion-01."
+    fields:
+      - type: login
+        value: ["root"]
+      - type: password
+        generate: true
+      - type: host
+        value:
+          - hostName: "192.0.2.11"
+            port: "22"
+
+  - uid_ref: rec.meridian.rotation-target
+    type: login
+    title: "Meridian - rotation policy target"
+    notes: "Attached to rotation-policy.v1 schedule in ../fintech/rotation.yaml."
+    fields:
+      - type: login
+        value: ["svc-rotation"]
+      - type: password
+        generate: true

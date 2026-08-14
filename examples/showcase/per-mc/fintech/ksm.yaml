@@ -1,0 +1,45 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian) · KSM
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-ksm.v1 ................ Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Meridian). `target_mc` lets the MSP operator
+#   address this MC explicitly; drop it when applying directly as the MC admin.
+#
+# FOOTGUN (ksm re-plan marker): re-run plan after the first apply - the token
+#   row can persist in the diff until reconciled; that is NOT drift.
+#
+# SANITIZED: REPLACE_WITH_YOUR_RECORD_UID for record_shares.
+# =============================================================================
+schema: keeper-ksm.v1
+
+target_mc: "Meridian Trust Partners"
+
+metadata:
+  description: "Advisory-desk CI + reporting KSM app"
+
+apps:
+  - uid_ref: ksm.meridian.reporting
+    name: "meridian-reporting-app"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+clients:
+  - uid_ref: dev.meridian.reporting-ci
+    app_uid_ref: keeper-ksm:apps:ksm.meridian.reporting
+    name: "meridian-reporting-ci"
+    count: 1
+
+tokens:
+  - uid_ref: tok.meridian.reporting-bootstrap
+    name: "meridian-reporting-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.meridian.reporting
+    one_time: true
+    expiry: "24h"
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.meridian.rotation-target
+    app_uid_ref: keeper-ksm:apps:ksm.meridian.reporting
+    editable: false

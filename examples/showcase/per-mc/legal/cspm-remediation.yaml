@@ -1,0 +1,46 @@
+# =============================================================================
+# SHOWCASE · Legal (Veritas Compliance Group) · CSPM REMEDIATION
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   cspm-remediation.v1 ........ PARTIAL (live with caveats - webhook bridge
+#                               opens PRs against target manifests; auto_approve
+#                               stays false in this slice).
+#
+# FOOTGUN (webhook fail-closed): the bridge refuses to start when
+#   CSPM_WEBHOOK_SECRET is unset (all inbound webhook integrations fail closed).
+#
+# AUTH CONTEXT: MC-admin / platform auth. Wiz findings → manifest PRs.
+#
+# SANITIZED: target_manifest paths are repo-relative; no real secrets.
+# =============================================================================
+schema: cspm-remediation.v1
+name: veritas-cspm-remediation
+version: "1"
+manager: keeper-manifest-showcase
+
+webhook:
+  source: wiz
+  listen_port: 8087
+  secret_env_var: CSPM_WEBHOOK_SECRET
+
+  finding_rules:
+    - finding_type: EXPOSED_VM
+      min_severity: high
+      action: add_pam_gateway
+      target_manifest: examples/showcase/shared/01-gateways.yaml
+      auto_approve: false
+      create_pr: true
+
+    - finding_type: OVERPRIVILEGED_ROLE
+      min_severity: critical
+      action: create_jit_policy
+      target_manifest: examples/showcase/per-mc/healthcare/jit.yaml
+      auto_approve: false
+      create_pr: true
+
+    - finding_type: STALE_CREDENTIALS
+      min_severity: medium
+      action: enforce_rotation
+      target_manifest: examples/showcase/per-mc/fintech/rotation.yaml
+      auto_approve: false
+      create_pr: true

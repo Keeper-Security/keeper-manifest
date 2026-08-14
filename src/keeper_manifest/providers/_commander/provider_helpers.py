@@ -1,0 +1,648 @@
+"""General-purpose module-level helpers for ``commander_cli``.
+
+Cosmetic relocation only (P2 #5 / plan item 5): these functions moved verbatim
+out of :mod:`keeper_manifest.providers.commander_cli` to keep that module small.
+``commander_cli`` re-imports every name so ``commander_cli.<helper>`` and
+``from keeper_manifest.providers.commander_cli import <helper>`` keep working.
+
+Everything here is pure or self-contained: no function in this module reads
+``commander_cli`` module attributes that tests monkeypatch (``shutil``,
+``subprocess``, ``utc_timestamp``, version gates). Helpers that need those
+late-bound attributes stay in ``commander_cli`` itself.
+
+Not a public API.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from keeper_manifest.core.diff import Change
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    positive_int_env,
+    read_bytes_limited,
+)
+from keeper_manifest.core.vault_diff import (
+    _KEEPER_FILL_RESOURCE_TYPE,
+    _KEEPER_FILL_SETTING_RESOURCE_TYPE,
+    _KEEPER_FILL_UID_REF,
+)
+from keeper_manifest.providers._commander.msp import (
+    _msp_file_plan_slug,
+    _msp_plan_slug_from_product_id,
+)
+
+_DEFAULT_CHECKPOINT_MANIFEST_MAX_BYTES = 20 * 1024 * 1024
+
+# Commander uses int32 max-1 as the sentinel for "unlimited" seat count.
+_MSP_SEATS_UNLIMITED_SENTINEL = 2147483646
+_SESSION_EXPIRED_CODE = "session_token_expired"
+_TRUTHY_ENV_VALUES = {"1", "true", "yes", "on"}
+_PAM_EXTENDED_FAMILY = "keeper-pam-extended.v1"
+
+
+# ── CHECKPOINT HELPERS ────────────────────────────────────────────────────────
+def _checkpoint_manifest_max_bytes() -> int:
+    return positive_int_env(
+        "KEEPER_MANIFEST_CHECKPOINT_MANIFEST_MAX_BYTES", _DEFAULT_CHECKPOINT_MANIFEST_MAX_BYTES
+    )
+
+
+def _checkpoint_manifest_hash(manifest_path: str) -> str:
+    """SHA256 prefix of manifest bytes (aligns with FileLock identity)."""
+    try:
+        data = read_bytes_limited(
+            Path(manifest_path),
+            max_bytes=_checkpoint_manifest_max_bytes(),
+            label="checkpoint manifest",
+            limit_name="KEEPER_MANIFEST_CHECKPOINT_MANIFEST_MAX_BYTES",
+        )
+        return hashlib.sha256(data).hexdigest()[:12]
+    except ResourceLimitError:
+        return "unknown"
+
+
+def _checkpoint_uid(change: Change) -> str:
+    return str(change.uid_ref or change.title or "")
+
+
+def _is_keeper_fill_change(change: Change) -> bool:
+    """Detect whether a vault diff Change targets the keeper_fill block.
+
+    Used by ``_apply_vault_plan`` to route create/update through dedicated
+    keeper_fill helpers rather than silently using ``_vault_add_login_record``
+    (which would drop the keeper_fill payload). See the schema-honesty slice.
+    """
+    rt = change.resource_type
+    if rt in (_KEEPER_FILL_RESOURCE_TYPE, _KEEPER_FILL_SETTING_RESOURCE_TYPE):
+        return True
+    uid = change.uid_ref or ""
+    return uid == _KEEPER_FILL_UID_REF or uid.startswith(_KEEPER_FILL_UID_REF + ":")
+
+
+# ── ENV AND SERVICE-MODE HELPERS ──────────────────────────────────────────────
+def _env_truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in _TRUTHY_ENV_VALUES
+
+
+def _env_falsey(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"0", "false", "no", "off"}
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def _service_mode_status(payload: Mapping[str, Any]) -> str:
+    value = payload.get("status") or payload.get("state") or payload.get("request_status")
+    return str(value or "").strip().lower()
+
+
+def _service_mode_failure_reason(payload: Mapping[str, Any], *, fallback: str) -> str:
+    for key in ("reason", "message", "error", "stderr"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return fallback
+
+
+def _service_mode_output(payload: Any) -> str:
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, list):
+        return json.dumps(payload)
+    if not isinstance(payload, dict):
+        return "" if payload is None else str(payload)
+    for key in ("stdout", "output", "response"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (dict, list)):
+            return json.dumps(value)
+    if payload.get("status") == "success" and "data" in payload:
+        value = payload["data"]
+        return value if isinstance(value, str) else json.dumps(value)
+    if "result" in payload:
+        value = payload["result"]
+        return value if isinstance(value, str) else json.dumps(value)
+    return ""
+
+
+# ── PLAN AND CHANGE HELPERS ───────────────────────────────────────────────────
+def _commander_mc_dict_to_sdk_row(mc: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalise one ``params.enterprise['managed_companies']`` row for MSP diff."""
+    name = str(mc.get("mc_enterprise_name") or "").strip()
+    if not name:
+        raise ValueError("managed company missing mc_enterprise_name")
+    plan = _msp_plan_slug_from_product_id(mc.get("product_id"))
+    if not plan:
+        plan = "business"
+    seats_raw = int(mc.get("number_of_seats") or 0)
+    if seats_raw > _MSP_SEATS_UNLIMITED_SENTINEL or seats_raw < 0:
+        seats_raw = -1
+    addons_out: list[dict[str, Any]] = []
+    for addon in mc.get("add_ons") or []:
+        if not isinstance(addon, dict) or addon.get("name") is None:
+            continue
+        a_seats = int(addon.get("seats") or 0)
+        if a_seats > _MSP_SEATS_UNLIMITED_SENTINEL or a_seats < 0:
+            a_seats = -1
+        addons_out.append({"name": str(addon["name"]), "seats": a_seats})
+    addons_out.sort(key=lambda x: str(x["name"]).casefold())
+    out: dict[str, Any] = {
+        "name": name,
+        "plan": plan,
+        "seats": seats_raw,
+        "file_plan": _msp_file_plan_slug(mc.get("file_plan_type")),
+        "addons": addons_out,
+    }
+    eid = mc.get("mc_enterprise_id")
+    if eid is not None:
+        out["mc_enterprise_id"] = eid
+    return out
+
+
+def _all_plan_changes(plan: Plan) -> list[Change]:
+    ordered = plan.ordered()
+    seen = {id(change) for change in ordered}
+    return ordered + [change for change in plan.changes if id(change) not in seen]
+
+
+def _plan_changes(plan: Plan) -> list[Change]:
+    ordered = plan.ordered()
+    seen = {id(change) for change in ordered}
+    return ordered + [change for change in plan.changes if id(change) not in seen]
+
+
+def _source_dict(source: Any) -> dict[str, Any]:
+    if source is None:
+        return {}
+    if hasattr(source, "model_dump"):
+        data = source.model_dump(mode="python", exclude_none=True, by_alias=True)
+        return dict(data) if isinstance(data, Mapping) else {}
+    if hasattr(source, "to_dict"):
+        data = source.to_dict()
+        return dict(data) if isinstance(data, Mapping) else {}
+    if isinstance(source, Mapping):
+        return dict(source)
+    return {}
+
+
+# ── LIVE RECORD HELPERS ───────────────────────────────────────────────────────
+def _live_keeper_uid_for_manifest_uid_ref(live_records: list[LiveRecord], uid_ref: str) -> str:
+    if not uid_ref:
+        return ""
+    for live in live_records:
+        marker = live.marker or {}
+        if marker.get("uid_ref") == uid_ref:
+            return live.keeper_uid
+    return ""
+
+
+def _resolve_nested_pam_user_live(
+    user: Mapping[str, Any],
+    live_records: list[LiveRecord],
+) -> LiveRecord | None:
+    live_by_title: dict[tuple[str, str], LiveRecord] = {
+        (r.resource_type, str((r.marker or {}).get("title") or "")): r for r in live_records
+    }
+    user_uid_ref = _non_empty_str(user.get("uid_ref")) or ""
+    user_title = str(user.get("title") or "").strip()
+    if user_uid_ref:
+        for record in live_records:
+            if record.resource_type != "pamUser":
+                continue
+            if (record.marker or {}).get("uid_ref") == user_uid_ref:
+                return record
+    return live_by_title.get(("pamUser", user_title))
+
+
+def _manifest_parent_resource_for_nested_user(
+    manifest: Mapping[str, Any],
+    *,
+    user_uid_ref: str,
+    user_title: str,
+) -> dict[str, Any] | None:
+    for resource in manifest.get("resources") or []:
+        if not isinstance(resource, dict):
+            continue
+        for cand in resource.get("users") or []:
+            if not isinstance(cand, dict) or cand.get("type") != "pamUser":
+                continue
+            if user_uid_ref and cand.get("uid_ref") == user_uid_ref:
+                return resource
+            if not user_uid_ref and str(cand.get("title") or "").strip() == user_title:
+                return resource
+    return None
+
+
+# ── LIVE RECORD INDEX HELPERS ─────────────────────────────────────────────────
+def _index_live_records_for_title_matching(
+    live_records: list[LiveRecord],
+) -> tuple[dict[tuple[str, str], list[LiveRecord]], dict[str, list[LiveRecord]]]:
+    live_by_key: dict[tuple[str, str], list[LiveRecord]] = {}
+    live_by_title: dict[str, list[LiveRecord]] = {}
+    for live in live_records:
+        live_by_key.setdefault((live.resource_type, live.title), []).append(live)
+        if live.title:
+            live_by_title.setdefault(live.title, []).append(live)
+    return live_by_key, live_by_title
+
+
+def _live_matches_by_identity(
+    *,
+    live_by_key: dict[tuple[str, str], list[LiveRecord]],
+    live_by_title: dict[str, list[LiveRecord]],
+    resource_type: str,
+    title: str,
+) -> list[LiveRecord]:
+    exact = live_by_key.get((resource_type, title), [])
+    if exact:
+        return exact
+    return live_by_title.get(title, []) if title else []
+
+
+# ── COMMANDER PARAM HELPERS ───────────────────────────────────────────────────
+def _ref_leaf(ref: Any, prefix: str) -> str:
+    value = str(ref or "")
+    if value.startswith(prefix):
+        return value[len(prefix) :]
+    return value
+
+
+def _commander_on_off(value: bool) -> str:
+    return "on" if value else "off"
+
+
+def _dict_items(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [dict(item) for item in value if isinstance(item, dict)]
+
+
+# ── MANIFEST-SOURCE INSPECTORS ────────────────────────────────────────────────
+def manifest_source_schema(source: Any) -> str | None:
+    """Return the ``schema:`` string from a manifest source object or dict.
+
+    Returns ``None`` when *source* is ``None``, not a dict, or has no schema field.
+    Use this instead of duplicating the ``model_dump → data.get("schema")`` pattern.
+    """
+    if source is None:
+        return None
+    if hasattr(source, "model_dump"):
+        data: dict[str, Any] = source.model_dump(mode="python", exclude_none=True, by_alias=True)
+    elif isinstance(source, dict):
+        data = source
+    else:
+        return None
+    return data.get("schema") or None
+
+
+def _manifest_source_is_vault(source: Any) -> bool:
+    """True when the provider was constructed with a ``keeper-vault.v1`` document."""
+    return manifest_source_schema(source) == "keeper-vault.v1"
+
+
+def _manifest_source_is_sharing(source: Any) -> bool:
+    """True when the provider was constructed with a ``keeper-vault-sharing.v1`` document."""
+    return manifest_source_schema(source) == "keeper-vault-sharing.v1"
+
+
+def _manifest_source_is_workflow(source: Any) -> bool:
+    """True when the provider was constructed with a ``keeper-workflow.v1`` document."""
+    return manifest_source_schema(source) == "keeper-workflow.v1"
+
+
+def _manifest_source_is_saas_rotation(source: Any) -> bool:
+    """True when the provider was constructed with a ``keeper-saas-rotation.v1`` document."""
+    return manifest_source_schema(source) == "keeper-saas-rotation.v1"
+
+
+def _manifest_source_is_pam_extended(source: Any) -> bool:
+    """True when the provider was constructed with an extended PAM manifest document."""
+    schema = manifest_source_schema(source)
+    if schema is not None:
+        return schema == _PAM_EXTENDED_FAMILY
+    # Fallback: Pydantic alias field name when model_dump uses alias=True
+    if hasattr(source, "model_dump"):
+        data = source.model_dump(mode="python", exclude_none=True, by_alias=True)
+        return data.get("pam_extended_schema") == _PAM_EXTENDED_FAMILY
+    return False
+
+
+def _manifest_source_is_epm(source: Any) -> bool:
+    """True when the provider was constructed with a ``keeper-epm.v1`` document."""
+    return manifest_source_schema(source) == "keeper-epm.v1"
+
+
+def _manifest_source_is_epm_policy(source: Any) -> bool:
+    """True when the provider was constructed with an ``epm-policy.v1`` document."""
+    return manifest_source_schema(source) == "epm-policy.v1"
+
+
+def _manifest_source_is_privileged_access(source: Any) -> bool:
+    """True when the provider was constructed with a ``keeper-privileged-access.v1`` document."""
+    return manifest_source_schema(source) == "keeper-privileged-access.v1"
+
+
+def _manifest_source_is_gateway_ha(source: Any) -> bool:
+    """True when the provider was constructed with a ``gateway-ha.v1`` document."""
+    return manifest_source_schema(source) == "gateway-ha.v1"
+
+
+# ── COMMANDER SESSION HELPERS ─────────────────────────────────────────────────
+def _is_retryable_keeper_session_error(exc: BaseException) -> bool:
+    """True when *exc* or its ``__cause__`` chain signals a refreshable session."""
+    parts: list[str] = []
+    cur: BaseException | None = exc
+    for _ in range(8):
+        if cur is None:
+            break
+        result_code = getattr(cur, "result_code", None)
+        if isinstance(result_code, str) and result_code == _SESSION_EXPIRED_CODE:
+            return True
+        parts.append(f"{type(cur).__name__}: {cur}")
+        cur = cur.__cause__ or getattr(cur, "original_error", None)
+    text = "\n".join(parts).casefold()
+    return _SESSION_EXPIRED_CODE in text or ("session token" in text and "expired" in text)
+
+
+def _is_retryable_keeper_session_text(stdout: str | None, stderr: str | None) -> bool:
+    text = f"{stdout or ''}\n{stderr or ''}".casefold()
+    return _SESSION_EXPIRED_CODE in text or ("session token" in text and "expired" in text)
+
+
+def _ensure_pam_workflow_config_commands_available() -> None:
+    """Fail fast when ``pam workflow`` in-process commands are not packaged."""
+    try:
+        from keepercommander.commands.workflow.config_commands import (  # noqa: F401
+            WorkflowCreateCommand,
+            WorkflowUpdateCommand,
+        )
+    except (ImportError, AttributeError) as exc:
+        raise CapabilityError(
+            reason=(
+                "Commander pam workflow create/update is unavailable in this "
+                f"keepercommander install: {exc}"
+            ),
+            resource_type="capability",
+            next_action=(
+                "upgrade keepercommander to a build shipping "
+                "keepercommander.commands.workflow.config_commands "
+                "(WorkflowCreateCommand / WorkflowUpdateCommand); CLI: pam workflow …"
+            ),
+        ) from exc
+
+
+# ── MANIFEST DICT HELPERS ─────────────────────────────────────────────────────
+def _manifest_source_dict(value: Any) -> dict[str, Any]:
+    if hasattr(value, "model_dump"):
+        dumped = value.model_dump(mode="python", exclude_none=True)
+        return dumped if isinstance(dumped, dict) else {}
+    return value if isinstance(value, dict) else {}
+
+
+def _manifest_resources_by_ref(source: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    resources: dict[str, Mapping[str, Any]] = {}
+    for resource in source.get("resources") or []:
+        if not isinstance(resource, Mapping):
+            continue
+        uid_ref = _non_empty_str(resource.get("uid_ref"))
+        if uid_ref:
+            resources[uid_ref] = resource
+    return resources
+
+
+class _NestedRotationUserTargets:
+    def __init__(self, *, refs: set[str], titles: set[str]) -> None:
+        self.refs = refs
+        self.titles = titles
+
+
+def _nested_rotation_user_targets(source: Mapping[str, Any]) -> _NestedRotationUserTargets:
+    refs: set[str] = set()
+    titles: set[str] = set()
+    for resource in source.get("resources") or []:
+        if not isinstance(resource, Mapping):
+            continue
+        for user in resource.get("users") or []:
+            if (
+                not isinstance(user, Mapping)
+                or user.get("type") != "pamUser"
+                or user.get("rotation_settings") is None
+            ):
+                continue
+            uid_ref = _non_empty_str(user.get("uid_ref"))
+            title = _non_empty_str(user.get("title"))
+            if uid_ref:
+                refs.add(uid_ref)
+            if title:
+                titles.add(title)
+    return _NestedRotationUserTargets(refs=refs, titles=titles)
+
+
+def _first_present(source: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in source:
+            return source[key]
+    return None
+
+
+def _first_non_empty(source: Mapping[str, Any], keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = source.get(key)
+        if value is None or value == "":
+            continue
+        return str(value)
+    return None
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in _TRUTHY_ENV_VALUES
+
+
+# ── GENERIC ARGV / MAPPING HELPERS ────────────────────────────────────────────
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _on_off(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return str(value)
+
+
+def _inverse_on_off(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "off" if value else "on"
+    if value == "on":
+        return "off"
+    if value == "off":
+        return "on"
+    return str(value)
+
+
+def _append_option(argv: list[str], flag: str, value: Any) -> None:
+    if value is None:
+        return
+    rendered = str(value)
+    if rendered:
+        argv.extend([flag, rendered])
+
+
+def _append_ref(
+    argv: list[str],
+    flag: str,
+    uid_ref: Any,
+    refs: Mapping[str, str],
+) -> None:
+    if uid_ref is None:
+        return
+    if not isinstance(uid_ref, str) or not uid_ref:
+        return
+    resolved = refs.get(uid_ref)
+    if not resolved:
+        raise ValueError(f"unresolved uid_ref '{uid_ref}' for {flag}")
+    argv.extend([flag, resolved])
+
+
+def _append_repeated(argv: list[str], flag: str, value: Any) -> None:
+    if value is None:
+        return
+    values = [value] if isinstance(value, str) else value
+    if not isinstance(values, list | tuple):
+        values = [values]
+    for item in values:
+        rendered = str(item)
+        if rendered:
+            argv.extend([flag, rendered])
+
+
+# ── MANIFEST MODEL HELPERS ────────────────────────────────────────────────────
+def _model_dump_dict(value: Any) -> dict[str, Any]:
+    if hasattr(value, "model_dump"):
+        dumped = value.model_dump(mode="python", exclude_none=True)
+        return dumped if isinstance(dumped, dict) else {}
+    return value if isinstance(value, dict) else {}
+
+
+def _manifest_dict(value: Any) -> dict[str, Any]:
+    data = _model_dump_dict(value)
+    if not data:
+        raise ValueError("manifest data is required to build pam rotation edit argv")
+    return data
+
+
+def _non_empty_str(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
+def _reject_top_level_user_rotation(source: Mapping[str, Any]) -> None:
+    for user in source.get("users") or []:
+        if (
+            isinstance(user, Mapping)
+            and user.get("type") == "pamUser"
+            and user.get("rotation_settings")
+        ):
+            ident = user.get("uid_ref") or user.get("title") or "<unknown>"
+            raise ValueError(
+                f"top-level users[].rotation_settings is unsupported for pamUser '{ident}'; "
+                "nest the pamUser under resources[].users[] so the parent resource UID can be resolved"
+            )
+
+
+def _has_top_level_user_rotation(source: Mapping[str, Any]) -> bool:
+    return any(
+        isinstance(user, Mapping)
+        and user.get("type") == "pamUser"
+        and user.get("rotation_settings") is not None
+        for user in source.get("users") or []
+    )
+
+
+def _has_nested_user_rotation(source: Mapping[str, Any]) -> bool:
+    for resource in source.get("resources") or []:
+        if not isinstance(resource, Mapping):
+            continue
+        for user in resource.get("users") or []:
+            if (
+                isinstance(user, Mapping)
+                and user.get("type") == "pamUser"
+                and user.get("rotation_settings") is not None
+            ):
+                return True
+    return False
+
+
+def _desired_identity(source: Mapping[str, Any], uid_ref: str) -> tuple[str | None, str | None]:
+    for cfg in source.get("pam_configurations") or []:
+        if isinstance(cfg, Mapping) and cfg.get("uid_ref") == uid_ref:
+            return "pam_configuration", _non_empty_str(cfg.get("title"))
+    for resource in source.get("resources") or []:
+        if not isinstance(resource, Mapping):
+            continue
+        if resource.get("uid_ref") == uid_ref:
+            return _non_empty_str(resource.get("type")), _non_empty_str(resource.get("title"))
+        for user in resource.get("users") or []:
+            if isinstance(user, Mapping) and user.get("uid_ref") == uid_ref:
+                return _non_empty_str(user.get("type")) or "pamUser", _non_empty_str(
+                    user.get("title")
+                )
+    for user in source.get("users") or []:
+        if isinstance(user, Mapping) and user.get("uid_ref") == uid_ref:
+            return _non_empty_str(user.get("type")) or "pamUser", _non_empty_str(user.get("title"))
+    return None, None
+
+
+def _has_resource_rotation(source: Mapping[str, Any]) -> bool:
+    for resource in source.get("resources") or []:
+        if isinstance(resource, Mapping) and resource.get("rotation_settings") is not None:
+            return True
+    return False
+
+
+def _contains_key(node: Any, key: str) -> bool:
+    if isinstance(node, dict):
+        return key in node or any(_contains_key(value, key) for value in node.values())
+    if isinstance(node, list):
+        return any(_contains_key(item, key) for item in node)
+    return False
+
+
+def _argv_value(argv: list[str], flag: str) -> str | None:
+    try:
+        index = argv.index(flag)
+    except ValueError:
+        return None
+    if index + 1 >= len(argv):
+        return None
+    return argv[index + 1]

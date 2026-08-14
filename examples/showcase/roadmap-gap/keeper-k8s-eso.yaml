@@ -1,0 +1,40 @@
+# =============================================================================
+# SHOWCASE · ROADMAP-GAP · keeper-k8s-eso.v1
+# =============================================================================
+# FAMILY SUPPORT BUCKET: CLI-shim (mock only)
+# PURPOSE: External Secrets Operator manifest emitter.
+#
+# STATUS: CLI-shim (mock only)
+# Renders/emits artifacts via a CLI shim; mock provider only - there is
+# no live Commander apply. validate + mock plan ONLY. ROADMAP for apply.
+#
+# Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/keeper-k8s-eso.yaml
+# SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
+# =============================================================================
+# ACME Kubernetes ESO gallery: ClusterSecretStore plus ExternalSecret mapping.
+schema: keeper-k8s-eso.v1
+
+eso_stores:
+  - name: keeper-acme-prod
+    ks_uid: keeper-ksm-acme-prod
+    namespace: external-secrets
+
+external_secrets:
+  - name: payments-api-database
+    store_ref: keeper-acme-prod
+    target_k8s_secret: payments-api-db
+    data:
+      - keeper_uid_ref: keeper-vault:records:rec.acme.payments-db
+        remote_key: username
+        property: login
+      - keeper_uid_ref: keeper-vault:records:rec.acme.payments-db
+        remote_key: password
+        property: password
+
+  - name: platform-release-signing
+    store_ref: keeper-acme-prod
+    target_k8s_secret: platform-release-signing
+    data:
+      - keeper_uid_ref: keeper-vault:records:rec.acme.release-signing-key
+        remote_key: private_key
+        property: privateKey

@@ -1,0 +1,35 @@
+
+# KSM application envelope for CI/platform automation (ACME naming).
+# Lifts fields from examples/templates/ksm-application.yaml without inventing keys.
+schema: keeper-ksm.v1
+
+apps:
+  - uid_ref: ksm.app.acme-automation
+    name: "ACME Platform Automation - KSM App"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+    allowed_ips:
+      - 203.0.113.10/32
+      - 198.51.100.0/24
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.acme.ci.deploy-key
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-automation
+    editable: false
+
+  - record_uid_ref: keeper-vault:records:rec.acme.svc.terraform
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-automation
+    editable: true
+
+tokens:
+  - uid_ref: ksm.token.acme-bootstrap
+    name: "acme-platform-bootstrap-2026Q2"
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-automation
+    one_time: true
+    expiry: "2026-12-31"
+
+config_outputs:
+  - app_uid_ref: keeper-ksm:apps:ksm.app.acme-automation
+    format: json
+    output_path: artifacts/ksm/ACME_AUTOMATION_CONFIG.json

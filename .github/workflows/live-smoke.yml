@@ -1,0 +1,146 @@
+name: live-smoke
+
+# Manual trigger plus weekly schedule (Mondays 06:00 UTC) to detect upstream
+# Commander drift. Runs the live-tenant smoke loop against the repo-secret-
+# provided KSM record. Skipped on PRs and on push so a malicious contributor
+# can't trigger a live mutation. Scheduled runs skip when live creds are unset.
+#
+# To run:
+#   gh workflow run live-smoke -f schema_family=pam-environment
+#
+# Required repo secrets (configure under Settings → Secrets):
+#   KEEPER_LIVE_KSM_RECORD_UID   UID of the bootstrap config record
+#   KEEPER_CONFIG_B64            base64-encoded commander config.json
+#                                (workflow decodes to $KEEPER_CONFIG path)
+#
+# Per docs/adr/v2-roadmap-decisions.md Q4 the resulting transcript artefact gets
+# wired into a schema family's `x-keeper-live-proof.evidence` to graduate
+# it from `preview-gated` to `supported`.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      schema_family:
+        description: "schema family being proven (e.g. pam-environment)"
+        required: true
+        default: "pam-environment"
+      schema_version:
+        description: "schema version"
+        required: true
+        default: "v1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # secrets context is illegal in job-level `if:` (Unrecognized named-value).
+  # Probe credentials in a cheap job and gate the live smoke on its output.
+  check-creds:
+    name: check live credentials
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          KEEPER_LIVE_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_KSM_RECORD_UID }}
+          KEEPER_CONFIG_B64: ${{ secrets.KEEPER_CONFIG_B64 }}
+        run: |
+          if [ -n "$KEEPER_LIVE_KSM_RECORD_UID" ] && [ -n "$KEEPER_CONFIG_B64" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::Required secrets KEEPER_LIVE_KSM_RECORD_UID / KEEPER_CONFIG_B64 are unset"
+              exit 1
+            fi
+            echo "::notice::Skipping scheduled live-smoke; live credentials unset"
+          fi
+
+  live-smoke:
+    needs: check-creds
+    # workflow_dispatch inputs are unset on schedule; fall back to defaults below.
+    if: needs.check-creds.outputs.ready == 'true'
+    name: live smoke (${{ github.event.inputs.schema_family || 'pam-environment' }}.${{ github.event.inputs.schema_version || 'v1' }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KEEPER_LIVE_TENANT: "1"
+      KEEPER_LIVE_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_KSM_RECORD_UID }}
+      SCHEMA_FAMILY: ${{ github.event.inputs.schema_family || 'pam-environment' }}
+      SCHEMA_VERSION: ${{ github.event.inputs.schema_version || 'v1' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          enable-cache: true
+          python-version: "3.11"
+      - name: install
+        run: uv sync --extra dev
+      - name: materialise KEEPER_CONFIG
+        env:
+          KEEPER_CONFIG_B64: ${{ secrets.KEEPER_CONFIG_B64 }}
+        run: |
+          mkdir -p .live-smoke
+          printf '%s' "$KEEPER_CONFIG_B64" | base64 -d > .live-smoke/config.json
+          echo "KEEPER_CONFIG=$PWD/.live-smoke/config.json" >> "$GITHUB_ENV"
+      - name: smoke manifest
+        run: |
+          cat > .live-smoke/manifest.yml <<'YAML'
+          schema: pam-environment.v1
+          identity:
+            tenant_alias: ci-live-smoke
+          YAML
+      - name: run live-smoke
+        run: |
+          mkdir -p evidence
+          uv run keeper-manifest live-smoke \
+            --manifest .live-smoke/manifest.yml \
+            --workdir .live-smoke \
+            --evidence-out "evidence/${SCHEMA_FAMILY}.${SCHEMA_VERSION}.json" \
+            --schema-family "$SCHEMA_FAMILY" \
+            --schema-version "$SCHEMA_VERSION"
+      - name: post-run secret-leak grep (belt + braces)
+        run: |
+          if grep -RIE 'BEGIN (RSA )?PRIVATE KEY' evidence/; then
+            echo "::error::PEM block found in evidence file"
+            exit 1
+          fi
+          if grep -REn '\b[A-Fa-f0-9]{40,}\b' evidence/ ; then
+            echo "::error::long hex run found in evidence - possible leaked key"
+            exit 1
+          fi
+          # Every credential shape actually in play here is base64/base64url, not
+          # hex: the KSM config decoded from KEEPER_CONFIG_B64, KSM appKey/clientKey,
+          # one-time tokens, and JWT-SVIDs all passed the hex-only check above
+          # unchanged. This matters more once the repo is public, because Actions
+          # artifacts on a public repo are downloadable by anyone.
+          if grep -REn '[A-Za-z0-9+/_-]{40,}={0,2}' evidence/ ; then
+            echo "::error::long base64/base64url run found in evidence - possible leaked secret"
+            exit 1
+          fi
+          # Raw KSM config keys must never be serialized into evidence.
+          if grep -REn '"(appKey|clientKey|privateKey|clientId|serverPublicKeyId)"' evidence/ ; then
+            echo "::error::KSM config key found in evidence - possible leaked config"
+            exit 1
+          fi
+      - name: upload sanitized evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: success()
+        with:
+          name: live-smoke-evidence-${{ env.SCHEMA_FAMILY }}-${{ env.SCHEMA_VERSION }}
+          path: evidence/
+          if-no-files-found: error
+          # Short retention: on a public repo these artifacts are downloadable by
+          # any unauthenticated user, so limit the exposure window.
+          retention-days: 1
+      - name: scrub workspace
+        if: always()
+        run: |
+          rm -rf .live-smoke

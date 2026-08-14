@@ -1,0 +1,240 @@
+"""Low-level manifest parse, merge, and read pipeline."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from keeper_manifest.core.errors import ManifestError, SchemaError
+from keeper_manifest.core.manifest_alias import _check_alias_bomb
+from keeper_manifest.core.manifest_validate import (
+    _max_parse_depth,
+    _validate_parse_depth,
+    _validation_document_for_load,
+)
+from keeper_manifest.core.normalize import canonicalize
+from keeper_manifest.core.redact import redact
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    read_text_limited,
+    serialized_nesting_depth,
+)
+from keeper_manifest.core.schema import validate_manifest
+
+DEFAULT_MAX_MANIFEST_BYTES = 20 * 1024 * 1024
+
+
+def _max_manifest_bytes() -> int:
+    raw = os.environ.get("KEEPER_MANIFEST_MAX_MANIFEST_BYTES")
+    if raw is None:
+        return DEFAULT_MAX_MANIFEST_BYTES
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ManifestError(
+            reason="KEEPER_MANIFEST_MAX_MANIFEST_BYTES must be an integer",
+            next_action="set KEEPER_MANIFEST_MAX_MANIFEST_BYTES to a positive byte count",
+        ) from exc
+    if value <= 0:
+        raise ManifestError(
+            reason="KEEPER_MANIFEST_MAX_MANIFEST_BYTES must be greater than 0",
+            next_action="set KEEPER_MANIFEST_MAX_MANIFEST_BYTES to a positive byte count",
+        )
+    return value
+
+
+def _read_manifest_text(path: Path) -> str:
+    max_bytes = _max_manifest_bytes()
+    try:
+        return read_text_limited(
+            path,
+            max_bytes=max_bytes,
+            label="manifest",
+            limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+        )
+    except ResourceLimitError as exc:
+        raise ManifestError(
+            reason=str(exc),
+            next_action="check the path, permissions, or KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+        ) from exc
+
+
+def _read_raw_manifest_document(source: str | Path) -> dict[str, Any]:
+    path = Path(source)
+    if not path.is_file():
+        raise ManifestError(reason=f"manifest not found: {path}", next_action="check the path")
+    data = _parse(_read_manifest_text(path), path.suffix)
+    if not isinstance(data, dict):
+        raise SchemaError(reason="manifest must be a JSON object / YAML mapping")
+    return data
+
+
+def _canonical_document_with_locks(
+    document: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str | None, Any]]:
+    from keeper_manifest.core.locks import extract_lock_intents
+    from keeper_manifest.core.sealed import strip_sealed_key
+
+    cleaned, intents = extract_lock_intents(dict(document))
+    cleaned = strip_sealed_key(cleaned)
+    return canonicalize(cleaned), intents
+
+
+def dict_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    """Recursively merge two manifest mappings.
+
+    Later scalar values replace earlier ones. Lists concatenate in order.
+    Nested mappings merge recursively. Inputs are not mutated.
+    """
+    merged = copy.deepcopy(dict(base))
+    for key, value in override.items():
+        prior = merged.get(key)
+        if isinstance(prior, Mapping) and isinstance(value, Mapping):
+            merged[key] = dict_merge(prior, value)
+        elif isinstance(prior, list) and isinstance(value, list):
+            merged[key] = copy.deepcopy(prior) + copy.deepcopy(value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _normalise_manifest_paths(paths: Sequence[str | Path]) -> list[Path]:
+    resolved = [Path(path) for path in paths]
+    if not resolved:
+        raise ManifestError(
+            reason="at least one manifest path is required",
+            next_action="pass a manifest path or one or more --include paths",
+        )
+    return resolved
+
+
+def merge_manifest_documents(paths: Sequence[str | Path]) -> dict[str, Any]:
+    """Load raw manifest documents and deep-merge them in order."""
+    merged: dict[str, Any] = {}
+    for path in _normalise_manifest_paths(paths):
+        merged = dict_merge(merged, _read_raw_manifest_document(path))
+    return merged
+
+
+def read_and_merge_manifest_documents_with_locks(
+    paths: Sequence[str | Path],
+) -> tuple[dict[str, Any], dict[str | None, Any]]:
+    """Deep-merge manifest files, canonicalise, extract locks, then validate."""
+    document, lock_intents = _canonical_document_with_locks(merge_manifest_documents(paths))
+    validate_manifest(_validation_document_for_load(document))
+    return document, lock_intents
+
+
+def load_and_merge_manifests(paths: Sequence[str | Path]) -> dict[str, Any]:
+    """Deep-merge manifest files in order and validate the merged document."""
+    document, _lock_intents = read_and_merge_manifest_documents_with_locks(paths)
+    return document
+
+
+def read_manifest_document(source: str | Path) -> dict[str, Any]:
+    """Parse + canonicalise a manifest file without typed-model load.
+
+    Used by ``keeper-manifest validate`` for non-PAM families and by tests.
+    """
+    path = Path(source)
+    if not path.is_file():
+        raise ManifestError(reason=f"manifest not found: {path}", next_action="check the path")
+    return read_manifest_document_string(_read_manifest_text(path), suffix=path.suffix)
+
+
+def read_manifest_document_string(raw: str, *, suffix: str = ".yaml") -> dict[str, Any]:
+    data = _parse(raw, suffix)
+    if not isinstance(data, dict):
+        raise SchemaError(reason="manifest must be a JSON object / YAML mapping")
+    document, _intents = _canonical_document_with_locks(data)
+    return document
+
+
+def read_manifest_document_with_locks(
+    source: str | Path,
+) -> tuple[dict[str, Any], dict[str | None, Any]]:
+    """Parse + canonicalise + extract lock intents in a single pass.
+
+    Returns ``(canonical_doc, lock_intents)`` where ``lock_intents`` is the
+    per-uid_ref map produced by :func:`keeper_manifest.core.locks.extract_lock_intents`.
+    Used by the CLI's ``_build_plan`` to thread lock intents through to the
+    planner gate without modifying every typed-model loader signature.
+    """
+    return _canonical_document_with_locks(_read_raw_manifest_document(source))
+
+
+def _parse(raw: str, suffix: str) -> Any:
+    data: Any
+    if suffix.lower() in (".yaml", ".yml"):
+        try:
+            import yaml
+        except ImportError as exc:  # pragma: no cover
+            raise ManifestError(
+                reason="pyyaml is required to load YAML manifests",
+                next_action="`pip install pyyaml`",
+            ) from exc
+        data = _parse_yaml_bounded(raw, yaml)
+        _validate_parse_depth(data)
+        return data
+    if suffix.lower() == ".json":
+        if serialized_nesting_depth(raw) > _max_parse_depth():
+            limit = _max_parse_depth()
+            raise ManifestError(
+                reason=f"manifest JSON parse depth exceeds KEEPER_MANIFEST_MAX_PARSE_DEPTH={limit}",
+                next_action="reduce nesting or raise KEEPER_MANIFEST_MAX_PARSE_DEPTH explicitly",
+            )
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, RecursionError) as exc:
+            raise SchemaError(reason=f"JSON parse failed: {redact(str(exc))}") from exc
+        _validate_parse_depth(data)
+        return data
+    # autodetect
+    stripped = raw.lstrip()
+    if stripped.startswith("{"):
+        if serialized_nesting_depth(raw) > _max_parse_depth():
+            limit = _max_parse_depth()
+            raise ManifestError(
+                reason=f"manifest JSON parse depth exceeds KEEPER_MANIFEST_MAX_PARSE_DEPTH={limit}",
+                next_action="reduce nesting or raise KEEPER_MANIFEST_MAX_PARSE_DEPTH explicitly",
+            )
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, RecursionError) as exc:
+            raise SchemaError(reason=f"JSON parse failed: {redact(str(exc))}") from exc
+        _validate_parse_depth(data)
+        return data
+    import yaml
+
+    data = _parse_yaml_bounded(raw, yaml)
+    _validate_parse_depth(data)
+    return data
+
+
+def _parse_yaml_bounded(raw: str, yaml: Any) -> Any:
+    """Parse YAML with the same pre-parse depth guard the JSON branches use.
+
+    The JSON branches check `serialized_nesting_depth` *before* parsing and catch
+    `RecursionError`; the YAML branch previously did neither. PyYAML's composer
+    recurses once per nesting level, so a ~40 KB document of the form
+    `a: [[[[...]]]]` raised an unhandled `RecursionError` straight through the
+    `except yaml.YAMLError` clause -- an unhandled traceback in the CLI and an
+    unhandled 500 in the WebUI.
+    """
+    if serialized_nesting_depth(raw) > _max_parse_depth():
+        limit = _max_parse_depth()
+        raise ManifestError(
+            reason=f"manifest YAML parse depth exceeds KEEPER_MANIFEST_MAX_PARSE_DEPTH={limit}",
+            next_action="reduce nesting or raise KEEPER_MANIFEST_MAX_PARSE_DEPTH explicitly",
+        )
+    try:
+        _check_alias_bomb(raw)
+        return yaml.safe_load(raw)
+    except yaml.YAMLError as exc:
+        raise SchemaError(reason=f"YAML parse failed: {redact(str(exc))}") from exc
+    except RecursionError as exc:
+        raise SchemaError(reason="YAML parse failed: document nesting is too deep") from exc

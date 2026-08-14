@@ -1,0 +1,43 @@
+# Commander batch script - bulk-flip RDP connection settings via `pam connection edit`.
+#
+# Usage:
+#   keeper shell
+#   My Vault> run-batch scripts/pam-rdp-redirection/set_rdp_redirection.kcl
+#
+# What this covers vs. what it does NOT
+# -------------------------------------
+# `pam connection edit` only exposes these flags today:
+#     --protocol --connections --connections-recording
+#     --typescript-recording --connections-override-port
+#     --admin --launch-user --key-events
+#
+# It does NOT have a flag for drive / device redirection - that field lives
+# inside the record's typed `pamSettings.connection` blob and has to be
+# written via the SDK. If you only need to flip drive/printer/audio
+# redirection, use the Python helper next to this file:
+#
+#     python scripts/pam-rdp-redirection/set_rdp_redirection.py --inspect
+#     python scripts/pam-rdp-redirection/set_rdp_redirection.py \
+#         --field enable_drive_redirection=true --dry-run
+#
+# This .kcl is the right tool when you want to toggle `pam connection edit`
+# fields (recording, override port, launch user, etc.) across many machines.
+#
+# The list of UIDs below is a placeholder - replace it with the output of:
+#
+#     search --type pamMachine
+#
+# or pipe `list --pattern "pamMachine"` through `awk` to harvest UIDs.
+
+# --- begin per-record commands ---
+# Replace REC_UID_1 / REC_UID_2 with real pamMachine UIDs (one per line, repeat).
+# To run in dry-mode first, prepend `# ` to comment a line out.
+
+pam connection edit REC_UID_1 --protocol rdp --connections on --connections-recording high --typescript-recording on
+pam connection edit REC_UID_2 --protocol rdp --connections on --connections-recording high --typescript-recording on
+# pam connection edit REC_UID_N --protocol rdp --connections on --connections-recording high --typescript-recording on
+# --- end ---
+
+# After running, verify the result with:
+#   get REC_UID_1
+# and check the pamSettings field's connection block.

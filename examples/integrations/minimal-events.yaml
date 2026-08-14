@@ -1,0 +1,3 @@
+# Minimal keeper-integrations-events.v1 manifest for schema validation.
+schema: keeper-integrations-events.v1
+name: minimal-events

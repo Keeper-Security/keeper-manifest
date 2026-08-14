@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/gateway-ha/gateway-ha.v1.schema.json",
+  "title": "gateway-ha.v1",
+  "description": "Gateway HA \u2014 declare high-availability PAM gateway cluster configuration. Partial Commander apply supports max_instances only; full HA topology awaits gateway HA API GA.",
+  "x-keeper-live-proof": {
+    "status": "partial",
+    "evidence": "memo:gateway-ha.v1-schema",
+    "since_pin": "ae21a130dbb1868ddd21c4e9e14e43d8483c805b",
+    "notes": "Partial Commander apply is wired for `pam gateway set-max-instances` / max_instances only. Discover/readback is intentionally blocked: `pam gateway list --format json` returns gateway identity and online instance status, but not the configured max_instances value. This remains insufficient for declarative HA cluster config: no HA topology, health policy, failover, or cluster membership Commander verb exists in the checked Commander surface. Manual gateway clustering via Admin Console remains the workaround."
+  },
+  "x-keeper-planned": {
+    "target_release": "unscheduled",
+    "jira": null,
+    "notes": "No Commander verb for declarative gateway HA topology or health policy is currently planned. Workaround: configure gateway clustering manually via Keeper Admin Console. Schema validates offline; mock apply demonstrates desired-state diff. Will be wired when a Commander HA management verb ships. max_instances is the one field with live Commander apply via `pam gateway set-max-instances`."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "gateway-ha.v1",
+      "description": "Must be 'gateway-ha.v1'"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "manager": {
+      "type": "string"
+    },
+    "clusters": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/cluster"
+      }
+    }
+  },
+  "$defs": {
+    "member": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "uid_ref"
+      ],
+      "properties": {
+        "uid_ref": {
+          "type": "string",
+          "minLength": 1,
+          "description": "uid_ref of the existing gateway in pam-environment.v1"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        },
+        "weight": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "health_check": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "interval_seconds": {
+          "type": "integer",
+          "minimum": 5,
+          "default": 30
+        },
+        "timeout_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10
+        },
+        "failure_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3
+        },
+        "recovery_threshold": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2
+        }
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "active_passive",
+            "active_active",
+            "weighted"
+          ],
+          "default": "active_passive"
+        },
+        "members": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        },
+        "health_check": {
+          "$ref": "#/$defs/health_check"
+        },
+        "failover_delay_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "session_persistence": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_instances": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Partial Commander apply: maximum gateway instances via `pam gateway set-max-instances`."
+        }
+      }
+    }
+  }
+}

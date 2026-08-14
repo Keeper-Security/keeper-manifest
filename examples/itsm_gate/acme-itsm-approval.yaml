@@ -1,0 +1,37 @@
+schema: itsm-approval-gate.v1
+name: acme-itsm-approval-gates
+version: "1"
+manager: keeper-manifest
+
+default_gate: prod-snow
+
+gates:
+  - name: prod-snow
+    platform: servicenow
+    instance_url_env: SERVICENOW_INSTANCE_URL
+    api_token_env: SNOW_API_TOKEN
+    change_category: normal
+    required_state: approved
+    policy: require_approved
+    assignment_group: "CAB-PAM-Security"
+    auto_create_ticket: false
+
+  - name: emergency-snow
+    platform: servicenow
+    instance_url_env: SERVICENOW_INSTANCE_URL
+    api_token_env: SNOW_API_TOKEN
+    change_category: emergency
+    required_state: approved_with_conditions
+    policy: require_implementation_window
+    assignment_group: "Emergency-CAB"
+    auto_create_ticket: false
+
+  - name: dev-jira
+    platform: jira_sm
+    instance_url_env: JIRA_INSTANCE_URL
+    api_token_env: JIRA_API_TOKEN
+    change_category: standard
+    required_state: approved
+    policy: block_on_pending
+    auto_create_ticket: true
+    ticket_template: "PAM-CHANGE-001"

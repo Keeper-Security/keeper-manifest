@@ -1,0 +1,229 @@
+"""``keeper-manifest staleness-report`` command."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import sys
+from datetime import UTC, datetime
+from typing import Any
+
+import click
+
+from keeper_manifest.cli._report import runner as keeper_runner
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.redact import redact
+
+EXIT_OK = 0
+EXIT_GENERIC = 1
+
+_ROTATION_TIME_KEYS = (
+    "timestamp",
+    "created",
+    "created_at",
+    "event_time",
+    "eventTime",
+    "last_rotation",
+    "lastRotated",
+)
+_UID_KEYS = ("resource_uid", "record_uid", "uid", "keeper_uid", "recordUid")
+_NAME_KEYS = ("resource_name", "record_title", "record_name", "name", "title")
+_TYPE_KEYS = ("resource_type", "record_type", "type")
+
+
+def _now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+def run_commander_json(argv: list[str]) -> Any:
+    raw = keeper_runner.run_keeper_batch(
+        argv,
+        keeper_bin=os.environ.get("KEEPER_BIN"),
+        config_file=os.environ.get("KEEPER_CONFIG"),
+        password=os.environ.get("KEEPER_PASSWORD"),
+    )
+    text = keeper_runner.extract_json_array_stdout(raw)
+    return json.loads(text or "[]")
+
+
+def discover_live_resources() -> list[dict[str, Any]]:
+    """Return a best-effort live PAM/KSM resource inventory.
+
+    Commander output varies by command/version, so this intentionally keeps the
+    shape loose and normalises downstream.
+    """
+    rows: list[dict[str, Any]] = []
+    for argv in (
+        ["pam", "gateway", "list", "--format", "json"],
+        ["pam", "project", "list", "--format", "json"],
+        ["secrets-manager", "app", "list", "--format", "json"],
+    ):
+        try:
+            payload = run_commander_json(argv)
+        except Exception:  # noqa: BLE001
+            continue
+        rows.extend(_coerce_list(payload))
+    return rows
+
+
+def build_staleness_rows(
+    audit_events: Any,
+    live_resources: list[dict[str, Any]],
+    *,
+    overdue_days: int,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    now = now or _now_utc()
+    live_by_uid = {uid: row for row in live_resources if (uid := _first_text(row, _UID_KEYS))}
+    latest_by_uid: dict[str, dict[str, Any]] = {}
+
+    for event in _coerce_list(audit_events):
+        if not isinstance(event, dict):
+            continue
+        uid = _first_text(event, _UID_KEYS)
+        rotated_at = _event_datetime(event)
+        if not uid or rotated_at is None:
+            continue
+        current = latest_by_uid.get(uid)
+        if current is None or rotated_at > current["rotated_at"]:
+            latest_by_uid[uid] = {"event": event, "rotated_at": rotated_at}
+
+    rows: list[dict[str, Any]] = []
+    for uid, rotation in latest_by_uid.items():
+        event = rotation["event"]
+        live = live_by_uid.get(uid, {})
+        rotated_at = rotation["rotated_at"]
+        age_days = max(0, int((now - rotated_at).total_seconds() // 86400))
+        rows.append(
+            {
+                "resource_uid": uid,
+                "resource_name": _first_text(live, _NAME_KEYS)
+                or _first_text(event, _NAME_KEYS)
+                or uid,
+                "resource_type": _first_text(live, _TYPE_KEYS)
+                or _first_text(event, _TYPE_KEYS)
+                or "unknown",
+                "last_rotated": rotated_at.isoformat(),
+                "age_days": age_days,
+                "status": _status(age_days, overdue_days),
+            }
+        )
+    return sorted(rows, key=lambda row: row["age_days"], reverse=True)
+
+
+@click.command("staleness-report")
+@click.option("--days", "overdue_days", default=90, show_default=True, type=click.IntRange(min=1))
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["text", "json", "csv"]),
+    default="text",
+    show_default=True,
+)
+def staleness_report_cmd(overdue_days: int, output_format: str) -> None:
+    """Report resources whose latest rotation is stale."""
+    try:
+        audit_events = run_commander_json(
+            ["audit-log", "report", "--format", "json", "--event-type", "rotation"]
+        )
+        rows = build_staleness_rows(
+            audit_events,
+            discover_live_resources(),
+            overdue_days=overdue_days,
+        )
+    except CapabilityError as exc:
+        click.echo(f"provider error: {redact(str(exc))}", err=True)
+        sys.exit(EXIT_GENERIC)
+    except Exception as exc:  # noqa: BLE001
+        click.echo(f"error: {redact(str(exc))}", err=True)
+        sys.exit(EXIT_GENERIC)
+
+    if output_format == "json":
+        click.echo(json.dumps({"rows": rows}, indent=2))
+    elif output_format == "csv":
+        click.echo(_render_csv(rows), nl=False)
+    else:
+        _render_text(rows)
+    sys.exit(EXIT_OK)
+
+
+def _render_text(rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        click.echo("No rotation events found.")
+        return
+    click.echo("resource_uid | resource_name | resource_type | last_rotated | age_days | status")
+    for row in rows:
+        click.echo(
+            "{resource_uid} | {resource_name} | {resource_type} | {last_rotated} | "
+            "{age_days} | {status}".format(**row)
+        )
+
+
+def _render_csv(rows: list[dict[str, Any]]) -> str:
+    fields = [
+        "resource_uid",
+        "resource_name",
+        "resource_type",
+        "last_rotated",
+        "age_days",
+        "status",
+    ]
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=fields, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue()
+
+
+def _status(age_days: int, overdue_days: int) -> str:
+    if age_days > overdue_days:
+        return "OVERDUE"
+    if age_days >= 30:
+        return "WARN"
+    return "OK"
+
+
+def _event_datetime(row: dict[str, Any]) -> datetime | None:
+    value = _first_text(row, _ROTATION_TIME_KEYS)
+    if not value:
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _first_text(row: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = row.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return ""
+
+
+def _coerce_list(payload: Any) -> list[Any]:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("rows", "events", "records", "resources", "result", "data"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+        return [payload]
+    return []
+
+
+__all__ = [
+    "build_staleness_rows",
+    "discover_live_resources",
+    "run_commander_json",
+    "staleness_report_cmd",
+]

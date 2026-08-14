@@ -1,0 +1,57 @@
+# =============================================================================
+# SHOWCASE · Healthcare (PacificCare) · PAM CONNECTION PROFILES
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   pam-connection-profile.v1 ... PARTIAL (live with caveats - profile fields
+#                                 map to PAM connection tuning; some advanced
+#                                 keys depend on Commander/gateway version).
+#
+# AUTH CONTEXT: MC-admin auth (PacificCare). Reusable connection profiles for
+#   EHR/LIMS access with high-fidelity recording (21 CFR Part 11).
+#
+# SANITIZED: proxy host is *.example.invalid; launch_credentials logical ref.
+# =============================================================================
+schema: pam-connection-profile.v1
+name: pacificcare-connection-profiles
+version: "1"
+manager: keeper-manifest-showcase
+
+profiles:
+  - name: ehr-rdp-recorded
+    description: "EHR jump-host RDP - full recording, no drive redirect (PHI)"
+    protocol: rdp
+    recording_quality: high
+    session_timeout_minutes: 120
+    idle_timeout_minutes: 15
+    rdp:
+      port: 3389
+      color_depth: 24
+      width: 1920
+      height: 1080
+      enable_drive_redirection: false
+
+  - name: lims-ssh-standard
+    description: "LIMS server SSH - high recording, 1h timeout"
+    protocol: ssh
+    launch_credentials: pamUser.pacificcare-lims-launch
+    recording_quality: high
+    session_timeout_minutes: 60
+    idle_timeout_minutes: 15
+    max_concurrent_sessions: 5
+    ssh:
+      port: 22
+      host_key_checking: true
+      compression: true
+      keepalive_interval: 30
+
+  - name: results-postgres-prod
+    description: "Results database PostgreSQL - SSL verify-full"
+    protocol: postgres
+    recording_quality: medium
+    session_timeout_minutes: 30
+    idle_timeout_minutes: 5
+    max_concurrent_sessions: 20
+    database:
+      ssl_mode: verify-full
+      connection_timeout_seconds: 10
+      max_connections: 20

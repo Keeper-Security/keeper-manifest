@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/pipeline-ephemeral-environment/pipeline-ephemeral-environment.v1.schema.json",
+  "title": "pipeline-ephemeral-environment.v1",
+  "description": "Pipeline ephemeral environment \u2014 declare CI/CD pipeline-scoped PAM environments with auto-teardown policies. Offline validation; Commander apply awaits pipeline environment API GA.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:pipeline-ephemeral-environment.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "pipeline-ephemeral-environment.v1",
+      "description": "Must be 'pipeline-ephemeral-environment.v1'"
+    }
+  }
+}

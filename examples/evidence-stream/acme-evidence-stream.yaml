@@ -1,0 +1,44 @@
+schema: continuous-evidence-stream.v1
+name: acme-continuous-evidence
+version: "1"
+manager: keeper-manifest
+
+frameworks:
+  - fedramp-high
+  - soc2-type2
+
+schedule: daily
+storage:
+  backend: s3
+  bucket: acme-compliance-evidence
+  prefix: keeper-manifest-evidence/fedramp/
+  region: us-east-1
+  credential_env_var: AWS_CREDENTIALS
+  retention_days: 365
+
+alert_on_failure: true
+
+entries:
+  - control_id: AC-2
+    description: "Account management - privileged accounts"
+    report: compliance-report
+    report_args: ["--sanitize-uids"]
+    evidence_file_prefix: ac-2-account-mgmt
+
+  - control_id: AC-17
+    description: "Remote access - PAM gateway configurations"
+    report: security-audit-report
+    report_args: ["--sanitize-uids", "--quiet"]
+    evidence_file_prefix: ac-17-remote-access
+
+  - control_id: IA-5
+    description: "Authenticator management - password rotation"
+    report: password-report
+    report_args: ["--sanitize-uids"]
+    evidence_file_prefix: ia-5-password-rotation
+
+  - control_id: CC6.1
+    description: "SOC2 - logical access controls"
+    report: compliance-report
+    report_args: []
+    evidence_file_prefix: cc61-logical-access

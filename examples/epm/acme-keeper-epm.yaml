@@ -1,0 +1,28 @@
+# Example: keeper-epm.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: KeeperEpm metadata.name: acme-elevations
+schema: keeper-epm.v1
+watchlists:
+  - uid_ref: wl.admin-tools
+    name: Trusted admin CLI
+    description: Signed admin utilities for platform hosts
+    policy_type: allowlist
+    entries: ["/usr/bin/sudo", "C:\\Program Files\\Keeper\\*.exe"]
+
+policies:
+  - uid_ref: pol.dev-elevate
+    name: Developer elevation
+    elevation_type: approval
+    target_users: ["devlead@acme.example.com"]
+    target_groups: ["developers"]
+    application_patterns: ["keeper://epm/apps/dev-tools/*"]
+
+approvers:
+  - uid_ref: apr.platform
+    name: Platform approvers
+    email: approvals@acme.example.com
+    scope_uid_refs: [pol.dev-elevate]
+
+audit_config:
+  retention_days: 365
+  alert_on_denied: true
+  export_format: json

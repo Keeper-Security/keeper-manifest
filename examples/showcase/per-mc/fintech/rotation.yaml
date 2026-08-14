@@ -1,0 +1,32 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian) · ROTATION POLICY
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   rotation-policy.v1 ........... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Meridian). Pair with ../fintech/workflow.yaml for
+#   the human approval gate on the same record.
+#
+# SANITIZED: notification target is an @example.com placeholder.
+# =============================================================================
+schema: rotation-policy.v1
+name: meridian-rotation
+version: "1"
+manager: keeper-manifest-showcase
+
+policies:
+  - name: meridian-advisory-rotation
+    description: "Weekly rotation window on the advisory rotation-target record"
+    applies_to:
+      - keeper-vault:records:rec.meridian.rotation-target
+    schedule:
+      type: cron
+      cron: "0 5 * * 1"
+      window_start: "04:00"
+      window_end: "06:00"
+    notification:
+      mode: email
+      target: "secops@meridian-trust.example.com"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true

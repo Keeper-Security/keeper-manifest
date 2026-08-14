@@ -1,0 +1,28 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian) · WORKFLOW (approval gate)
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-workflow.v1 ........... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Meridian). Requires an approver to sign off
+#   before changes to the rotation-target record fire (pairs with rotation.yaml).
+#
+# SANITIZED: approver email is an @example.com placeholder.
+# =============================================================================
+schema: keeper-workflow.v1
+
+approvers:
+  - uid_ref: approver.meridian.ciso
+    name: "Meridian CISO"
+    email: ciso@meridian-trust.example.com
+
+workflows:
+  - uid_ref: wf.meridian.rotation-approval
+    name: "Meridian - approve before rotation-target changes"
+    resource_uid_ref: keeper-vault:records:rec.meridian.rotation-target
+    approver_uid_refs:
+      - keeper-workflow:approvers:approver.meridian.ciso
+    enabled: true
+
+requests: []
+states: []

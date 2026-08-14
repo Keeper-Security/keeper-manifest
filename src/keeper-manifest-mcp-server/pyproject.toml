@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "keeper-manifest-mcp-server"
+version = "0.1.0"
+description = "Offline Keeper Manifest MCP server: read and propose only, never apply."
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Keeper Security Engineering" }]
+keywords = ["keeper", "manifest", "mcp", "ai-agent", "claude", "cursor"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: System :: Systems Administration",
+]
+dependencies = [
+  "mcp>=1.0.0",
+  "pyyaml>=6.0",
+  "pydantic>=2.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Keeper-Security/keeper-manifest"
+Repository = "https://github.com/Keeper-Security/keeper-manifest"
+Issues = "https://github.com/Keeper-Security/keeper-manifest/issues"
+Changelog = "https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md"
+Security = "https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md"
+License = "https://github.com/Keeper-Security/keeper-manifest/blob/main/LICENSE"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff==0.15.10", "mypy"]
+test = ["pytest>=8.0"]
+
+[project.scripts]
+keeper-manifest-mcp-server = "keeper_manifest_mcp_server.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["keeper_manifest_mcp_server"]
+artifacts = ["keeper_manifest_mcp_server/py.typed"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

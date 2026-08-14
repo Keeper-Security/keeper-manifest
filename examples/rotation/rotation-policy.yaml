@@ -1,0 +1,23 @@
+# Example: rotation-policy.v1 | docs.keeper.io
+# Operator envelope: apiVersion: keeper.io/v1 kind: RotationPolicy metadata.name: prod-pam-daily-rotation
+schema: rotation-policy.v1
+name: prod-pam-daily-rotation
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: prod-linux-pam-daily
+    description: "Daily password rotation for production PAM Linux machines"
+    applies_to:
+      - res.prod-pam-web-01
+    schedule:
+      type: cron
+      cron: "0 3 * * *"
+      window_start: "02:00"
+      window_end: "04:00"
+    notification:
+      mode: email
+      target: "pam-ops@example.com"
+      on_success: true
+      on_failure: true
+    pause_on_failure: true

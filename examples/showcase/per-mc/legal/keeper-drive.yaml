@@ -1,0 +1,15 @@
+# =============================================================================
+# SHOWCASE · Legal (Hartwell & Crane) · KEEPER DRIVE
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-drive.v1 ............. PARTIAL (preview/private per CAPABILITY_STATUS -
+#                                validate + mock plan only; apply path not GA).
+#
+# AUTH CONTEXT: MC-admin auth (Hartwell). Evidence-folder envelope for matter
+#   document storage. Kept to the empty validating envelope until apply is GA.
+# =============================================================================
+schema: keeper-drive.v1
+
+folders: []
+files: []
+shares: []

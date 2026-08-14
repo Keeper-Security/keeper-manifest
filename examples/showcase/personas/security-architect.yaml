@@ -1,0 +1,39 @@
+# =============================================================================
+# PERSONA · SECURITY ARCHITECT
+# =============================================================================
+# WHO: sets enterprise-wide password / sharing / 2FA posture.
+# AUTH CONTEXT: MC-ADMIN auth.
+# FAMILY: keeper-policy.v1 - Commander-backed (LIVE-capable).
+# SANITIZED: role_uid_refs are logical (resolve against your enterprise roles).
+# =============================================================================
+schema: keeper-policy.v1
+name: persona-security-architect
+manager: keeper-manifest-showcase
+
+password_policies:
+  - uid_ref: policy.persona.password.admins
+    name: "Admin password posture"
+    description: "Strong passwords + 90-day max age for all admin roles."
+    role_uid_ref: keeper-enterprise:roles:role.persona.security-admin
+    min_length: 16
+    min_digits: 1
+    min_uppercase: 1
+    min_lowercase: 1
+    min_special: 1
+    max_age_days: 90
+    reuse_restrict_days: 365
+    mask_passwords_while_editing: true
+
+two_factor_policies:
+  - uid_ref: policy.persona.2fa.admins
+    name: "Admin 2FA"
+    description: "Phishing-resistant 2FA on admin roles."
+    role_uid_ref: keeper-enterprise:roles:role.persona.security-admin
+    require_two_factor: true
+    duration_web: login
+    duration_mobile: 12_hours
+    duration_desktop: 12_hours
+    restrict_text: true
+    restrict_google: false
+    restrict_security_keys: false
+    require_security_key_pin: true

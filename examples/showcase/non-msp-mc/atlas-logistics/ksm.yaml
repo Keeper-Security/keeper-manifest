@@ -1,0 +1,32 @@
+# =============================================================================
+# STANDALONE (non-MSP) · Atlas Logistics · KSM
+# =============================================================================
+# FAMILY: keeper-ksm.v1 - Commander-backed (LIVE-capable).
+# AUTH CONTEXT: Atlas's own enterprise-admin auth (NO target_mc - standalone).
+# FOOTGUN: re-run plan after first apply (token residual = convergence).
+# SANITIZED: app names illustrative.
+# =============================================================================
+schema: keeper-ksm.v1
+
+metadata:
+  description: "Atlas TMS + carrier-API KSM apps"
+
+apps:
+  - uid_ref: ksm.atlas.tms
+    name: "atlas-tms-integration"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+clients:
+  - uid_ref: dev.atlas.tms-svc
+    app_uid_ref: keeper-ksm:apps:ksm.atlas.tms
+    name: "atlas-tms-service"
+    count: 1
+
+tokens:
+  - uid_ref: tok.atlas.tms-bootstrap
+    name: "atlas-tms-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.atlas.tms
+    one_time: true
+    expiry: "24h"

@@ -1,0 +1,26 @@
+# Example: keeper-workflow.v1 | docs.keeper.io
+# Operator: apiVersion: keeper.io/v1 kind: KeeperWorkflow metadata.name: prod-pam-approval (allowed hours via PAM/Commander)
+schema: keeper-workflow.v1
+
+approvers:
+  - uid_ref: approver.prod-sre
+    name: Production SRE
+    email: sre-lead@example.com
+
+workflows:
+  - uid_ref: workflow.prod-pam-gate
+    name: Production PAM access - approval required
+    resource_uid_ref: keeper-vault:records:prod-linux-pam
+    approver_uid_refs:
+      - keeper-workflow:approvers:approver.prod-sre
+
+requests:
+  - uid_ref: request.ops-breakfix
+    workflow_uid_ref: keeper-workflow:workflows:workflow.prod-pam-gate
+    requester: ops@example.com
+    reason: "Approved change window 02:00-04:00 UTC only"
+
+states:
+  - uid_ref: state.ops-breakfix
+    workflow_uid_ref: keeper-workflow:workflows:workflow.prod-pam-gate
+    status: pending

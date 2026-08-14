@@ -1,0 +1,45 @@
+kind: keeper-manifest-demo.v1
+scope: lab
+principals:
+  - uid: p.alice
+    name: Alice Demo
+    kind: user
+  - uid: p.bob
+    name: Bob Demo
+    kind: user
+  - uid: team.ops
+    name: Operations
+    kind: team
+records:
+  - uid: rec.db.prod
+    title: Production Database Login
+    kind: credential
+    scope: lab
+    last_rotated: "2026-04-30"
+    rotation_settings:
+      cadence_days: 30
+      method: mock
+    grants:
+      users:
+        - p.alice
+      teams:
+        - team.ops
+    secret_value: DUMMY_SECRET_VALUE
+  - uid: rec.api.deploy
+    title: Deployment API Token
+    kind: credential
+    scope: lab
+    last_rotated: "2026-04-20"
+    rotation_settings:
+      cadence_days: 14
+      method: mock
+    grants:
+      users:
+        - p.bob
+      teams:
+        - team.ops
+    token: DUMMY_TOKEN_VALUE
+policy:
+  max_age_days_per_class:
+    default: 365
+

@@ -1,0 +1,9 @@
+schema: keeper-automator.v1
+automators:
+  - uid_ref: automator.acme.device-approval
+    name: acme-device-approval-automator
+    node_id: 0
+    url: https://automator.example.com/keeper
+    enabled: true
+    skills:
+      - device

@@ -1,0 +1,12 @@
+# =============================================================================
+# SHOWCASE · Retail (Prism) · INTEGRATIONS - EVENTS
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-integrations-events.v1 ... PARTIAL (live with caveats - event-routing
+#                                     integration surface is partially wired).
+#
+# AUTH CONTEXT: MC-admin auth (Prism). Event routing to downstream integrations.
+#   Kept minimal (schema permits a name-only envelope) to stay clean offline.
+# =============================================================================
+schema: keeper-integrations-events.v1
+name: prism-event-routing

@@ -1,0 +1,48 @@
+# =============================================================================
+# SHOWCASE · FinTech (Meridian) · VAULT SHARING
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-vault-sharing.v1 ...... Commander-backed (LIVE-capable)
+#
+# AUTH CONTEXT: MC-admin auth (Meridian). Grants on the shared folder that holds
+#   the PAM-mirror credentials created in ../fintech/vault.yaml.
+#
+# SANITIZED: @example.com grantees; record refs are logical uid_refs.
+# =============================================================================
+schema: keeper-vault-sharing.v1
+
+shared_folders:
+  - uid_ref: sf.meridian.pam-mirror
+    path: /Meridian/PAM Mirror
+    defaults:
+      manage_users: false
+      manage_records: true
+      can_edit: true
+      can_share: false
+
+share_records:
+  - uid_ref: share.meridian.advisory-db.ciso
+    record_uid_ref: keeper-vault:records:rec.meridian.advisory-db
+    user_email: ciso@meridian-trust.example.com
+    permissions:
+      can_edit: false
+      can_share: false
+
+share_folders:
+  - kind: grantee
+    uid_ref: sf.meridian.pam-mirror.team.security
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.meridian.pam-mirror
+    grantee:
+      kind: team
+      team_uid_ref: keeper-enterprise:teams:team.meridian.security
+    permissions:
+      manage_records: true
+      manage_users: false
+
+  - kind: default
+    uid_ref: sf.meridian.pam-mirror.default
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:sf.meridian.pam-mirror
+    target: grantee
+    permissions:
+      manage_records: true
+      manage_users: false

@@ -1,0 +1,4 @@
+# Minimal target-MC manifest. It declares no vault changes; `keeper-manifest plan` uses it
+# only to prove the target-admin Commander config can authenticate.
+schema: keeper-vault.v1
+records: []

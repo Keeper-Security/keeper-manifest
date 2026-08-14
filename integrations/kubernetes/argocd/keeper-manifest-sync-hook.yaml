@@ -1,0 +1,94 @@
+# ArgoCD Resource Hook - Keeper Manifest sync
+# Place this in the same git repo as your Keeper Manifest manifests.
+# ArgoCD runs this Job before syncing other resources.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keeper-manifest-sync
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: keeper-manifest-sync
+          # Pinned by digest (multi-arch index), not mutable tag, so a repointed
+          # "3.11.11-slim-bookworm" tag can't silently change what this hook runs.
+          image: python:3.11.11-slim-bookworm@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -euo pipefail
+              # -c pins every transitive dependency to the exact version tracked in
+              # this repo's examples/deploy/requirements-pinned.txt, so a compromised/confused
+              # transitive package can't silently resolve to a malicious newer release
+              # at container start. Populate the ConfigMap from that file at release time.
+              pip install --quiet --no-cache-dir -c /pinned-deps/requirements-pinned.txt "keeper-manifest==0.1.0"
+              keeper-manifest validate /manifests/environment.yaml
+              keeper-manifest apply /manifests/environment.yaml --auto-approve
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - name: manifests
+              mountPath: /manifests
+            - name: pinned-deps
+              mountPath: /pinned-deps
+          env:
+            - name: KEEPER_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: keeper-credentials
+                  key: email
+            - name: KEEPER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keeper-credentials
+                  key: password
+            # SECURITY: sourced from a distinct Secret so that read access to
+            # `keeper-credentials` alone does not also expose the TOTP seed,
+            # which would otherwise defeat MFA. Operators must provision
+            # `keeper-credentials-totp` separately with tighter RBAC than
+            # `keeper-credentials`.
+            - name: KEEPER_TOTP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: keeper-credentials-totp
+                  key: totpSecret
+      volumes:
+        - name: manifests
+          configMap:
+            name: keeper-manifest-manifests
+        - name: pinned-deps
+          configMap:
+            # Populate from this repo's examples/deploy/requirements-pinned.txt at release time.
+            name: keeper-manifest-pinned-deps
+# ---
+# Kubernetes Secret for Keeper credentials (populate from KSM or external secret)
+# apiVersion: v1
+# kind: Secret
+# metadata:
+#   name: keeper-credentials
+# type: Opaque
+# data:
+#   email: <base64>
+#   password: <base64>
+# ---
+# SECURITY: keep the TOTP seed in a SEPARATE Secret with tighter RBAC than
+# keeper-credentials, so that read access to one does not also grant the
+# other factor (which would defeat MFA).
+# apiVersion: v1
+# kind: Secret
+# metadata:
+#   name: keeper-credentials-totp
+# type: Opaque
+# data:
+#   totpSecret: <base64>

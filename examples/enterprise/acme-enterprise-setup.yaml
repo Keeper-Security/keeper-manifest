@@ -1,0 +1,79 @@
+# ACME enterprise setup: nodes, users, roles, and teams.
+schema: keeper-enterprise.v1
+
+nodes:
+  - uid_ref: node.acme.root
+    name: ACME Root
+
+  - uid_ref: node.acme.security
+    name: Security
+    parent_uid_ref: keeper-enterprise:nodes:node.acme.root
+
+  - uid_ref: node.acme.platform
+    name: Platform Engineering
+    parent_uid_ref: keeper-enterprise:nodes:node.acme.root
+
+users:
+  - uid_ref: user.acme.alice
+    email: alice@acme.example
+    name: "Alice Nguyen"
+    node_uid_ref: keeper-enterprise:nodes:node.acme.security
+    job_title: Security Engineer
+    role_uid_refs:
+      - keeper-enterprise:roles:role.acme.security-admin
+    team_uid_refs:
+      - keeper-enterprise:teams:team.acme.security
+
+  - uid_ref: user.acme.bob
+    email: bob@acme.example
+    name: "Bob Jones"
+    node_uid_ref: keeper-enterprise:nodes:node.acme.platform
+    job_title: Platform Engineer
+    role_uid_refs:
+      - keeper-enterprise:roles:role.acme.pam-operator
+    team_uid_refs:
+      - keeper-enterprise:teams:team.acme.platform
+
+roles:
+  - uid_ref: role.acme.security-admin
+    name: ACME Security Admin
+    node_uid_ref: keeper-enterprise:nodes:node.acme.security
+    user_uid_refs:
+      - keeper-enterprise:users:user.acme.alice
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.acme.security
+    privileges:
+      - manage_nodes
+      - manage_roles
+    visible_below: true
+
+  - uid_ref: role.acme.pam-operator
+    name: ACME PAM Operator
+    node_uid_ref: keeper-enterprise:nodes:node.acme.platform
+    user_uid_refs:
+      - keeper-enterprise:users:user.acme.bob
+    managed_node_uid_refs:
+      - keeper-enterprise:nodes:node.acme.platform
+    privileges:
+      - manage_pam
+
+teams:
+  - uid_ref: team.acme.security
+    name: ACME Security
+    node_uid_ref: keeper-enterprise:nodes:node.acme.security
+    user_uid_refs:
+      - keeper-enterprise:users:user.acme.alice
+    role_uid_refs:
+      - keeper-enterprise:roles:role.acme.security-admin
+    restrict_edit: false
+    restrict_share: true
+
+  - uid_ref: team.acme.platform
+    name: ACME Platform
+    node_uid_ref: keeper-enterprise:nodes:node.acme.platform
+    user_uid_refs:
+      - keeper-enterprise:users:user.acme.bob
+    role_uid_refs:
+      - keeper-enterprise:roles:role.acme.pam-operator
+    restrict_edit: false
+    restrict_share: false

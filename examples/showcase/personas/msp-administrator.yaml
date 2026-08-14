@@ -1,0 +1,37 @@
+# =============================================================================
+# PERSONA · MSP ADMINISTRATOR
+# =============================================================================
+# WHO: the MSP operator who owns the parent tenant and provisions MCs.
+# AUTH CONTEXT: MSP-PARENT auth. This is the ONLY persona that creates MCs.
+# FAMILY: msp-environment.v1 - Commander-backed (LIVE-capable).
+# SLICE: a 3-MC onboarding wave (subset of 00-msp-universe.yaml).
+# SANITIZED: fictional MCs; illustrative seats.
+# =============================================================================
+schema: msp-environment.v1
+name: persona-msp-administrator
+manager: keeper-manifest-showcase
+
+managed_companies:
+  - name: "Meridian Trust Partners"
+    plan: enterprise
+    seats: 200
+    file_plan: STORAGE_1TB
+    addons:
+      - name: privileged_access_manager
+        seats: 150
+  - name: "Helix Diagnostics Inc"
+    plan: enterprise
+    seats: 150
+    file_plan: STORAGE_1TB
+    addons:
+      - name: compliance_report
+        seats: 150
+  - name: "Prism Marketplace"
+    plan: enterprise
+    seats: 180
+    file_plan: STORAGE_1TB
+    addons:
+      - name: secrets_manager
+        seats: 80
+
+policies: {}

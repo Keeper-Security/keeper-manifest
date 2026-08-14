@@ -1,0 +1,35 @@
+# Example: keeper-vault-sharing.v1 | docs.keeper.io
+# Declarative shared folder with user grants.
+# Run:
+#   keeper-manifest validate examples/vault/keeper-vault-sharing.yaml
+schema: keeper-vault-sharing.v1
+
+shared_folders:
+  - uid_ref: acme.sf.devops
+    path: /Shared/DevOps
+    defaults:
+      manage_users: false
+      manage_records: true
+      can_edit: true
+      can_share: false
+
+share_folders:
+  - kind: grantee
+    uid_ref: sf.devops.user.alice
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:acme.sf.devops
+    grantee:
+      kind: user
+      user_email: alice@acme.com
+    permissions:
+      manage_records: true
+      manage_users: false
+
+  - kind: grantee
+    uid_ref: sf.devops.user.bob
+    shared_folder_uid_ref: keeper-vault-sharing:shared_folders:acme.sf.devops
+    grantee:
+      kind: user
+      user_email: bob@acme.com
+    permissions:
+      manage_records: false
+      manage_users: false

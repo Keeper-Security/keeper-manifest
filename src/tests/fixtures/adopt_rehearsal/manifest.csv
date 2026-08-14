@@ -1,0 +1,5 @@
+uid,title,type,folder_path,shared_folder_uid,owner_email,migrated_at,dsk_adoptable
+R001aaaaaaaaaaaaaaa,Rehearsal-Login-1,login,/Shared/Engineering,SF_ENG_001,alice@rehearsal.anon,2026-05-09T01:00:01Z,true
+R002bbbbbbbbbbbbbbb,Rehearsal-Login-2,login,/Shared/Engineering,SF_ENG_001,bob@rehearsal.anon,2026-05-09T01:00:02Z,true
+R003ccccccccccccccc,Rehearsal-Note-1,secureNote,/Shared/HR,SF_HR_001,carol@rehearsal.anon,2026-05-09T01:00:03Z,true
+R004ddddddddddddddd,Rehearsal-Legacy,login,/Shared/Engineering,SF_ENG_001,dave@rehearsal.anon,2026-05-09T01:00:04Z,false

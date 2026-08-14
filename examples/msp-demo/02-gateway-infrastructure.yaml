@@ -1,0 +1,80 @@
+# =============================================================================
+# GATEWAY INFRASTRUCTURE - 4 PAM gateways on a private lab host
+# =============================================================================
+# gw.msp.core         reference_existing - AcmeFinTech PAM Gateway (already in
+#                     a redacted lab tenant (live UID intentionally omitted).
+#                     This is the original demo gateway.
+#
+# gw.healthcare-01    mode: create - new KSM app + gateway in enterprise.
+# gw.saas-01          mode: create - new KSM app + gateway in enterprise.
+# gw.ot-01            mode: create - new KSM app + gateway in enterprise.
+#
+# After applying, the 3 new gateways need to be re-registered on lab:
+#   1. Get OTT from the vault record created by this apply.
+#   2. Re-register each gateway using the operator's private deployment tooling.
+#
+# PAM configurations (all reference_existing against real UIDs in enterprise):
+#   cfg.fintech.core    → AcmeFinTech - Core PAM Configuration (live UID omitted)
+#   cfg.healthcare.core → created after Healthcare gateway comes online
+#   cfg.saas.core       → created after SaaS gateway comes online
+#   cfg.ot.core         → created after OT gateway comes online
+#   cfg.legal.core      → created after Healthcare gateway comes online (shared)
+#
+# Usage:
+#   keeper-manifest validate --provider commander examples/msp-demo/02-gateway-infrastructure.yaml
+#   keeper-manifest plan     --provider commander examples/msp-demo/02-gateway-infrastructure.yaml
+#   keeper-manifest apply    --provider commander examples/msp-demo/02-gateway-infrastructure.yaml
+# =============================================================================
+
+schema: pam-environment.v1
+version: "1"
+name: acme-demo-gateway-infrastructure
+
+shared_folders:
+  resources:
+    uid_ref: sf.msp.gw-infrastructure
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+
+  - uid_ref: gw.msp.core
+    name: "AcmeFinTech - PAM Gateway"
+    mode: reference_existing
+    # Live UID and KSM app UID are resolved from the operator's tenant.
+
+  - uid_ref: gw.healthcare-01
+    name: "GW-HEALTHCARE-01"
+    mode: create
+    ksm_application_name: keeper-manifest-gw-healthcare-01
+    # After apply: get OTT from vault and re-register the private lab container.
+
+  - uid_ref: gw.saas-01
+    name: "GW-SAAS-01"
+    mode: create
+    ksm_application_name: keeper-manifest-gw-saas-01
+
+  - uid_ref: gw.ot-01
+    name: "GW-OT-01"
+    mode: create
+    ksm_application_name: keeper-manifest-gw-ot-01
+
+
+# NOTE: PAM configurations CANNOT be created in the same manifest as new gateways
+# (they require the gateway to already exist in Keeper before import).
+# After the gateways come online, create their PAM configs via:
+#   keeper pam config new --gateway GW-HEALTHCARE-01 --name "Healthcare - Core PAM Configuration"
+#   (etc.)
+# Then update the industry PAM manifests with the real config UIDs.
+#
+# FinTech already has a PAM config in the operator's tenant so it is referenced
+# directly in fintech-pam.yaml as mode: reference_existing.
+#
+# Created PAM configs (post-gateway-apply, 2026-05-15):
+# | cfg.fintech.core    | AcmeFinTech - Core PAM Configuration   | <live UID> | gateway: <live UID> |
+# | cfg.healthcare.core | Healthcare - Core PAM Configuration     | TBD (create after GW comes online) |
+# | cfg.saas.core       | SaaS & Retail - Core PAM Configuration  | TBD |
+# | cfg.ot.core         | OT/Manufacturing - Core PAM Config      | TBD |
+# | cfg.legal.core      | Legal & Professional - PAM Config       | TBD |

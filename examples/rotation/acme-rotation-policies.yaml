@@ -1,0 +1,38 @@
+schema: rotation-policy.v1
+name: acme-rotation-policies
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: prod-90-day
+    description: "Production resources: rotate every 90 days in maintenance window"
+    applies_to:
+      - res.db-prod
+      - res.app-server-prod
+    schedule:
+      type: interval
+      interval_hours: 2160    # 90 days
+      window_start: "02:00"
+      window_end: "04:00"
+    password:
+      min_length: 32
+      require_special: true
+    notification:
+      mode: slack
+      on_failure: true
+    pause_on_failure: true
+
+  - name: break-glass-on-use
+    description: "Break-glass accounts: rotate after every use"
+    applies_to:
+      - res.break-glass-admin
+    schedule:
+      type: on_use
+    password:
+      min_length: 48
+      require_special: true
+    notification:
+      mode: email
+      target: "security@acme.com"
+      on_success: true
+      on_failure: true

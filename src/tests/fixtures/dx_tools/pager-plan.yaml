@@ -1,0 +1,25 @@
+apiVersion: keeper-manifest.dev/v1
+kind: PlanPreview
+metadata:
+  name: "${KEEPER_MANIFEST_DEMO_PREFIX}-pager-plan-demo"
+plan:
+  changes:
+    - action: add
+      kind: principal
+      uid: principal.alice
+      name: alice@acme.example
+      what: grant operator access for the fintech tenant
+      blast_radius: tenant alpha-bank
+    - action: update
+      kind: database
+      uid: record.prod-db
+      name: prod-db
+      what: rotate database password and refresh dependent login
+      blast_radius: production
+    - action: conflict
+      kind: policy
+      uid: policy.break-glass
+      name: break-glass
+      what: manual approval required before broadening access
+      blast_radius: production break-glass users
+

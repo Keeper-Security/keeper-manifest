@@ -1,0 +1,47 @@
+# ACME SCIM gallery: endpoint plus push mapping for users, teams, and roles.
+schema: keeper-scim.v1
+name: acme-scim
+description: "Declarative SCIM push configuration for Acme workforce identities."
+
+nodes:
+  - uid_ref: node.acme.root
+    name: Acme Corp
+    parent_uid_ref: null
+
+  - uid_ref: node.acme.idp
+    name: Identity Provider Imports
+    parent_uid_ref: node.acme.root
+
+roles:
+  - uid_ref: role.acme.scim-user
+    name: SCIM Provisioned User
+    node_uid_ref: node.acme.idp
+    enforce_2fa: true
+    disable_offline_mode: true
+
+teams:
+  - uid_ref: team.acme.engineering
+    name: Engineering from IdP
+    node_uid_ref: node.acme.idp
+    member_uid_refs:
+      - user.acme.alice
+    restrict_edit: false
+    restrict_share: true
+
+users:
+  - uid_ref: user.acme.alice
+    email: alice@acme.example
+    display_name: "Alice Nguyen"
+    role_uid_refs:
+      - role.acme.scim-user
+    team_uid_refs:
+      - team.acme.engineering
+    node_uid_ref: node.acme.idp
+
+endpoints:
+  - uid_ref: scim.acme.google
+    node_id: acme-google-workspace
+    push_type: all
+    prefix: acme
+    source: google
+    creds_record_uid: keeper-vault:records:rec.acme.scim.google-creds

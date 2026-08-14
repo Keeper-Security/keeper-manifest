@@ -1,0 +1,12 @@
+schema: gateway-ha.v1
+name: acme-gateway-max-instances
+version: "1"
+manager: keeper-manifest
+
+# Quick-win example: max_instances is the single gateway-ha.v1 field with a
+# live Commander apply path (`pam gateway set-max-instances`). Full HA topology
+# (members/strategy/health_check) validates offline and plans under mock, but
+# has no Commander verb yet - see x-keeper-planned in the schema.
+clusters:
+  - name: edge-prod-gateway
+    max_instances: 3

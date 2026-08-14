@@ -1,0 +1,3 @@
+ok: jit-access.v1 (1 targets)
+
+EXIT=0

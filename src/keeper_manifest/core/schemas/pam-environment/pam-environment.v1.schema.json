@@ -1,0 +1,1559 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/pam-environment.v1.schema.json",
+  "title": "Keeper Manifest PAM v1",
+  "description": "Declarative manifest for KeeperPAM. Superset-compatible with the `pam project import` JSON shipped by Commander; see Commander/keepercommander/commands/pam_import/README.md for the authoritative field list.",
+  "x-keeper-live-proof": {
+    "status": "live-proven",
+    "evidence": [
+      "scripts/smoke/scenarios.py",
+      "docs/live-proof/keeper-pam-environment.v1.89047920.machine.sanitized.json",
+      "docs/live-proof/keeper-pam-environment.v1.89047920.rbi.sanitized.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-rbi.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-rbi.md",
+      "docs/live-proof/2026-07-01-commander-18.0.9-machine.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-machine.md",
+      "docs/live-proof/2026-07-01-commander-18.0.9-ai.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-ai.md",
+      "docs/live-proof/2026-07-01-commander-18.0.9-workflow.json",
+      "docs/live-proof/2026-07-01-commander-18.0.9-workflow.md"
+    ],
+    "since_pin": "8372b86d",
+    "notes": "2026-07-01 Commander 18.0.9 live proof re-confirmed create -> marker -> clean re-plan for reference_existing PAM resources after fixing folder-scope readback. Proven: pamRemoteBrowser RBI options plus connection allow_file_uploads/allow_file_downloads/session_persistence; pamMachine connection.scrollback/rotate_on_termination/clear_launch_user; connection.ai enabled/session_terminate. Workflow inline alias (pam_settings.options.workflow -> workflow_settings) proven: approvals_needed:0 (no approver) and approvals_needed:1 with a nested pamUser approver both apply -> marker -> clean re-plan (workflow_settings is write-only; Commander exposes no workflow readback, so it is suppressed when live is None, like ssl_verification). Broader connection_ai_settings stays guarded until separately proven.",
+    "tested": "2026-07-01",
+    "test_environment": "lab"
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "pam-environment.v1",
+      "description": "Optional explicit family pin (same as other keeper_* families). Legacy manifests omit this key."
+    },
+    "version": {
+      "$ref": "#/$defs/manifest_version"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/project"
+      },
+      "default": [],
+      "maxItems": 1
+    },
+    "shared_folders": {
+      "$ref": "#/$defs/shared_folders_block",
+      "default": {}
+    },
+    "gateways": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateway"
+      },
+      "default": []
+    },
+    "pam_configurations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/pam_configuration"
+      },
+      "default": []
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/resource"
+      },
+      "default": []
+    },
+    "users": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/user_any"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "manifest_version": {
+      "type": "string",
+      "const": "1",
+      "x-keeper-deprecated": {
+        "since-pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+        "remove-after-pin": "v2.0.0",
+        "reason": "Legacy PAM manifests use version/name without an explicit schema pin. New manifests should declare schema: pam-environment.v1; the legacy version field is kept only for the v1.x two-version overlap window."
+      }
+    },
+    "on_off": {
+      "type": "string",
+      "enum": [
+        "on",
+        "off"
+      ]
+    },
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "port": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9]{1,5}$"
+        }
+      ]
+    },
+    "rotation_schedule": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "on-demand"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "cron"
+          ],
+          "properties": {
+            "type": {
+              "const": "CRON"
+            },
+            "cron": {
+              "type": "string",
+              "minLength": 9
+            }
+          }
+        }
+      ]
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project"
+      ],
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "shared_folder_permission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "manage_users": {
+          "type": "boolean"
+        },
+        "manage_records": {
+          "type": "boolean"
+        },
+        "can_edit": {
+          "type": "boolean"
+        },
+        "can_share": {
+          "type": "boolean"
+        }
+      }
+    },
+    "shared_folder_block": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable name for the shared folder. Used for display only - does not rename the live folder."
+        },
+        "manage_users": {
+          "type": "boolean"
+        },
+        "manage_records": {
+          "type": "boolean"
+        },
+        "can_edit": {
+          "type": "boolean"
+        },
+        "can_share": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/shared_folder_permission"
+          },
+          "default": []
+        }
+      }
+    },
+    "shared_folders_block": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "users": {
+          "$ref": "#/$defs/shared_folder_block"
+        },
+        "resources": {
+          "$ref": "#/$defs/shared_folder_block"
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional notes for this gateway"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "reference_existing",
+            "create"
+          ],
+          "default": "reference_existing"
+        },
+        "keeper_uid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Keeper UID of an existing gateway. When set on a reference_existing entry, bypasses the pam gateway list name lookup \u2014 required for cross-enterprise gateways that are invisible to the authenticating user's pam gateway list."
+        },
+        "ksm_application_name": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "common_config_options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connections": {
+          "$ref": "#/$defs/on_off"
+        },
+        "rotation": {
+          "$ref": "#/$defs/on_off"
+        },
+        "tunneling": {
+          "$ref": "#/$defs/on_off"
+        },
+        "remote_browser_isolation": {
+          "$ref": "#/$defs/on_off"
+        },
+        "graphical_session_recording": {
+          "$ref": "#/$defs/on_off"
+        },
+        "text_session_recording": {
+          "$ref": "#/$defs/on_off"
+        },
+        "ai_threat_detection": {
+          "$ref": "#/$defs/on_off"
+        },
+        "ai_terminate_session_on_detection": {
+          "$ref": "#/$defs/on_off"
+        }
+      }
+    },
+    "pam_configuration_base": {
+      "type": "object",
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gateway_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "options": {
+          "$ref": "#/$defs/common_config_options"
+        },
+        "port_mapping": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_rotation_schedule": {
+          "$ref": "#/$defs/rotation_schedule"
+        },
+        "scripts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "pam_configuration": {
+      "type": "object",
+      "required": [
+        "uid_ref"
+      ],
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": [
+            "uid_ref",
+            "keeper_uid"
+          ],
+          "properties": {
+            "uid_ref": {
+              "$ref": "#/$defs/uid_ref"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mode": {
+              "const": "reference_existing"
+            },
+            "keeper_uid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "environment": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "required": [
+            "environment"
+          ],
+          "oneOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "const": "local"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "network_id": {
+                      "type": "string"
+                    },
+                    "network_cidr": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "const": "github"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "github_id": {
+                      "type": "string"
+                    },
+                    "personal_access_token": {
+                      "type": "string"
+                    },
+                    "github_base_url": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "const": "aws"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "aws_id": {
+                      "type": "string"
+                    },
+                    "aws_access_key_id": {
+                      "type": "string"
+                    },
+                    "aws_secret_access_key": {
+                      "type": "string"
+                    },
+                    "aws_region_names": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "const": "azure"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "az_entra_id": {
+                      "type": "string"
+                    },
+                    "az_client_id": {
+                      "type": "string"
+                    },
+                    "az_client_secret": {
+                      "type": "string"
+                    },
+                    "az_subscription_id": {
+                      "type": "string"
+                    },
+                    "az_tenant_id": {
+                      "type": "string"
+                    },
+                    "az_resource_groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "const": "domain"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "dom_domain_id": {
+                      "type": "string"
+                    },
+                    "dom_hostname": {
+                      "type": "string"
+                    },
+                    "dom_port": {
+                      "$ref": "#/$defs/port"
+                    },
+                    "dom_use_ssl": {
+                      "type": "boolean"
+                    },
+                    "dom_scan_dc_cidr": {
+                      "type": "boolean"
+                    },
+                    "dom_network_cidr": {
+                      "type": "string"
+                    },
+                    "dom_administrative_credential_uid_ref": {
+                      "$ref": "#/$defs/uid_ref"
+                    },
+                    "dom_user_match": {
+                      "type": "string",
+                      "description": "Domain user match filter (maps to Commander pam config --domain-user-match)."
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "const": "gcp"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "gcp_id": {
+                      "type": "string"
+                    },
+                    "gcp_service_account_key": {
+                      "type": "string"
+                    },
+                    "gcp_google_admin_email": {
+                      "type": "string"
+                    },
+                    "gcp_region_names": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
+                      "const": "oci"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "oci_id": {
+                      "type": "string"
+                    },
+                    "oci_admin_id": {
+                      "type": "string"
+                    },
+                    "oci_admin_public_key": {
+                      "type": "string"
+                    },
+                    "oci_admin_private_key": {
+                      "type": "string"
+                    },
+                    "oci_tenancy": {
+                      "type": "string"
+                    },
+                    "oci_region": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "sftp_block": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enable_sftp": {
+          "type": "boolean"
+        },
+        "sftp_resource_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "sftp_user_credentials_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "sftp_root_directory": {
+          "type": "string"
+        },
+        "sftp_upload_directory": {
+          "type": "string"
+        },
+        "sftp_keepalive_interval": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "port_forward_block": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "$ref": "#/$defs/port"
+        },
+        "reuse_port": {
+          "type": "boolean"
+        }
+      }
+    },
+    "jit_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create_ephemeral": {
+          "type": "boolean"
+        },
+        "elevate": {
+          "type": "boolean"
+        },
+        "elevation_method": {
+          "type": "string",
+          "enum": [
+            "group",
+            "role"
+          ]
+        },
+        "elevation_string": {
+          "type": "string"
+        },
+        "base_distinguished_name": {
+          "type": "string"
+        },
+        "ephemeral_account_type": {
+          "type": "string",
+          "enum": [
+            "linux",
+            "mac",
+            "windows",
+            "domain"
+          ]
+        },
+        "pam_directory_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        }
+      }
+    },
+    "ai_settings": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "risk_levels": {
+          "type": "object"
+        }
+      }
+    },
+    "connection_ai_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-keeper-live-proof": {
+        "status": "guarded",
+        "notes": "Commander 18.0.9+ only. Requires PAMConnectionAiCommand parser support; offline schema coverage only until live AI validation is available."
+      },
+      "properties": {
+        "enabled": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"enum": ["on", "off", "default"]}
+          ]
+        },
+        "session_terminate": {
+          "oneOf": [
+            {"type": "boolean"},
+            {"enum": ["on", "off", "default"]}
+          ]
+        }
+      }
+    },
+    "workflow_settings_inline": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approvals_needed": {"type": "integer", "minimum": 0},
+        "checkout_needed": {"type": "boolean"},
+        "start_access_on_approval": {"type": "boolean"},
+        "require_reason": {"type": "boolean"},
+        "require_ticket": {"type": "boolean"},
+        "require_mfa": {"type": "boolean"},
+        "access_length": {"type": "integer", "minimum": 0},
+        "allowed_days": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+          }
+        },
+        "allowed_from_time": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "allowed_to_time": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$"
+        },
+        "approver_uid_refs": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/uid_ref"}
+        }
+      }
+    },
+    "resource_options": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connections": {
+          "$ref": "#/$defs/on_off"
+        },
+        "rotation": {
+          "$ref": "#/$defs/on_off"
+        },
+        "tunneling": {
+          "$ref": "#/$defs/on_off"
+        },
+        "remote_browser_isolation": {
+          "$ref": "#/$defs/on_off"
+        },
+        "graphical_session_recording": {
+          "$ref": "#/$defs/on_off"
+        },
+        "text_session_recording": {
+          "$ref": "#/$defs/on_off"
+        },
+        "ai_threat_detection": {
+          "$ref": "#/$defs/on_off"
+        },
+        "ai_terminate_session_on_detection": {
+          "$ref": "#/$defs/on_off"
+        },
+        "jit_settings": {
+          "$ref": "#/$defs/jit_settings"
+        },
+        "ai_settings": {
+          "$ref": "#/$defs/ai_settings"
+        },
+        "workflow": {
+          "$ref": "#/$defs/workflow_settings_inline"
+        }
+      }
+    },
+    "connection_base": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string"
+        },
+        "port": {
+          "$ref": "#/$defs/port"
+        },
+        "allow_supply_user": {
+          "type": "boolean"
+        },
+        "administrative_credentials_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "launch_credentials_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "clear_launch_user": {
+          "type": "boolean"
+        },
+        "autofill_credentials_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "scrollback": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Maximum scrollback buffer size in lines, positive integer, e.g. 5000."
+        },
+        "rotate_on_termination": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/on_off"
+            }
+          ]
+        },
+        "ai": {
+          "$ref": "#/$defs/connection_ai_settings"
+        },
+        "recording_include_keys": {
+          "type": "boolean"
+        },
+        "disable_copy": {
+          "type": "boolean"
+        },
+        "disable_paste": {
+          "type": "boolean"
+        },
+        "sftp": {
+          "$ref": "#/$defs/sftp_block"
+        },
+        "security": {
+          "type": "string",
+          "enum": [
+            "any",
+            "rdp",
+            "nla",
+            "tls",
+            "vmconnect"
+          ]
+        },
+        "disable_authentication": {
+          "type": "boolean"
+        },
+        "load_balance_info": {
+          "type": "string"
+        },
+        "preconnection_id": {
+          "type": "string"
+        },
+        "preconnection_blob": {
+          "type": "string"
+        },
+        "disable_audio": {
+          "type": "boolean"
+        },
+        "disable_dynamic_resizing": {
+          "type": "boolean"
+        },
+        "enable_full_window_drag": {
+          "type": "boolean"
+        },
+        "enable_wallpaper": {
+          "type": "boolean"
+        },
+        "audio_channels": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2
+        },
+        "audio_bps": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 32
+        },
+        "audio_sample_rate": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 48000
+        }
+      }
+    },
+    "pam_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "options": {
+          "$ref": "#/$defs/resource_options"
+        },
+        "allow_supply_host": {
+          "type": "boolean"
+        },
+        "port_forward": {
+          "$ref": "#/$defs/port_forward_block"
+        },
+        "connection": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/connection_base"
+            }
+          ],
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "pam_user": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title"
+      ],
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "type": {
+          "const": "pamUser"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "string"
+        },
+        "login": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string",
+          "description": "Initial credential value. Omit when rotation_settings are declared \u2014 rotation sets the live credential on first run. Use generate: true for non-rotated records (e.g. RBI autofill) so the provider creates a cryptographically secure password at apply time without ever committing a value to git."
+        },
+        "generate": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true and password is absent, the provider generates a cryptographically secure random password (secrets.token_urlsafe(32)) at apply time and writes it directly into the Keeper record. The value never appears in the manifest YAML or git history. Ignored when password is explicitly provided. For pamUser rows with rotation_settings, omit both generate and password \u2014 the rotation engine sets the credential on first run."
+        },
+        "password_ksm_ref": {
+          "type": "string",
+          "description": "Tier-2 credential ref: KSM notation resolved at apply time. Format: '<record_uid>' (\u2192 password field), '<record_uid>:<field_type>', or '<record_uid>:<field_type>:<label>'. Supersedes password and generate. Never committed \u2014 the value is fetched from KSM and injected in memory."
+        },
+        "password_env_ref": {
+          "type": "string",
+          "description": "Tier-2 credential ref: env-var name resolved at apply time (e.g. 'MY_SECRET' or 'env:MY_SECRET'). Supersedes password and generate."
+        },
+        "otp_ksm_ref": {
+          "type": "string",
+          "description": "Tier-2 ref for the OTP/TOTP field. Format: '<record_uid>:oneTimeCode' or '<record_uid>:otp'."
+        },
+        "otp_env_ref": {
+          "type": "string",
+          "description": "Tier-2 env-var ref for the OTP/TOTP field."
+        },
+        "private_pem_key": {
+          "type": "string"
+        },
+        "distinguished_name": {
+          "type": "string"
+        },
+        "connect_database": {
+          "type": "string"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "otp": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scripts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "rotation_settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "rotation": {
+              "type": "string",
+              "enum": [
+                "general",
+                "iam_user",
+                "scripts_only"
+              ]
+            },
+            "enabled": {
+              "$ref": "#/$defs/on_off"
+            },
+            "schedule": {
+              "$ref": "#/$defs/rotation_schedule"
+            },
+            "password_complexity": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "login_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title"
+      ],
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "type": {
+          "const": "login"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "string"
+        },
+        "login": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string",
+          "description": "Credential value. Prefer generate: true so the password is never committed to git."
+        },
+        "generate": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true and password is absent, the provider generates a cryptographically secure random password at apply time. The value never appears in the manifest YAML or git history. Ignored when password is explicitly provided."
+        },
+        "password_ksm_ref": {
+          "type": "string",
+          "description": "Tier-2 credential ref: KSM notation resolved at apply time. Supersedes password and generate."
+        },
+        "password_env_ref": {
+          "type": "string",
+          "description": "Tier-2 env-var ref resolved at apply time. Supersedes password and generate."
+        },
+        "otp": {
+          "type": "string"
+        },
+        "otp_ksm_ref": {
+          "type": "string",
+          "description": "Tier-2 KSM ref for the OTP/TOTP field."
+        },
+        "otp_env_ref": {
+          "type": "string",
+          "description": "Tier-2 env-var ref for the OTP/TOTP field."
+        }
+      }
+    },
+    "user_any": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/pam_user"
+        },
+        {
+          "$ref": "#/$defs/login_record"
+        }
+      ]
+    },
+    "resource_base": {
+      "type": "object",
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "string"
+        },
+        "pam_configuration_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "shared_folder": {
+          "type": "string",
+          "enum": [
+            "users",
+            "resources"
+          ]
+        },
+        "otp": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scripts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "pam_settings": {
+          "$ref": "#/$defs/pam_settings"
+        },
+        "users": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pam_user"
+          }
+        }
+      }
+    },
+    "pam_machine": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/resource_base"
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "title"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "type": {
+              "const": "pamMachine"
+            },
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "$ref": "#/$defs/port"
+            },
+            "ssl_verification": {
+              "type": "boolean"
+            },
+            "operating_system": {
+              "type": "string",
+              "enum": [
+                "Windows",
+                "Linux",
+                "macOS"
+              ]
+            },
+            "instance_name": {
+              "type": "string"
+            },
+            "instance_id": {
+              "type": "string"
+            },
+            "provider_group": {
+              "type": "string"
+            },
+            "provider_region": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "database_tunnel_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "db_proxy_enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "db_proxy_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "db_proxy_local_port": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        }
+      }
+    },
+    "pam_database": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/resource_base"
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "title",
+            "database_type"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "type": {
+              "const": "pamDatabase"
+            },
+            "database_type": {
+              "type": "string",
+              "enum": [
+                "postgresql",
+                "postgresql-flexible",
+                "mysql",
+                "mysql-flexible",
+                "mariadb",
+                "mariadb-flexible",
+                "mssql",
+                "oracle",
+                "mongodb"
+              ]
+            },
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "$ref": "#/$defs/port"
+            },
+            "use_ssl": {
+              "type": "boolean"
+            },
+            "database_id": {
+              "type": "string"
+            },
+            "provider_group": {
+              "type": "string"
+            },
+            "provider_region": {
+              "type": "string"
+            },
+            "tunnel_settings": {
+              "$ref": "#/$defs/database_tunnel_settings"
+            }
+          }
+        }
+      ]
+    },
+    "pam_directory": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/resource_base"
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "title",
+            "directory_type"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "type": {
+              "const": "pamDirectory"
+            },
+            "directory_type": {
+              "type": "string",
+              "enum": [
+                "active_directory",
+                "openldap",
+                "ldap"
+              ]
+            },
+            "host": {
+              "type": "string"
+            },
+            "port": {
+              "$ref": "#/$defs/port"
+            },
+            "use_ssl": {
+              "type": "boolean"
+            },
+            "domain_name": {
+              "type": "string"
+            },
+            "alternative_ips": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "directory_id": {
+              "type": "string"
+            },
+            "user_match": {
+              "type": "string"
+            },
+            "provider_group": {
+              "type": "string"
+            },
+            "provider_region": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "pam_remote_browser": {
+      "type": "object",
+      "required": [
+        "type",
+        "title",
+        "url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "type": {
+          "const": "pamRemoteBrowser"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "otp": {
+          "type": "string"
+        },
+        "pam_configuration_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "shared_folder": {
+          "type": "string",
+          "enum": [
+            "users",
+            "resources"
+          ]
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pam_settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "options": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "remote_browser_isolation": {
+                  "$ref": "#/$defs/on_off"
+                },
+                "graphical_session_recording": {
+                  "$ref": "#/$defs/on_off"
+                },
+                "text_session_recording": {
+                  "$ref": "#/$defs/on_off"
+                }
+              }
+            },
+            "connection": {
+              "type": "object",
+              "additionalProperties": true,
+              "properties": {
+                "protocol": {
+                  "const": "http"
+                },
+                "autofill_credentials_uid_ref": {
+                  "$ref": "#/$defs/uid_ref"
+                },
+                "autofill_targets": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  ]
+                },
+                "allow_url_manipulation": {
+                  "type": "boolean"
+                },
+                "allowed_url_patterns": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  ]
+                },
+                "allowed_resource_url_patterns": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  ]
+                },
+                "allow_file_uploads": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "$ref": "#/$defs/on_off"
+                    }
+                  ]
+                },
+                "allow_file_downloads": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "$ref": "#/$defs/on_off"
+                    }
+                  ]
+                },
+                "session_persistence": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "user",
+                    "resource"
+                  ]
+                },
+                "recording_include_keys": {
+                  "type": "boolean"
+                },
+                "disable_copy": {
+                  "type": "boolean"
+                },
+                "disable_paste": {
+                  "type": "boolean"
+                },
+                "ignore_server_cert": {
+                  "type": "boolean"
+                },
+                "disable_audio": {
+                  "type": "boolean"
+                },
+                "audio_channels": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2
+                },
+                "audio_bit_depth": {
+                  "type": "integer",
+                  "minimum": 8,
+                  "maximum": 32
+                },
+                "audio_bps": {
+                  "type": "integer",
+                  "minimum": 8,
+                  "maximum": 32
+                },
+                "audio_sample_rate": {
+                  "type": "integer",
+                  "minimum": 8000,
+                  "maximum": 48000
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "resource": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/pam_machine"
+        },
+        {
+          "$ref": "#/$defs/pam_database"
+        },
+        {
+          "$ref": "#/$defs/pam_directory"
+        },
+        {
+          "$ref": "#/$defs/pam_remote_browser"
+        }
+      ]
+    }
+  }
+}

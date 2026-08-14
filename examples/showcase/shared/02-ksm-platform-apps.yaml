@@ -1,0 +1,63 @@
+# =============================================================================
+# SHOWCASE · SHARED KSM PLATFORM APPS
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-ksm.v1 ................. Commander-backed (LIVE-capable)
+#
+# Platform-level KSM applications used by the MSP's own automation (CI that runs
+# keeper-manifest, the drift-watch daemon, the MCP server). Per-MC KSM apps live
+# in ../per-mc/<vertical>/ksm.yaml under MC-admin auth.
+#
+# AUTH CONTEXT: apply against the MSP-platform vault (the identity that runs the
+#   tooling). No `target_mc:` here - these apps belong to the platform itself.
+#
+# FOOTGUN (ksm re-plan marker): the first apply creates app/client/token; a
+#   second `plan` may still show the token row until the marker is reconciled -
+#   re-run plan after apply to confirm convergence (do NOT treat the first
+#   residual diff as drift).
+#
+# SANITIZED: record_shares reference vault rows that must already exist; use
+#   REPLACE_WITH_YOUR_* record UIDs for real wiring.
+#
+# Usage (offline): keeper-manifest validate examples/showcase/shared/02-ksm-platform-apps.yaml
+# =============================================================================
+schema: keeper-ksm.v1
+
+metadata:
+  description: "MSP-platform KSM apps: CI runner, drift-watch, MCP server"
+
+apps:
+  - uid_ref: ksm.platform.ci
+    name: "showcase-platform-ci"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+  - uid_ref: ksm.platform.driftwatch
+    name: "showcase-platform-driftwatch"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+
+clients:
+  - uid_ref: dev.platform.ci-runner
+    app_uid_ref: keeper-ksm:apps:ksm.platform.ci
+    name: "showcase-ci-runner"
+    count: 1
+
+  - uid_ref: dev.platform.driftwatch
+    app_uid_ref: keeper-ksm:apps:ksm.platform.driftwatch
+    name: "showcase-driftwatch-daemon"
+    count: 1
+
+tokens:
+  - uid_ref: tok.platform.ci-bootstrap
+    name: "showcase-ci-bootstrap-otat"
+    app_uid_ref: keeper-ksm:apps:ksm.platform.ci
+    one_time: true
+    expiry: "24h"
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.platform.ci-config
+    app_uid_ref: keeper-ksm:apps:ksm.platform.ci
+    editable: false

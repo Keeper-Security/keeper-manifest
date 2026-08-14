@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-drive/v1.json",
+  "title": "keeper-drive.v1",
+  "description": "Private preview-gated schema for KeeperDrive folders, files, and shares. KeeperDrive is not in Commander 18.0.0 and stays private-only until upstream support merges.",
+  "x-keeper-live-proof": {
+    "status": "partial-live",
+    "evidence": "Folder CREATE live-proven 2026-05-16 (session 3). File placeholder CREATE live-proven 2026-05-17 (T13-01): create_record_v3 succeeds with root fallback when Commander cannot expose the newly-created Drive folder key.",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Folder create and file placeholder create are wired and live-proven for the private preview path. Share/permission apply is unit-wired through share_record_v3/update_record_share_v3. Live readback remains pending because Commander 18.0.0 does not expose stable KeeperDrive folder/file listing or a folder-key cache usable for deterministic re-plan. apply works, NOOP readback incomplete. apply works, NOOP readback incomplete.",
+    "tested": "2026-05-17"
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-drive.v1"
+    },
+    "folders": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/keeper_drive_folder"
+      }
+    },
+    "files": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/keeper_drive_file"
+      }
+    },
+    "shares": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/keeper_drive_share"
+      }
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "folder_ref": {
+      "type": "string",
+      "pattern": "^keeper-drive:folders:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "file_ref": {
+      "type": "string",
+      "pattern": "^keeper-drive:files:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "keeper_drive_folder": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "parent_folder_uid_ref": {
+          "$ref": "#/$defs/folder_ref"
+        }
+      }
+    },
+    "keeper_drive_file": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "folder_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "folder_uid_ref": {
+          "$ref": "#/$defs/folder_ref"
+        },
+        "source_path": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "content_hash": {
+          "$ref": "#/$defs/non_empty_string"
+        }
+      }
+    },
+    "keeper_drive_share": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "file_uid_ref",
+        "grantee"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "file_uid_ref": {
+          "$ref": "#/$defs/file_ref"
+        },
+        "grantee": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "permission": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "owner"
+          ],
+          "default": "read"
+        }
+      }
+    }
+  }
+}

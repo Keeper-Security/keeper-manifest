@@ -1,0 +1,23 @@
+
+# JIT access policy referencing the bastion in acme-pam-baseline.yaml.
+schema: jit-access.v1
+name: acme-bastion-jit
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - name: acme-ssh-jit
+    description: "Time-boxed SSH admin on ACME bastion - mock-rehearsal friendly"
+    resources:
+      - uid_ref: res.acme.bastion
+        role: admin
+        justification_required: true
+    window:
+      duration_minutes: 45
+      max_extensions: 0
+    approval:
+      mode: single
+      approvers:
+        - "alice@acme.com"
+    audit_log: true
+    auto_revoke: true

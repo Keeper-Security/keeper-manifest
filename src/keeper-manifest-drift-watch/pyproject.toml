@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keeper-manifest-drift-watch"
+version = "0.1.0"
+description = "Drift-detection daemon for Keeper Manifest tenants - polls live state, opens GitHub PRs, posts to Slack/ServiceNow."
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Keeper Security Engineering" }]
+keywords = ["keeper", "manifest", "drift", "daemon", "gitops"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: System :: Systems Administration",
+]
+dependencies = [
+  "keeper-manifest>=0.1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Keeper-Security/keeper-manifest"
+Repository = "https://github.com/Keeper-Security/keeper-manifest"
+Issues = "https://github.com/Keeper-Security/keeper-manifest/issues"
+Changelog = "https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md"
+Security = "https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md"
+License = "https://github.com/Keeper-Security/keeper-manifest/blob/main/LICENSE"
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0", "ruff==0.15.10", "mypy"]
+test = ["pytest>=7.0"]
+
+[tool.setuptools.packages.find]
+include = ["keeper_manifest_drift_watch*"]
+exclude = ["tests*"]
+
+[tool.setuptools.package-data]
+"keeper_manifest_drift_watch" = ["py.typed"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

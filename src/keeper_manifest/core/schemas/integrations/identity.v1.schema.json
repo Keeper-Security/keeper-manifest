@@ -1,0 +1,321 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/integrations/identity.v1.schema.json",
+  "title": "keeper-integrations-identity.v1",
+  "description": "Keeper Integrations - identity provider domains, SCIM endpoints, Automator endpoints, and Enterprise Public API service accounts.",
+  "x-keeper-live-proof": {
+    "status": "partial",
+    "evidence": "tests/test_integrations_apply.py",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "domains apply through domain reserve add/token/delete; domain aliases apply through CreateDomainAliasCommand/DeleteDomainAliasCommand when verified; scim applies through scim create/edit/delete, api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand, automators apply through automator create/edit/delete, and sso_providers apply through sso-cloud (SAML only; metadata upload + sso_idp_entity_id). default_role_uid_ref remains declaration-only; outbound_email is declaration-only here - use keeper-email.v1 for SMTP apply."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-integrations-identity.v1",
+      "description": "Must be 'keeper-integrations-identity.v1'"
+    },
+    "domains": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/domain"
+      },
+      "default": []
+    },
+    "scim": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/scim"
+      },
+      "default": []
+    },
+    "api_keys": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/api_key"
+      },
+      "default": []
+    },
+    "automators": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/automator"
+      },
+      "default": []
+    },
+    "sso_providers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sso_provider"
+      },
+      "default": []
+    },
+    "outbound_email": {
+      "$ref": "#/$defs/outbound_email"
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "record_ref": {
+      "type": "string",
+      "pattern": "^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "role_ref": {
+      "type": "string",
+      "pattern": "^keeper-enterprise:roles:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "domain_name": {
+      "type": "string",
+      "minLength": 3,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$"
+    },
+    "api_role": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "SIEM",
+            "CSPM",
+            "BILLING"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "read_write"
+          ],
+          "default": "read"
+        }
+      }
+    },
+    "domain": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/domain_name"
+        },
+        "verified": {
+          "type": "boolean",
+          "default": false
+        },
+        "primary": {
+          "type": "boolean",
+          "default": false
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/domain_name"
+          },
+          "default": [],
+          "description": "Secondary domain aliases (Commander domain alias create/delete)."
+        }
+      }
+    },
+    "scim": {
+      "type": "object",
+      "required": [
+        "name",
+        "uid_ref",
+        "provider"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "provider": {
+          "type": "string",
+          "enum": [
+            "okta",
+            "azure",
+            "google",
+            "generic"
+          ]
+        },
+        "sync_groups": {
+          "type": "boolean",
+          "default": false
+        },
+        "base_url": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "token_uid_ref": {
+          "$ref": "#/$defs/record_ref"
+        },
+        "node_id": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "unique_groups": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "api_key": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "roles"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "keeper_uid": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/api_role"
+          },
+          "minItems": 1
+        },
+        "expires": {
+          "type": "string",
+          "enum": [
+            "24h",
+            "7d",
+            "30d",
+            "1y",
+            "never"
+          ],
+          "default": "never"
+        },
+        "external": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "automator": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "node_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "node_id": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "url": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "device",
+              "team",
+              "team_for_user"
+            ]
+          },
+          "default": []
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "sso_provider": {
+      "type": "object",
+      "required": [
+        "name",
+        "uid_ref",
+        "type",
+        "entity_id",
+        "metadata_url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "saml",
+            "oidc"
+          ]
+        },
+        "entity_id": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "metadata_url": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "default_role_uid_ref": {
+          "$ref": "#/$defs/role_ref"
+        }
+      }
+    },
+    "outbound_email": {
+      "type": "object",
+      "required": [
+        "from_address",
+        "reply_to"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_address": {
+          "type": "string",
+          "minLength": 3
+        },
+        "reply_to": {
+          "type": "string",
+          "minLength": 3
+        },
+        "smtp_uid_ref": {
+          "$ref": "#/$defs/record_ref"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,474 @@
+"""Runtime Commander version detection and capability probes."""
+
+from __future__ import annotations
+
+import importlib.metadata as _meta
+import inspect
+import os
+import re
+import shutil
+import subprocess
+from functools import lru_cache
+from importlib import import_module
+from typing import Any, cast
+
+
+def commander_version() -> str:
+    """Return installed keepercommander version string, or ``0.0.0`` on error."""
+    try:
+        return _meta.version("keepercommander")
+    except Exception:  # noqa: BLE001 - intentional broad catch: optional package metadata fallback
+        return "0.0.0"
+
+
+def keeper_binary_version() -> str | None:
+    """Return the version string of the ``keeper`` binary on PATH, or ``None``.
+
+    This helper is diagnostic only. The capability probes below inspect the
+    imported ``keepercommander`` Python package and do not execute the
+    standalone ``keeper`` binary. Use this helper when an operator may have a
+    different binary installed than the package imported by keeper-manifest.
+    """
+    binary = shutil.which("keeper")
+    if not binary:
+        return None
+    try:
+        result = subprocess.run(
+            [binary, "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    out = (result.stdout or result.stderr or "").strip()
+    for token in out.replace(",", " ").split():
+        if token.replace(".", "").isdigit():
+            return token
+    return out[:50] if out else None
+
+
+def _version_major(version: str) -> str | None:
+    match = re.match(r"\s*(\d+)", version)
+    return match.group(1) if match else None
+
+
+def has_version_mismatch() -> tuple[str, str] | None:
+    """Return ``(binary_version, package_version)`` when major versions differ.
+
+    ``None`` means no mismatch was detected, the binary was not found, or one of
+    the version strings did not expose a parseable major version.
+    """
+    pkg_ver = commander_version()
+    bin_ver = keeper_binary_version()
+    if bin_ver is None:
+        return None
+
+    pkg_major = _version_major(pkg_ver)
+    bin_major = _version_major(bin_ver)
+    if pkg_major is None or bin_major is None:
+        return None
+    if pkg_major != bin_major:
+        return (bin_ver, pkg_ver)
+    return None
+
+
+@lru_cache(maxsize=1)
+def get_commander_version() -> tuple[int, int, int]:
+    """Return (major, minor, patch) of installed keepercommander, or (0, 0, 0) on error.
+
+    Pre-release suffixes (``rc1``, ``dev0``, ``a1``, ``b2``) are stripped from each
+    segment before parsing so ``18.0.0rc1`` correctly gates as v18, not v0.
+    """
+    import re as _re
+
+    try:
+        ver = commander_version()
+        parts = ver.split(".")
+        nums = []
+        for p in parts[:3]:
+            m = _re.match(r"(\d+)", p)
+            nums.append(int(m.group(1)) if m else 0)
+        while len(nums) < 3:
+            nums.append(0)
+        return (nums[0], nums[1], nums[2])
+    except Exception:  # noqa: BLE001 - intentional broad catch: defensive version parse fallback
+        return (0, 0, 0)
+
+
+def v18_or_later() -> bool:
+    """True when Commander >=18.0.0 OR env override KEEPER_MANIFEST_COMMANDER_V18=1."""
+    if os.environ.get("KEEPER_MANIFEST_COMMANDER_V18") == "1":
+        return True
+    major, _, _ = get_commander_version()
+    return major >= 18
+
+
+def _command_class(module_name: str, class_name: str) -> type[Any] | None:
+    try:
+        module = import_module(module_name)
+        cls = getattr(module, class_name)
+    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander command probe
+        return None
+    return cls if isinstance(cls, type) else None
+
+
+def _command_parser(command_cls: type[Any]) -> Any | None:
+    try:
+        command = command_cls()
+        return command.get_parser()
+    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander parser probe
+        return getattr(command_cls, "parser", None)
+
+
+def _parser_actions(parser: Any) -> list[Any]:
+    return list(getattr(parser, "_actions", ()) or ())
+
+
+def _parser_has_option(parser: Any, option: str) -> bool:
+    return any(
+        option in (getattr(action, "option_strings", ()) or ())
+        for action in _parser_actions(parser)
+    )
+
+
+def _parser_choice_contains(parser: Any, dest: str, choice: str) -> bool:
+    for action in _parser_actions(parser):
+        if getattr(action, "dest", None) != dest:
+            continue
+        choices = getattr(action, "choices", None)
+        return choices is None or choice in choices
+    return False
+
+
+def _subcommand_names(command: Any) -> set[str]:
+    for attr in ("_commands", "subcommands", "commands"):
+        commands = getattr(command, attr, None)
+        keys = getattr(commands, "keys", None)
+        if callable(keys):
+            return {str(key) for key in keys()}
+    return set()
+
+
+def supports_pam_project_export() -> bool:
+    """Probe the imported package for native ``pam project export`` support.
+
+    This inspects the installed ``keepercommander`` Python package, not the
+    standalone ``keeper`` binary on PATH. Use :func:`keeper_binary_version` and
+    :func:`has_version_mismatch` when callers need binary-side diagnostics.
+    """
+    candidates = (
+        ("keepercommander.commands.pam_import.export", "PAMProjectExportCommand"),
+        ("keepercommander.commands.pam.project", "PAMProjectExportCommand"),
+    )
+    return any(
+        _command_class(module_name, class_name) is not None
+        for module_name, class_name in candidates
+    )
+
+
+def supports_rotation_info_json() -> bool:
+    """Probe the imported package for ``pam rotation info --format=json`` support.
+
+    This inspects the installed ``keepercommander`` Python package parser, not
+    the standalone ``keeper`` binary on PATH. Use :func:`keeper_binary_version`
+    and :func:`has_version_mismatch` when callers need binary-side diagnostics.
+    """
+    candidates = (
+        ("keepercommander.commands.discoveryrotation", "PAMRouterGetRotationInfo"),
+        ("keepercommander.commands.discoveryrotation_v1", "PAMRouterGetRotationInfo"),
+        ("keepercommander.commands.pam.rotation", "PAMRouterGetRotationInfo"),
+    )
+    for module_name, class_name in candidates:
+        command_cls = _command_class(module_name, class_name)
+        if command_cls is None:
+            continue
+        parser = _command_parser(command_cls)
+        if parser is None:
+            continue
+        if _parser_has_option(parser, "--record-uid") and _parser_choice_contains(
+            parser, "format", "json"
+        ):
+            return True
+    return False
+
+
+@lru_cache(maxsize=1)
+def supports_pam_connection_ai() -> bool:
+    """Probe the imported package for ``pam connection ai`` support (18.0.9+)."""
+    if get_commander_version() < (18, 0, 9):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.tunnel_and_connections", "PAMConnectionAiCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--configuration")
+        and _parser_has_option(parser, "--enabled")
+        and _parser_has_option(parser, "--session-terminate")
+    )
+
+
+@lru_cache(maxsize=1)
+def supports_pam_project_kcm_commands() -> bool:
+    """Probe the imported package for ``pam project kcm-import`` and ``kcm-cleanup``."""
+    if get_commander_version() < (18, 0, 9):
+        return False
+    import_cls = _command_class(
+        "keepercommander.commands.pam_import.kcm_import", "PAMProjectKCMImportCommand"
+    )
+    cleanup_cls = _command_class(
+        "keepercommander.commands.pam_import.kcm_import", "PAMProjectKCMCleanupCommand"
+    )
+    if import_cls is None or cleanup_cls is None:
+        return False
+    import_parser = _command_parser(import_cls)
+    cleanup_parser = _command_parser(cleanup_cls)
+    if import_parser is None or cleanup_parser is None:
+        return False
+    return (
+        _parser_has_option(import_parser, "--db-host")
+        and _parser_has_option(import_parser, "--output")
+        and _parser_has_option(cleanup_parser, "--config")
+    )
+
+
+def supports_pam_project_cyberark_import() -> bool:
+    """Probe the imported package for ``pam project cyberark-import`` support."""
+    command_cls = _command_class(
+        "keepercommander.commands.pam_import.cyberark_import", "CyberArkPAMImportCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    dests = {getattr(action, "dest", None) for action in _parser_actions(parser)}
+    return (
+        "server" in dests
+        and _parser_has_option(parser, "--config")
+        and _parser_has_option(parser, "--gateway")
+        and _parser_has_option(parser, "--folder-mode")
+        and _parser_has_option(parser, "--dry-run")
+    )
+
+
+def supports_pam_project_cyberark_commands() -> bool:
+    """Compatibility alias for CyberArk PAM project helper support."""
+    return supports_pam_project_cyberark_import()
+
+
+def supports_pam_config_github() -> bool:
+    """Probe the imported package for GitHub PAM configuration support."""
+    if get_commander_version() < (18, 0, 12):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.discoveryrotation", "PAMConfigurationNewCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        (
+            _parser_choice_contains(parser, "environment", "github")
+            or _parser_choice_contains(parser, "config_type", "github")
+        )
+        and _parser_has_option(parser, "--github-id")
+        and _parser_has_option(parser, "--personal-access-token")
+        and _parser_has_option(parser, "--github-base-url")
+    )
+
+
+def supports_pam_cnapp_commands() -> bool:
+    """Probe the imported package for the ``pam cnapp`` config/queue command tree."""
+    root_cls = _command_class("keepercommander.commands.pam.cnapp_commands", "PAMCnappCommand")
+    config_cls = _command_class(
+        "keepercommander.commands.pam.cnapp_commands", "PAMCnappConfigCommand"
+    )
+    queue_cls = _command_class(
+        "keepercommander.commands.pam.cnapp_commands", "PAMCnappQueueCommand"
+    )
+    if root_cls is None or config_cls is None or queue_cls is None:
+        return False
+
+    try:
+        root_commands = _subcommand_names(root_cls())
+        config_commands = _subcommand_names(config_cls())
+        queue_commands = _subcommand_names(queue_cls())
+    except Exception:  # noqa: BLE001 - optional Commander group probe
+        return False
+
+    return (
+        {"config", "queue"} <= root_commands
+        and {"set", "read", "delete"} <= config_commands
+        and {"list", "remediate", "set-status"} <= queue_commands
+    )
+
+
+def supports_nested_share_folder_commands() -> bool:
+    """Probe the imported package for nested shared-folder command support."""
+    if get_commander_version() < (18, 0, 12):
+        return False
+    list_cls = _command_class(
+        "keepercommander.commands.nested_share_folder.folder_commands",
+        "NestedShareFolderListCommand",
+    )
+    mkdir_cls = _command_class(
+        "keepercommander.commands.nested_share_folder.folder_commands",
+        "NestedShareFolderMkdirCommand",
+    )
+    if list_cls is None or mkdir_cls is None:
+        return False
+    list_parser = _command_parser(list_cls)
+    mkdir_parser = _command_parser(mkdir_cls)
+    if list_parser is None or mkdir_parser is None:
+        return False
+    return _parser_choice_contains(list_parser, "format", "json") and _parser_has_option(
+        mkdir_parser, "--no-inherit"
+    )
+
+
+def supports_secrets_manager_token_add() -> bool:
+    """Probe the imported package for ``secrets-manager token add <app_uid>``.
+
+    This inspects the installed ``keepercommander`` Python package command
+    registry/source, not the standalone ``keeper`` binary on PATH. Use
+    :func:`keeper_binary_version` and :func:`has_version_mismatch` when callers
+    need binary-side diagnostics.
+    """
+    try:
+        module = import_module("keepercommander.commands.ksm")
+    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander KSM probe
+        return False
+    command_cls = getattr(module, "KSMCommand", None)
+    if not isinstance(command_cls, type):
+        return False
+
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+
+    command_help = ""
+    for action in _parser_actions(parser):
+        if getattr(action, "dest", None) == "command":
+            command_help = str(getattr(action, "help", "") or "")
+            break
+    help_text = f"{command_help}\n{getattr(module, 'available_ksm_commands', '')}".casefold()
+    if "token add" not in help_text:
+        return False
+
+    try:
+        execute_source = inspect.getsource(cast(Any, command_cls).execute).casefold()
+    except (OSError, TypeError):
+        return True
+    return "token" in execute_source and "add" in execute_source and "add_client" in execute_source
+
+
+def supports_secrets_manager_usage_report() -> bool:
+    """Probe the imported package for native ``secrets-manager usage`` JSON reports."""
+    try:
+        module = import_module("keepercommander.commands.ksm")
+    except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander KSM probe
+        return False
+    command_cls = getattr(module, "KSMCommand", None)
+    if not isinstance(command_cls, type):
+        return False
+
+    parser = _command_parser(command_cls)
+    usage_parser = getattr(module, "ksm_usage_parser", None)
+    if parser is None or usage_parser is None:
+        return False
+
+    command_help = ""
+    for action in _parser_actions(parser):
+        if getattr(action, "dest", None) == "command":
+            command_help = str(getattr(action, "help", "") or "")
+            break
+    help_text = f"{command_help}\n{getattr(module, 'available_ksm_commands', '')}".casefold()
+    if "usage" not in help_text:
+        return False
+    if not hasattr(command_cls, "execute_usage"):
+        return False
+    return _parser_choice_contains(usage_parser, "format", "json")
+
+
+def v18_rotation_info_json() -> bool:
+    """Compatibility alias for :func:`supports_rotation_info_json`."""
+    return supports_rotation_info_json()
+
+
+def v18_sm_token_add() -> bool:
+    """Compatibility alias for :func:`supports_secrets_manager_token_add`."""
+    return supports_secrets_manager_token_add()
+
+
+def v18_project_import_server_dedup() -> bool:
+    """pam project import server-side uid dedup guard (PR #2005)."""
+    return v18_or_later()
+
+
+def v18_project_export_native() -> bool:
+    """Compatibility alias for :func:`supports_pam_project_export`."""
+    return supports_pam_project_export()
+
+
+def v18_project_cyberark_import() -> bool:
+    """Compatibility alias for :func:`supports_pam_project_cyberark_import`."""
+    return supports_pam_project_cyberark_import()
+
+
+def v18_pam_cnapp_commands() -> bool:
+    """Compatibility alias for :func:`supports_pam_cnapp_commands`."""
+    return supports_pam_cnapp_commands()
+
+
+def v18_sm_usage_report() -> bool:
+    """Compatibility alias for :func:`supports_secrets_manager_usage_report`."""
+    return supports_secrets_manager_usage_report()
+
+
+@lru_cache(maxsize=1)
+def supports_tree_format_json_shares() -> bool:
+    """True when ``keeper tree --format json`` returns share permissions.
+
+    Published pin ``18.0.13`` does **not** include this surface. It lands on
+    ``upstream/release`` (post-tag) and future tags. Detection:
+
+    1. ``KEEPER_MANIFEST_PREVIEW_TREE_JSON=1`` forces True (lab tip install).
+    2. Else ``keeper tree --help`` must mention ``--format``, ``json``, and
+       share ``permission`` / ``nsf-shares`` (release tip / next tag).
+    """
+    if os.environ.get("KEEPER_MANIFEST_PREVIEW_TREE_JSON") == "1":
+        return True
+    if get_commander_version() < (18, 0, 13):
+        return False
+    binary = shutil.which("keeper")
+    if not binary:
+        return False
+    try:
+        result = subprocess.run(
+            [binary, "tree", "--help"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    help_text = f"{result.stdout or ''}\n{result.stderr or ''}".casefold()
+    has_format_json = "--format" in help_text and "json" in help_text
+    has_share_perms = (
+        "permission" in help_text
+        or "nsf-shares" in help_text
+        or "--nsf-shares" in help_text
+        or "--shares" in help_text
+    )
+    return has_format_json and has_share_perms

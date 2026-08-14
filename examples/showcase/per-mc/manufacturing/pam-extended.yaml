@@ -1,0 +1,13 @@
+# =============================================================================
+# SHOWCASE · Manufacturing (Tethys) · PAM EXTENDED
+# =============================================================================
+# FAMILY SUPPORT BUCKET:
+#   keeper-pam-extended.v1 ...... PARTIAL (live with caveats - compatibility
+#                                 surface for extended PAM resource shapes; many
+#                                 fields are optional and provider-version gated).
+#
+# AUTH CONTEXT: MC-admin auth (Tethys). Kept to the minimal validating envelope;
+#   extend with extended PAM resource rows once the Commander surface for your
+#   gateway version is confirmed.
+# =============================================================================
+schema: keeper-pam-extended.v1

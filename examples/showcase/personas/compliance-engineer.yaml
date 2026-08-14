@@ -1,0 +1,41 @@
+# =============================================================================
+# PERSONA · COMPLIANCE ENGINEER
+# =============================================================================
+# WHO: renders audit evidence bundles for assessors.
+# AUTH CONTEXT: MC-ADMIN auth. Render with `keeper-manifest bundle <file>`.
+# FAMILY: compliance-bundle.v1 - PARTIAL (live with caveats; evidence rendered,
+#   not signed).
+# SANITIZED: scope manifest_paths repo-relative; output_dir local.
+# =============================================================================
+schema: compliance-bundle.v1
+name: persona-compliance-engineer
+version: "1"
+manager: keeper-manifest-showcase
+frameworks:
+  - soc2-type2
+  - fedramp-high
+
+scope:
+  manifest_paths:
+    - examples/showcase/per-mc/fintech/pam-environment.yaml
+    - examples/showcase/per-mc/manufacturing/pam-environment.yaml
+  node: null
+
+output_dir: compliance-evidence/persona/
+
+controls:
+  - control_id: AC-2
+    description: "Account management - privileged accounts declared + managed"
+    report: compliance-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: ac-2-account-management.json
+  - control_id: AC-17
+    description: "Remote access - PAM gateway configurations documented"
+    report: security-audit-report
+    report_args: ["--sanitize-uids", "--quiet"]
+    evidence_file: ac-17-remote-access.json
+  - control_id: IA-5
+    description: "Authenticator management - password rotation"
+    report: password-report
+    report_args: ["--sanitize-uids"]
+    evidence_file: ia-5-password-rotation.json

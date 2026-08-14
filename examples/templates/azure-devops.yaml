@@ -1,0 +1,174 @@
+# =============================================================================
+# Keeper Manifest Template: Azure DevOps build farm
+# Use case: Self-hosted Azure DevOps agents, Windows build hosts, SQL Server backing stores.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: none
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# Azure PAM configuration fans out Entra ID + subscription scope so pipelines can be attached
+# to least-privilege resource groups instead of whole subscriptions.
+
+schema: pam-environment.v1
+version: "1"
+name: corp-adop-azure-pam
+
+shared_folders:
+  users:
+    uid_ref: sf.corp-adop.users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.corp-adop.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.corp-adop.azure
+    name: "Corporate ADO - Azure PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.corp-adop.azure
+    environment: azure
+    title: "Corporate ADO - Azure PAM Configuration"
+    gateway_uid_ref: gw.corp-adop.azure
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "off"
+      graphical_session_recording: "on"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    az_entra_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    az_client_id: "REPLACE_ME_APP_CLIENT_ID"
+    az_client_secret: "REPLACE_ME_APP_CLIENT_SECRET"
+    az_subscription_id: "11111111-2222-3333-4444-555555555555"
+    az_tenant_id: "ffffffff-aaaa-bbbb-cccc-dddddddddddd"
+    az_resource_groups:
+      - rg-adop-build-prd-eastus
+      - rg-adop-data-prd-eastus
+    port_mapping:
+      - "13389=rdp"
+      - "11433=mssql"
+
+resources:
+  # Windows build agent - RDP + hardening flags typical for shared CI workers.
+  - uid_ref: res.corp-adop.vm.build-win-01
+    type: pamMachine
+    title: "corp-adop-vm-build-win-01"
+    pam_configuration_uid_ref: cfg.corp-adop.azure
+    shared_folder: resources
+    host: 10.40.10.21
+    port: "3389"
+    ssl_verification: false
+    operating_system: Windows
+    provider_group: rg-adop-build-prd-eastus
+    provider_region: eastus
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+        graphical_session_recording: "on"
+      connection:
+        protocol: rdp
+        port: "3389"
+        administrative_credentials_uid_ref: pamuser.corp-adop.build.admin
+        security: tls
+        disable_copy: true
+        disable_paste: true
+    users:
+      - uid_ref: pamuser.corp-adop.build.admin
+        type: pamUser
+        title: "corp-adop-build-admin"
+        login: corp\\ado-build-admin
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "45 5 * * 1"
+          password_complexity: "32,5,5,5,5"
+
+  # Secondary agent pool member - Linux for containerized builds.
+  - uid_ref: res.corp-adop.vm.build-lnx-01
+    type: pamMachine
+    title: "corp-adop-vm-build-lnx-01"
+    pam_configuration_uid_ref: cfg.corp-adop.azure
+    shared_folder: resources
+    host: 10.40.10.31
+    port: "22"
+    ssl_verification: false
+    operating_system: Linux
+    provider_group: rg-adop-build-prd-eastus
+    provider_region: eastus
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.corp-adop.lnx.sudo
+    users:
+      - uid_ref: pamuser.corp-adop.lnx.sudo
+        type: pamUser
+        title: "corp-adop-build-sudo"
+        login: azdevops
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "15 6 * * 2"
+          password_complexity: "32,5,5,5,5"
+
+  # SQL Server - pipeline identity stores / artifact metadata databases.
+  - uid_ref: res.corp-adop.sql.azure-sdw
+    type: pamDatabase
+    title: "corp-adop-sql-azure-sdw-prd"
+    pam_configuration_uid_ref: cfg.corp-adop.azure
+    shared_folder: resources
+    database_type: mssql
+    database_id: ado-sdw-prd
+    host: adosql.corp-adop.example
+    port: "1433"
+    use_ssl: true
+    provider_group: rg-adop-data-prd-eastus
+    provider_region: eastus
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      port_forward:
+        port: "11433"
+        reuse_port: true
+      connection:
+        protocol: mssql
+        port: "1433"
+        administrative_credentials_uid_ref: pamuser.corp-adop.sql.sa
+        default_database: AzureDevOps_Configuration
+    users:
+      - uid_ref: pamuser.corp-adop.sql.sa
+        type: pamUser
+        title: "corp-adop-sql-sa"
+        login: pam_ado_sql_sa
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 7 * * 3"
+          password_complexity: "32,5,5,5,5"

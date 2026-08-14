@@ -1,0 +1,13 @@
+schema: keeper-drive.v1
+
+folders:
+  - uid_ref: keeper-drive:folders:acme-engineering
+    name: Engineering
+
+  - uid_ref: keeper-drive:folders:acme-security
+    name: Security
+    parent_folder_uid_ref: keeper-drive:folders:acme-engineering
+
+  - uid_ref: keeper-drive:folders:acme-runbooks
+    name: Runbooks
+    parent_folder_uid_ref: keeper-drive:folders:acme-engineering

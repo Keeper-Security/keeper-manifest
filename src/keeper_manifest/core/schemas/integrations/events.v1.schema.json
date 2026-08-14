@@ -1,0 +1,298 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/integrations/events.v1.schema.json",
+  "title": "keeper-integrations-events.v1",
+  "description": "Keeper Integrations - event routing for webhook audit-alert recipients and Enterprise Public API keys.",
+  "x-keeper-live-proof": {
+    "status": "partial",
+    "evidence": "tests/test_integrations_apply.py",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "event_routes and audit_alerts apply through Commander audit-alert add/edit/delete + recipient add. api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand. automation_rules remain declaration-only."
+  },
+  "x-keeper-planned": {
+    "target_release": "Commander 18.x",
+    "notes": "Microsoft Sentinel SIEM integration in development; audit-alert webhooks cover immediate use cases"
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-integrations-events.v1",
+      "description": "Must be 'keeper-integrations-events.v1'"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "manager": {
+      "type": "string",
+      "minLength": 1
+    },
+    "automation_rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/automation_rule"
+      },
+      "default": []
+    },
+    "audit_alerts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/audit_alert"
+      },
+      "default": []
+    },
+    "api_keys": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/api_key"
+      },
+      "default": []
+    },
+    "event_routes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/event_route"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "cert_errors": {
+      "type": "string",
+      "enum": [
+        "ignore",
+        "enforce"
+      ]
+    },
+    "api_role": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "SIEM",
+            "CSPM",
+            "BILLING"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "read_write"
+          ],
+          "default": "read"
+        }
+      }
+    },
+    "automation_rule": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "trigger",
+        "action",
+        "endpoint_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "trigger": {
+          "type": "string",
+          "enum": [
+            "record_create",
+            "record_update",
+            "share",
+            "login"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "webhook",
+            "email",
+            "slack"
+          ]
+        },
+        "endpoint_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "filter_tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "audit_alert": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "event_types",
+        "notify_emails"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "event_types": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          },
+          "default": []
+        },
+        "severity": {
+          "$ref": "#/$defs/severity",
+          "default": "medium"
+        },
+        "notify_emails": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+          }
+        }
+      }
+    },
+    "api_key": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "expiry_days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ip_allowlist": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/api_role"
+          },
+          "default": [
+            {
+              "name": "SIEM",
+              "action": "read"
+            }
+          ]
+        },
+        "expires": {
+          "type": "string",
+          "enum": [
+            "24h",
+            "7d",
+            "30d",
+            "1y",
+            "never"
+          ],
+          "default": "never"
+        }
+      }
+    },
+    "event_route": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "webhook_url"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "event_types": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/non_empty_string"
+          },
+          "default": []
+        },
+        "webhook_url": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "auth_header": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "cert_errors": {
+          "$ref": "#/$defs/cert_errors",
+          "default": "enforce"
+        },
+        "frequency": {
+          "$ref": "#/$defs/non_empty_string",
+          "default": "1:event"
+        },
+        "active": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}

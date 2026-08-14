@@ -1,0 +1,32 @@
+# ACME KSM pipeline gallery: one-time CI/CD bootstrap token.
+schema: keeper-ksm.v1
+
+metadata:
+  owner: release-engineering
+  pipeline: github-actions
+
+apps:
+  - uid_ref: ksm.app.acme-release
+    name: "ACME Release Pipeline"
+    scopes:
+      - CONFIGURATION
+      - RECORD
+    allowed_ips:
+      - 203.0.113.20/32
+
+tokens:
+  - uid_ref: ksm.token.acme-release-bootstrap
+    name: acme-release-bootstrap-2026q2
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-release
+    one_time: true
+    expiry: "2026-12-31"
+
+record_shares:
+  - record_uid_ref: keeper-vault:records:rec.acme.release-signing-key
+    app_uid_ref: keeper-ksm:apps:ksm.app.acme-release
+    editable: false
+
+config_outputs:
+  - app_uid_ref: keeper-ksm:apps:ksm.app.acme-release
+    format: base64
+    output_path: artifacts/ksm/acme-release-config.b64

@@ -1,0 +1,7 @@
+source_uid,target_uid,title,type,status,timestamp
+SRC001,TGT001,Synthetic Admin Login,login,paired,2026-05-10T00:00:01Z
+SRC002,TGT002,Synthetic Database Credential,databaseCredentials,paired,2026-05-10T00:00:02Z
+SRC003,TGT003,Synthetic SSH Key,sshKeys,paired,2026-05-10T00:00:03Z
+SRC004,TGT004,Synthetic Server Credential,serverCredentials,paired,2026-05-10T00:00:04Z
+SRC005,TGT005,Synthetic Software License,softwareLicense,paired,2026-05-10T00:00:05Z
+SRC006,TGT006,Synthetic Membership,membership,paired,2026-05-10T00:00:06Z

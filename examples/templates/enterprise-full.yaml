@@ -1,0 +1,171 @@
+# =============================================================================
+# Keeper Manifest Template: Full enterprise PAM slice (single manifest)
+# Use case: One pam-environment showing every **PAM** resource kind the schema accepts today.
+# Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
+# Preview: none
+# Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml
+# =============================================================================
+# Keeper ships vault rows (`keeper-vault.v1`) and KSM apps (`keeper-ksm.v1`) as separate manifests.
+# Deploy this file for the PAM plane, then layer `vault-records-basic.yaml` + `ksm-application.yaml`
+# to mirror how production teams split blast radius.
+
+schema: pam-environment.v1
+version: "1"
+name: corp-enterprise-pam-stack
+
+shared_folders:
+  users:
+    uid_ref: sf.corp-ent.users
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+  resources:
+    uid_ref: sf.corp-ent.resources
+    manage_users: true
+    manage_records: true
+    can_edit: true
+    can_share: true
+
+gateways:
+  - uid_ref: gw.corp-ent.primary
+    name: "Corporate Enterprise - Primary PAM Gateway"
+    mode: reference_existing
+
+pam_configurations:
+  - uid_ref: cfg.corp-ent.hybrid
+    environment: local
+    title: "Corporate Enterprise - Hybrid On-Prem PAM Configuration"
+    gateway_uid_ref: gw.corp-ent.primary
+    options:
+      connections: "on"
+      rotation: "on"
+      tunneling: "on"
+      remote_browser_isolation: "on"
+      graphical_session_recording: "on"
+      text_session_recording: "on"
+      ai_threat_detection: "off"
+      ai_terminate_session_on_detection: "off"
+    network_id: corp-ent-net
+    network_cidr: 10.70.0.0/16
+
+# Login row consumed by pamRemoteBrowser autofill - lives in users[], not inside the RBI resource.
+users:
+  - uid_ref: pamuser.corp-ent.rbi-portal
+    type: login
+    title: "Corporate Enterprise - Admin Portal Login"
+    login: secops@corp.example
+    password: "REPLACE_ME"
+    otp: "otpauth://totp/Corp:secops@corp.example?secret=JBSWY3DPEHPK3PXP&issuer=Corp"
+
+resources:
+  - uid_ref: res.corp-ent.ad-root
+    type: pamDirectory
+    title: "corp-ent-ad-root"
+    notes: "Primary Active Directory referenced by Windows jump hosts."
+    pam_configuration_uid_ref: cfg.corp-ent.hybrid
+    shared_folder: resources
+    directory_type: active_directory
+    host: dc01.corp.example
+    port: "636"
+    use_ssl: true
+    domain_name: corp.example
+    alternative_ips: ["10.70.1.11", "10.70.1.12"]
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      allow_supply_host: false
+      connection:
+        protocol: ssh
+        port: "22"
+        allow_supply_user: true
+        administrative_credentials_uid_ref: pamuser.corp-ent.ad-breakglass
+    users:
+      - uid_ref: pamuser.corp-ent.ad-breakglass
+        type: pamUser
+        title: "corp-ent-ad-breakglass"
+        login: svc-pam-ad@corp.example
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "0 2 * * 0"
+          password_complexity: "32,5,5,5,5"
+
+  - uid_ref: res.corp-ent.win-jump
+    type: pamMachine
+    title: "corp-ent-win-jump-01"
+    pam_configuration_uid_ref: cfg.corp-ent.hybrid
+    shared_folder: resources
+    host: 10.70.10.21
+    port: "3389"
+    ssl_verification: false
+    operating_system: Windows
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: rdp
+        port: "3389"
+        administrative_credentials_uid_ref: pamuser.corp-ent.ad-breakglass
+        security: nla
+    users: []
+
+  - uid_ref: res.corp-ent.pg-core
+    type: pamDatabase
+    title: "corp-ent-pg-core-prd"
+    pam_configuration_uid_ref: cfg.corp-ent.hybrid
+    shared_folder: resources
+    database_type: postgresql
+    database_id: core-prd
+    host: pg-core.corp.example
+    port: "5432"
+    use_ssl: true
+    pam_settings:
+      options:
+        rotation: "on"
+        connections: "on"
+        tunneling: "on"
+      connection:
+        protocol: postgresql
+        port: "5432"
+        administrative_credentials_uid_ref: pamuser.corp-ent.pg-owner
+        default_database: core
+    users:
+      - uid_ref: pamuser.corp-ent.pg-owner
+        type: pamUser
+        title: "corp-ent-pg-owner"
+        login: pam_core_owner
+        password: "REPLACE_ME"
+        rotation_settings:
+          rotation: general
+          enabled: "on"
+          schedule:
+            type: CRON
+            cron: "20 4 * * 2"
+          password_complexity: "32,5,5,5,5"
+
+  - uid_ref: res.corp-ent.rbi-admin
+    type: pamRemoteBrowser
+    title: "Corporate Enterprise - Admin Console (RBI)"
+    url: "https://admin.corp.example/login"
+    pam_configuration_uid_ref: cfg.corp-ent.hybrid
+    shared_folder: resources
+    pam_settings:
+      options:
+        remote_browser_isolation: "on"
+        graphical_session_recording: "on"
+        text_session_recording: "on"
+      connection:
+        protocol: http
+        autofill_credentials_uid_ref: pamuser.corp-ent.rbi-portal
+        autofill_targets: "input[name='email']\ninput[name='password']"
+        allow_url_manipulation: false
+        allowed_url_patterns: "*.corp.example"
+        allowed_resource_url_patterns: "*.corp.example"

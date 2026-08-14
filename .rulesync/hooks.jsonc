@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "command": ".rulesync/hooks/format.sh"
+      },
+      {
+        "matcher": "Write|Edit",
+        "command": ".rulesync/hooks/strip-dashes.sh"
+      }
+    ]
+  }
+}

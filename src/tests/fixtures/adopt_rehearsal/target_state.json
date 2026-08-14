@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "tenant": "rehearsal-16-target",
+  "data_center": "US",
+  "entities": {
+    "shared_folders": [
+      {"uid": "SF_ENG_001", "name": "Engineering", "path": "/Shared/Engineering"},
+      {"uid": "SF_HR_001", "name": "HR", "path": "/Shared/HR"}
+    ],
+    "records": []
+  }
+}

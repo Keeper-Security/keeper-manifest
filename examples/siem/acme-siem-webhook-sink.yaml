@@ -1,0 +1,20 @@
+schema: keeper-siem.v1
+name: acme-siem-webhook-sink
+
+# Quick-win example: a `webhook` sink has a live Commander apply path - it maps
+# to an audit-alert with a webhook recipient (AuditAlertAdd + AuditAlertRecipients).
+# Non-webhook sink types (splunk/datadog/elk/s3) validate + plan but stay
+# declaration-only catalogue rows (no Commander push verb), so they are honest
+# desired-state declarations only.
+sinks:
+  - uid_ref: sink.edge-webhook
+    name: "Edge SIEM Webhook"
+    type: webhook
+    endpoint: https://your-siem.example.com/keeper/events
+    filter:
+      event_types: [login_fail, admin_login, role_change]
+  - uid_ref: sink.splunk-catalogue
+    name: "Splunk HEC (declaration-only)"
+    type: splunk
+    endpoint: https://splunk.internal:8088/services/collector
+    token: keeper-vault:records:SPLUNK_HEC_TOKEN
