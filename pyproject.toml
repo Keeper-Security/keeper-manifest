@@ -37,7 +37,7 @@ classifiers = [
 ]
 dependencies = [
     "click>=8.1",
-    "cryptography>=42,<49",
+    "cryptography>=50.0.0,<51",
     "pydantic>=2.0",
     "networkx>=3.0",
     "pyyaml>=6.0",
@@ -93,7 +93,7 @@ langchain = [
     "langchain>=0.3,<2",
 ]
 service = [
-    "cryptography>=42,<49",
+    "cryptography>=50.0.0,<51",
 ]
 integrations = []
 mcp = [
