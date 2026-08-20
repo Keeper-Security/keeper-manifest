@@ -289,11 +289,9 @@ def handle_alert(
     if dry_run:
         log.info("[DRY-RUN] Would rotate %s - %r", mapping["keeper_uid_ref"], result)
     elif result["action"] == "rotate":
-        log.warning(  # codeql[py/clear-text-logging-sensitive-data]
-            "ROTATION TRIGGERED: %s for secret_type=%r repo=%s",
+        log.warning(
+            "ROTATION TRIGGERED: uid_ref=%s",
             mapping["keeper_uid_ref"],
-            alert.get("secret_type", "unknown"),
-            alert["repo"],
         )
         rotation_result = trigger_rotation(mapping["keeper_uid_ref"], manifest_path)
         result["rotation"] = rotation_result

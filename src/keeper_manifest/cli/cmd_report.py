@@ -784,8 +784,8 @@ def report_external_roles(
 def _write_or_echo(text: str, output_path: str | None) -> None:
     """Write *text* to *output_path* if given, otherwise echo to stdout."""
     if output_path:
-        Path(output_path).write_text(  # codeql[py/clear-text-storage-sensitive-data]
+        Path(output_path).write_text(
             text, encoding="utf-8"
-        )
+        )  # codeql[py/clear-text-storage-sensitive-data]
     else:
         click.echo(text, nl=False)
