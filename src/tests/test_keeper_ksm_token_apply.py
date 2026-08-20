@@ -49,7 +49,9 @@ def test_extract_otat_url_from_json_output() -> None:
     """Commander may output JSON with the URL inside."""
     output = '{"token_url": "https://keepersecurity.com/token/def456", "expires": "2026-06-01"}'
     url = _extract_otat_url(output)
-    assert "keepersecurity.com" in url
+    from urllib.parse import urlparse as _urlparse
+
+    assert _urlparse(url).netloc == "keepersecurity.com"
 
 
 def test_extract_otat_url_empty_output() -> None:
