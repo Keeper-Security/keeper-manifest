@@ -665,12 +665,11 @@ def _chat_with_tools(req: AssistantChatRequest) -> dict[str, Any]:
 
     runtime = _load_mcp_runtime()
     if not runtime.get("available"):
-        detail = runtime.get("error") or "unknown import error"
         return {
             "configured": True,
             "reply": (
                 "Assistant key is configured, but MCP tool runtime is unavailable in this checkout. "
-                f"Detail: {detail}. Mode B MCP client export may still help."
+                "Check server logs for details. Mode B MCP client export may still help."
             ),
             "tool_calls": [],
         }
@@ -712,9 +711,10 @@ def _chat_with_tools(req: AssistantChatRequest) -> dict[str, Any]:
                     manifest_path=manifest_path,
                     provider=effective_provider,
                 )
-            except Exception as exc:
-                result = {"error": _sanitize_text(str(exc))}
-                summary = _sanitize_text(str(exc))
+            except Exception:
+                logger.exception("tool invocation failed for %s", call.get("name") or "unknown")
+                result = {"error": "Tool invocation failed"}
+                summary = "tool error"
             tool_history.append(
                 {
                     "tool": call.get("name") or "",

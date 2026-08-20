@@ -272,7 +272,11 @@ def handle_alert(
     mapping = find_mapping(alert["secret_type"], manifest_mappings)
     if not mapping:
         log.warning("No Keeper Manifest mapping for secret_type=%r", alert["secret_type"])
-        return {"action": "skip", "reason": "no_mapping", "secret_type": alert["secret_type"]}
+        return {
+            "action": "skip",
+            "reason": "no_mapping",
+            "secret_type": str(alert.get("secret_type", "unknown")),
+        }
 
     result = {
         "action": "rotate" if mapping.get("auto_rotate", False) else "ticket",
@@ -285,10 +289,11 @@ def handle_alert(
     if dry_run:
         log.info("[DRY-RUN] Would rotate %s - %r", mapping["keeper_uid_ref"], result)
     elif result["action"] == "rotate":
+        secret_type_label = str(alert.get("secret_type", "unknown"))
         log.warning(
             "ROTATION TRIGGERED: %s for secret_type=%r repo=%s",
             mapping["keeper_uid_ref"],
-            alert["secret_type"],
+            secret_type_label,
             alert["repo"],
         )
         rotation_result = trigger_rotation(mapping["keeper_uid_ref"], manifest_path)

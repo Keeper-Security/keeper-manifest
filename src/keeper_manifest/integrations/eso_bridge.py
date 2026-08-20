@@ -32,6 +32,12 @@ from keeper_manifest.core.resource_limits import (
 
 logger = logging.getLogger(__name__)
 
+
+def _sanitize_log(value: object, max_len: int = 200) -> str:
+    """Strip newlines and truncate user-controlled values before logging."""
+    return str(value)[:max_len].replace("\n", "\\n").replace("\r", "\\r")
+
+
 _COMMANDER_TIMEOUT_SECONDS = 60
 _TOKEN_ENV = "ESO_BRIDGE_TOKEN"  # nosec B105 - env var *name*, not a credential value
 # Minimum shared-secret length. 32 chars is `secrets.token_urlsafe(24)`-sized.
@@ -113,7 +119,7 @@ def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
                 fields[label] = value
         return fields if fields else None
     except Exception as exc:  # noqa: BLE001
-        logger.warning("KSM fetch failed for '%s': %s", uid_ref, exc)
+        logger.warning("KSM fetch failed for '%s': %s", _sanitize_log(uid_ref), _sanitize_log(exc))
         return None
 
 
@@ -131,11 +137,17 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
         )
     except subprocess.TimeoutExpired:
         logger.warning(
-            "keeper get timed out for '%s' after %ss", uid_ref, _COMMANDER_TIMEOUT_SECONDS
+            "keeper get timed out for '%s' after %ss",
+            _sanitize_log(uid_ref),
+            _COMMANDER_TIMEOUT_SECONDS,
         )
         return None
     if result.returncode != 0:
-        logger.warning("keeper get failed for '%s': %s", uid_ref, result.stderr[:100])
+        logger.warning(
+            "keeper get failed for '%s': %s",
+            _sanitize_log(uid_ref),
+            _sanitize_log(result.stderr[:100]),
+        )
         return None
     try:
         data = _load_record_json(result.stdout, label="Commander record JSON")
@@ -165,11 +177,13 @@ def _resolve_uid_ref(uid_ref: str) -> dict[str, str] | None:
             return result
         if os.environ.get("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK") != "1":
             logger.warning(
-                "KSM fetch failed for '%s'; refusing ambient Commander fallback", uid_ref
+                "KSM fetch failed for '%s'; refusing ambient Commander fallback",
+                _sanitize_log(uid_ref),
             )
             return None
         logger.warning(
-            "KSM fetch failed, using explicitly opted-in Commander fallback for '%s'", uid_ref
+            "KSM fetch failed, using explicitly opted-in Commander fallback for '%s'",
+            _sanitize_log(uid_ref),
         )
     return _resolve_via_commander(uid_ref)
 
@@ -190,7 +204,7 @@ class _EsoBridgeHandler(BaseHTTPRequestHandler):
             logger.warning(
                 "ESO bridge rejected unauthenticated request from %s for %s",
                 (getattr(self, "client_address", None) or ("unknown",))[0],
-                self.path,
+                _sanitize_log(self.path),
             )
             self._respond(401, {"error": "bridge authentication required"})
             return

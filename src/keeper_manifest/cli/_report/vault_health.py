@@ -331,7 +331,9 @@ def _reused_password_record_uids(rows: list[dict[str, Any]]) -> set[str]:
         uid = _string_or_empty(_first_value(row, _UID_KEYS)).strip()
         if not pwd or not uid:
             continue
-        digest = hashlib.sha256(pwd.encode("utf-8", "surrogatepass")).hexdigest()
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", pwd.encode("utf-8", "surrogatepass"), b"vault-dedup", 1000
+        ).hex()
         digests.setdefault(digest, []).append(uid)
     out: set[str] = set()
     for uids in digests.values():

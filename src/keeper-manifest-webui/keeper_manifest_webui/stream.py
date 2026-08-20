@@ -659,11 +659,13 @@ def register_streaming_routes(
         from fastapi import HTTPException
 
         # Validate run_id characters (only allow alphanumeric, dashes, underscores)
-        if not re.match(r"^[a-zA-Z0-9\-_]+$", run_id):
+        _match = re.fullmatch(r"[a-zA-Z0-9\-_]+", run_id)
+        if not _match:
             raise HTTPException(status_code=400, detail="Invalid run_id format")
+        safe_run_id = _match.group(0)
 
         base_dir = _history_dir().resolve()
-        record_file = (base_dir / f"{run_id}.json").resolve()
+        record_file = (base_dir / f"{safe_run_id}.json").resolve()
 
         try:
             record_file.relative_to(base_dir)
