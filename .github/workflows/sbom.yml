@@ -3,7 +3,14 @@ name: SBOM
 on:
   release:
     types: [published]
+  # Manual escape valve: a release created by release-please-action (default
+  # GITHUB_TOKEN) does not trigger `release: published` on other workflows -
+  # see publish.yml for why. Pass tag to also attach the SBOM to that release.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the SBOM to, e.g. keeper-manifest-v0.2.0 (leave blank to just build the artifact)"
+        required: false
 
 permissions:
   contents: read
@@ -38,7 +45,7 @@ jobs:
 
   upload-release-asset:
     needs: cyclonedx
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || inputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -50,5 +57,5 @@ jobs:
       - name: Upload SBOM to release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: gh release upload "$TAG" sbom.json --clobber
