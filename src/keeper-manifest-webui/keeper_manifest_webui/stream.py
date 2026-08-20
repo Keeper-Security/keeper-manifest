@@ -665,14 +665,13 @@ def register_streaming_routes(
         safe_run_id = _match.group(0)
 
         base_dir = _history_dir().resolve()
-        record_file = (base_dir / f"{safe_run_id}.json").resolve()
-
-        try:
-            record_file.relative_to(base_dir)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="Path traversal attempt detected") from exc
-
-        if not record_file.exists():
+        target_name = f"{safe_run_id}.json"
+        # Enumerate the directory so the path is never constructed from user input.
+        record_file = next(
+            (f for f in base_dir.iterdir() if f.is_file() and f.name == target_name),
+            None,
+        )
+        if record_file is None:
             raise HTTPException(status_code=404, detail="Run history not found")
         try:
             return json.loads(record_file.read_text(encoding="utf-8"))
