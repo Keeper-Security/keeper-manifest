@@ -45,7 +45,7 @@ Required environment variables mirror [`keeper_manifest/integrations/ticket_gate
 
 ## What's still upstream
 
-Formal inclusion in `CAPABILITY_STATUS.md Supported` once product+script evidence published; hardened secret rotation for long-lived API tokens; multi-ticket AND semantics; automatic revalidation mid-apply if ticket state regresses (today’s script assumes pre-check snapshot).
+Formal inclusion in `CAPABILITY_STATUS.md Supported` once product+script evidence published; hardened secret rotation for long-lived API tokens; multi-ticket AND semantics; automatic revalidation mid-apply if ticket state regresses (today's script assumes pre-check snapshot).
 
 ## How it combines
 

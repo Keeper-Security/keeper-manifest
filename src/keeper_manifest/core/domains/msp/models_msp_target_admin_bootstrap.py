@@ -21,7 +21,7 @@ G2 lands the provider apply wire (``providers/_commander_mixins/...``).
 G3 lands the demo manifests under ``demo/msp-lab/manifests/``.
 G4 planned live smoke and teardown coverage.
 
-See ``examples/05-msp-target-admin-bootstrap/bootstrap.py`` for the reference
+See ``examples/06-msp-target-admin-bootstrap/bootstrap.py`` for the reference
 implementation and design rationale.
 """
 

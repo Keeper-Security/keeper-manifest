@@ -1,5 +1,5 @@
 # =============================================================================
-# PERSONA · KSM OWNER / DEVSECOPS
+# PERSONA, KSM OWNER / DEVSECOPS
 # =============================================================================
 # WHO: owns the KSM apps that vend secrets to CI/CD + runtime workloads.
 # AUTH CONTEXT: MC-ADMIN auth (or platform identity for shared apps).

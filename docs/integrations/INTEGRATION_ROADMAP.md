@@ -27,7 +27,7 @@ Representative excerpt (consult repository for authoritative paths):
 | Crossplane manifests (preview) | [`preview/crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/crossplane/) |
 | Kubernetes operator prototype | [`kubernetes/operator/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/kubernetes/operator/) |
 | ESO manifests + helpers | [`kubernetes/eso/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/kubernetes/eso/), [`keeper_manifest/integrations/k8s/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/integrations/k8s/) |
-| Backstage plugins | Removed in v0.1.0 - see [`CHANGELOG.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md). |
+| Backstage plugins | Removed in the current release line - see [`CHANGELOG.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md). |
 | MCP companion | [`keeper-manifest-mcp-server/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/) |
 | Drift helper daemon | [`keeper-manifest-drift-watch/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-drift-watch/) |
 
@@ -58,7 +58,7 @@ Adapt commands to whichever validation your change touches.
 - **Persona anchor:** [`docs/use-cases/README.md`](../use-cases/README.md)
 - **Capability status:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
 - **Matrix:** [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
-- **Design notes extractor:** [`SYNC_UPSTREAM_EXTRACTOR.md`](./SYNC_UPSTREAM_EXTRACTOR.md)
+- **Design notes extractor:** `SYNC_UPSTREAM_EXTRACTOR.md`
 
 ## Design notes
 

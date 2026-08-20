@@ -11,7 +11,6 @@ Treat `tokens[]` and `config_outputs[]` blocks as bounded automation: Commander-
 
 ## When you'd reach for it
 
-Reach for this when DevSecOps already standardized on KSM and want the same assurance for automation that interactive admins get: shared-folder grants, device configs, and Web UI audit trails.
 
 ## Shape
 

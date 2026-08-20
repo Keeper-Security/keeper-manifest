@@ -1,5 +1,5 @@
 # =============================================================================
-# LEGAL & PROFESSIONAL SERVICES PAM PACK - Vantage Legal · Arbor Advisory
+# LEGAL & PROFESSIONAL SERVICES PAM PACK - Vantage Legal, Arbor Advisory
 # =============================================================================
 # Rotated DB/SSH users nested under their resource (GA path).
 # Autofill-only users (RBI portals) kept at top level as type: login.
@@ -35,7 +35,7 @@ resources:
 
   - uid_ref: res.vantage.jump-server
     type: pamMachine
-    title: "jump-server-01 · Vantage Legal LLP"
+    title: "jump-server-01, Vantage Legal LLP"
     pam_configuration_uid_ref: cfg.legal.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -56,7 +56,7 @@ resources:
 
   - uid_ref: res.vantage.db-matters
     type: pamDatabase
-    title: "db-matters-01 · Vantage Legal (PostgreSQL)"
+    title: "db-matters-01, Vantage Legal (PostgreSQL)"
     pam_configuration_uid_ref: cfg.legal.core
     shared_folder: resources
     host: dsk-demo-f2-pg-01
@@ -73,7 +73,7 @@ resources:
 
   - uid_ref: res.vantage.dms-portal
     type: pamRemoteBrowser
-    title: "dms-portal (RBI) · Vantage Legal Document Mgmt"
+    title: "dms-portal (RBI), Vantage Legal Document Mgmt"
     pam_configuration_uid_ref: cfg.legal.core
     shared_folder: resources
     url: "https://rbi-target-portal:8443/"
@@ -87,7 +87,7 @@ resources:
 
   - uid_ref: res.vantage.ad-staff
     type: pamDirectory
-    title: "ad-staff-01 · Vantage Legal (Active Directory)"
+    title: "ad-staff-01, Vantage Legal (Active Directory)"
     pam_configuration_uid_ref: cfg.legal.core
     shared_folder: resources
     directory_type: active_directory
@@ -99,7 +99,7 @@ resources:
 
   - uid_ref: res.arbor.bastion
     type: pamMachine
-    title: "bastion-01 · Arbor Advisory Group"
+    title: "bastion-01, Arbor Advisory Group"
     pam_configuration_uid_ref: cfg.legal.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -117,7 +117,7 @@ resources:
 
   - uid_ref: res.arbor.client-portal
     type: pamRemoteBrowser
-    title: "client-portal (RBI) · Arbor Advisory"
+    title: "client-portal (RBI), Arbor Advisory"
     pam_configuration_uid_ref: cfg.legal.core
     shared_folder: resources
     url: "https://rbi-target-portal:8443/"
@@ -131,7 +131,7 @@ resources:
 
   - uid_ref: res.arbor.db-engagements
     type: pamDatabase
-    title: "db-engagements-01 · Arbor Advisory (MySQL)"
+    title: "db-engagements-01, Arbor Advisory (MySQL)"
     pam_configuration_uid_ref: cfg.legal.core
     shared_folder: resources
     host: dsk-demo-f2-mysql-01
@@ -149,12 +149,12 @@ resources:
 users:
   - uid_ref: pamuser.vantage.dms-admin
     type: login
-    title: "dms-admin · Vantage Legal document portal"
+    title: "dms-admin, Vantage Legal document portal"
     login: "dms-admin@vantage-legal.keeper-demo.com"
     generate: true
 
   - uid_ref: pamuser.arbor.portal-admin
     type: login
-    title: "portal-admin · Arbor Advisory client portal"
+    title: "portal-admin, Arbor Advisory client portal"
     login: "portal-admin@arbor-advisory.keeper-demo.com"
     generate: true

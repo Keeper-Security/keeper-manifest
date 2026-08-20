@@ -55,7 +55,6 @@ jobs:
         run: |
           uvx --with "bandit[toml]==1.9.4" bandit -c pyproject.toml -r \
             src/keeper_manifest \
-            src/keeper-manifest-webui/keeper_manifest_webui \
             src/keeper-manifest-mcp-server/keeper_manifest_mcp_server \
             src/keeper-manifest-drift-watch/keeper_manifest_drift_watch
 
@@ -70,7 +69,7 @@ jobs:
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --extra dev
-      - run: uv run python scripts/coverage/capability_audit.py --fail-on-drift
+      - run: uv run uv run python scripts/coverage/capability_audit.py --fail-on-drift
 
   test:
     name: test (py${{ matrix.python }})
@@ -98,22 +97,6 @@ jobs:
           # scripts/smoke/smoke.py in a separate, credential-bearing
           # workflow (not in public CI).
           KEEPER_MANIFEST_CI: "1"
-
-  webui-security:
-    name: webui security smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
-        with:
-          enable-cache: true
-          python-version: "3.12"
-      - run: uv sync --extra dev
-      - run: uv pip install -e "src/keeper-manifest-webui[test]"
-      - run: >
-          uv run pytest -q src/keeper-manifest-webui/tests/test_server.py
-          -k "run_refuses_non_loopback_without_insecure_bind or run_requires_token_for_non_loopback"
 
   examples-validate:
     name: examples-validate
@@ -149,7 +132,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for f in examples/*.yaml examples/scaffold_only/*.yaml; do
+          for f in examples/*.yaml examples/scaffold-only/*.yaml; do
             echo "::group::validate $f"
             uv run keeper-manifest validate "$f"
             echo "::endgroup::"
@@ -244,7 +227,7 @@ jobs:
         run: uv pip install -r Commander/requirements.txt
       - name: Ensure generated matrix matches upstream
         run: |
-          uv run python scripts/sync_upstream.py --check --commander ./Commander
+          uv run uv run python scripts/sync_upstream.py --check --commander ./Commander
         # Failure mode: either the pin moved and docs/CAPABILITY_MATRIX.md
         # + .internal/capability-snapshot.json need regenerating (run the script
         # without --check locally and commit), or someone hand-edited one
@@ -263,8 +246,6 @@ jobs:
             dir: .
           - name: mcp-server
             dir: src/keeper-manifest-mcp-server
-          - name: webui
-            dir: src/keeper-manifest-webui
           - name: drift-watch
             dir: src/keeper-manifest-drift-watch
     steps:
@@ -278,7 +259,7 @@ jobs:
       # regardless of --directory, so dist/* is the right glob for every
       # matrix entry, not ${{ matrix.dist.dir }}/dist/*.
       - run: uv build --directory ${{ matrix.dist.dir }}
-      - run: uv run --with twine python scripts/coverage/release_artifact_audit.py dist/*
+      - run: uv run --with twine uv run python scripts/coverage/release_artifact_audit.py dist/*
         if: matrix.dist.dir == '.'
       - run: uv run --with twine twine check dist/*
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

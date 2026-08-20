@@ -20,7 +20,7 @@ Maintain `dry_run_mode: true` in staging until Capability Status aligns with una
 Worked example cited in-repository:
 
 ```
-examples/secret_scanner/acme-secret-scanner-bridge.yaml
+examples/secret-scanner/acme-secret-scanner-bridge.yaml
 ```
 
 Structural excerpt:
@@ -66,8 +66,8 @@ Hosted multi-tenant secret fan-out safeguards (per-org signing keys rotation).
 ## Try it
 
 ```bash
-keeper-manifest --provider mock validate examples/secret_scanner/acme-secret-scanner-bridge.yaml
-keeper-manifest --provider mock plan examples/secret_scanner/acme-secret-scanner-bridge.yaml --json | jq '.summary'
+keeper-manifest --provider mock validate examples/secret-scanner/acme-secret-scanner-bridge.yaml
+keeper-manifest --provider mock plan examples/secret-scanner/acme-secret-scanner-bridge.yaml --json | jq '.summary'
 ```
 
 Wire production automation only after validating HMAC verification and reconciling Capability Status posture for any rotation families you invoke.

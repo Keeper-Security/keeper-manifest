@@ -14,7 +14,6 @@ following this runbook - they're the authoritative source, not this doc.
 
 `main` is trunk. All four distributions in this repo (`keeper-manifest`,
 `keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`,
-`keeper-manifest-webui`) release together under one version number, following
 [ReleaseFlow](http://releaseflow.org/). Full runbook:
 [`docs/operations/RELEASING.md`](../../../docs/operations/RELEASING.md).
 
@@ -63,7 +62,7 @@ main ──●──●──●────────────────
 
 - rc tags are internal only - plain `git tag` pushes, no GitHub Release
   object, so they never reach `publish.yml` or `sbom.yml` (both trigger on
-  `release: published` only). Use them for `pip install git+...@v0.2.0-rc1`
+  `release: published` only). Use them for `uv pip install git+...@v0.2.0-rc1`
   style testing before the merge PR.
 - Never hand-edit a `pyproject.toml` version outside `cut_release.sh` /
   `task release:*` - release-please tracks the authoritative version in
@@ -78,7 +77,7 @@ main ──●──●──●────────────────
 ## Verifying a publish
 
 ```bash
-pip install --upgrade keeper-manifest
+uv pip install keeper-manifest
 keeper-manifest --version
 ```
 

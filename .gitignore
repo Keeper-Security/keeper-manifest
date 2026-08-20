@@ -79,8 +79,6 @@ examples/demo/
 # (scripts/sync_upstream.py --check); see docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md.
 !.internal/capability-snapshot.json
 
-# Local FastHTML or WebUI runtime folders
-.keeper-manifest-webui/
 **/_sqlite.db
 **/_sessions.json
 **/sessions.json

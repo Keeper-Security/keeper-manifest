@@ -12,7 +12,7 @@ Need installation or login details first? See [Installation and Setup](INSTALLAT
 ## 1: Install
 
 ```bash
-pip install keeper-manifest
+uv tool install keeper-manifest
 ```
 
 If that package is not available in your environment yet, install from a source checkout - see [Installation](INSTALLATION.md).
@@ -23,7 +23,7 @@ Verify:
 keeper-manifest doctor
 ```
 
-All rows should show **✓ ok**.
+All rows should show **ok**.
 
 ### 2: Log in to your Keeper account
 

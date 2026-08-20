@@ -6,9 +6,9 @@
 
 ## What this gives you
 
-A customer-facing frame for treating AI agents, CI identities, and automation principals as first-class resources in version control. You can validate and rehearse today; live lifecycle hooks follow the API story in status, while the schema model stays aligned with Keeper's NHI inventory and AI governance roadmap.
+A customer-facing frame for treating AI agents, CI identities, and automation principals as governed resources in version control. You can validate and rehearse today; live lifecycle hooks follow the API story in status, while the schema model stays aligned with Keeper's NHI inventory and AI governance roadmap.
 
-The framing aligns security, platform, and AI leads on one vocabulary - who owns which `uid_ref`, what “scope” means in review - without implying undeclared Commander verbs are already wired.
+The framing aligns security, platform, and AI leads on one vocabulary - who owns which `uid_ref`, what "scope" means in review - without implying undeclared Commander verbs are already wired.
 
 ## When you'd reach for it
 
@@ -16,7 +16,7 @@ Reach for this when security and platform teams need a shared vocabulary: which 
 
 ## Shape
 
-Use the concrete schemas in [`NHI_AI_AGENT_DESIGN.md`](NHI_AI_AGENT_DESIGN.md). Minimal illustration:
+Use the concrete schemas in `NHI_AI_AGENT_DESIGN.md`. Minimal illustration:
 
 ```yaml
 schema: nhi-agent.v1
@@ -68,14 +68,14 @@ Educate executives with matrix excerpts, not speculative timelines - [`KEEPER_MA
 
 Workshop format: start from [`acme-nhi-governance.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ai-agent-platform/acme-nhi-governance.yaml), run mock `plan`, then walk the [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) paragraph verbatim so legal hears the upstream-gap wording from the source doc, not a reinterpretation.
 
-RACI guidance: platform maintains example YAML, security approves scope strings, and AppSec signs off before decks use “pilot in prod” language - those roles map directly to manifest review duties.
+RACI guidance: platform maintains example YAML, security approves scope strings, and AppSec signs off before decks use "pilot in prod" language - those roles map directly to manifest review duties.
 
-Program metrics should track manifest count, mock vs Commander replay cadence, and open upstream-gap issues - vanity counts of “AI agents declared” mislead leadership if apply remains blocked.
+Program metrics should track manifest count, mock vs Commander replay cadence, and open upstream-gap issues - vanity counts of "AI agents declared" mislead leadership if apply remains blocked.
 
-Executive summaries should mention [`JIT_ROTATION_LINK.md`](JIT_ROTATION_LINK.md) only when discussing preview linkages - do not conflate JIT rotation joins with GA apply.
+Executive summaries should mention `JIT_ROTATION_LINK.md` only when discussing preview linkages - do not conflate JIT rotation joins with GA apply.
 
-Board-readout talking points should separate “declarations in Git” from “Commander convergence this quarter” - those are different milestones with different audit implications.
+Board-readout talking points should separate "declarations in Git" from "Commander convergence this quarter" - those are different milestones with different audit implications.
 
 Escalations belong in [`docs/use-cases/ai-agent-platform.md`](../use-cases/ai-agent-platform.md) with cross-links back here - avoid duplicating persona guidance in this memo.
 
-When unsure, quote [`NHI_AI_AGENT_DESIGN.md`](NHI_AI_AGENT_DESIGN.md) for schema tables - this file stays narrative to prevent double-maintenance of field lists.
+When unsure, quote `NHI_AI_AGENT_DESIGN.md` for schema tables - this file stays narrative to prevent double-maintenance of field lists.

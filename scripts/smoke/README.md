@@ -20,7 +20,7 @@ readback. Top-level `users[].rotation_settings`, resource-level rotation, and
 - **Telling proof for the SDK** is this smoke and `tests/live/` with `KEEPER_LIVE_TENANT=1`; local notes are not a substitute for live tenant runs.
 - Keeper Commander >= 18.0.0 on PATH (`keeper --version`)
 - `pip` packages installed: `keepercommander`, `pyotp`, `keeper_secrets_manager_core`, `pyyaml`
-- External profile JSON at `~/.config/keeper-manifest/profiles/default.json` or the path named by `KEEPER_MANIFEST_SMOKE_PROFILE`
+- External profile JSON at the default keeper-manifest smoke profile path or the path named by `KEEPER_MANIFEST_SMOKE_PROFILE`
 - Admin KSM config and Commander config paths populated in the external profile
 - Admin KSM record referenced by `default_admin_record_uid` containing the admin login, password, and `oneTimeCode`
 - Tenant contains the gateway named by `gateway_name` bound to the PAM configuration named by `pam_config_title`
@@ -103,7 +103,7 @@ Exit codes come from `smoke.py::main()`:
   ``pam_configuration`` rows that empty-manifest plans do not always delete),
   then re-discovers with an **empty** provider ``manifest_source`` so the
   synthetic reference-configuration live row is not injected into the final
-  “no SDK-owned rows” check
+  "no SDK-owned rows" check
 - Runs SDK `plan --allow-delete` against the empty manifest and expects exit `2` because deletes should be present
 - Runs SDK `apply --allow-delete --auto-approve` against the empty manifest
 - Re-discovers live state and verifies no records carrying this SDK ownership marker remain
@@ -139,7 +139,7 @@ No `keeper_dag` imports are allowed in this workflow, all tenant-side mutations 
 `--profile <id>` lets multiple smoke identities use disjoint shared folders,
 KSM apps, Commander configs, PAM project names, record-title prefixes, and TOTP
 channel names. Profiles are loaded from `KEEPER_MANIFEST_SMOKE_PROFILE`, or from
-`~/.config/keeper-manifest/profiles/<id>.json` when the env var is unset. The built-in
+the keeper-manifest smoke profile directory when the env var is unset. The built-in
 default profile is only a placeholder contract:
 
 ```bash
@@ -148,9 +148,7 @@ python3 scripts/smoke/smoke.py --profile p1 --scenario pamMachine
 python3 scripts/smoke/identity.py --profile p1
 ```
 
-Copy `scripts/smoke/profiles/default.example.json` to
-`~/.config/keeper-manifest/profiles/default.json` and fill in tenant values. Never commit a
-filled-in profile.
+Copy `scripts/smoke/profiles/default.example.json` to the default smoke profile path and fill in tenant values. Never commit a filled-in profile.
 
 ```json
 {

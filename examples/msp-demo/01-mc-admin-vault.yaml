@@ -34,7 +34,7 @@ records:
       Folder: Keeper Manifest / MC Admin Credentials / FinTech
       Plan: enterprise  |  Seats: 200  |  PAM seats: 150  |  Compliance: 200
       Vertical: Wealth Management / RIA
-      Gateway: GW-MSP-CORE (lab · ec2-user_gateway-net)
+      Gateway: GW-MSP-CORE (lab, ec2-user_gateway-net)
       PAM targets: bastion-01 (SSH), db-advisory-01 (PostgreSQL)
       Compliance: SOC 2 Type II, SEC RIA safeguards rule
     fields:

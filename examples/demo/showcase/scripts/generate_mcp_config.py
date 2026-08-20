@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate ~/.keeper/keeper-mcp-cursor.json by recreating the cursor-mcp-device client.
+"""Generate ~/.keeper/keeper-mcp-config.json by recreating the cursor-mcp-device client.
 
 Usage:
     KEEPER_CONFIG=~/.keeper/lab-commander-config.json python3 generate_mcp_config.py
@@ -11,7 +11,7 @@ This script:
   4. Exchanges the token via the KSM Python SDK to write the config JSON
 
 Run this once after applying examples/demo/showcase/11-mcp-ksm.yaml to populate
-~/.keeper/keeper-mcp-cursor.json so the keeper-ksm MCP server in Cursor works.
+~/.keeper/keeper-mcp-config.json so the keeper-ksm MCP server in Cursor works.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 
 APP_NAME = "keeper-mcp-cursor"
 CLIENT_NAME = "cursor-mcp-device"
-OUTPUT_PATH = Path("~/.keeper/keeper-mcp-cursor.json").expanduser()
+OUTPUT_PATH = Path("~/.keeper/keeper-mcp-config.json").expanduser()
 
 
 def _get_provider():
@@ -35,7 +35,7 @@ def _get_provider():
 
 def main() -> None:
     print(
-        f"Authenticating via keeper-manifest provider (KEEPER_CONFIG={os.environ.get('KEEPER_CONFIG')})…"
+        f"Authenticating via keeper-manifest provider (KEEPER_CONFIG={os.environ.get('KEEPER_CONFIG')})..."
     )
     provider = _get_provider()
 
@@ -44,13 +44,13 @@ def main() -> None:
     from keepercommander import api as cmd_api
     from keepercommander.commands.ksm import KSMCommand
 
-    print("Syncing vault…")
+    print("Syncing vault...")
     cmd_api.sync_down(params)
 
     # Find app UID from name
     app_record = KSMCommand.get_app_record(params, APP_NAME)
     if not app_record:
-        sys.exit(f"KSM app '{APP_NAME}' not found — apply 11-mcp-ksm.yaml first")
+        sys.exit(f"KSM app '{APP_NAME}' not found - apply 11-mcp-ksm.yaml first")
     if isinstance(app_record, dict):
         app_uid = app_record.get("record_uid") or app_record.get("uid", "")
     else:
@@ -70,7 +70,7 @@ def main() -> None:
                     cid = base64.urlsafe_b64encode(raw_id).rstrip(b"=").decode()
                 else:
                     cid = str(raw_id)
-                print(f"Removing existing client '{CLIENT_NAME}' id={cid!r}…")
+                print(f"Removing existing client '{CLIENT_NAME}' id={cid!r}...")
                 try:
                     KSMCommand.remove_client(params, app_uid, [cid], force=True)
                 except Exception as exc:
@@ -78,7 +78,7 @@ def main() -> None:
                 break
 
     # Create a new client device and capture the one-time token
-    print(f"Creating new client '{CLIENT_NAME}'…")
+    print(f"Creating new client '{CLIENT_NAME}'...")
     token_rows = KSMCommand.add_client(
         params,
         app_uid,
@@ -92,7 +92,7 @@ def main() -> None:
         client_type=1,
     )
     if not token_rows:
-        sys.exit("add_client returned no token rows — check Commander output above")
+        sys.exit("add_client returned no token rows - check Commander output above")
 
     token = None
     for row in token_rows if isinstance(token_rows, list) else [token_rows]:
@@ -103,10 +103,10 @@ def main() -> None:
     if not token:
         print(f"Raw token rows: {token_rows}")
         sys.exit("Could not extract oneTimeToken from add_client result")
-    print(f"Got one-time token: {token[:30]}…")
+    print(f"Got one-time token: {token[:30]}...")
 
     # Exchange the one-time token via the KSM Python SDK
-    print(f"Initialising KSM config at {OUTPUT_PATH}…")
+    print(f"Initialising KSM config at {OUTPUT_PATH}...")
     try:
         from keeper_secrets_manager_core import SecretsManager
         from keeper_secrets_manager_core.storage import FileKeyValueStorage
@@ -119,7 +119,7 @@ def main() -> None:
         sys.exit(f"KSM SDK exchange failed: {exc}")
 
     if OUTPUT_PATH.exists():
-        print(f"✓  Config written to {OUTPUT_PATH}")
+        print(f"ok  Config written to {OUTPUT_PATH}")
         print("   Restart Cursor to activate the keeper-ksm MCP server.")
     else:
         sys.exit(f"SDK ran without error but {OUTPUT_PATH} was not created")

@@ -12,7 +12,6 @@ BOLD_SINGLE_CODE_RE = re.compile(r"(?<!\*)\*\*`[^`]+`\*\*(?!\*)")
 PUBLIC_REPO_ROOTS = [
     Path("README.md"),
     Path("src/keeper_manifest"),
-    Path("src/keeper-manifest-webui"),
     Path("src/keeper-manifest-mcp-server"),
     Path("docs/keeper-alignment"),
     Path("examples"),

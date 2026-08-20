@@ -22,7 +22,7 @@ It does not shell out to `keeper-manifest`. If `KEEPER_SERVICE_URL` and
 Install the package in editable or normal form:
 
 ```bash
-pip install -e ".[dev]"
+uv sync --extra dev
 keeper-manifest-mcp
 ```
 

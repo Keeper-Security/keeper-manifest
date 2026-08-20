@@ -18,7 +18,7 @@ CI and release workflows for `keeper-manifest`.
 | Change | File |
 |---|---|
 | New CI gate | `workflows/ci.yml` |
-| New release artifact / step | `workflows/publish.yml` + `docs/RELEASING.md` |
+| New release artifact / step | `workflows/publish.yml` + `docs/operations/RELEASING.md` |
 | New issue form | `ISSUE_TEMPLATE/` + update this scaffold |
 
 ## Hard rules

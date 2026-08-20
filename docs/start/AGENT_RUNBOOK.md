@@ -68,31 +68,31 @@ Exit **2** is **intentionally overloaded** - see [`VALIDATION_STAGES.md`](../ref
 ### Adding a new manifest family
 
 1. **Model** - Add or extend a typed model under `keeper_manifest/core/models_*.py` (or `vault_models.py` / `msp_models.py` as appropriate); follow neighbouring patterns.
-2. **Schema** - Add `keeper_manifest/core/schemas/<family>/<family>.v1.schema.json` (or project convention).
+2. **Schema** - Add the family schema under `keeper_manifest/core/schemas/` (or project convention).
 3. **Registration** - Add the family key to `SCHEMA_RESOURCE_BY_FAMILY` in `keeper_manifest/core/schema.py`; if controlled/preview-only, add to `PRIVATE_FAMILIES` and wire `_private_families` if needed.
 4. **Loader** - Extend `load_declarative_manifest` / `_load_private_manifest` in `keeper_manifest/core/manifest.py` when the family returns a typed object for planning.
 5. **Tests** - Offline round-trips, schema validation, and planner tests mirroring similar families.
 6. **Examples** - One minimal manifest under `examples/` if useful to humans/agents.
-7. **Docs** - Update [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) classification; regenerate CAPABILITY_MATRIX when Commander inventory changes (`scripts/sync_upstream.py` per that file’s header).
+7. **Docs** - Update [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) classification; regenerate CAPABILITY_MATRIX when Commander inventory changes (`scripts/sync_upstream.py` per that file's header).
 
 ### Adding Commander apply support
 
 1. **Discover API** - Confirm Commander verb exists; use [`COMMANDER.md`](../capabilities/COMMANDER.md) and [`CAPABILITY_MATRIX.md`](../capabilities/CAPABILITY_MATRIX.md).
 2. **Provider** - Implement discovery/apply in `keeper_manifest/providers/commander_cli.py` (or specialised module it calls); keep mutations behind `apply_plan` / family-specific hooks.
-3. **Tests** - Mock subprocess / provider unit tests; optional `tests/live/` per [`LIVE_TEST_RUNBOOK.md`](../operations/LIVE_TEST_RUNBOOK.md).
+3. **Tests** - Mock subprocess / provider unit tests; optional `tests/live/` per [`LIVE_TEST_RUNBOOK.md`](../operations/testing.md).
 4. **Capability docs** - Update [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) and regenerate [`CAPABILITY_MATRIX.md`](../capabilities/CAPABILITY_MATRIX.md) when upstream tracking changes.
 
 ### Fixing a `CapabilityError`
 
 1. Read `reason` and `next_action` on stderr (exit 5).
-2. If `next_action` names a missing Commander hook → classify **upstream-gap** in CAPABILITY_STATUS.md; do not “paper over” with silent retries.
+2. If `next_action` names a missing Commander hook → classify **upstream-gap** in CAPABILITY_STATUS.md; do not "paper over" with silent retries.
 3. If the hook exists but provider code is missing → implement in `commander_cli.py` and tests.
 4. If preview-gated manifest keys are involved → `KEEPER_MANIFEST_PREVIEW=1` in test env; see [`VALIDATION_STAGES.md`](../reference/VALIDATION_STAGES.md) / preview module.
 
 ### Running live smoke
 
 - **When** - After changes that touch commander provider, discovery, or apply paths; before claiming live proof.
-- **How** - Use committed `scripts/smoke/smoke.py` (and `keeper-manifest live-smoke` only via the supported runbook); see [`scripts/smoke/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/scripts/smoke/README.md) and [`LIVE_TEST_RUNBOOK.md`](../operations/LIVE_TEST_RUNBOOK.md).
+- **How** - Use committed `scripts/smoke/smoke.py` (and `keeper-manifest live-smoke` only via the supported runbook); see [`scripts/smoke/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/scripts/smoke/README.md) and [`LIVE_TEST_RUNBOOK.md`](../operations/testing.md).
 - **Env** - KSM-backed or Commander session per runbook; **never** print secrets, `KEEPER_*` passwords, TOTP seeds, or tokens in logs.
 - **Interpret** - Non-zero exit + stderr `next_action`; smoke transcripts must pass leak checks.
 
@@ -100,7 +100,7 @@ Exit **2** is **intentionally overloaded** - see [`VALIDATION_STAGES.md`](../ref
 
 ## 4. Common agent pitfalls
 
-- **Mock enterprise IDs** - Never treat **MockProvider**’s stable `mc_id` (hash-derived) as a real Commander enterprise / managed-company ID for live calls.
+- **Mock enterprise IDs** - Never treat **MockProvider**'s stable `mc_id` (hash-derived) as a real Commander enterprise / managed-company ID for live calls.
 - **Subprocess tests + env** - Always call `strip_keeper_env(monkeypatch)` (or equivalent) in tests that mock Commander; real `KEEPER_*` vars on the host otherwise leak into fake Commander sessions.
 - **`validate --online` + provider** - Online tenant checks require `--provider commander` where documented; with `mock`, discovery is in-memory - not a live tenant (see `keeper-manifest validate` behaviour for vault/enterprise).
 - **Git remotes** - **Maintainer reference** work often uses `origin` (`keeper-manifest.git`); the **public** mirror commonly uses `public` (`keeper-manifest.git`). Push **controlled** work to `origin` unless release process says otherwise.

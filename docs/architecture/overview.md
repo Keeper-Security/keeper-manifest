@@ -1,6 +1,5 @@
 # Architecture Overview
 
-Every path to changing a Keeper tenant flows through one of three public doors: the CLI, the WebUI, or the MCP server. Backstage plugin work was removed from the v0.1.0 review surface.
 
 **Figure 1. Keeper Manifest system context.**
 
@@ -11,7 +10,7 @@ flowchart LR
     keeper_manifest[Keeper Manifest CLI]
     mcp[Keeper Manifest trusted MCP]
     mcpSafe[keeper-manifest-mcp-server<br/>untrusted read/propose tier]
-    commander[Keeper Commander 18.0.0]
+    commander[Keeper Commander Service Mode]
     backend[Keeper backend]
     ksm[Keeper Secrets Manager]
     rundir[legacy migration run-dir]
@@ -33,6 +32,8 @@ reviewable YAML; plans are explicit deltas; applies require the selected
 provider and approval flags. The MCP topology mirrors that separation: the main
 Keeper Manifest repo can expose trusted apply-capable tools, while `keeper-manifest-mcp-server` exposes
 only read/propose surfaces suitable for untrusted LLM contexts.
+
+![Operator, Keeper Manifest, MCP, Commander, Keeper Cloud, and KSM architecture](../assets/keeper-manifest-architecture-overview.svg)
 
 ## Design Anchors
 

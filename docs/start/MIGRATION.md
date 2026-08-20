@@ -74,7 +74,7 @@ keeper-manifest migrate plan . --output ./ksm-migration/ --app-name acme
 Output:
 
 ```text
-✓ Migration plan written to: /Users/.../my-legacy-app/ksm-migration
+Migration plan written to: /Users/.../my-legacy-app/ksm-migration
 
   3 credential(s) across 1 file(s)
   3 unique KSM records to create
@@ -100,7 +100,6 @@ The output directory now contains:
 | `vault-import.yaml` | A commit-safe `keeper-vault.v1` manifest. Each record uses `generate: true` so no values appear in YAML. |
 | `rewrite-plan.json` | Machine-readable plan: per-file line rewrites with uid_ref and env-var mappings. |
 | `uid-map.yaml` | Starts with `PASTE_UID_HERE` markers. After step 3 you'll paste the real KSM UIDs in here; this same file is what `migrate apply --uid-map` consumes. |
-| `vault-folders.yaml` | **Optional** `keeper-vault-sharing.v1` companion that creates a named shared folder and places every migrated record into it declaratively (`share_folders[].kind=record`). Apply after `vault-import.yaml`. Records appear in the folder immediately - no manual Web UI step required. |
 | `MIGRATION-GUIDE.md` | Step-by-step guide tailored to this project's findings. |
 | `ksm-env.sh`, `ksm_init.py` | Universal SDK bootstraps for the developer to wire up later. |
 
@@ -192,7 +191,7 @@ Output:
 [DONE] .env:2  STRIPE_SECRET_KEY → ${STRIPE_SECRET_KEY}
 [DONE] .env:3  JWT_SECRET        → ${JWT_SECRET}
 
-✓ Rewrites applied. Original files backed up as <file>.ksm-backup
+Rewrites applied. Original files backed up as <file>.ksm-backup
 Run your app via: keeper-manifest run -- <your-command> to inject KSM credentials.
 ```
 

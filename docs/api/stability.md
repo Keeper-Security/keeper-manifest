@@ -3,7 +3,7 @@
 This page records the wider Keeper Manifest API stability baseline (Tier 2 surface).
 The narrow Tier 1 surface - names exported from `keeper_manifest.__all__` plus the
 documented `keeper_manifest.shim` wrappers - is contracted in
-[`LIBRARY_API.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/LIBRARY_API.md). When the two differ,
+[`LIBRARY_API.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/LIBRARY_API.md). When the two differ,
 `LIBRARY_API.md` is authoritative.
 
 ## Stability Markers
@@ -43,7 +43,7 @@ hard-code this number.
 
 ## Root Package
 
-Public since: `0.1.0`.
+Public API surface; see `docs/reference/SEMVER.md` for stability rules.
 
 Public exports from `keeper_manifest`:
 
@@ -60,7 +60,7 @@ Deprecations:
 
 ## Core API
 
-Public since: `0.1.0`.
+Public API surface; see `docs/reference/SEMVER.md` for stability rules.
 
 Stable categories:
 
@@ -143,7 +143,7 @@ Deprecations:
 
 ## Providers API
 
-Public since: `0.1.0`.
+Public API surface; see `docs/reference/SEMVER.md` for stability rules.
 
 Public exports from `keeper_manifest.providers`:
 
@@ -172,7 +172,7 @@ Provider caveats:
 
 ## CLI API
 
-Public since: `0.1.0`.
+Public API surface; see `docs/reference/SEMVER.md` for stability rules.
 
 Stable command surface:
 
@@ -206,7 +206,7 @@ or import stable core APIs.
 ### CLI JSON Output
 
 `--json` is a stable machine-readable mode, not a guarantee that every command
-uses the same envelope. The current v0.1.0 behavior is:
+uses the same envelope. The current behavior is:
 
 - Core lifecycle commands (`validate`, `plan`, `diff`, `apply`) emit raw,
   command-specific payloads. For example, `plan --json` exposes

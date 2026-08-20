@@ -1,5 +1,5 @@
 # =============================================================================
-# MANUFACTURING / OT PAM PACK - Irongate · Lumina · Tethys Controls
+# MANUFACTURING / OT PAM PACK - Irongate, Lumina, Tethys Controls
 # =============================================================================
 # Rotated OT users nested under their resource (GA path).
 # Autofill-only users (RBI) kept at top level as type: login.
@@ -27,7 +27,7 @@ resources:
 
   - uid_ref: res.irongate.cnc-controller
     type: pamMachine
-    title: "cnc-controller-01 · Irongate Fabrication"
+    title: "cnc-controller-01, Irongate Fabrication"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -48,7 +48,7 @@ resources:
 
   - uid_ref: res.irongate.ldap-factory
     type: pamDirectory
-    title: "ldap-factory-01 · Irongate Fabrication"
+    title: "ldap-factory-01, Irongate Fabrication"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     directory_type: openldap
@@ -58,7 +58,7 @@ resources:
 
   - uid_ref: res.irongate.erp-portal
     type: pamRemoteBrowser
-    title: "erp-portal (RBI) · Irongate Fabrication"
+    title: "erp-portal (RBI), Irongate Fabrication"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     url: "https://rbi-target-portal:8443/"
@@ -72,7 +72,7 @@ resources:
 
   - uid_ref: res.lumina.plc-line
     type: pamMachine
-    title: "plc-line-01 · Lumina Packaging"
+    title: "plc-line-01, Lumina Packaging"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -91,7 +91,7 @@ resources:
 
   - uid_ref: res.lumina.hmi
     type: pamRemoteBrowser
-    title: "hmi-01 (RBI) · Lumina Packaging HMI"
+    title: "hmi-01 (RBI), Lumina Packaging HMI"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     url: "https://lab-dashboard-app:8770/"
@@ -105,7 +105,7 @@ resources:
 
   - uid_ref: res.tethys.ad-corp
     type: pamDirectory
-    title: "ad-corp-01 · Tethys Controls (AD/LDAP)"
+    title: "ad-corp-01, Tethys Controls (AD/LDAP)"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     directory_type: active_directory
@@ -115,7 +115,7 @@ resources:
 
   - uid_ref: res.tethys.historian
     type: pamMachine
-    title: "historian-01 · Tethys Controls (SCADA)"
+    title: "historian-01, Tethys Controls (SCADA)"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -136,7 +136,7 @@ resources:
 
   - uid_ref: res.tethys.scada-web
     type: pamRemoteBrowser
-    title: "scada-web (RBI) · Tethys Controls"
+    title: "scada-web (RBI), Tethys Controls"
     pam_configuration_uid_ref: cfg.ot.core
     shared_folder: resources
     url: "https://lab-dashboard-app:8770/"
@@ -151,18 +151,18 @@ resources:
 users:
   - uid_ref: pamuser.irongate.erp-admin
     type: login
-    title: "erp-admin · Irongate ERP portal"
+    title: "erp-admin, Irongate ERP portal"
     login: "erp-admin@irongate-fab.keeper-demo.com"
     generate: true
 
   - uid_ref: pamuser.lumina.hmi-op
     type: login
-    title: "hmi-operator · Lumina HMI"
+    title: "hmi-operator, Lumina HMI"
     login: "hmi-op@lumina-packaging.keeper-demo.com"
     generate: true
 
   - uid_ref: pamuser.tethys.scada-op
     type: login
-    title: "scada-operator · Tethys Controls (JIT - IEC 62443)"
+    title: "scada-operator, Tethys Controls (JIT - IEC 62443)"
     login: "scada-op@tethys-controls.keeper-demo.com"
     generate: true

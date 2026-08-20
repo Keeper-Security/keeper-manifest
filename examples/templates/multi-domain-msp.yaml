@@ -1,6 +1,6 @@
 # =============================================================================
 # Keeper Manifest Template: Multi-customer MSP registry
-# Use case: MSP operator models each child company’s Keeper footprint before per-tenant PAM manifests.
+# Use case: MSP operator models each child company's Keeper footprint before per-tenant PAM manifests.
 # Requires: Keeper Manifest + Keeper Commander v18.0.0+ (or v18+)
 # Preview: msp slice 1 is scaffold/registry - plan/apply to Commander may be limited; see docs/MSP_FAMILY_DESIGN.md
 # Run: keeper-manifest validate this-file.yaml && keeper-manifest plan this-file.yaml

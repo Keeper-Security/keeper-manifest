@@ -3,7 +3,7 @@
 Public operator runbook for `msp-target-admin-bootstrap.v1`.
 
 Design rationale and Commander edge cases live in
-[`target-admin-design.md`](target-admin-design.md). Capability status lives in
+`target-admin-design.md`. Capability status lives in
 [`../capabilities/CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
 
 ## Status
@@ -23,11 +23,11 @@ Use this runbook when:
 
 Do not use this family for mutable admin lifecycle management. For existing
 admins, use the remediation pattern in
-[`target-admin-design.md`](target-admin-design.md#remediation-pattern).
+`target-admin-design.md`.
 
 ## Prerequisites
 
-- Keeper Commander 18.x installed through the Keeper Manifest environment.
+- Keeper Commander installed through the Keeper Manifest environment; see `pyproject.toml` for the pinned dependency.
 - MSP admin credentials for `--provider commander`.
 - A child MC that the MSP admin can see by `target_mc` name or enterprise id.
 - A manifest using `schema: msp-target-admin-bootstrap.v1`.
@@ -136,7 +136,7 @@ Use one or more of these checks after apply:
 
 ## Example
 
-See [`examples/05-msp-target-admin-bootstrap/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/05-msp-target-admin-bootstrap/)
+See [`examples/06-msp-target-admin-bootstrap/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/06-msp-target-admin-bootstrap/)
 for a worked example and
 [`examples/use-cases/msp-administrator/acme-msp-admin-bootstrap.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/msp-administrator/acme-msp-admin-bootstrap.yaml)
 for a minimal persona manifest.

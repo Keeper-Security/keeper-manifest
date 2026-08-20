@@ -5,13 +5,13 @@
 Run the full offline suite normally before release or handoff:
 
 ```bash
-python3 -m pytest --quiet
+uv run pytest --quiet
 ```
 
 Run coverage as a separate signal:
 
 ```bash
-python3 -m pytest --quiet --cov=keeper_manifest
+uv run pytest --quiet --cov=keeper_manifest
 ```
 
 `tests/test_perf.py::test_lifecycle_under_budget_500_resources` checks both
@@ -27,7 +27,7 @@ when active coverage tracing is detected. To validate the RSS budget, run the
 perf test without coverage:
 
 ```bash
-python3 -m pytest tests/test_perf.py::test_lifecycle_under_budget_500_resources --quiet
+uv run pytest tests/test_perf.py::test_lifecycle_under_budget_500_resources --quiet
 ```
 
 ## Parser property tests
@@ -36,7 +36,7 @@ Parser surfaces that accept legacy migration artifacts and vault YAML have Hypot
 coverage under `tests/properties/`:
 
 ```bash
-python3 -m pytest tests/properties --quiet
+uv run pytest tests/properties --quiet
 ```
 
 These tests generate well-formed `manifest.csv`, SHA256-chained `audit.log`
@@ -48,7 +48,7 @@ examples small and bounded; the goal is edge discovery, not load testing.
 Synthetic legacy migration run-dir integration tests live under `tests/integration/`:
 
 ```bash
-python3 -m pytest tests/integration --quiet
+uv run pytest tests/integration --quiet
 ```
 
 They derive from synthetic run-dir fixtures and create tmp-path variants for tampered audit chains, missing `SHA256SUMS.txt` rows, corrupt record exports, oversized artifacts, and symlinked inputs.
@@ -58,7 +58,7 @@ They derive from synthetic run-dir fixtures and create tmp-path variants for tam
 The performance benchmark suite lives under `tests/perf/`:
 
 ```bash
-python3 -m pytest tests/perf --benchmark-only
+uv run pytest tests/perf --benchmark-only
 ```
 
 Current baselines are intentionally generous: 100-record and 1000-record
@@ -91,5 +91,5 @@ future PR comparisons.
 
 ## See also
 
-- [Coverage gap analysis](../quality/coverage-gap-analysis.md) for current high-value test targets.
-- [Fuzz coverage](../quality/fuzz-coverage.md) for property and parser coverage notes.
+- Coverage gap analysis for current high-value test targets.
+- Fuzz coverage for property and parser coverage notes.

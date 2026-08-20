@@ -39,7 +39,7 @@ Policy changes are PRs. Anomaly rules are code-reviewed. Audit trail is automati
 
 ## Actions
 
-`alert` · `terminate` · `record` · `notify_approver`
+`alert`, `terminate`, `record`, `notify_approver`
 
 ## Competitive moat
 

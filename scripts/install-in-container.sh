@@ -9,6 +9,5 @@ c = p.read_text()
 c = re.sub(r'[^\n]*keeper-manifest-mcp-server @ file:[^\n]*\n?', '', c)
 p.write_text(c)
 "
-pip install --quiet --force-reinstall '/tmp/sdk'
-pip install --quiet fastapi uvicorn pydantic
-pip install --quiet --force-reinstall --no-deps '/tmp/sdk/keeper-manifest-webui'
+uv pip install --quiet --force-reinstall '/tmp/sdk'
+uv pip install --quiet fastapi uvicorn pydantic

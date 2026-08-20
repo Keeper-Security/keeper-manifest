@@ -1,7 +1,7 @@
 # CMMC compliance profile (`cmmc-profile.v1`)
 
 !!! warning "Draft - schema only"
-    `cmmc-profile.v1` ships as a **schema-only** family at v0.1.0: `validate` and mock-plan work end-to-end, but live apply, evidence collection, and C3PAO-ready output are **not** part of this release. This document orients the manifest's intent and current boundary. It is **not** a CMMC compliance attestation, control mapping, or assessment artifact. Do not cite this document in a C3PAO submission.
+    `cmmc-profile.v1` ships as a **schema-only** family at the current release line: `validate` and mock-plan work end-to-end, but live apply, evidence collection, and C3PAO-ready output are **not** part of this release. This document orients the manifest's intent and current boundary. It is **not** a CMMC compliance attestation, control mapping, or assessment artifact. Do not cite this document in a C3PAO submission.
 
 ## Regulatory context
 

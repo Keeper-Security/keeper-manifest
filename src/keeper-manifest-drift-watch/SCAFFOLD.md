@@ -1,4 +1,4 @@
-# SCAFFOLD — `keeper-manifest-drift-watch/`
+# SCAFFOLD - `keeper-manifest-drift-watch/`
 
 This scaffold explains what this directory contains, how it is used, and where related work should land.
 ## Purpose
@@ -27,7 +27,7 @@ The CLI command is preview-gated. Set
 
 ## Install
 ```bash
-pip install keeper-manifest-drift-watch
+uv pip install keeper-manifest-drift-watch
 ```
 
 This installs the daemon module. The `keeper-manifest drift-watch` CLI
@@ -35,5 +35,4 @@ verb (provided by the main `keeper-manifest` distribution) auto-detects
 the install and dispatches to it.
 
 ## Sibling pointers
-- Parent: [`../README.md`](../README.md)
-- Adjacent: [`../keeper-manifest-mcp-server/`](../keeper-manifest-mcp-server/), [`../keeper-manifest-webui/`](../keeper-manifest-webui/)
+- Parent: [`../../README.md`](../../README.md)

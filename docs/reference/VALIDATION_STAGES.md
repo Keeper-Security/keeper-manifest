@@ -15,11 +15,12 @@
   to flattened Commander-style live payloads so benign shape drift does not look
   like drift when values agree (see ``tests/test_vault_diff.py``). That compare is
   **best-effort for scalar logins** - duplicate labels, non-scalar typed fields, or
-  Commander shape skew can still yield misleading “clean” output; see
-**Vault - operator caveats** in [VAULT_L1_DESIGN.md](../families/VAULT_L1_DESIGN.md#design-notes) (semantic diff limits and concurrent-edit races).
+  Commander shape skew can still yield misleading "clean" output; see
+**Vault - operator caveats** in [VAULT_L1_DESIGN.md](../families/vault-sharing.md#design-notes) (semantic diff limits and concurrent-edit races).
 - **Other packaged non-PAM families** complete stages 1-2 (JSON Schema + rules
   that apply) then exit success without typed PAM ``Manifest`` load, uid_ref
-  graph, or tenant probes (see ``docs/PAM_PARITY_PROGRAM.md``).
+  graph, or tenant probes. Current per-family status lives in
+  [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
 
 Use ``keeper-manifest validate --json`` for a machine-readable summary (``mode``:
 ``schema_only``, ``pam_full``, ``vault_offline``, or ``vault_online``).
@@ -91,7 +92,7 @@ pipelines depend on them. Do not reorder without a major version bump.
 
 ```bash
 $ keeper-manifest --provider commander --folder-uid "$KEEPER_DECLARATIVE_FOLDER" \
-    validate examples/scaffold_only/vaultMinimal.yaml --online --json
+    validate examples/scaffold-only/vaultMinimal.yaml --online --json
 {"ok": true, "family": "keeper-vault.v1", "mode": "vault_online", ...}
 $ echo $?
 0
@@ -150,7 +151,7 @@ $ echo $?
 | stage 5: gateway pairing mismatch | Either edit the manifest's `gateway_uid_ref` to match the live pairing, or re-pair the configuration to the expected gateway in Keeper. |
 | stage 5: ksm_application_name mismatch | Same as pairing mismatch - declared KSM app must match the one actually bound in the tenant. |
 | vault: `validate --online` flaky / transient 5 | Session, network, or Commander hiccup - retry; for PR CI prefer `vault_offline` unless you intend an integration gate. |
-| vault: clean validate then apply surprises | Concurrent edits or semantic-diff limits - re-run plan/diff/online validate before apply; read [VAULT_L1_DESIGN.md](../families/VAULT_L1_DESIGN.md) §4. |
+| vault: clean validate then apply surprises | Concurrent edits or semantic-diff limits - re-run plan/diff/online validate before apply; read [VAULT_L1_DESIGN.md](../families/vault-sharing.md) §4. |
 
 ## Why stages 4 and 5 are split
 
@@ -188,4 +189,4 @@ for scalar `login` records**. Operators need these boundaries:
   before `apply` if the window is wide.
 
 For the full vault L1 design (and the L2 plan that lifts these caveats), see
-[`VAULT_L1_DESIGN.md`](../families/VAULT_L1_DESIGN.md).
+[`VAULT_L1_DESIGN.md`](../families/vault-sharing.md).

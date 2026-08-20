@@ -14,7 +14,7 @@ manifest you can review, commit, and plan with Keeper Manifest.
 From the repository root:
 
 ```bash
-pip install -e ".[dev]"
+uv sync --extra dev
 keeper-manifest adopt \
   examples/02-adopt-manifest/fixtures/synthetic-run-dir \
   --dry-run \

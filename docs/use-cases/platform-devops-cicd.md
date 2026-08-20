@@ -15,7 +15,7 @@ description: Run Keeper changes through pull requests and CI.
 * **On pull request:** run `validate` and `plan`.
 * **On merge to main:** run `apply --auto-approve` against the real tenant.
 
-Use [Exit Codes](../ci-cd-integration/exit-codes) so pull requests, drift checks, and applies can branch predictably.
+Use [Validation stages and exit codes](../reference/VALIDATION_STAGES.md) so pull requests, drift checks, and applies can branch predictably.
 
 ### GitHub Actions example
 
@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: pip install 'keeper-manifest==0.1.0'
+      - run: uv pip install 'keeper-manifest==X.Y.Z'
       - run: keeper-manifest validate manifests/prod-pam.yaml
       - run: keeper-manifest plan manifests/prod-pam.yaml --provider mock
 
@@ -44,7 +44,7 @@ jobs:
       KEEPER_MANIFEST_KSM_CREDS_RECORD_UID: ${{ secrets.KSM_CREDS_UID }}
     steps:
       - uses: actions/checkout@v4
-      - run: pip install 'keeper-manifest==0.1.0'
+      - run: uv pip install 'keeper-manifest==X.Y.Z'
       - run: keeper-manifest apply manifests/prod-pam.yaml --provider commander --auto-approve
 ```
 
@@ -66,14 +66,14 @@ There are also `generate-compose` and `generate-k8s-externalsecret` helpers for 
 * Use `run` to inject `ksm://` references into job environments.
 * Add the pre-commit hook so hardcoded secrets never reach the repo.
 
-See [Authentication](../installation-and-setup/authentication) and [Pre-commit Hook](../integrations/pre-commit-hook.md).
+See [Authentication](../start/LOGIN.md) and [Pre-commit Hook](../integrations/pre-commit-hook.md).
 
 ### Gotchas
 
-* Pin `keeper-manifest` and `Keeper Commander 18.0.13` in CI.
+* Pin the Keeper Manifest release you validated in CI; use its `pyproject.toml` Commander dependency and confirm runtime versions with `keeper-manifest doctor`.
 * Exit code `2` is normal for a pull request that intentionally changes state.
 * Use `apply --dry-run` in staging before real `--auto-approve` applies.
 
 ### See also
 
-* [CI/CD Integration](../ci-cd-integration)
+* [GitHub Actions integration](../integrations/GITHUB_ACTIONS.md)

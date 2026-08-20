@@ -55,10 +55,13 @@ def test_run_batch_cmds_happy_path(provider: CommanderCliProvider) -> None:
     "separator",
     [
         " ",  # NO-BREAK SPACE
-        " ",  # LINE SEPARATOR
-        " ",  # PARAGRAPH SEPARATOR
+        "
+",  # LINE SEPARATOR
+        "
+",  # PARAGRAPH SEPARATOR
         " ",  # EM SPACE
-        "",  # NEXT LINE
+        "
+",  # NEXT LINE
         "\t",
         "\n",
         "\r",

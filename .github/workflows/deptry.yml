@@ -28,4 +28,4 @@ jobs:
           --optional-dependencies-dev-groups dev
           --known-first-party keeper_manifest
           --package-module-name-map PyJWT=jwt,protobuf=google
-          --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|keeper_manifest_webui|scripts|boto3|azure,DEP002=mcp|python-hcl2,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server|keeper_manifest_webui'
+          --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'

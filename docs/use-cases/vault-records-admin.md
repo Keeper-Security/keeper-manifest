@@ -1,6 +1,5 @@
 # Vault / Records Administrator - folders, ACLs, and sharing graphs
 
-**Who this is for:** Vault admins who curate shared folders, login records (`rec.vault.*`), delegated shares, break-glass materials, and service credentials aligned with Keeper PAM and automation (`rec.db-prod-mysql`). They often pair Keeper Web UI housekeeping with scripted validation for drift.
 
 ## Current operating surface
 
@@ -63,7 +62,7 @@ Snippet pairing folders + login records mirrors [`examples/templates/vault-recor
 
 ## Where to go next
 
-- [`../families/VAULT_L1_DESIGN.md`](../families/VAULT_L1_DESIGN.md)
+- [`../families/vault-sharing.md`](../families/vault-sharing.md)
 - [`../families/PERSONAL_SHARED_REPORT.md`](../families/PERSONAL_SHARED_REPORT.md)
 - [`../../examples/vault/keeper-vault-sharing.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/vault/keeper-vault-sharing.yaml)
 - [`../security/POLICY_AS_CODE.md`](../security/POLICY_AS_CODE.md)

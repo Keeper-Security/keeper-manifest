@@ -13,7 +13,7 @@ The emitted stub preserves structural keys (`projects`, `shared_folders`, `gatew
 
 Reach for this after you persist a project snapshot (`pam-project.json` or export-equivalent), when you suspect console drift or pre-manifest imports. Use it when you want a managed baseline: unmanaged rows become visible in Git before anyone runs apply.
 
-This is also the bridge from “we have JSON” to “we have declarative YAML”: the same snapshot flow is documented in the snapshot walkthrough; discover never opens a live Commander session by design.
+This is also the bridge from "we have JSON" to "we have declarative YAML": the same snapshot flow is documented in the snapshot walkthrough; discover never opens a live Commander session by design.
 
 ## Shape
 
@@ -35,13 +35,13 @@ resources:
 
 ## What's supported today
 
-`keeper-manifest discover --input <project.json> -o <stub.yaml>` works with the **mock** JSON path. Passing `--provider commander` raises `CapabilityError` (“does not query Commander directly; use an exported PAM JSON file”). That behavior is intentional: live discovery loops belong in export tooling, not in this subcommand.
+`keeper-manifest discover --input <project.json> -o <stub.yaml>` works with the **mock** JSON path. Passing `--provider commander` raises `CapabilityError` ("does not query Commander directly; use an exported PAM JSON file"). That behavior is intentional: live discovery loops belong in export tooling, not in this subcommand.
 
-[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) positions the overall platform on Commander **18.0.0**; discover itself is an offline adapter atop saved JSON.
+[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) positions the overall platform on Commander Service Mode; discover itself is an offline adapter atop saved JSON.
 
 ## What's still upstream
 
-There is no first-class “live inventory without JSON” path in this command. Operators must obtain project-shaped JSON through supported export or synthesis flows, then feed discover.
+This command has no supported "live inventory without JSON" path. Operators must obtain project-shaped JSON through supported export or synthesis flows, then feed discover.
 
 ## How it combines
 
@@ -73,9 +73,9 @@ When the printed table shows `(none)` but operators expect drift, verify the inp
 
 Name manifests deterministically (`acme-discovered-stubs`) so repeated CI runs do not churn meaningless diffs solely from random defaults.
 
-If automation wraps discover, propagate non-zero failures when JSON ingest fails - silent fallbacks to empty `{}` create false negatives (“nothing unmanaged”) that are worse than hard errors.
+If automation wraps discover, propagate non-zero failures when JSON ingest fails - silent fallbacks to empty `{}` create false negatives ("nothing unmanaged") that are worse than hard errors.
 
-Stamp discovered manifests with repo metadata (`# generated-from: pam-project.json sha256:…`) in commit messages instead of YAML comments - schema purity avoids accidental parser issues.
+Stamp discovered manifests with repo metadata (`# generated-from: pam-project.json sha256:...`) in commit messages instead of YAML comments - schema purity avoids accidental parser issues.
 
 CI should retain only a redacted structural summary and a SHA-256 digest of the
 input JSON. Never archive raw Commander input: it can contain credential fields,

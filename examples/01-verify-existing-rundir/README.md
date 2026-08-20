@@ -21,7 +21,7 @@ manifest without writing anything to Keeper.
 From the repository root:
 
 ```bash
-pip install -e ".[dev]"
+uv sync --extra dev
 keeper-manifest adopt \
   examples/01-verify-existing-rundir/fixtures/demo-run-dir \
   --dry-run \

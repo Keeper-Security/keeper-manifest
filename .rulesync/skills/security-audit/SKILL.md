@@ -25,9 +25,8 @@ checks.
   STRIDE model, trust boundaries A-F, system assets. Any finding should map
   to a boundary or asset in here; if it doesn't, say so explicitly instead
   of forcing a fit.
-- [`docs/SECURITY_RED_TEAM_REPORT.md`](../../../docs/SECURITY_RED_TEAM_REPORT.md)
-  and [`docs/SECURITY_BLUE_TEAM_REPORT.md`](../../../docs/SECURITY_BLUE_TEAM_REPORT.md) -
-  prior audit findings and mitigations. Check whether a "new" finding is
+- Prior audit findings and mitigations are summarized in
+  [`SECURITY.md`](../../../SECURITY.md). Check whether a "new" finding is
   actually a known, accepted risk before re-flagging it.
 - `pyproject.toml` `[tool.bandit]` and `[tool.ruff.lint]` `ignore` list - many
   security-shaped lint codes (`S603`, `S607`, `S310`, `S108`, `S105`, `S110`,
@@ -61,7 +60,6 @@ Run `task --list` if any task name below no longer exists.
 
 ```bash
 task check         # ruff check --fix . && ruff format . (includes the security-relevant S-prefixed rules that aren't suppressed)
-uv run bandit -c pyproject.toml -r keeper_manifest src/keeper-manifest-mcp-server src/keeper-manifest-drift-watch src/keeper-manifest-webui
 uv run mypy -p keeper_manifest
 ```
 
@@ -90,7 +88,6 @@ has a passing regression test, not just a comment claiming it does:
   `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`.
 - The MCP server dispatches typed tool handlers only - no arbitrary OS
   command execution.
-- The WebUI binds to loopback by default; non-loopback requires explicit
   opt-in; bearer auth on exposed sessions.
 - Inbound webhooks fail closed when `*_WEBHOOK_SECRET` is unset.
 

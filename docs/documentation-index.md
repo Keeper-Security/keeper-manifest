@@ -1,82 +1,185 @@
 # Documentation index
 
-A short routing page. **The mkdocs left-hand nav** is the canonical map of every doc in the corpus - this page is for "I have a goal, where do I start?"
+Keeper Manifest customer-facing documentation, grouped by the same journey as the site navigation.
 
-For the site home, see [`index.md`](index.md).
+## Home
 
----
+- [Keeper Manifest](index.md)
 
-## I just want to try it
+## This page
 
-1. [Quick Start](./start/QUICK_START.md) - five-minute mock-provider loop.
-2. [Installation](./start/INSTALLATION.md) - Python version, extras, Commander pin.
-3. [Hands-on demo](./start/DEMO.md) - full demo bundle on a single laptop.
+- [Documentation index](documentation-index.md)
 
-## I'm choosing whether to adopt Keeper Manifest
+## Getting started
 
-- [Capability tour](./capabilities/TOUR.md) - guided walk through what the product does today, grouped by what you're trying to manage.
-- [Capability status](./capabilities/CAPABILITY_STATUS.md) - public support contract: which families are live, preview-gated, or upstream-gap.
-- [Per-family capability matrix](./capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) - raw family × verb staging.
-- [Use cases by persona](./use-cases/README.md) - nine role-based walkthroughs.
+- [Keeper Manifest Reviewer Guide](DEMO_BUNDLE.md)
+- [Agent runbook - Keeper Manifest](start/AGENT_RUNBOOK.md)
+- [Keeper Manifest demo, hands-on walkthrough](start/DEMO.md)
+- [Installation](start/INSTALLATION.md)
+- [Login helper contract](start/LOGIN.md)
+- [Migrating an existing codebase to KSM](start/MIGRATION.md)
+- [Keeper Manifest modes of operation](start/MODES.md)
+- [Quick Start](start/QUICK_START.md)
+- [Onboarding for Keeper Engineers](start/onboarding.md)
+- [Snapshotting an Existing Keeper Tenant](start/snapshot-existing-tenant.md)
 
-## I want to drive it from somewhere
+## Concepts
 
-Pick **how** you'll run Keeper Manifest before drilling into families:
+- [Family maturity](concepts/family-maturity.md)
+- [Mental Model](concepts/mental-model.md)
+- [Provider Modes](concepts/provider-modes.md)
+- [Glossary](glossary.md)
 
-- [Modes](./start/MODES.md) - CLI · Web UI · MCP · `run` broker, side by side.
-- [CLI reference](./reference/CLI_REFERENCE.md) - every top-level command, grouped by purpose.
-- [MCP server](./mcp/MCP_SERVER.md) - read+propose tools for AI assistants.
-- [Web UI walkthrough](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-webui/README.md) - local FastAPI dashboard.
+## Use cases
 
-## I want to write or edit a manifest
+- [Use cases - find your role](use-cases/README.md)
+- [Keeper Manifest - MSP Showcase Walkthrough](use-cases/SHOWCASE.md)
+- [AI Platform Lead - non-human principals, MCP governance, guarded execution](use-cases/ai-agent-platform.md)
+- [AI Assistant Integration](use-cases/ai-assistant-mcp.md)
+- [Compliance Engineer - evidence bundles, profiles, and streaming contracts](use-cases/compliance-engineer.md)
+- [Identity / Compliance Officer - teams, roles, SCIM pushes, refusal posture](use-cases/identity-compliance.md)
+- [KSM Owner / DevSecOps - SDK apps, configs, downstream automation identities](use-cases/ksm-owner.md)
+- [MSP Administrator - managed companies plus per-customer Keeper governance](use-cases/msp-administrator.md)
+- [MSP - Managed Companies](use-cases/msp-managed-companies.md)
+- [PAM Administrator](use-cases/pam-administrator.md)
+- [Platform / DevOps](use-cases/platform-devops-cicd.md)
+- [Secrets / KSM Owner](use-cases/secrets-ksm-owner.md)
+- [Security & Compliance](use-cases/security-and-compliance.md)
+- [Security Architect / CISO - policy spine across every Keeper plane](use-cases/security-architect.md)
+- [Vault / Records Administrator - folders, ACLs, and sharing graphs](use-cases/vault-records-admin.md)
 
-- [Quick Start](./start/QUICK_START.md) for the minimal shape.
-- [Examples index](./reference/EXAMPLES.md) - copy-paste manifests grouped by goal.
-- Per-family briefs live in [`families/`](./families/) (see mkdocs nav: **Manifest families** section).
-- [Validation stages & exit codes](./reference/VALIDATION_STAGES.md) - what `validate` actually checks.
-- [`migrate` and `ksm-ref` reference](./reference/MIGRATE.md) - for converting legacy codebases.
+## Operations
 
-## I care about security or compliance
+- [Releasing](operations/RELEASING.md)
+- [Adopt an Existing Tenant](operations/adopt-existing-tenant.md)
+- [Audit & Verify](operations/audit-and-verify.md)
+- [Compliance Bundles](operations/compliance-bundles.md)
+- [Drift Watch](operations/drift-watch.md)
+- [File Locking](operations/file-locking.md)
+- [Observability](operations/observability.md)
+- [Orient](operations/orient.md)
+- [OUTPUT_CONTRACT v1.2 runbook](operations/output-contract-runbook.md)
+- [Reports](operations/reports.md)
+- [Safer change, recreate, and migrations](operations/safer-change-and-migrations.md)
+- [Testing Notes](operations/testing.md)
+- Runbooks
+  - [Routine Verification](operations/runbooks/01-routine-verification.md)
+  - [Incident: Suspect Marker](operations/runbooks/02-incident-suspect-marker.md)
+  - [Rollback After Failed Import](operations/runbooks/03-rollback-after-failed-import.md)
 
-- [Threat model](./security/threat-model.md) - the load-bearing security doc.
-- [Credential handling](./security/credential-handling.md) - three-tier credential model (commit-safe → sealed → ref-resolved).
-- [Control mapping](./compliance/control-mapping.md) - Keeper Manifest controls vs. external frameworks.
-- Compliance profiles (drafts): [CMMC](./compliance/CMMC_PROFILE.md) · [DORA](./compliance/DORA_PROFILE.md) · [EU AI Act](./compliance/AI_ACT_PROFILE.md).
-- Full security catalogue lives in [`security/`](./security/) (see mkdocs nav: **Security** section).
+## Capabilities
 
-## I'm integrating Keeper Manifest with something
+- [Capability Matrix - Commander 040221b0 (detached)](capabilities/CAPABILITY_MATRIX.md)
+- [Keeper Manifest - managed surfaces today](capabilities/CAPABILITY_STATUS.md)
+- [Commander dependency pin](capabilities/COMMANDER.md)
+- [Commander Feature Coverage](capabilities/COMMANDER_COVERAGE.md)
+- [Commander Service Mode](capabilities/COMMANDER_SERVICE_MODE.md)
+- [Compatibility matrix](capabilities/COMPATIBILITY.md)
+- [Keeper Manifest capability matrix](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
+- [Live Test Results](capabilities/LIVE_TEST_RESULTS.md)
+- [Keeper Manifest Next Work](capabilities/ROADMAP.md)
+- [Keeper Manifest capability tour](capabilities/TOUR.md)
 
-- [Integration roadmap](./integrations/INTEGRATION_ROADMAP.md) - which integrations are supported vs. preview.
-- Bridges and frameworks live in [`integrations/`](./integrations/) (see mkdocs nav: **Integrations** section).
-- [GitOps integration](./integrations/GITOPS_INTEGRATION.md) and [GitHub Actions](./integrations/GITHUB_ACTIONS.md) are the common starting points.
-- [Terraform integration](./integrations/TERRAFORM_INTEGRATION.md) for HCL-first teams.
+## Manifest families
 
-## I'm running Keeper Manifest in production
+- [Database access policy - session rules for KeeperDB-backed database paths](families/DB_ACCESS_POLICY.md)
+- [Discover unmanaged PAM rows - from exported JSON to adoption stubs](families/DISCOVERY.md)
+- [Drift watch - periodic plan loop for Git-reviewable PAM drift](families/DRIFT_WATCH.md)
+- [EPM policy - endpoint privilege rules as data](families/EPM_POLICY.md)
+- [JIT policies (jit-access.v1) - governance layer on PAM jit_settings](families/JIT_ACCESS.md)
+- [keeper-manifest run - exec wrapper with manifest-scoped identity](families/KEEPER_MANIFEST_RUN.md)
+- [Bootstrap KSM - first application, share, and client config](families/KSM_BOOTSTRAP.md)
+- [KSM integration - login helper, SecretStore, and declarative apps](families/KSM_INTEGRATION.md)
+- [NHI governance program - why manifests matter for non-human identities](families/NHI_GOVERNANCE.md)
+- [Personal shared-folder candidates - governance report, not a manifest family](families/PERSONAL_SHARED_REPORT.md)
+- [Rotation policy - scheduled credential rotation beside PAM topology](families/ROTATION_POLICY.md)
+- [keeper-manifest-spec.v1](families/keeper-manifest-spec.v1.md)
+- [Vault Sharing](families/vault-sharing.md)
 
-- [Releasing](./operations/RELEASING.md) - release cadence and procedure.
-- [Live test runbook](./operations/LIVE_TEST_RUNBOOK.md) - operator-gated smoke tests against a real tenant.
-- [Routine verification](./operations/runbooks/01-routine-verification.md), [incident suspect-marker handling](./operations/runbooks/02-incident-suspect-marker.md), [rollback after failed import](./operations/runbooks/03-rollback-after-failed-import.md).
-- [Observability](./operations/observability.md) for logging, metrics, and audit-chain integrity.
+## Integrations
 
-## I'm contributing code
+- [AI and automation hosts - MCP, LangChain, and bus patterns](integrations/AI_INTEGRATION.md)
+- [Multi-cloud JIT federation - cloud-jit.v1 intent](integrations/CLOUD_JIT_FEDERATION.md)
+- [Crossplane - manifest-first composites](integrations/CROSSPLANE_INTEGRATION.md)
+- [CSPM remediation bridge - findings into manifest intents](integrations/CSPM_REMEDIATION.md)
+- [GitHub Actions - validate and plan in pull requests](integrations/GITHUB_ACTIONS.md)
+- [GitOps convergence - Argo CD, Flux, and scripted sync](integrations/GITOPS_INTEGRATION.md)
+- [Integration roadmap - surfaced repositories and readiness work](integrations/INTEGRATION_ROADMAP.md)
+- [ITSM approval gate - ServiceNow and Jira Service Management](integrations/ITSM_APPROVAL_GATE.md)
+- [Kubernetes External Secrets Operator - manifest to ClusterSecretStore and ExternalSecret](integrations/K8S_ESO_INTEGRATION.md)
+- [Pipeline ephemeral environments - lifecycle-bound CI credentials (pipeline-ephemeral-environment.v1)](integrations/PIPELINE_EPHEMERAL.md)
+- [Pre-commit intercept - block plaintext secrets before push](integrations/PRE_COMMIT_INTERCEPT.md)
+- [Pulumi dynamic provider - plan/apply through Infrastructure-as-Programs](integrations/PULUMI_PROVIDER.md)
+- [Secret scanner bridge - GitHub Advanced Security findings into Keeper rotation intent](integrations/SECRET_SCANNER_BRIDGE.md)
+- [SIEM integration manifests - audit-alert webhook routing (keeper-siem.v1)](integrations/SIEM_INTEGRATION.md)
+- [Slack approval gate (slack-approval-gate.v1)](integrations/SLACK_APPROVAL_GATE.md)
+- [Terraform and OpenTofu - infra plus Keeper intent side by side](integrations/TERRAFORM_INTEGRATION.md)
+- [Ticket-gated GitOps applies - Jira and ServiceNow checks in sync.sh](integrations/TICKET_GATE.md)
+- [Which Tool When](integrations/WHICH_TOOL_WHEN.md)
+- [PAM workflow gate (workflow-gate.v1) vs keeper-workflow.v1](integrations/WORKFLOW_GATE.md)
+- [Agent Broker (run)](integrations/agent-broker-run.md)
+- [Migration path - Keeper migration tool run-dirs into manifests](integrations/migration-from-raw-migrate.md)
+- [Pre-commit Hook](integrations/pre-commit-hook.md)
+- [Terraform interop](about/TERRAFORM_INTEROP.md)
 
-- [Engineer onboarding](./start/onboarding.md) - repo layout, adapters, testing, release.
-- [Agent runbook](./start/AGENT_RUNBOOK.md) - workflows for autonomous agents working in this repo.
-- [Library API](./reference/LIBRARY_API.md) - Tier 1 / 2 / 3 surfaces.
-- [Architecture overview](./architecture/overview.md) and the [ADRs](./adr/) for design decisions.
-- [Quality posture](./quality/) - coverage, typing, fuzz, dependency hygiene.
+## MCP and agents
 
-## Reference and architecture
+- [Keeper Security Agent Kit (keeper-agent-kit.v1)](mcp/AGENT_KIT.md)
+- [Keeper Manifest - MCP Secrets Binding (mcp-secrets-binding.v1)](mcp/MCP_SECRETS_BINDING.md)
+- [Keeper Manifest MCP Server](mcp/MCP_SERVER.md)
+- [MCP positioning (keeper-manifest)](about/MCP_POSITIONING.md)
 
-- [CLI reference](./reference/CLI_REFERENCE.md)
-- [Library API](./reference/LIBRARY_API.md)
-- [Validation stages](./reference/VALIDATION_STAGES.md)
-- [Migrate reference](./reference/MIGRATE.md)
-- [Examples index](./reference/EXAMPLES.md)
-- [API stability tiers (JSON output)](./api/stability.md)
-- [Glossary](./glossary.md)
-- [Intent vs reality](./architecture/intent-vs-reality.md) - design intent compared to shipped state.
+## AI assistant
 
-## Positioning
+- [Overview](ai-assistant/overview.md)
+- [Setup](ai-assistant/setup.md)
+- [Using with an MCP assistant](ai-assistant/using-with-mcp-assistant.md)
 
-- [Pitch](./about/PITCH.md) · [Executive summary](./about/PITCH_EXEC_SUMMARY.md) · [Positioning](./about/POSITIONING.md) · [Market research](./about/MARKET_RESEARCH.md) · [Ecosystem roadmap](./about/ECOSYSTEM_ROADMAP.md).
+## MSP
+
+- [Keeper Manifest MSP Workflows](msp/README.md)
+- [MSP Target-Admin Provisioning Runbook](msp/target-admin-provisioning.md)
+
+## Compliance
+
+- [EU AI Act profile (ai-act-profile.v1)](compliance/AI_ACT_PROFILE.md)
+- [CMMC compliance profile (cmmc-profile.v1)](compliance/CMMC_PROFILE.md)
+- [Keeper Manifest - Compliance Evidence Bundle (compliance-bundle.v1 + keeper-manifest bundle)](compliance/COMPLIANCE_BUNDLE.md)
+- [Keeper Manifest - Continuous Evidence Stream (continuous-evidence-stream.v1)](compliance/CONTINUOUS_EVIDENCE.md)
+- [DORA compliance profile (dora-profile.v1)](compliance/DORA_PROFILE.md)
+- [Control Mapping Draft](compliance/control-mapping.md)
+
+## Security
+
+- [Keeper Manifest - AI Agent Capability Tokens (ai-token.v1)](security/AI_CAPABILITY_TOKENS.md)
+- [AI Coding Agent Security Hardening with Keeper Manifest](security/AI_CODING_AGENT_SECURITY.md)
+- [Keeper Manifest - AI Session Policy (keeper-ai-policy.v1)](security/AI_SESSION_POLICY.md)
+- [Keeper Manifest - AI Agent Trust Chain (ai-agent-trust-chain.v1)](security/AI_TRUST_CHAIN.md)
+- [Keeper Manifest - Policy-as-Code (OPA / Cedar)](security/POLICY_AS_CODE.md)
+- [Keeper Manifest - Post-Quantum Cryptography Policy (pqc-policy.v1)](security/PQC_POLICY.md)
+- [Keeper Manifest - SPIFFE Workload Identity Binding (spiffe-binding.v1)](security/SPIFFE_BINDING.md)
+- [Credential Handling in Manifests](security/credential-handling.md)
+- [Minisign Integration Flow](security/minisign-integration-flow.md)
+- [--require-output-signature](security/require-output-signature.md)
+- [Keeper Manifest Threat Model](security/threat-model.md)
+
+## Architecture
+
+- [Audit Chain](architecture/audit-chain.md)
+- [Data Flow](architecture/data-flow.md)
+- [Architecture Overview](architecture/overview.md)
+
+## Reference
+
+- [All Commands](reference/CLI_REFERENCE.md)
+- [Examples index](reference/EXAMPLES.md)
+- [Library API reference (Python)](reference/LIBRARY_API.md)
+- [keeper-manifest migrate and keeper-manifest ksm-ref - command reference](reference/MIGRATE.md)
+- [Keeper Manifest Semantic Versioning Contract](reference/SEMVER.md)
+- [Validation stages and exit codes](reference/VALIDATION_STAGES.md)
+- [API Stability](api/stability.md)
+- [Authentication Contexts](guides/AUTH_CONTEXTS.md)
+
+## About
+
+- [What's next for Keeper Manifest](about/WHATS_NEXT.md)

@@ -24,4 +24,4 @@ The AI cannot apply changes, regardless of how the request is phrased. This is b
 
 ## See also
 
-* [AI Assistant Integration](../use-cases/ai-assistant-integration)
+* [AI Assistant Integration](../use-cases/ai-assistant-mcp.md)

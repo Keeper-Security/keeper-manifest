@@ -8,9 +8,9 @@
 
 ## Snapshot your existing tenant
 
-Use [`examples/use-cases/ksm-owner/acme-ksm-apps.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/acme-ksm-apps.yaml) as the copy-paste `keeper-ksm.v1` baseline with ACME record pointers; [`evidence/bootstrap-help.txt`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/evidence/bootstrap-help.txt) snapshots `bootstrap-ksm --help` without touching a tenant.
+Use [`examples/use-cases/ksm-owner/acme-ksm-apps.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/acme-ksm-apps.yaml) as the copy-paste `keeper-ksm.v1` baseline with ACME record pointers; [`../../examples/use-cases/ksm-owner/evidence/bootstrap-help.txt`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/ksm-owner/../../examples/use-cases/ksm-owner/evidence/bootstrap-help.txt) snapshots `bootstrap-ksm --help` without touching a tenant.
 
-Run `bootstrap-ksm` whenever you bootstrap a lab or production-grade app envelope:
+Run `bootstrap-ksm` whenever you bootstrap a lab or production app envelope:
 
 ```
 python3 -m keeper_manifest.cli bootstrap-ksm \

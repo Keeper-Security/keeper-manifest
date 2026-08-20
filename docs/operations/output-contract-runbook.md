@@ -1,6 +1,6 @@
 # OUTPUT_CONTRACT v1.2 runbook
 
-Status: minisign accepted; Keeper Manifest strict-mode verifier implemented in 0.1.0
+Status: minisign accepted; Keeper Manifest strict-mode verifier implemented; see `pyproject.toml` for the package version
 Related design: `docs/security/require-output-signature.md`
 Current Keeper Manifest behavior: v1.0/v1.1 run-dirs remain accepted by default
 
@@ -178,8 +178,8 @@ Minimum fixture set:
 Add or extend a workflow step:
 
 ```bash
-python3 -m pytest tests/test_adopt.py -q -k "signature or output_contract"
-python3 -m pytest tests/test_red_team_run_dir.py -q
+uv run pytest tests/test_adopt.py -q -k "signature or output_contract"
+uv run pytest tests/test_red_team_run_dir.py -q
 ```
 
 Prefer deterministic pure-Python verifier tests for most cases. No external

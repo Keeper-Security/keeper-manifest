@@ -57,8 +57,8 @@ Formal Support declaration once live transcripts exist.
 ## Try it
 
 ```bash
-pip install pulumi
-pip install -e pulumi/
+uv pip install pulumi
+uv pip install -e pulumi/
 
 cd pulumi/examples/acme  # illustrative - consult repo fixtures
 pulumi preview --stack acme-nonprod

@@ -110,14 +110,12 @@ keeper-manifest = "keeper_manifest.cli:main"
 members = [
     "src/keeper-manifest-mcp-server",
     "src/keeper-manifest-drift-watch",
-    "src/keeper-manifest-webui",
 ]
 
 [tool.uv.sources]
 keeper-manifest = { workspace = true }
 keeper-manifest-mcp-server = { workspace = true }
 keeper-manifest-drift-watch = { workspace = true }
-keeper-manifest-webui = { workspace = true }
 
 [tool.setuptools]
 include-package-data = true
@@ -158,8 +156,6 @@ module = [
     "keeper_manifest.providers.commander_service_provider",
     "keeper_manifest_drift_watch",
     "keeper_manifest_drift_watch.*",
-    "keeper_manifest_webui",
-    "keeper_manifest_webui.*",
     "keeper_secrets_manager_core",
     "keeper_secrets_manager_core.*",
     "langchain",

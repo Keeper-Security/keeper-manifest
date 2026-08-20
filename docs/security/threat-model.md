@@ -91,12 +91,12 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | A record pretends to be Keeper Manifest-owned by carrying a forged marker. | Keeper Manifest adopts or mutates the wrong record if suspect-marker checks are bypassed. | Suspect marker checks fail closed; see [ADR-0005](../adr/ADR-0005-fail-closed-suspect-markers.md). | Offline imports cannot prove live record history without later live checks. |
+| Spoofing | A record pretends to be Keeper Manifest-owned by carrying a forged marker. | Keeper Manifest adopts or mutates the wrong record if suspect-marker checks are bypassed. | Suspect marker checks fail closed; see ADR-0005. | Offline imports cannot prove live record history without later live checks. |
 | Tampering | Record export JSON is modified before import. | Generated manifest misrepresents the migration. | Detached signature plus `SHA256SUMS.txt` and per-record digest checks. | Operators must provision the signing public key. |
 | Repudiation | Operator cannot prove which tool adopted a record. | Incident review becomes ambiguous. | Ownership marker and audit event trails. | Live Keeper audit integration varies by operation. |
 | Information disclosure | Secret fields appear in logs or MCP responses. | Credential exposure. | Redactors and read/propose-only MCP tier. | New tools need redaction tests. |
 | Denial of service | Oversized record exports consume memory. | CLI or CI failure. | `KEEPER_MANIFEST_MAX_ARTIFACT_BYTES` bounded reads in importer. | Some older code paths still need manual size review. |
-| Elevation of privilege | Agent tool gains apply capability in untrusted tier. | Untrusted LLM mutates Keeper state. | `assert_no_apply()` and tier guidance; see [ADR-0003](../adr/ADR-0003-tier-placement-guidance.md). | Future tool additions must preserve tests. |
+| Elevation of privilege | Agent tool gains apply capability in untrusted tier. | Untrusted LLM mutates Keeper state. | `assert_no_apply()` and tier guidance; see ADR-0003. | Future tool additions must preserve tests. |
 
 ## STRIDE Matrix: Declarative Manifests
 
@@ -125,7 +125,7 @@ Boundary G: Legacy Migration to Keeper Manifest.
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
 | Spoofing | Attacker fabricates a valid-looking first event. | Log looks legitimate. | Chain verifies internal consistency. | SHA256 chain is not an identity signature. |
-| Tampering | Event content is edited. | Forensic record is false. | Signature mismatch detected; see [ADR-0007](../adr/ADR-0007-audit-log-sha256-chain.md). | Complete replacement remains possible until external signature. |
+| Tampering | Event content is edited. | Forensic record is false. | Signature mismatch detected; see [ADR-0007](../architecture/audit-chain.md). | Complete replacement remains possible until external signature. |
 | Repudiation | Operator disputes event sequence. | Harder incident reconstruction. | `keeper-manifest audit explain` prints line-by-line chain context. | Requires preserved original file. |
 | Information disclosure | Audit log contains secrets in event bodies. | Sensitive data leak. | Producer should avoid secret event payloads. | Keeper Manifest cannot redact before verifying exact bytes. |
 | Denial of service | Very large log or malformed line slows parse. | CLI failure. | Bounded read and fail-closed malformed JSON handling. | Long valid logs can still be noisy to inspect. |
@@ -135,7 +135,7 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | One agent uses another agent's token. | Attribution and access confusion. | Per-agent token records; see [ADR-0006](../adr/ADR-0006-per-agent-mcp-tokens.md). | Token custody is still local-client dependent. |
+| Spoofing | One agent uses another agent's token. | Attribution and access confusion. | Per-agent token records; see ADR-0006. | Token custody is still local-client dependent. |
 | Tampering | Token env is changed on server. | Unauthorized access or lockout. | KSM-backed rotation and deploy checks. | Server config drift needs monitoring. |
 | Repudiation | Request source cannot be attributed. | Weak audit record. | Distinct tokens identify each operator. | Shared machines can still blur human/operator identity. |
 | Information disclosure | Token is exposed in logs or Git. | MCP compromise. | Do not commit secrets; KSM storage. | Local shell history and debug logs need care. |
@@ -200,13 +200,13 @@ Implemented controls:
 
 Cross-links:
 
-- Pydantic model decision: [ADR-0001](../adr/ADR-0001-pydantic-vault-models.md).
-- Commander subprocess decision: [ADR-0002](../adr/ADR-0002-subprocess-commander-operations.md).
-- MCP tier placement: [ADR-0003](../adr/ADR-0003-tier-placement-guidance.md).
-- Library-provider gate: [ADR-0004](../adr/ADR-0004-library-provider-gate.md).
-- Suspect marker fail-closed behavior: [ADR-0005](../adr/ADR-0005-fail-closed-suspect-markers.md).
-- Per-agent MCP tokens: [ADR-0006](../adr/ADR-0006-per-agent-mcp-tokens.md).
-- Audit chain and signature plan: [ADR-0007](../adr/ADR-0007-audit-log-sha256-chain.md).
+- Pydantic model decision: ADR-0001.
+- Commander subprocess decision: ADR-0002.
+- MCP tier placement: ADR-0003.
+- Library-provider gate: ADR-0004.
+- Suspect marker fail-closed behavior: ADR-0005.
+- Per-agent MCP tokens: ADR-0006.
+- Audit chain and signature plan: [ADR-0007](../architecture/audit-chain.md).
 - Signature runbook: [Require output signature](./require-output-signature.md).
 - OUTPUT_CONTRACT rollout: [v1.2 runbook](../operations/output-contract-runbook.md).
 - Library-provider runbook: Library-provider gating is tracked in the current implementation notes.

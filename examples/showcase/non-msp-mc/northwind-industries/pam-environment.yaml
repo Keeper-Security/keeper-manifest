@@ -1,5 +1,5 @@
 # =============================================================================
-# STANDALONE (non-MSP) · Northwind Industries · PAM ENVIRONMENT
+# STANDALONE (non-MSP), Northwind Industries, PAM ENVIRONMENT
 # =============================================================================
 # FAMILY: pam-environment.v1 - Commander-backed (LIVE-capable).
 # AUTH CONTEXT: Northwind's own enterprise-admin auth (no MSP, no target_mc).

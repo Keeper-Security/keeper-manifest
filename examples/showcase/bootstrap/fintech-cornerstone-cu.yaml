@@ -1,5 +1,5 @@
 # =============================================================================
-# SHOWCASE · MC ADMIN BOOTSTRAP - Cornerstone Credit Union (Fintech)
+# SHOWCASE, MC ADMIN BOOTSTRAP - Cornerstone Credit Union (Fintech)
 # =============================================================================
 # FAMILY SUPPORT BUCKET:
 #   msp-target-admin-bootstrap.v1 ... Commander-backed (LIVE-capable)
@@ -10,8 +10,8 @@
 #   NEVER carried in this manifest (schema additionalProperties:false).
 #
 # `enrol_totp: true` stashes the TOTP seed into the MSP-admin vault on apply.
-# Reserved-domain placeholder emails (@augenblik.eu) - NOT real users; replace
-# with your own reserved-domain identities before any live apply.
+# Placeholder emails use example.com, an RFC 2606 reserved documentation
+# domain. Replace them with addresses at your own verified domain before any live apply.
 #
 # Usage (offline):  keeper-manifest validate examples/showcase/bootstrap/fintech-cornerstone-cu.yaml
 # =============================================================================
@@ -26,7 +26,7 @@ target_mc: "Cornerstone Credit Union"
 
 admin_bootstraps:
   - uid_ref: cornerstone-cu-mc-admin
-    email: admin-cornerstone-cu@augenblik.eu
+    email: admin-cornerstone-cu@example.com
     name: "Cornerstone Credit Union - MC Administrator"
     admin: true
     enrol_totp: true

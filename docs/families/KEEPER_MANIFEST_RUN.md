@@ -5,7 +5,7 @@
 
 ## What this gives you
 
-Declare an AI or automation identity (`ai-token.v1`), then run any command with `keeper-manifest run --identity … -- …` so scope and TTL intent live in Git-reviewed YAML instead of ad hoc environment variables. Dry-run mode prints resolved metadata without acquiring secrets or executing the child.
+Declare an AI or automation identity (`ai-token.v1`), then run any command with `keeper-manifest run --identity ... -- ...` so scope and TTL intent live in Git-reviewed YAML instead of ad hoc environment variables. Dry-run mode prints resolved metadata without acquiring secrets or executing the child.
 
 ## When you'd reach for it
 
@@ -41,7 +41,7 @@ The CLI `run` subcommand, schema validation for `ai-token.v1`, and provider scaf
 
 ## What's still upstream
 
-First-class `apply(commander)` for AI credential bundles per the `ai-token.v1` gap line in [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
+Direct `apply(commander)` support for AI credential bundles per the `ai-token.v1` gap line in [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
 
 ## How it combines
 
@@ -52,19 +52,19 @@ First-class `apply(commander)` for AI credential bundles per the `ai-token.v1` g
 ## Try it
 
 ```
-keeper-manifest validate examples/agent_kit/keeper-manifest-run-ci-bot.yaml
-keeper-manifest run --identity ci-pipeline-bot --manifest examples/agent_kit/keeper-manifest-run-ci-bot.yaml --dry-run -- true
+keeper-manifest validate examples/agent-kit/keeper-manifest-run-ci-bot.yaml
+keeper-manifest run --identity ci-pipeline-bot --manifest examples/agent-kit/keeper-manifest-run-ci-bot.yaml --dry-run -- true
 ```
 
 ## Where to go next
 
 - **Persona walkthrough:** [`docs/use-cases/ai-agent-platform.md`](../use-cases/ai-agent-platform.md)
-- **Example folder:** [`examples/agent_kit/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/agent_kit/)
+- **Example folder:** [`examples/agent-kit/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/agent-kit/)
 - **Capability status:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md#preview)
 
 ## Design notes
 
-`keeper-manifest run` exec-replaces the process via `os.execvpe`; pre-exec audit JSON therefore lacks child **exit_code** and **duration_seconds** (by design). `--audit-sink` accepts stderr, file paths, or HTTP(S) endpoints. Resolution searches `./`, `./examples/agent_kit/`, `~/.config/keeper-manifest/` for files whose names contain the identity token unless `--manifest` is passed. Configuration errors exit **2**; successful exec passes through child exit codes.
+`keeper-manifest run` exec-replaces the process via `os.execvpe`; pre-exec audit JSON therefore lacks child **exit_code** and **duration_seconds** (by design). `--audit-sink` accepts stderr, file paths, or HTTP(S) endpoints. Resolution searches `./`, `./examples/agent-kit/`, `~/.config/keeper-manifest/` for files whose names contain the identity token unless `--manifest` is passed. Configuration errors exit **2**; successful exec passes through child exit codes.
 
 Token manifests keep `max_issuances_per_hour` and TTL tight for CI - runaway jobs exhaust issuance budgets loudly instead of silently reusing long-lived cache entries from helper bugs.
 

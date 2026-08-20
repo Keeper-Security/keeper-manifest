@@ -1,6 +1,6 @@
 # Vault Sharing
 
-**Schema:** `keeper-vault-sharing.v1` · **Status:** Live ✅
+**Schema:** `keeper-vault-sharing.v1`, **Status:** Live; Supported
 
 Controls who can access which secrets, without going through the Admin Console for every change.
 
@@ -36,4 +36,4 @@ share_folders:
 
 * Users must already exist in the Keeper Enterprise before grants can be applied.
 * Records referenced here must be defined in a `keeper-vault.v1` manifest.
-* **Share expiration:** set `expires_at` (ISO-8601 UTC) on a `share_folders` grantee row to time-limit access. Omitting `expires_at` on an UPDATE clears expiration (`--expire-at never` on apply). See [`SHARE_EXPIRATION_PROPOSAL.md`](SHARE_EXPIRATION_PROPOSAL.md) for Commander semantics.
+* **Share expiration:** set `expires_at` (ISO-8601 UTC) on a `share_folders` grantee row to time-limit access. Omitting `expires_at` on an UPDATE clears expiration (`--expire-at never` on apply). See [`SHARE_EXPIRATION_PROPOSAL.md`](vault-sharing.md) for Commander semantics.

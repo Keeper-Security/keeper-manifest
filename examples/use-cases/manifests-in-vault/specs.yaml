@@ -1,7 +1,7 @@
-# Author once on disk. Edit in the Web Vault UI. Pull back. Re-apply.
+# Author once on disk. Edit in the Vault browser. Pull back. Re-apply.
 #
 # This manifest declares two Keeper Manifest specs that should live as
-# clear-text records in your Keeper vault. The Web Vault UI renders the
+# clear-text records in your Keeper vault. The Vault browser renders the
 # `manifest_yaml` field as an in-place multiline textarea, so any operator
 # with read+write on the spec folder can edit the YAML directly from the
 # browser. The provider stores a SHA-256 alongside the YAML for tamper
@@ -13,7 +13,6 @@
 #   keeper-manifest apply examples/use-cases/manifests-in-vault/specs.yaml \
 #       --provider commander
 #
-# Pull back after an edit in the Web UI:
 #
 #   keeper-manifest pull examples/use-cases/manifests-in-vault/specs.yaml \
 #       --provider commander --json
@@ -29,7 +28,7 @@ specs:
     source_path: examples/use-cases/manifests-in-vault/synced/ai-token-broker.yaml
     family: ai-token.v1
     notes: |
-      Sealed by the platform team. Edits in the Web Vault UI are
+      Sealed by the platform team. Edits in the Vault browser are
       auto-pulled into the synced/ directory by the GitOps watcher
       every 5 minutes. See the runbook in docs/families/keeper-manifest-spec.v1.md.
     manifest_yaml: |
@@ -49,7 +48,7 @@ specs:
     family: rotation-policy.v1
     notes: |
       Quarterly rotation cadence for service-account credentials. The
-      compliance team prefers to tweak the cadence from the Web Vault UI
+      compliance team prefers to tweak the cadence from the Vault browser
       so changes get the standard Keeper audit trail.
     manifest_yaml: |
       schema: rotation-policy.v1

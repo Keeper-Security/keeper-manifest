@@ -5,7 +5,7 @@
 
 ## What this gives you
 
-Declare platform (`servicenow`/`jira_sm`), env-indirection for secrets (`*_env` credential keys), CAB categories (`normal|standard|emergency`), ticketing policies (**block vs approve semantics**), and optional `auto_create_ticket` so CI pauses `keeper-manifest apply` while ITSM approvals mirror Keeper’s GA ITSM tooling.
+Declare platform (`servicenow`/`jira_sm`), env-indirection for secrets (`*_env` credential keys), CAB categories (`normal|standard|emergency`), ticketing policies (**block vs approve semantics**), and optional `auto_create_ticket` so CI pauses `keeper-manifest apply` while ITSM approvals mirror Keeper's GA ITSM tooling.
 
 Keeps manifests free of URLs/tokens while still pinning enforcement intent beside Git-reviewed YAML.
 
@@ -17,7 +17,7 @@ Document fallback approvers/on-call contacts outside manifests (ticket templates
 
 ## Shape
 
-Validated example: [`examples/itsm_gate/acme-itsm-approval.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/itsm_gate/acme-itsm-approval.yaml).
+Validated example: [`examples/itsm-gate/acme-itsm-approval.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/itsm-gate/acme-itsm-approval.yaml).
 
 Conceptual excerpt:
 
@@ -60,7 +60,7 @@ Hosted SaaS egress policies for secret env references.
 ## Try it
 
 ```bash
-keeper-manifest --provider mock validate examples/itsm_gate/acme-itsm-approval.yaml
+keeper-manifest --provider mock validate examples/itsm-gate/acme-itsm-approval.yaml
 
 bash scripts/gitops/sync.sh manifests/ \
   --ticket-gate=CHG000000 \

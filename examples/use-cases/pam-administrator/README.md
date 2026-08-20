@@ -17,6 +17,6 @@ Repeat for the JIT and rotation files (separate schemas - one document per file)
 ## Evidence snapshot
 
 Captured **2026-05-14** under `evidence/`: `validate*.txt` exit `0`; `plan*.json` / `apply-dry-run*.txt`
-exit `2` for mock (“pending mutations”) on the PAM / JIT / rotation manifests - expected for greenfield graphs.
+exit `2` for mock ("pending mutations") on the PAM / JIT / rotation manifests - expected for greenfield graphs.
 
 See canonical filenames `validate.txt`, `plan.json`, `apply-dry-run.txt` (copied from the baseline run).

@@ -35,7 +35,6 @@ def register_commands(main: click.Group) -> dict[str, Any]:
         orient,
         run_commander,
         spiffe_verify,
-        webui,
     )
     from keeper_manifest.cli.cmd_orphan_detect import orphan_detect_cmd
     from keeper_manifest.cli.cmd_panic_revoke import panic_revoke
@@ -86,7 +85,6 @@ def register_commands(main: click.Group) -> dict[str, Any]:
     main.add_command(validate)  # type: ignore[has-type]
     main.add_command(doctor)  # type: ignore[has-type]
     main.add_command(orient)  # type: ignore[has-type]
-    main.add_command(webui)  # type: ignore[has-type]
     main.add_command(spiffe_verify)  # type: ignore[has-type]
     main.add_command(export_cmd)  # type: ignore[has-type]
     main.add_command(bootstrap_ksm_cmd)  # type: ignore[has-type]
@@ -123,7 +121,6 @@ def register_commands(main: click.Group) -> dict[str, Any]:
         "orient": orient,
         "run_commander": run_commander,
         "spiffe_verify": spiffe_verify,
-        "webui": webui,
         "orphan_detect_cmd": orphan_detect_cmd,
         "panic_revoke": panic_revoke,
         "diff": diff,

@@ -14,7 +14,7 @@ Policies can stay small and focused - ideal for break-glass rotation - while mac
 
 Reach for this when operators already run `pam-environment.v1` baselines and need separate PR-owned policy files for break-glass SSH, database jump access, or other resource-level JIT - without copy/pasting raw import blobs.
 
-Pair with **rotation-policy** manifests when you rehearse credential hygiene around the same resources (see [`JIT_ROTATION_LINK.md`](JIT_ROTATION_LINK.md) for the optional cross-reference extension).
+Pair with **rotation-policy** manifests when you rehearse credential hygiene around the same resources (see `JIT_ROTATION_LINK.md` for the optional cross-reference extension).
 
 ## Shape
 
@@ -53,7 +53,7 @@ Full Vendor PAM policy lifecycle, live readback, and round-trip parity remain up
 
 - `res.acme.bastion` references rows in [`examples/use-cases/pam-administrator/acme-pam-baseline.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-pam-baseline.yaml).
 - Optional pairing with `rotation-policy.v1` in [`acme-rotation-policy.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-rotation-policy.yaml).
-- Optional preview extension: `rotation_on_release` (see [`JIT_ROTATION_LINK.md`](JIT_ROTATION_LINK.md)).
+- Optional preview extension: `rotation_on_release` (see `JIT_ROTATION_LINK.md`).
 
 ## Try it
 
@@ -71,7 +71,7 @@ keeper-manifest --provider mock apply examples/use-cases/pam-administrator/acme-
 
 ## Design notes
 
-Import JSON nests `jit_settings` under each resource’s `pam_settings.options`. `pam_directory_uid_ref` maps to Commander’s `pam_directory_record` title form during import rendering. Remote-browser JIT remains semantically rejected where the schema/rules say so - do not assume the machine JIT matrix applies unchanged. Higher-level policy metadata (approvals, windows) participates in plan/review even when not all fields have 1:1 import keys; keep manifests honest about Commander coverage.
+Import JSON nests `jit_settings` under each resource's `pam_settings.options`. `pam_directory_uid_ref` maps to Commander's `pam_directory_record` title form during import rendering. Remote-browser JIT remains semantically rejected where the schema/rules say so - do not assume the machine JIT matrix applies unchanged. Higher-level policy metadata (approvals, windows) participates in plan/review even when not all fields have 1:1 import keys; keep manifests honest about Commander coverage.
 
 When mixing mock and Commander providers in CI, assert exit-code semantics from [`VALIDATION_STAGES.md`](../reference/VALIDATION_STAGES.md) - JIT manifests frequently exit **2** on `plan` when changes exist, which is informational instead of a schema failure.
 

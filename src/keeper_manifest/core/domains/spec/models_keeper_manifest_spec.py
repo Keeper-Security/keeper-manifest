@@ -2,7 +2,7 @@
 
 This family stores Keeper Manifest YAML documents as clear-text records in
 the Keeper Vault so operators can author once on disk and edit in-place via
-the Web Vault UI. Each ``specs[]`` entry maps to a single vault record whose
+the Vault browser. Each ``specs[]`` entry maps to a single vault record whose
 ``manifest_yaml`` typed field carries the full YAML body. Metadata fields
 (``source_path``, ``family``, ``sha256``, ``last_synced``) live alongside
 the YAML on the same record.
@@ -16,15 +16,15 @@ Design notes:
   the existing secrets surface.
 * The default record type is ``generalNote`` - a built-in Keeper record
   type that supports multiline typed fields and renders cleanly in the
-  Web Vault UI without any admin pre-registration. Operators who want
+  Vault browser without any admin pre-registration. Operators who want
   monospace styling and a dedicated record-type category can pre-register
-  a custom ``keeperManifestSpec`` record type via the Web Vault UI or
+  a custom ``keeperManifestSpec`` record type via the Vault browser or
   ``keeper record-type-add``; the provider uses whatever type the
   manifest declares.
 * Round-trip integrity is anchored on SHA-256 of the canonical
   ``manifest_yaml`` text. The provider stores the hash on the record;
   ``keeper-manifest pull`` reads it back. A mismatch logs WARN (not
-  error) - operators may have intentionally edited in the Web UI.
+  error) - operators may have intentionally edited in the Vault browser.
 """
 
 from __future__ import annotations
@@ -123,7 +123,7 @@ def canonical_sha256(text: str) -> str:
 
     The canonical form is the bytes as authored: no normalization, no
     line-ending munging. This matches what the provider writes to the
-    vault and what the Web Vault UI presents back to the operator.
+    vault and what the Vault browser presents back to the operator.
     """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

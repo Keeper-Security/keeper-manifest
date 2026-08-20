@@ -407,7 +407,7 @@ class TestSavePlan:
         "vault-folders companion" decision - emit a parked-but-correct
         `keeper-vault-sharing.v1` body that operators apply after
         `vault-import.yaml` to group migrated records under a named user
-        folder in the Vault Web UI.
+        folder in the Vault browser.
         """
         src = tmp_path / "project"
         src.mkdir()

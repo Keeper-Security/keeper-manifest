@@ -44,7 +44,6 @@ records:
     type: login
     fields:
       - type: password
-        value: []    # Empty - set by rotation or via Vault Web UI post-apply
 ```
 
 ---
@@ -216,7 +215,7 @@ export KEEPER_MANIFEST_KSM_CREDS_RECORD_UID=<UID>
 
 before invoking the CLI. The flag uses `setdefault` semantics so an operator who has already exported either env var keeps their value - your shell wins over the CLI flag.
 
-**KSM client config:** the helper still needs a KSM SDK device config to read the record itself. Set `KEEPER_MANIFEST_KSM_CONFIG=/path/to/ksm-config.json` (the KSM client device JSON, NOT a Commander config). Without it the helper falls back to the SDK's auto-discovery via `KSM_CONFIG` / `KSM_CONFIG_BASE64`.
+**KSM client config:** the helper still needs a KSM SDK device config to read the record itself. Set `KEEPER_MANIFEST_KSM_CONFIG` to the KSM client device JSON path (NOT a Commander config). Without it the helper falls back to the SDK's auto-discovery via `KSM_CONFIG` / `KSM_CONFIG_BASE64`.
 
 **Field-name overrides:** if your stash record uses non-default field names, set `KEEPER_MANIFEST_KSM_LOGIN_FIELD`, `KEEPER_MANIFEST_KSM_PASSWORD_FIELD`, and `KEEPER_MANIFEST_KSM_TOTP_FIELD`.
 

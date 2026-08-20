@@ -1,5 +1,5 @@
 # =============================================================================
-# PERSONA · PAM ADMINISTRATOR
+# PERSONA, PAM ADMINISTRATOR
 # =============================================================================
 # WHO: owns gateways, PAM configs, and reusable connection profiles.
 # AUTH CONTEXT: MC-ADMIN auth (or infra account that owns the gateway).

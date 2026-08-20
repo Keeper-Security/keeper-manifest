@@ -39,21 +39,21 @@ EXAMPLES_ROOT = REPO_ROOT / "examples"
 
 _UPSTREAM_GAP_EXAMPLES: list[tuple[str, str]] = [
     ("nhi-agent.v1", "examples/nhi/smoke-minimal.yaml"),
-    ("ai-agent.v1", "examples/ai_agent/smoke-minimal.yaml"),
+    ("ai-agent.v1", "examples/ai-agent/smoke-minimal.yaml"),
     ("cloud-jit.v1", "examples/cloud-jit/acme-cloud-jit.yaml"),
     ("pqc-policy.v1", "examples/pqc/acme-pqc-policy.yaml"),
     ("mcp-server-allowlist.v1", "examples/mcp/acme-mcp-allowlist.yaml"),
     ("mcp-secrets-binding.v1", "examples/mcp/acme-mcp-secrets.yaml"),
     ("spiffe-binding.v1", "examples/spiffe/acme-spiffe-binding.yaml"),
-    ("itsm-approval-gate.v1", "examples/itsm_gate/acme-itsm-approval.yaml"),
-    ("slack-approval-gate.v1", "examples/slack_gate/acme-slack-approval.yaml"),
-    ("db-access-policy.v1", "examples/db_access/acme-db-access-policy.yaml"),
+    ("itsm-approval-gate.v1", "examples/itsm-gate/acme-itsm-approval.yaml"),
+    ("slack-approval-gate.v1", "examples/slack-gate/acme-slack-approval.yaml"),
+    ("db-access-policy.v1", "examples/db-access/acme-db-access-policy.yaml"),
     # cspm-remediation.v1 and secret-scanner-bridge.v1 are now status="partial"
     # (bridge is fully wired; live Keeper API is a planned future GA milestone)
     ("pipeline-ephemeral-environment.v1", "examples/pipeline-envs/acme-pipeline-envs.yaml"),
-    ("ai-act-profile.v1", "examples/ai_act/acme-ai-act-profile.yaml"),
+    ("ai-act-profile.v1", "examples/ai-act/acme-ai-act-profile.yaml"),
     ("ai-agent-trust-chain.v1", "examples/trust-chain/acme-trust-chain.yaml"),
-    ("keeper-agent-kit.v1", "examples/agent_kit/acme-agent-kit.yaml"),
+    ("keeper-agent-kit.v1", "examples/agent-kit/acme-agent-kit.yaml"),
     ("agent-memory-policy.v1", "examples/ai-coding-agents/acme-memory-policy.yaml"),
     ("agentic-skill-policy.v1", "examples/ai-coding-agents/acme-skill-policy.yaml"),
 ]
@@ -273,10 +273,10 @@ def test_commander_discover_upstream_gap_raises_capability_error(
         ("pqc-policy.v1", "examples/pqc/acme-pqc-policy.yaml"),
         ("mcp-server-allowlist.v1", "examples/mcp/acme-mcp-allowlist.yaml"),
         ("spiffe-binding.v1", "examples/spiffe/acme-spiffe-binding.yaml"),
-        ("itsm-approval-gate.v1", "examples/itsm_gate/acme-itsm-approval.yaml"),
-        ("slack-approval-gate.v1", "examples/slack_gate/acme-slack-approval.yaml"),
+        ("itsm-approval-gate.v1", "examples/itsm-gate/acme-itsm-approval.yaml"),
+        ("slack-approval-gate.v1", "examples/slack-gate/acme-slack-approval.yaml"),
         ("cloud-jit.v1", "examples/cloud-jit/acme-cloud-jit.yaml"),
-        ("db-access-policy.v1", "examples/db_access/acme-db-access-policy.yaml"),
+        ("db-access-policy.v1", "examples/db-access/acme-db-access-policy.yaml"),
     ],
 )
 def test_upstream_gap_example_validates_against_schema(family: str, example: str) -> None:

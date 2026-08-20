@@ -31,7 +31,6 @@ and report results precisely:
    to fix it.
 4. If pytest fails, note whether the failure is in the root `tests/` suite
    or one of the sibling suites (`src/keeper-manifest-mcp-server`,
-   `src/keeper-manifest-drift-watch`, `src/keeper-manifest-webui`) - the
    full root config runs all of them, and failures outside `tests/` are
    easy to miss.
 5. You may run individual gate stages (`task check`, `task typecheck`, `task

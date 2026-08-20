@@ -541,7 +541,7 @@ def test_ksm_diff_no_conflict_for_intra_app_duplicates_in_unmanaged_apps() -> No
     manifest = load_ksm_manifest(
         {
             "schema": "keeper-ksm.v1",
-            "apps": [{"uid_ref": "app.webui", "name": "WebUI App"}],
+            "apps": [{"uid_ref": "app.portal", "name": "Portal App"}],
         }
     )
     # Live: an unmanaged app with a genuine intra-app duplicate client

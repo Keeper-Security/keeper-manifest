@@ -66,7 +66,6 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 | ----------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `run`                         | Inject scoped `ksm://` or `ai-token.v1` credentials into a child process. Fail-closed and audited. | [Agent Broker (`run`)](../integrations/agent-broker-run.md)          |
 | `mcp serve`                   | Start the MCP stdio server with read and plan tools. No `apply`.                                   | [AI Assistant Integration](../use-cases/ai-assistant-mcp.md) |
-| `webui`                       | Launch the browser UI. Loopback by default.                                                        | [Web UI](../integrations/web-ui.md)                                  |
 | `generate-workflow`           | Emit CI workflow snippets.                                                                         | [Platform / DevOps](../use-cases/platform-devops-cicd.md)             |
 | `generate-compose`            | Emit Docker Compose secret wiring.                                                                 | - |
 | `generate-k8s-externalsecret` | Emit a Kubernetes ExternalSecret.                                                                  | - |

@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-manifest-spec/v1.json",
   "title": "keeper-manifest-spec.v1",
-  "description": "Store Keeper Manifest YAML documents as clear-text records in the Keeper Vault - author once, edit in the Web Vault UI, pull back to disk, re-apply. Each spec entry maps to a single Vault record carrying a multiline `manifest_yaml` typed field plus optional metadata (source_path, family, sha256, last_synced). The Vault Web UI renders multiline fields as in-place textareas, so operators get author-once / edit-anywhere round-trip without leaving the browser.",
+  "description": "Store Keeper Manifest YAML documents as clear-text records in the Keeper Vault - author once, edit in the Vault browser, pull back to disk, re-apply. Each spec entry maps to a single Vault record carrying a multiline `manifest_yaml` typed field plus optional metadata (source_path, family, sha256, last_synced). The Vault browser renders multiline fields as in-place textareas, so operators get author-once / edit-anywhere round-trip without leaving the browser.",
   "x-keeper-live-proof": {
     "status": "wired",
     "evidence": "tests/test_keeper_manifest_spec_provider.py",
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
-    "notes": "Packaged JSON Schema aligned with KeeperManifestSpecManifestV1. Default record type is `generalNote` (a Keeper built-in) so the apply path works without admin pre-registration. An opt-in custom `keeperManifestSpec` record type buys monospace styling in the Web Vault UI; admins must pre-register it via `keeper record-type-add` until Commander exposes an admin-set custom record type endpoint (gap documented in docs/families/keeper-manifest-spec.v1.md)."
+    "notes": "Packaged JSON Schema aligned with KeeperManifestSpecManifestV1. Default record type is `generalNote` (a Keeper built-in) so the apply path works without admin pre-registration. An opt-in custom `keeperManifestSpec` record type buys monospace styling in the Vault browser; admins must pre-register it via `keeper record-type-add` until Commander exposes an admin-set custom record type endpoint (gap documented in docs/families/keeper-manifest-spec.v1.md)."
   },
   "type": "object",
   "additionalProperties": false,
@@ -44,7 +44,7 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
     },
     "record_type": {
-      "description": "Vault record type used to store the manifest. Defaults to `generalNote` (built-in, no admin registration needed). Use `keeperManifestSpec` for the strongest Web Vault UI editing surface; that record type must be pre-registered by an enterprise admin.",
+      "description": "Vault record type used to store the manifest. Defaults to `generalNote` (built-in, no admin registration needed). Use `keeperManifestSpec` for the strongest Vault browser editing surface; that record type must be pre-registered by an enterprise admin.",
       "anyOf": [
         { "type": "string", "enum": ["generalNote", "keeperManifestSpec"] },
         { "type": "string", "minLength": 1 }
@@ -68,7 +68,7 @@
         "title": {
           "type": "string",
           "minLength": 1,
-          "description": "Human-readable title shown in the Web Vault UI. Recommended: filename of the source manifest."
+          "description": "Human-readable title shown in the Vault browser. Recommended: filename of the source manifest."
         },
         "record_type": { "$ref": "#/$defs/record_type" },
         "manifest_yaml": {

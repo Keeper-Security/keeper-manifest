@@ -5,7 +5,7 @@
 
 ## What this gives you
 
-Describe how external CSPM findings map to Keeper-side fixes (elevated gateways, tightened PAM resources, rotations) declaratively instead of ticketing-only workflows. Keeper Manifest validates + previews today; webhook bridges and PR bots remain integration exercises you tailor per vendor.
+Describe how external CSPM findings map to Keeper-side fixes (privileged gateways, tightened PAM resources, rotations) declaratively instead of ticketing-only workflows. Keeper Manifest validates + previews today; webhook bridges and PR bots remain integration exercises you tailor per vendor.
 
 Flows are ingest → normalization → templated manifests → Git review (**not** autonomous apply unless you knowingly wire that downstream).
 

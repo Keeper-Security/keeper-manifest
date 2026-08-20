@@ -80,5 +80,5 @@ keeper-manifest --provider commander plan manifests/prod-pam.yaml
 
 ### See also
 
-* [Snapshot](../command-reference/snapshot)
-* [Migrate](../command-reference/migrate)
+* [Snapshot](../start/snapshot-existing-tenant.md)
+* [Migrate](../start/MIGRATION.md)

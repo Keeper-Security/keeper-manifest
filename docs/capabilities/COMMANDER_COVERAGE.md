@@ -35,8 +35,8 @@ Before you promise a customer "we can do X in Keeper Manifest," find the Command
 | `keeper-k8s-eso.v1` | None - `K8sEsoProvider` renders ESO YAML and calls `kubectl apply` | Non-Commander delivery | validate, plan, apply |
 | `keeper-terraform.v1` | None - `TerraformProvider` renders `keeper_pam_generated.tf` and calls `terraform plan/apply` | Non-Commander delivery | validate, plan, apply |
 
-> **Note:** on Commander `18.0.0`, `keeper-manifest export` synthesises export by iterating
-> `ls` + `get` over the project folder. Commander v18 adds native
+> **Note:** when native project export is not available, `keeper-manifest export` synthesises export by iterating
+> `ls` + `get` over the project folder. Commander adds native
 > `pam project export`; Keeper Manifest feature-gates that path at runtime.
 >
 > Delivery providers (`keeper-k8s-eso.v1`, `keeper-terraform.v1`) are listed for
@@ -56,7 +56,7 @@ Before you promise a customer "we can do X in Keeper Manifest," find the Command
 | `keeper-manifest apply` (update) | `pam project extend`, `pam gateway edit`, `pam connection edit`, `pam rbi edit`, `pam rotation edit`, `record_management.update_record`, `MSPUpdateCommand`, `KSMCommand.update_app_share`, `WorkflowUpdateCommand`, `PAMActionSaasUpdateCommand`, `PedmPolicyEditCommand`, `enterprise-role --enforcement`, `PAMConnectionEditCommand`, `AuditAlertEdit`, `AuditAlertRecipients` | **Yes** | Modifies existing resources |
 | `keeper-manifest apply` (delete) | `rm --force <uid>`, `pam gateway remove`, `rmdir -f`, `MSPRemoveCommand`, `KSMCommand.remove_v5_app`, `WorkflowDeleteCommand`, `PAMActionSaasRemoveCommand`, `PedmPolicyDeleteCommand`, `PAMAccessUserDeprovisionCommand`, `ApiKeyRevokeCommand`, `AuditAlertDelete` | **Yes** | Requires `--allow-delete` for PAM/vault/KSM deletes |
 | `keeper-manifest import` | `list` / `get` + marker write via `record_management.update_record` | **Yes** (marker write only) | Adopts existing records; no structural change |
-| `keeper-manifest export` | `pam project export --project-uid <uid> --format json` (Commander v18), else `ls --format json` + `get --format json` | No | Native when v18-gated; synthesised on 17.x |
+| `keeper-manifest export` | `pam project export --project-uid <uid> --format json`, else `ls --format json` + `get --format json` | No | Native when runtime-probed; synthesised on older Commander installs |
 | `keeper-manifest report password-report` | `security-audit-report` Commander command | No | Read-only; output redacted |
 | `keeper-manifest report compliance-report` | `compliance-report` Commander command | No | Read-only; output redacted |
 | `keeper-manifest report security-audit-report` | `security-audit-report` Commander command | No | Read-only; output redacted |
@@ -96,7 +96,7 @@ Keeper Manifest supports two invocation modes for the `commander` provider:
   `PAMAccessUserProvisionCommand` / `PAMAccessUserDeprovisionCommand`,
   `PAMAccessGroupAddUserCommand` / `PAMAccessGroupRemoveUserCommand`,
   and `pam gateway new/edit/remove`.
-- Requires `keepercommander>=18.0.0,<19` installed as a Python module.
+- Requires the `keepercommander` dependency window from `pyproject.toml` installed as a Python module.
   `apply_plan()` gates on this before any mutation.
 
 ### Configuration
@@ -159,10 +159,10 @@ config list commands; non-gateway delete uses `rm --force`.
 | `resources[].users[].rotation_settings` | experimental - `KEEPER_MANIFEST_EXPERIMENTAL_ROTATION_APPLY=1` | `pam rotation edit` |
 
 **Rotation scheduling** is gated behind `KEEPER_MANIFEST_EXPERIMENTAL_ROTATION_APPLY=1`.
-`pam rotation info --format=json` ships in Commander **18.0.3+**
+`pam rotation info --format=json` is used when the installed Commander package exposes the JSON-capable surface
 (**[PR #2003](https://github.com/Keeper-Security/Commander/pull/2003)**). Keeper Manifest
 probe ``supports_rotation_info_json()`` enables JSON readback automatically on capable
-installs; older 18.0.0-18.0.2 and all 17.x keep the human-readable fallback path.
+installs; older Commander installs keep the human-readable fallback path.
 
 ---
 
@@ -206,10 +206,10 @@ login path.
 
 | Operation | Status | Commander surface | Notes |
 |---|---|---|---|
-| App create | yes | In-process `KSMCommand.add_new_v5_app(params, name)` | Requires `18.0.0+`; 2026-06-03 helper lifecycle proof covered live app creation |
-| App rename / metadata update (`update_app`) | yes | In-process `KSMCommand.update_app` (stable Commander **18.0.0**+) | Wired in `CommanderCliProvider.apply_ksm_plan` for `ChangeKind.UPDATE`; app-level scopes/allowed IPs are declarative-only |
+| App create | yes | In-process `KSMCommand.add_new_v5_app(params, name)` | Requires the KSM app helper surface; 2026-06-03 helper lifecycle proof covered live app creation |
+| App rename / metadata update (`update_app`) | yes | In-process `KSMCommand.update_app` | Wired in `CommanderCliProvider.apply_ksm_plan` for `ChangeKind.UPDATE`; app-level scopes/allowed IPs are declarative-only |
 | App delete | yes | In-process `KSMCommand.remove_v5_app(params, app_name_or_uid, purge, force)` | 2026-06-03 helper lifecycle proof covered live app teardown; declarative owned-state deletes still require a matching live row |
-| Token add | yes | `secrets-manager token add <app-uid>` | Keeper Manifest probes the installed package and calls the native command when present; confirmed in Commander 18.0.3 and live-green on 2026-06-03 |
+| Token add | yes | `secrets-manager token add <app-uid>` | Keeper Manifest probes the installed package and calls the native command when present; confirmed in Keeper Commander and live-green on 2026-06-03 |
 | Existing share editable update | yes | In-process `KSMCommand.update_app_share(params, secret_uids, app_uid, editable)` | Existing shares only; readback fallback verified offline |
 | New record share | yes | In-process `KSMCommand.add_app_share(params, secret_uids, app_uid, editable)` | Create/readback wired and live-green on 2026-06-03; declarative app-marker re-plan remains partial |
 | Config output | no Upstream-gap | None | Use Secrets Manager console |
@@ -219,7 +219,7 @@ login path.
 ### 4.5 keeper-enterprise.v1
 
 Enterprise mutations are wired for nodes, roles, users, role membership, and
-non-audit enforcement rows. Commander 18.0.3 does not return enforcement payloads
+non-audit enforcement rows. Keeper Commander does not return enforcement payloads
 in plan readback, so enforcement drift is suppressed with
 `--plan-ignore-fields enforcements` until Commander exposes that export slice.
 
@@ -229,7 +229,7 @@ in plan readback, so enforcement drift is suppressed with
 | users | yes `api.query_enterprise` / `enterprise-info` fallback | yes | yes | guarded |
 | roles | yes `api.query_enterprise` / `enterprise-info` fallback | yes | yes | guarded |
 | teams | yes `api.query_enterprise` / `enterprise-info` fallback | partial | partial | guarded |
-| enforcements | write-only in Commander 18.0.3 | yes via `enterprise-role --enforcement` | yes | no |
+| enforcements | write-only in Keeper Commander | yes via `enterprise-role --enforcement` | yes | no |
 
 ---
 
@@ -254,11 +254,11 @@ are not necessarily wired through the standard import/extend table above.
 
 | Commander surface | Commander availability | Keeper Manifest status |
 |---|---|---|
-| `pam workflow` | **17.2.14+** (full stack from **18.0.0**) plus fork hooks | `keeper-workflow.v1` apply uses `WorkflowCreateCommand` / `WorkflowDeleteCommand` in the Commander fork. |
-| `pam action saas` | **18.0.0** plus fork hooks | `keeper-saas-rotation.v1` apply uses `PAMActionSaasConfigCommand` / `PAMActionSaasRemoveCommand`. |
+| `pam workflow` | `WorkflowCreateCommand` / `WorkflowDeleteCommand` support plus fork hooks | `keeper-workflow.v1` apply uses `WorkflowCreateCommand` / `WorkflowDeleteCommand` in the Commander fork. |
+| `pam action saas` | SaaS action command support plus fork hooks | `keeper-saas-rotation.v1` apply uses `PAMActionSaasConfigCommand` / `PAMActionSaasRemoveCommand`. |
 | PEDM policy commands | Commander fork / PEDM admin surface | `epm-policy.v1` apply uses `PedmPolicyAddCommand` / `PedmPolicyDeleteCommand`. |
-| `pam tunnel` | **18.0.0** | Operation-only; not declarative - explicitly out of scope for Keeper Manifest plan/apply. |
-| `pam access` | **18.0.0** | Operation-only (IdP provisioning flows); out of scope for declarative management. |
+| `pam tunnel` | tunnel command support | Operation-only; not declarative - explicitly out of scope for Keeper Manifest plan/apply. |
+| `pam access` | privileged-access command support | Operation-only (IdP provisioning flows); out of scope for declarative management. |
 
 ---
 
@@ -279,10 +279,10 @@ per-report flags.
 
 ## 6. Explicit capability gaps
 
-### 6.1 Commander v18 capabilities (four PRs merged)
+### 6.1 Commander capabilities (four PRs merged)
 
 Four upstream Commander pull requests (**#2003 - #2006**) merged on **2026-04-30** into
-`Keeper-Security/Commander` `release` and ship in **Commander 18.x** tags.
+`Keeper-Security/Commander` `release` and are runtime-probed by Keeper Manifest.
 
 Keeper Manifest behaviour:
 
@@ -291,12 +291,12 @@ Keeper Manifest behaviour:
 
 | Capability | Commander PR | Keeper Manifest behaviour |
 |---|---|---|
-| `pam rotation info --format=json` | [#2003](https://github.com/Keeper-Security/Commander/pull/2003) | Used when the installed Commander package exposes the JSON parser option; confirmed in Commander 18.0.3 |
-| `secrets-manager token add <app-uid>` | [#2004](https://github.com/Keeper-Security/Commander/pull/2004) | Used when the installed Commander package exposes token add; confirmed in Commander 18.0.3 |
+| `pam rotation info --format=json` | [#2003](https://github.com/Keeper-Security/Commander/pull/2003) | Used when the installed Commander package exposes the JSON parser option; confirmed in Keeper Commander |
+| `secrets-manager token add <app-uid>` | [#2004](https://github.com/Keeper-Security/Commander/pull/2004) | Used when the installed Commander package exposes token add; confirmed in Keeper Commander |
 | `pam project import` duplicate-uid guard | [#2005](https://github.com/Keeper-Security/Commander/pull/2005) | Predicate exposes server-side duplicate-uid guard availability |
-| `pam project export` (deterministic JSON) | [#2006](https://github.com/Keeper-Security/Commander/pull/2006) | `keeper-manifest export` prefers native export when the probe passes; older installs keep synthesized `ls`+`get`; confirmed in Commander 18.0.3 |
+| `pam project export` (deterministic JSON) | [#2006](https://github.com/Keeper-Security/Commander/pull/2006) | `keeper-manifest export` prefers native export when the probe passes; older installs keep synthesized `ls`+`get`; confirmed in Keeper Commander |
 
-### 6.2 Gaps still present after Commander `18.0.3` audit
+### 6.2 Gaps still present after the Commander audit
 
 | Gap | Root cause | Workaround | Tracking |
 |---|---|---|---|
@@ -306,7 +306,7 @@ Keeper Manifest behaviour:
 | MSP import marker write | No stable marker anchor for managed-company records | Use mock provider for full lifecycle testing | Design pending |
 | Enterprise enforcement readback | Commander writes `enterprise-role --enforcement` but does not return the enforcement payload in `/enterprise` readback | Use `--plan-ignore-fields enforcements`; re-apply remains idempotent for other fields | Upstream export gap |
 | `record-update` (subprocess) | Version-fragile typed-field syntax | In-process `record_management.update_record` API used instead | N/A - Keeper Manifest workaround ships |
-| Standalone declarative JIT lifecycle | Commander 18.0.3 has `pam connection jit` runtime/session primitives but no complete declarative JIT policy lifecycle/readback contract | Use manifest import/extend for `jit_settings` and workflow/access workarounds | Future Commander surface |
+| Standalone declarative JIT lifecycle | Keeper Commander has `pam connection jit` runtime/session primitives but no complete declarative JIT policy lifecycle/readback contract | Use manifest import/extend for `jit_settings` and workflow/access workarounds | Future Commander surface |
 | RBI audio controls | Commander exposes flags; no typed manifest field | - | Schema extension candidate |
 | `pam rbi edit` autofill-targets (list-native) | Scalar model vs Commander repeated flags | Single-target autofill works; list readback dirty | Schema extension candidate |
 
@@ -314,25 +314,25 @@ Keeper Manifest behaviour:
 
 ## 7. Commander version compatibility
 
-| Commander version | Keeper Manifest behavior |
+| Commander runtime | Keeper Manifest behavior |
 |---|---|
-| `<17.1.14` (binary) | Not supported - JSON output not wired |
-| `<18.0.0` (Python module) | `apply_plan()` raises `CapabilityError` before any mutation; `validate` / `plan` / `diff` work |
-| `18.0.0` (floor - fully tested) | All supported operations green; reference pin for CI |
-| `17.2.x` (>16) | Expected compatible - re-run smoke on each patch bump |
-| `17.3.x` | Untested - run `scripts/smoke/smoke.py` and report |
-| `18.x` | Supported dependency window: `pyproject.toml` allows `keepercommander>=18.0.0,<19`. Runtime `keeper_manifest.providers.commander_version` detects the installed wheel (including pre-release tags stripped for gating) and opens v18 feature predicates when `major >= 18`. |
+| Binary without JSON output support | Not supported |
+| Python module below the supported floor | `apply_plan()` raises `CapabilityError` before any mutation; `validate` / `plan` / `diff` work |
+| Pinned dependency window from `pyproject.toml` | Supported; re-run smoke on each pin bump |
+| Older compatible binary line | Expected compatible - re-run smoke on each patch bump |
+| Untested binary line | Run `scripts/smoke/smoke.py` and report |
+| Runtime with probed feature surfaces | `pyproject.toml` declares the `keepercommander` dependency window. Runtime `keeper_manifest.providers.commander_version` detects the installed wheel and opens feature predicates when the required classes/options exist. |
 
 Two version concepts apply:
 
-1. **`keeper` binary** (`≥17.1.14`) - used for subprocess calls (`ls`, `get`,
+1. **`keeper` binary** with JSON-capable PAM commands - used for subprocess calls (`ls`, `get`,
    `rm`, `pam gateway list`, etc.).
-2. **`keepercommander` Python module** (`≥18.0.0,<19`) - used for in-process
+2. **`keepercommander` Python module** (see `pyproject.toml`) - used for in-process
    calls. `apply_plan()` reads `importlib.metadata.version("keepercommander")`
    and fails fast if the wheel is below the floor, even when the binary is newer.
 
 See [COMMANDER.md](COMMANDER.md) for the exact pin SHA and delta table between
-`17.1.14` and `18.0.0`.
+older bundled binaries and the pinned Python module.
 
 ---
 
@@ -355,13 +355,13 @@ Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:
 |---|---|---|
 | GitHub Actions - plan/validate/apply | `.github/actions/keeper-manifest/` | Composite action; see `docs/integrations/GITHUB_ACTIONS.md` |
 | GitHub Actions - scheduled drift issues | `.github/actions/keeper-manifest-drift/` | Wraps `keeper-manifest plan --json`; opens/updates issues |
-| Terraform module | `terraform/modules/keeper_pam_environment/` | External data + `null_resource` local-exec; `terraform/README.md` |
+| Terraform module | `terraform/modules/keeper_pam_environment/` | External data + `null_resource` local-exec; `integrations/terraform/README.md` |
 | `keeper-terraform.v1` provider | `keeper_manifest.providers.terraform_provider.TerraformProvider` | Non-Commander delivery; renders generated HCL and delegates to `terraform plan/apply` |
 | `keeper-k8s-eso.v1` provider | `keeper_manifest.providers.k8s_eso_provider.K8sEsoProvider` | Non-Commander delivery; renders ESO YAML and delegates to `kubectl apply` |
 | MCP server | `python -m keeper-manifest-mcp-server.server`, CLI `keeper-manifest-mcp` | Optional extra `[mcp]`; `docs/mcp/MCP_SERVER.md` |
 | LangChain tools | `keeper_manifest.integrations.langchain.get_keeper_manifest_tools` | Requires `langchain` installed in environment |
-| ESO webhook bridge | `keeper_manifest.integrations.eso_bridge` | Design: `docs/integrations/ESO_BACKEND_DESIGN.md` |
-| Kubernetes operator (prototype) | `keeper_manifest.integrations.k8s/` | Design: `docs/integrations/K8S_OPERATOR_DESIGN.md` |
+| ESO webhook bridge | `keeper_manifest.integrations.eso_bridge` | Design: `integrations/kubernetes/README.md` |
+| Kubernetes operator (prototype) | `keeper_manifest.integrations.k8s/` | Design: `integrations/kubernetes/README.md` |
 | OPA policy gate | `keeper-manifest validate --policy` | `docs/security/POLICY_AS_CODE.md` |
 | Drift daemon (preview) | `keeper-manifest drift-watch`, `KEEPER_MANIFEST_PREVIEW=drift-watch` | `docs/families/DRIFT_WATCH.md` |
 | HCL round-trip | `keeper-manifest validate --as-hcl`, `keeper-manifest export-hcl` | Extra `[hcl]` (`python-hcl2`) |
@@ -405,7 +405,7 @@ the remaining operational surface; see sections 1-4 above for the full picture.
 | `share-record` | yes (in-process) | apply | Not in generator `COMMAND_ROOTS` |
 | `share-folder` | yes (in-process) | apply | Not in generator `COMMAND_ROOTS` |
 | `record-update` | no (by design) | - | In-process `RecordEditCommand` used instead |
-| `pam project export` | yes when probed | `keeper-manifest export` | Native on Commander 18.0.3; Keeper Manifest synthesizes via `ls` + `get` on older installs |
+| `pam project export` | yes when probed | `keeper-manifest export` | Native on Keeper Commander; Keeper Manifest synthesizes via `ls` + `get` on older installs |
 | `automator *`, `scim *`, `trash *` | no | - | Mirrored surface; no Keeper Manifest lifecycle coverage |
 
 To refresh the raw report:

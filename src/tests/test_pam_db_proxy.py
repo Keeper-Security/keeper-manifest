@@ -16,7 +16,7 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from tests.test_commander_cli import _apply_recorder
 
 _EXAMPLE = (
-    Path(__file__).resolve().parents[2] / "examples/db_proxy/pam-database-keeperdb-proxy.yaml"
+    Path(__file__).resolve().parents[2] / "examples/db-proxy/pam-database-keeperdb-proxy.yaml"
 )
 
 

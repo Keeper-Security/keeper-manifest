@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# with-mcp-view.sh — start the MCP server pointed at a specific MC's view manifest
+# with-mcp-view.sh - start the MCP server pointed at a specific MC's view manifest
 #
 # Usage: ./with-mcp-view.sh <mc-slug>
 #   e.g.: ./with-mcp-view.sh acme-corp

@@ -1,17 +1,17 @@
 # Kubernetes External Secrets Operator - manifest to ClusterSecretStore and ExternalSecret
 
-**Integration target:** Kubernetes with [External Secrets Operator](https://external-secrets.io) and Keeper’s **`keepersecurity` provider**  
+**Integration target:** Kubernetes with [External Secrets Operator](https://external-secrets.io) and Keeper's **`keepersecurity` provider**  
 **Support classification:** **upstream-gap for Commander pinning** - `keeper-k8s-eso.v1` uses `kubectl` via `K8sEsoProvider`; not a Commander-delivered verb. See [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) and matrix row (**partial** mock apply because external CLI participates).
 
 ## What this gives you
 
-Model Keeper-backed secret sync into the cluster using typed YAML: Keeper Manifest validates `keeper-k8s-eso.v1`, renders ESO-aligned Kubernetes objects, `plan` observes live `ExternalSecret` JSON via `kubectl get`, and `apply` runs `kubectl apply`. Operational reconciliation from record to `Secret` remains ESO’s loop; Keeper Manifest fronts intent, diff scaffolding, and non-interactive applies.
+Model Keeper-backed secret sync into the cluster using typed YAML: Keeper Manifest validates `keeper-k8s-eso.v1`, renders ESO-aligned Kubernetes objects, `plan` observes live `ExternalSecret` JSON via `kubectl get`, and `apply` runs `kubectl apply`. Operational reconciliation from record to `Secret` remains ESO's loop; Keeper Manifest fronts intent, diff scaffolding, and non-interactive applies.
 
 Compose with `keeper-ksm.v1` manifests that describe Secrets Manager apps, shares, and credentials ESO consumes.
 
 ## When you'd reach for it
 
-Reach for this path when Kubernetes workloads must consume Keeper-managed material through ESO’s controller model and you already treat cluster-side YAML as declarative artifact space.
+Reach for this path when Kubernetes workloads must consume Keeper-managed material through ESO's controller model and you already treat cluster-side YAML as declarative artifact space.
 
 Assume clusters run a supported ESO release with the Keeper provider enabled; manifests do not substitute for cluster RBAC around `kubectl` service accounts tied to CI or operators.
 
@@ -47,7 +47,7 @@ external_secrets:
 
 - **`keeper-manifest validate` / `plan` / `apply`** for `keeper-k8s-eso.v1` with external `kubectl` as documented in [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) (`apply` is not purely in-memory mock).
 - Planner read-back tries live `ExternalSecret` objects; absent `kubectl`, manifests fall back to create-only semantics (document honestly to operators).
-- Dry-run `apply` leverages `kubectl apply --dry-run=client`.
+- Dry-run `apply` uses `kubectl apply --dry-run=client`.
 
 ## What's still upstream
 
@@ -77,7 +77,7 @@ KEEPER_MANIFEST_KUBECONFIG=$HOME/.kube/acme-nonprod-config \
 
 ## Design notes
 
-End-to-end data path: Keeper vault record → KSM/App configuration surfaced to ESO’s **`keepersecurity` provider → `ExternalSecret`** spec → reconciled `Secret`. `EsoStore.ks_uid` maps to `spec.provider.keepersecurity.authRef` pairing namespace + secret/key. Maintain tight RBAC separating CI `kubectl` identity from namespaces hosting unrelated workloads. Prefer short-lived kubeconfigs in automation. When introducing new record fields, reconcile property names Commander stores vs `ExternalSecret` `remoteRef.property` literals to avoid silently empty keys.
+End-to-end data path: Keeper vault record → KSM/App configuration surfaced to ESO's **`keepersecurity` provider → `ExternalSecret`** spec → reconciled `Secret`. `EsoStore.ks_uid` maps to `spec.provider.keepersecurity.authRef` pairing namespace + secret/key. Maintain tight RBAC separating CI `kubectl` identity from namespaces hosting unrelated workloads. Prefer short-lived kubeconfigs in automation. When introducing new record fields, reconcile property names Commander stores vs `ExternalSecret` `remoteRef.property` literals to avoid silently empty keys.
 
-Upstream references: External Secrets Keeper provider docs (<https://external-secrets.io/latest/provider/keeper-security>) and Keeper’s product documentation for Secrets Manager integrations.
+Upstream references: External Secrets Keeper provider docs (<https://external-secrets.io/latest/provider/keeper-security>) and Keeper's product documentation for Secrets Manager integrations.
 

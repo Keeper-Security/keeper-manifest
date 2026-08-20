@@ -36,7 +36,7 @@ Use that map to update any external systems that still hold the old UID.
 
 ## Blast radius before high-impact change
 
-Ask “who depends on this?” before rotate, revoke, or delete:
+Ask "who depends on this?" before rotate, revoke, or delete:
 
 ```bash
 # MCP / assistant: blast_radius tool with the manifest uid_ref
@@ -89,4 +89,4 @@ relevant.
 
 - Customer product direction: [`../about/WHATS_NEXT.md`](../about/WHATS_NEXT.md)
 - Capability honesty: [`../capabilities/CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
-- Upstream blockers: [`../capabilities/UPSTREAM_BLOCKERS.md`](../capabilities/UPSTREAM_BLOCKERS.md)
+- Upstream blockers: `../capabilities/COMPATIBILITY.md`

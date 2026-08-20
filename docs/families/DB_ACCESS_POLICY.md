@@ -12,7 +12,7 @@ Declare who is allowed to open database sessions, how long those sessions last, 
 
 Reach for this when you are standardizing KeeperDB Proxy and database session behavior alongside `pam-environment.v1` database resources. Use it when security wants TTLs, concurrent session caps, and audit posture expressed next to the resources teams already name in YAML, instead of only in runbooks.
 
-Bring database architects in early: account modes (`jit_ephemeral`, `jit_checkout`, `standing`) imply different risk stories - declaring them in data avoids “surprise standing access” debates during incidents.
+Bring database architects in early: account modes (`jit_ephemeral`, `jit_checkout`, `standing`) imply different risk stories - declaring them in data avoids "surprise standing access" debates during incidents.
 
 ## Shape
 
@@ -56,15 +56,15 @@ Commander-complete apply and readback for every nested audit and proxy field rem
 ## Try it
 
 ```
-keeper-manifest validate examples/db_access/acme-db-access-policy.yaml
-keeper-manifest --provider mock plan examples/db_access/acme-db-access-policy.yaml --json
-keeper-manifest --provider mock apply examples/db_access/acme-db-access-policy.yaml --dry-run
+keeper-manifest validate examples/db-access/acme-db-access-policy.yaml
+keeper-manifest --provider mock plan examples/db-access/acme-db-access-policy.yaml --json
+keeper-manifest --provider mock apply examples/db-access/acme-db-access-policy.yaml --dry-run
 ```
 
 ## Where to go next
 
 - **Persona walkthrough:** [`docs/use-cases/pam-administrator.md`](../use-cases/pam-administrator.md)
-- **Example folder:** [`examples/db_access/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/db_access/) (canonical `acme-db-access-policy.yaml`)
+- **Example folder:** [`examples/db-access/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/db-access/) (canonical `acme-db-access-policy.yaml`)
 - **Capability status:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md#upstream-gaps) - alignment with upstream-gap language for guarded behaviors
 
 ## Design notes

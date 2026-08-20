@@ -203,7 +203,7 @@ def save_plan(plan: MigrationPlan, output_dir: Path) -> None:
     # companion creates a named shared folder and places every migrated
     # record into it via ``share_folders[].kind=record`` - records appear
     # grouped under the named folder immediately after apply, with no
-    # manual Web UI step required.
+    # manual browser step required.
     folders_manifest = _build_folders_manifest(plan)
     if folders_manifest is not None:
         (output_dir / "vault-folders.yaml").write_text(
@@ -211,14 +211,14 @@ def save_plan(plan: MigrationPlan, output_dir: Path) -> None:
             "# Optional companion to vault-import.yaml. Validates against\n"
             "# keeper-vault-sharing.v1 (folders[] block; sharing_folder resource\n"
             "# type). Applying creates a single named user folder so the migrated\n"
-            "# records can be grouped in the Vault Web UI.\n"
+            "# records can be grouped in the Vault browser.\n"
             "#\n"
             "# Apply order:\n"
             "#   1. keeper-manifest apply vault-import.yaml       # creates records\n"
             "#   2. keeper-manifest apply vault-folders.yaml       # creates folder\n"
             "#\n"
             "# Applying places every migrated record directly into the named\n"
-            "# folder via share_folders[].kind=record - no manual Vault Web UI\n"
+            "# folder via share_folders[].kind=record - no manual Vault browser\n"
             "# step required. Records are visible to all granted users immediately.\n"
             "# ────────────────────────────────────────────────────────────────────────\n\n"
             + yaml.dump(
@@ -288,7 +288,7 @@ def _build_folders_manifest(plan: MigrationPlan) -> dict[str, Any] | None:
     The generated manifest uses ``share_folders[].kind=record`` entries to
     place each migrated record directly into the named folder at apply time.
     Records are visible to granted users immediately after ``apply``; no
-    manual Web UI step is required.
+    manual browser step is required.
     """
     if not plan.vault_manifest.get("records"):
         return None
@@ -404,11 +404,11 @@ def _render_guide(plan: MigrationPlan) -> str:
 
         Companion manifest (validates against `keeper-vault-sharing.v1`). Creates
         the user folder `{plan.vault_folder_slug}` so the migrated records can be
-        grouped in the Vault Web UI. Skip if you prefer records to live at the
+        grouped in the Vault browser. Skip if you prefer records to live at the
         operator project folder root.
 
         Records from Step 1 are placed directly into the named folder at apply
-        time via ``share_folders[].kind=record`` - no manual Web UI step required.
+        time via ``share_folders[].kind=record`` - no manual browser step required.
 
         ### Step 2: Get the UIDs of newly created records
 

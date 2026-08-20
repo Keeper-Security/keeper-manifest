@@ -1036,13 +1036,13 @@ def _cli_manifest_example_tuple() -> tuple[CliManifestExampleSpec, ...]:
         ),
         CliManifestExampleSpec(
             name="ai_agent_validate_plan",
-            manifest_repo_relative=_sorted_first_yaml_under_examples("ai_agent"),
+            manifest_repo_relative=_sorted_first_yaml_under_examples("ai-agent"),
             plan_provider="mock",
             description="ai-agent.v1 validate + plan (mock)",
         ),
         CliManifestExampleSpec(
             name="privileged_access_validate_plan",
-            manifest_repo_relative=_sorted_first_yaml_under_examples("privileged_access"),
+            manifest_repo_relative=_sorted_first_yaml_under_examples("privileged-access"),
             plan_provider="mock",
             description="keeper-privileged-access.v1 validate + plan (mock)",
         ),

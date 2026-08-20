@@ -1,12 +1,12 @@
 # Keeper PAM - Terraform Integration
 
 Status: Preview design. Review support status before treating this as a committed feature.
-> See `docs/INTEGRATION_ROADMAP.md` for release plan.
+> See `docs/integrations/INTEGRATION_ROADMAP.md` for release plan.
 
 > **Versioning:** This Terraform adapter follows the keeper-manifest release tag. v0.1.0 of this adapter
 > is compatible with keeper-manifest v0.1.0.
 
-Integrates [Keeper Manifest](../README.md) with Terraform via an external data source bridge.
+Integrates [Keeper Manifest](../../README.md) with Terraform via an external data source bridge.
 
 ## How it works
 

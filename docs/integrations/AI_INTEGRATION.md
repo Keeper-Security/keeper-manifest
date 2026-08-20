@@ -5,7 +5,7 @@
 
 ## What this gives you
 
-Expose the Keeper Manifest toolchain to MCP-capable assistants over stdio JSON-RPC: manifests validate offline, `plan` returns structured deltas, and companion servers dispatch `apply --dry-run` through subprocesses while blocking hot applies from MCP tool surfaces (`KEEPER_MANIFEST_CAPABILITY_MATRIX.md` + [`keeper-manifest-mcp-server/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/README.md) spell out posture).
+Expose the Keeper Manifest toolchain to MCP-capable assistants over stdio JSON-RPC: manifests validate offline, `plan` returns structured deltas, and companion servers dispatch `apply --dry-run` through subprocesses while blocking hot applies from MCP tool surfaces (`KEEPER_MANIFEST_CAPABILITY_MATRIX.md` + [`src/keeper-manifest-mcp-server/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/README.md) spell out posture).
 
 Pair with Keeper Secrets Manager tooling when agents coordinate privileged operations outside MCP; anything that touches production tenants converges through audited CLI/GitOps approvals.
 
@@ -21,7 +21,7 @@ Defer live `apply` to tightly scoped credentials, human approval integrations (`
 
 ## Shape
 
-Minimal MCP host excerpt mirrors [`keeper-manifest-mcp-server/examples/claude_desktop_config.json`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/examples/claude_desktop_config.json):
+Minimal MCP host excerpt mirrors [`src/keeper-manifest-mcp-server/examples/claude_desktop_config.json`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/examples/claude_desktop_config.json):
 
 ```json
 {

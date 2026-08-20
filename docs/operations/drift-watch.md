@@ -81,4 +81,4 @@ Run one watcher per managed company so drift is attributed to the right customer
 
 * The preview gate is required every time.
 * Default behavior is detect and notify only.
-* Install the sibling package with `pip install keeper-manifest-drift-watch`.
+* Install the sibling package with `uv pip install keeper-manifest-drift-watch`.

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ============================================================
-# parallel-mc-apply.sh — Phase 1 parallel MSP-admin process driver.
+# parallel-mc-apply.sh - Phase 1 parallel MSP-admin process driver.
 #
 # Spawns one ``python3 -m keeper_manifest.cli.main`` invocation PER MC in
 # parallel, each authenticating as the MSP admin (via with-msp-auth.sh KSM
 # injection) but scoped to ONE manifest. Each subprocess: cold login →
 # SwitchToMc (uses the L062 enterprise warmup in
 # providers/_commander_mixins/msp.py:_with_mc_context) → plan/apply → exit.
-# No SwitchToMsp restore needed — the process exits.
+# No SwitchToMsp restore needed - the process exits.
 #
 # Why this exists:
 #   The single-Commander-session model serialises per-MC operations on the
@@ -15,10 +15,10 @@
 #   login. With 5 MCs that's ~5 sequential cycles racing the same TOTP
 #   window. This driver gives each MC its own process + its own login,
 #   absorbing the multi-login TOTP race via the L063 in-source retry
-#   envelope (helper.py:_keeper_login_with_totp_retry — present in BOTH
+#   envelope (helper.py:_keeper_login_with_totp_retry - present in BOTH
 #   KsmLoginHelper.keeper_login and EnvLoginHelper.keeper_login).
 #
-# Phase 2 (designed only — see docs/msp/parallel-mc-provisioning.md):
+# Phase 2 (designed only - see docs/msp/parallel-mc-provisioning.md):
 #   Once G4-retry has stashed per-MC local-admin credentials, the same
 #   driver shape can swap the auth wrapper to authenticate as the LOCAL
 #   admin (no SwitchToMc at all). Phase 2 is NOT wired in this script.
@@ -186,7 +186,7 @@ done
 # Dry-run mode: print intended commands + per-process evidence paths, exit 0.
 # ------------------------------------------------------------
 if [[ $DRY_RUN -eq 1 ]]; then
-  echo "parallel-mc-apply.sh DRY-RUN — would launch ${#SLUGS[@]} parallel ${VERB} processes (-j $JOBS):"
+  echo "parallel-mc-apply.sh DRY-RUN - would launch ${#SLUGS[@]} parallel ${VERB} processes (-j $JOBS):"
   echo
   for i in "${!SLUGS[@]}"; do
     slug="${SLUGS[$i]}"
@@ -210,11 +210,11 @@ fi
 # ------------------------------------------------------------
 START_EPOCH=$(date +%s)
 START_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-echo "parallel-mc-apply.sh START $START_ISO — verb=$VERB jobs=$JOBS slugs=${#SLUGS[@]}"
+echo "parallel-mc-apply.sh START $START_ISO - verb=$VERB jobs=$JOBS slugs=${#SLUGS[@]}"
 echo "parallel-mc-apply.sh manifest-dir=$MANIFEST_DIR evidence-dir=$EVIDENCE_DIR evidence-prefix=$EVIDENCE_PREFIX tag=$EVIDENCE_TAG"
 echo
 
-# Per-process state — collected via timing tmpfiles (PIDs cannot return ints).
+# Per-process state - collected via timing tmpfiles (PIDs cannot return ints).
 TMPROOT=$(mktemp -d)
 trap 'rm -rf "$TMPROOT"' EXIT
 
