@@ -199,6 +199,12 @@ jobs:
 
   drift-check:
     name: drift-check (upstream capability mirror)
+    # Commander is checked out at a SHA from .commander-pin, which a PR author
+    # could modify. Restrict to push events and same-repository PRs (trusted
+    # authors) so fork PRs cannot influence the checkout ref.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

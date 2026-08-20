@@ -271,7 +271,7 @@ def handle_alert(
 
     mapping = find_mapping(alert["secret_type"], manifest_mappings)
     if not mapping:
-        log.warning("No Keeper Manifest mapping for secret_type=%r", alert["secret_type"])
+        log.warning("No Keeper Manifest mapping for the supplied secret_type")
         return {
             "action": "skip",
             "reason": "no_mapping",
