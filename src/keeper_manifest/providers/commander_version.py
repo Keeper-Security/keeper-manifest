@@ -287,6 +287,28 @@ def supports_pam_config_github() -> bool:
     )
 
 
+def supports_pam_config_hashicorp() -> bool:
+    """Probe the imported package for HashiCorp PAM configuration support (18.1.6+)."""
+    if get_commander_version() < (18, 1, 6):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.discoveryrotation", "PAMConfigurationNewCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        (
+            _parser_choice_contains(parser, "environment", "hashicorp")
+            or _parser_choice_contains(parser, "config_type", "hashicorp")
+        )
+        and _parser_has_option(parser, "--hashicorp-id")
+        and _parser_has_option(parser, "--vault-base-url")
+    )
+
+
 def supports_pam_cnapp_commands() -> bool:
     """Probe the imported package for the ``pam cnapp`` config/queue command tree."""
     root_cls = _command_class("keepercommander.commands.pam.cnapp_commands", "PAMCnappCommand")
@@ -334,6 +356,51 @@ def supports_nested_share_folder_commands() -> bool:
     return _parser_choice_contains(list_parser, "format", "json") and _parser_has_option(
         mkdir_parser, "--no-inherit"
     )
+
+
+def supports_nsf_move() -> bool:
+    """Probe the imported package for ``nsf-move`` support (18.1.5+)."""
+    if get_commander_version() < (18, 1, 5):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.nested_share_folder.folder_commands", "NestedSharedMoveCommander"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--src") and _parser_has_option(parser, "--dst")
+
+
+def supports_export_owned_only() -> bool:
+    """Probe the imported package for ``export --owned-only`` support (18.1.2+)."""
+    if get_commander_version() < (18, 1, 2):
+        return False
+    command_cls = _command_class(
+        "keepercommander.importer.commands", "RecordExportCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--owned-only")
+
+
+def supports_tunnel_keeper_proxy() -> bool:
+    """Probe the imported package for ``pam tunnel edit --keeper-proxy`` support (18.1.6+)."""
+    if get_commander_version() < (18, 1, 6):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.tunnel_and_connections", "PAMTunnelEditCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--keeper-proxy")
 
 
 def supports_secrets_manager_token_add() -> bool:
@@ -439,16 +506,16 @@ def v18_sm_usage_report() -> bool:
 def supports_tree_format_json_shares() -> bool:
     """True when ``keeper tree --format json`` returns share permissions.
 
-    Published pin ``18.0.13`` does **not** include this surface. It lands on
-    ``upstream/release`` (post-tag) and future tags. Detection:
+    First tagged in Commander ``18.0.14`` and included in the published
+    ``18.1.0`` pin. Detection:
 
     1. ``KEEPER_MANIFEST_PREVIEW_TREE_JSON=1`` forces True (lab tip install).
     2. Else ``keeper tree --help`` must mention ``--format``, ``json``, and
-       share ``permission`` / ``nsf-shares`` (release tip / next tag).
+       share ``permission`` / ``nsf-shares`` (tagged release or preview tip).
     """
     if os.environ.get("KEEPER_MANIFEST_PREVIEW_TREE_JSON") == "1":
         return True
-    if get_commander_version() < (18, 0, 13):
+    if get_commander_version() < (18, 0, 14):
         return False
     binary = shutil.which("keeper")
     if not binary:

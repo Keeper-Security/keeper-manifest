@@ -139,6 +139,7 @@ _PAM_CONFIG_TYPE_ENVIRONMENT_MAP = {
     "pamGcpConfiguration": "gcp",
     "pamGoogleCloudConfiguration": "gcp",
     "pamGitHubConfiguration": "github",
+    "pamHashiCorpConfiguration": "hashicorp",
     "pamOciConfiguration": "oci",
 }
 

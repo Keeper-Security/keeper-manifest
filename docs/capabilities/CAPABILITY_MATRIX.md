@@ -284,7 +284,7 @@ _Class: `keepercommander.commands.enterprise.EnterpriseRoleCommand`_
 | --enforcement | optional | append[str] | sets role enforcement |
 | --format | optional | str | output format. |
 | --name | optional | str | role's new name |
-| --new-user | optional | str | assign this role to new users. 'add' only |
+| --new-user | optional | str | set as default for node and subnodes |
 | --node | optional | str | node Name or ID |
 | --output | optional | str | output file name. (ignored for table format) |
 | -aa | optional | append[str] | add managed node to role |

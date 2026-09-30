@@ -33,11 +33,13 @@ def _enterprise_manifest_from_commander_rows(
 
     node_uid_by_name: dict[str, list[str]] = {}
     node_uid_by_path: dict[str, str] = {}
+    node_uid_refs: set[str] = set()
     root_node_uid: str | None = None
     out_nodes: list[dict[str, Any]] = []
 
     for row in nodes:
         uid_ref = _enterprise_uid_ref("node", row.get("node_id") or row.get("id") or row.get("uid"))
+        node_uid_refs.add(uid_ref)
         name = _enterprise_clean(row.get("name")) or uid_ref
         node_uid_by_name.setdefault(name.casefold(), []).append(uid_ref)
         if root_node_uid is None:
@@ -62,6 +64,13 @@ def _enterprise_manifest_from_commander_rows(
         out_nodes.append(out)
 
     def node_ref(value: Any) -> str | None:
+        if isinstance(value, Mapping):
+            node_id = value.get("node_id") or value.get("id") or value.get("uid")
+            if node_id is not None:
+                uid_ref = _enterprise_uid_ref("node", node_id)
+                if uid_ref in node_uid_refs:
+                    return _enterprise_ref("nodes", uid_ref)
+            value = value.get("node_name") or value.get("name")
         path = "\\".join(_enterprise_path_parts(value))
         if path:
             uid = node_uid_by_path.get(path.casefold())
@@ -214,7 +223,20 @@ def _enterprise_unique_lookup(index: Mapping[str, list[str]], name: str) -> str 
 
 def _enterprise_string_list(value: Any) -> list[str]:
     if isinstance(value, list):
-        return [_enterprise_clean(item) for item in value if _enterprise_clean(item)]
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, Mapping):
+                item = (
+                    item.get("team_name")
+                    or item.get("role_name")
+                    or item.get("name")
+                    or item.get("team_uid")
+                    or item.get("role_id")
+                )
+            cleaned = _enterprise_clean(item)
+            if cleaned:
+                out.append(cleaned)
+        return out
     if isinstance(value, str) and value.strip():
         return [_enterprise_clean(value)]
     return []

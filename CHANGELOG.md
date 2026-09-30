@@ -18,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the `keeper-manifest-webui` distribution ahead of the public release.
 
 ### Added
+- Commander 18.1.6 upgrade and delta inventory in `docs/capabilities/COMMANDER_18.1.6_DELTA.md` bumping pin from `18.1.0` to `18.1.6` (`a2c9ef649cbf18566069990a693a2ab259ac02b7`).
+- HashiCorp PAM Configuration (`pamHashiCorpConfiguration` / `environment: "hashicorp"`): added schema support, CLI flag mapping (`--hashicorp-id`, `--vault-base-url`, `--vault-token`, `--vault-namespace`, `--vault-mount-path`), `supports_pam_config_hashicorp()` probe, and normalization lifting.
+- Nested Shared Folders (NSF) move & CyberArk import: added `supports_nsf_move()` probe for `nsf-move` command (`NestedSharedMoveCommander`) and CyberArk import `--folder-mode` for preserving nested folder hierarchies.
+- PAM proxy tunneling: added `supports_tunnel_keeper_proxy()` probe for `pam tunnel edit --keeper-proxy` / `--keeper-db-proxy` with ephemeral JIT credentials routed through KeeperSSH / KeeperRDP proxies.
+- Export owned-only isolation: added `supports_export_owned_only()` probe for `export --owned-only` isolating directly-owned records from shared items.
+- Rotation info native JSON format & gateway display name: standardized KC-1377 JSON readback and KC-1453 gateway display name in PAM rotation workflows.
+- AES key generation: `generate --aes` support for high-entropy symmetric cryptographic keys in vault manifests.
+- Root node rename & display name support in `keeper-enterprise.v1`.
+- Service mode hardening: host path confinement and blocking `--` CLI argument bypass in service daemon mode.
+- Commander 18.1.0 delta inventory in `docs/capabilities/COMMANDER_18.1.0_DELTA.md`.
 - Dogfood `scripts/dogfood/`, KC-1361 sharing CONFLICT, tree JSON probe, 429 next_action, `propertyFile` type, wave-3 docs.
 - Alignment registry + Commander `upstream/release` delta docs; MCP/Terraform positioning; keepersdk spike stub; CNAPP design note.
 - Sharing ACL fast-path via `tree -v -s -ns --format json` (`tree_share_discovery.py`) when Commander help/probe detects the release-tip surface; NSF team UID/name helpers.
@@ -31,8 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounded subprocess/input handling, MFA bootstrap fail-closed behavior, and CI/example
   supply-chain pins. Source-store migration bridges now require explicit plaintext-output
   opt-in and write approved artifacts with owner-only permissions.
-- WebUI `POST /api/migrate/apply` defaults to dry-run and requires `"I understand"` ack for `--no-dry-run` (same gate as apply/import).
-- Commander claim hygiene: 18.0.13 is the published pin (PyPI + GitHub Latest); obsolete "pin 18.0.8" / "not on PyPI" guidance removed from review + CMP.
+- Commander pin update: `keepercommander==18.1.6` is the published pin across `pyproject.toml`, `examples/deploy/requirements-pinned.txt`, and `.commander-pin`.
+- Enterprise discover accepts both Commander 18.0.13 verbose strings and Commander 18.1.0 verbose node/team/role objects.
+- Commander claim hygiene: 18.1.6 is the published pin (PyPI + GitHub Latest); obsolete "pin 18.0.8" / "not on PyPI" guidance removed from review + CMP.
 - Service-mode HTTP 429 `next_action` prefers JSON `error` / `result_code` (Commander #2226).
 - **WebUI P2 platform pack:** family×capability dashboard
   (`/api/capability-dashboard`), Vault Spec browse/inspect/pull
@@ -80,6 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `2026-07-08-commander-18.0.11-uss-lab-smoke` (internal lab evidence).
 
 ### Changed
+- Commander runtime pin bumped 18.0.13 -> 18.1.0 (`.commander-pin`, `pyproject.toml`, deploy pins, and compatibility docs).
 - **KSM usage reports:** `keeper-manifest report ksm-usage` now prefers
   Commander's native `secrets-manager usage --format json` report and falls
   back to the prior `secrets-manager app list --format json` inventory path

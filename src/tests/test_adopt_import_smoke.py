@@ -399,6 +399,7 @@ _PAM_TYPES = [
     "pamNetworkConfiguration",
     "pamAwsConfiguration",
     "pamGitHubConfiguration",
+    "pamHashiCorpConfiguration",
 ]
 
 
