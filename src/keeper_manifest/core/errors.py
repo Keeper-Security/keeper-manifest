@@ -6,8 +6,44 @@ resource type, uid_ref, reason, and concrete next action.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar, cast
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def translates_commander_errors(
+    action_name: str,
+    *,
+    family: str | None = None,
+    command: str | None = None,
+    reason: str | None = None,
+    next_action: str | None = None,
+) -> Callable[[F], F]:
+    """Decorator to translate unhandled exceptions into CapabilityError."""
+
+    def decorator(func: F) -> F:
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return func(*args, **kwargs)
+            except CapabilityError:
+                raise
+            except Exception as exc:
+                raise CapabilityError.from_command(
+                    action=action_name,
+                    family=family,
+                    command=command,
+                    exc=exc,
+                    reason=reason,
+                    next_action=next_action,
+                ) from exc
+
+        return cast(F, wrapper)
+
+    return decorator
 
 
 @dataclass

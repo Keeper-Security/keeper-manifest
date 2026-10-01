@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 from collections.abc import Mapping, Sequence
@@ -90,15 +89,15 @@ def dict_merge(base: Mapping[str, Any], override: Mapping[str, Any]) -> dict[str
     Later scalar values replace earlier ones. Lists concatenate in order.
     Nested mappings merge recursively. Inputs are not mutated.
     """
-    merged = copy.deepcopy(dict(base))
+    merged = dict(base)
     for key, value in override.items():
         prior = merged.get(key)
         if isinstance(prior, Mapping) and isinstance(value, Mapping):
             merged[key] = dict_merge(prior, value)
         elif isinstance(prior, list) and isinstance(value, list):
-            merged[key] = copy.deepcopy(prior) + copy.deepcopy(value)
+            merged[key] = list(prior) + list(value)
         else:
-            merged[key] = copy.deepcopy(value)
+            merged[key] = value
     return merged
 
 

@@ -20,7 +20,10 @@ from typing import Any
 
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import (
+    CapabilityError,
+    translates_commander_errors,
+)
 from keeper_manifest.core.field_names import field_name_matches
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import (
@@ -662,17 +665,15 @@ class VaultHandler:
             api.sync_down(params)
             return uid
 
-        try:
-            uid = self._with_keeper_session_refresh(_run_add)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                command="folder-add",
-                exc=exc,
-                reason=f"shared_folder create failed: {type(exc).__name__}: {exc}",
-                next_action="verify shared-folder create permission and Commander folder cache, then retry",
-            ) from exc
+        @translates_commander_errors(
+            action_name="vault_add_shared_folder",
+            command="folder-add",
+            next_action="verify shared-folder create permission and Commander folder cache, then retry",
+        )
+        def _execute_add() -> Any:
+            return self._with_keeper_session_refresh(_run_add)
+
+        uid = _execute_add()
 
         uid_str = ""
         if isinstance(uid, str):
@@ -940,17 +941,15 @@ class VaultHandler:
                     ),
                 )
 
-        try:
-            self._with_keeper_session_refresh(run_edit)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                command="record-update",
-                exc=exc,
-                reason=f"vault record body update failed: {type(exc).__name__}: {exc}",
-                next_action="inspect Commander stderr/stdout and the manifest patch fields, then retry",
-            ) from exc
+        @translates_commander_errors(
+            action_name="vault_apply_login_body_update",
+            command="record-update",
+            next_action="inspect Commander stderr/stdout and the manifest patch fields, then retry",
+        )
+        def _execute_update() -> Any:
+            return self._with_keeper_session_refresh(run_edit)
+
+        _execute_update()
 
     def vault_add_login_record(self, after: dict[str, Any]) -> str:
         """Create a vault typed record in the configured shared folder (in-process)."""
@@ -989,17 +988,15 @@ class VaultHandler:
                     labels=after.get("labels"),
                 )
 
-        try:
-            uid = self._with_keeper_session_refresh(_run_add)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                command="record-add",
-                exc=exc,
-                reason=f"vault record-add failed: {type(exc).__name__}: {exc}",
-                next_action="verify folder permissions and login session, then retry",
-            ) from exc
+        @translates_commander_errors(
+            action_name="vault_add_login_record",
+            command="record-add",
+            next_action="verify folder permissions and login session, then retry",
+        )
+        def _execute_add_login() -> Any:
+            return self._with_keeper_session_refresh(_run_add)
+
+        uid = _execute_add_login()
 
         uid_str = ""
         if isinstance(uid, str):
@@ -1514,8 +1511,13 @@ class VaultHandler:
         return self._resolve_folder_uid_by_path(path)
 
     def move_folder(self, *, source: str, destination: str, is_shared: bool = False) -> None:
-        folder_flag = "--shared-folder" if is_shared else "--user-folder"
-        self._run_cmd(["mv", folder_flag, source, destination])
+        from keeper_manifest.providers.commander_version import supports_nsf_move
+
+        if supports_nsf_move():
+            self._run_cmd(["nsf-move", "--src", source, "--dst", destination])
+        else:
+            folder_flag = "--shared-folder" if is_shared else "--user-folder"
+            self._run_cmd(["mv", folder_flag, source, destination])
 
     def delete_folder(self, *, path_or_uid: str) -> None:
         self._run_cmd(["rmdir", "-f", path_or_uid])

@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 from keeper_manifest.core.errors import CollisionError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
@@ -16,6 +16,14 @@ from keeper_manifest.core.models import Manifest
 from keeper_manifest.core.normalize import normalize_rbi_repeatable_connection_list
 
 ConflictError = CollisionError
+
+
+class DiffStrategy(Protocol):
+    """Protocol for resource-specific field diffing strategies."""
+
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]: ...
 
 
 class ChangeKind(StrEnum):
@@ -111,10 +119,15 @@ _PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification", "workflow_sett
 # exactly like ``ssl_verification`` and the write-only connection keys.
 
 
-def _desired_objects(manifest: Manifest) -> list[tuple[str, str, str, dict[str, Any]]]:
+def _desired_objects(
+    manifest_or_data: Manifest | dict[str, Any],
+) -> list[tuple[str, str, str, dict[str, Any]]]:
     """Yield (uid_ref, resource_type, title, payload) for every managed object."""
     out: list[tuple[str, str, str, dict[str, Any]]] = []
-    data = manifest.model_dump(mode="python", exclude_none=True)
+    if isinstance(manifest_or_data, dict):
+        data = manifest_or_data
+    else:
+        data = manifest_or_data.model_dump(mode="python", exclude_none=True)
 
     for gateway in data.get("gateways") or []:
         if gateway.get("mode") == "create":
@@ -163,6 +176,7 @@ def compute_diff(
     in isolation.
     """
     manifest_name = manifest_name or manifest.name
+    manifest_data = manifest.model_dump(mode="python", exclude_none=True)
     _raise_live_record_collisions(live_records)
 
     by_uid_ref, by_title = _index_live(live_records)
@@ -170,7 +184,7 @@ def compute_diff(
     changes: list[Change] = []
     matched: set[str] = set()
 
-    for uid_ref, resource_type, title, payload in _desired_objects(manifest):
+    for uid_ref, resource_type, title, payload in _desired_objects(manifest_data):
         live = by_uid_ref.get(uid_ref) or by_title.get((resource_type, title))
         change = _classify_desired(
             uid_ref=uid_ref,
@@ -187,7 +201,7 @@ def compute_diff(
 
     # Emit a NOOP warning row for every desired pamUser that carries rotation_scripts
     # so the plan surface notes that script attachment cannot be verified (no readback).
-    data_for_warn = manifest.model_dump(mode="python", exclude_none=True)
+    data_for_warn = manifest_data
     for resource in data_for_warn.get("resources") or []:
         if not isinstance(resource, dict):
             continue
@@ -217,9 +231,7 @@ def compute_diff(
             )
 
     reference_only_uid_refs: set[str] = set()
-    for cfg in (
-        manifest.model_dump(mode="python", exclude_none=True).get("pam_configurations") or []
-    ):
+    for cfg in (manifest_data.get("pam_configurations") or []):
         if cfg.get("mode") == "reference_existing":
             reference_only_uid_refs.add(cfg["uid_ref"])
 
@@ -250,24 +262,39 @@ def _index_live(
     return by_uid_ref, by_title
 
 
+def compute_overlay_diff(
+    live: dict[str, Any],
+    desired: dict[str, Any],
+    ignored_keys: frozenset[str] | set[str] = frozenset(),
+    write_only_keys: frozenset[str] | set[str] = frozenset(),
+) -> list[str]:
+    """Return keys where desired specifies values not matching live.
+
+    Handles ignored_keys, write_only_keys (absent in live is skipped),
+    and recursive nested dictionary comparisons.
+    """
+    changed: list[str] = []
+    for k, want in desired.items():
+        if k in ignored_keys or want is None:
+            continue
+        got = live.get(k)
+        if k in write_only_keys and got is None:
+            continue
+        if isinstance(want, dict):
+            if not isinstance(got, dict) or compute_overlay_diff(got, want, ignored_keys, write_only_keys):
+                changed.append(k)
+        elif got != want:
+            changed.append(k)
+    return changed
+
+
 def _dict_overlay_matches(live: dict[str, Any], desired: dict[str, Any]) -> bool:
     """True when *live* has the same value as *desired* for every non-``None`` *desired* entry.
 
     Nested dicts on *desired* are compared recursively. *Live* may contain extra
     keys (Commander / DAG / tunnel merge noise).
     """
-    for k, want in desired.items():
-        if want is None:
-            continue
-        got = live.get(k)
-        if isinstance(want, dict):
-            if not isinstance(got, dict):
-                return False
-            if not _dict_overlay_matches(got, want):
-                return False
-        elif got != want:
-            return False
-    return True
+    return not bool(compute_overlay_diff(live, desired))
 
 
 def _strip_unowned_pam_settings_options(
@@ -1050,6 +1077,65 @@ def _classify_adoption_or_title_conflict(
     return None
 
 
+class LoginDiffStrategy:
+    def __init__(self, vault_login_diff: bool = False) -> None:
+        self.vault_login_diff = vault_login_diff
+
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]:
+        if self.vault_login_diff:
+            return _field_diff_vault_login(live, desired)
+        return _field_diff(live, desired)
+
+
+class PamRemoteBrowserDiffStrategy:
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]:
+        return _field_diff_pam_remote_browser(live, desired)
+
+
+class PamSettingsResourceDiffStrategy:
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]:
+        return _field_diff_pam_settings_resource(live, desired)
+
+
+class PamUserDiffStrategy:
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]:
+        return _field_diff_pam_user(
+            live, desired, marker=kwargs.get("marker"), uid_ref=kwargs.get("uid_ref", "")
+        )
+
+
+class PamConfigurationDiffStrategy:
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]:
+        return _field_diff_pam_configuration(live, desired)
+
+
+class DefaultDiffStrategy:
+    def compute_fields(
+        self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
+    ) -> list[str]:
+        return _field_diff(live, desired)
+
+
+_RESOURCE_DIFF_STRATEGIES: dict[str, type[DiffStrategy]] = {
+    "pamRemoteBrowser": PamRemoteBrowserDiffStrategy,
+    "pamMachine": PamSettingsResourceDiffStrategy,
+    "pamDatabase": PamSettingsResourceDiffStrategy,
+    "pamDirectory": PamSettingsResourceDiffStrategy,
+    "pamUser": PamUserDiffStrategy,
+    "pam_configuration": PamConfigurationDiffStrategy,
+}
+
+
 def _compute_diff_fields_for_resource(
     *,
     resource_type: str,
@@ -1058,22 +1144,14 @@ def _compute_diff_fields_for_resource(
     vault_login_diff: bool,
     uid_ref: str,
 ) -> list[str]:
-    if vault_login_diff and resource_type == "login":
-        return _field_diff_vault_login(live.payload, payload)
-    if resource_type == "pamRemoteBrowser":
-        return _field_diff_pam_remote_browser(live.payload, payload)
-    if resource_type in ("pamMachine", "pamDatabase", "pamDirectory"):
-        return _field_diff_pam_settings_resource(live.payload, payload)
-    if resource_type == "pamUser":
-        return _field_diff_pam_user(
-            live.payload,
-            payload,
-            marker=live.marker,
-            uid_ref=uid_ref,
-        )
-    if resource_type == "pam_configuration":
-        return _field_diff_pam_configuration(live.payload, payload)
-    return _field_diff(live.payload, payload)
+    if resource_type == "login":
+        strategy: DiffStrategy = LoginDiffStrategy(vault_login_diff=vault_login_diff)
+    else:
+        strategy_cls = _RESOURCE_DIFF_STRATEGIES.get(resource_type, DefaultDiffStrategy)
+        strategy = strategy_cls()
+    return strategy.compute_fields(
+        live.payload, payload, marker=live.marker, uid_ref=uid_ref
+    )
 
 
 def _normalize_vault_login_custom_before_after(

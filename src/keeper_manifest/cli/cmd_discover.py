@@ -41,11 +41,17 @@ def _discover_managed_manifest_max_bytes() -> int:
     )
 
 
-def _run_pam_list(resource_type: str) -> list[dict]:
+def _run_pam_list(resource_type: str, *, owned_only: bool = False) -> list[dict]:
     """Run 'keeper pam <type> list --json' and return parsed records."""
     try:
+        from keeper_manifest.providers.commander_version import supports_export_owned_only
+
+        cmd = ["keeper", "pam", resource_type, "list", "--json"]
+        if owned_only and supports_export_owned_only():
+            cmd.append("--owned-only")
+
         result = subprocess.run(
-            ["keeper", "pam", resource_type, "list", "--json"],
+            cmd,
             capture_output=True,
             text=True,
             timeout=KEEPER_PAM_LIST_TIMEOUT_SECONDS,
@@ -121,13 +127,19 @@ def _resource_type_list(resource_types: str) -> list[str]:
 
 
 def _discover_unmanaged_stubs(
-    resource_types: list[str], managed_uids: set[str]
+    resource_types: list[str],
+    managed_uids: set[str],
+    *,
+    owned_only: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     all_discovered: list[dict] = []
     unmanaged_stubs: list[dict] = []
 
     for rtype in resource_types:
-        records = _run_pam_list(rtype)
+        if owned_only:
+            records = _run_pam_list(rtype, owned_only=True)
+        else:
+            records = _run_pam_list(rtype)
         click.echo(f"  {rtype}: {len(records)} found in Commander")
         for rec in records:
             uid = rec.get("uid") or rec.get("record_uid", "")
@@ -165,6 +177,12 @@ def _serialize_discovery_output(output_manifest: dict, *, emit_json: bool) -> st
     help="Comma-separated PAM resource types to scan",
 )
 @click.option(
+    "--owned-only",
+    is_flag=True,
+    default=False,
+    help="Filter Commander discovery to owned records only",
+)
+@click.option(
     "--json",
     "emit_json",
     is_flag=True,
@@ -175,6 +193,7 @@ def cmd_discover(
     manifest_path: str | None,
     output: str | None,
     resource_types: str,
+    owned_only: bool,
     emit_json: bool,
 ) -> None:
     """Discover unmanaged PAM resources and generate manifest stubs.
@@ -194,7 +213,9 @@ def cmd_discover(
         click.echo(f"Manifest: {manifest_path} ({len(managed_uids)} managed UIDs)")
 
     types = _resource_type_list(resource_types)
-    all_discovered, unmanaged_stubs = _discover_unmanaged_stubs(types, managed_uids)
+    all_discovered, unmanaged_stubs = _discover_unmanaged_stubs(
+        types, managed_uids, owned_only=owned_only
+    )
 
     click.echo(f"\nTotal discovered: {len(all_discovered)}")
     click.echo(f"Unmanaged: {len(unmanaged_stubs)}")

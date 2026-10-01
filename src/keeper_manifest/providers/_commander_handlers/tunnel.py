@@ -257,9 +257,16 @@ def _tunnel_command_kwargs(record_uid: str, payload: Mapping[str, Any]) -> dict[
     if payload.get("remove_tunneling_override_port") is True:
         kwargs["remove_tunneling_override_port"] = True
 
-    keeper_db_proxy = _payload_value(payload, "keeper_db_proxy")
-    if keeper_db_proxy is not None:
-        kwargs["keeper_db_proxy"] = keeper_db_proxy
+    from keeper_manifest.providers.commander_version import supports_tunnel_keeper_proxy
+
+    if supports_tunnel_keeper_proxy():
+        keeper_proxy = _payload_value(payload, "keeper_proxy")
+        if keeper_proxy is not None:
+            kwargs["keeper_proxy"] = keeper_proxy
+
+        keeper_db_proxy = _payload_value(payload, "keeper_db_proxy")
+        if keeper_db_proxy is not None:
+            kwargs["keeper_db_proxy"] = keeper_db_proxy
     return kwargs
 
 
@@ -316,6 +323,18 @@ def _connection_command_kwargs(record_uid: str, payload: Mapping[str, Any]) -> d
     key_events = _payload_value(payload, "key_events")
     if key_events is not None:
         kwargs["key_events"] = key_events
+
+    from keeper_manifest.providers.commander_version import supports_tunnel_keeper_proxy
+
+    if supports_tunnel_keeper_proxy():
+        keeper_proxy = _payload_value(payload, "keeper_proxy")
+        if keeper_proxy is not None:
+            kwargs["keeper_proxy"] = keeper_proxy
+
+        keeper_db_proxy = _payload_value(payload, "keeper_db_proxy")
+        if keeper_db_proxy is not None:
+            kwargs["keeper_db_proxy"] = keeper_db_proxy
+
     return kwargs
 
 

@@ -173,6 +173,69 @@ _SAFE_URL_OPENER = urllib.request.build_opener(_NoRedirectHandler)
 
 def safe_urlopen(url_or_request: str | urllib.request.Request, *, timeout: float) -> Any:
     """Open a URL after validation without following attacker-controlled redirects."""
-    url = url_or_request if isinstance(url_or_request, str) else url_or_request.full_url
-    require_safe_url(url)
-    return _SAFE_URL_OPENER.open(url_or_request, timeout=timeout)
+    if isinstance(url_or_request, str):
+        req = urllib.request.Request(url_or_request)
+    else:
+        req = url_or_request
+
+    url = req.full_url
+    parsed = urllib.parse.urlparse(url)
+    original_host = parsed.hostname or ""
+
+    # 1. Validate original URL (this catches scheme, missing host, and initial resolution)
+    require_safe_url(url, allow_private_targets=False)
+
+    # 2. Resolve to IP to prevent DNS rebinding TOCTOU
+    try:
+        ipaddress.ip_address(original_host.strip("[]"))
+        resolved_ip = original_host.strip("[]")
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(original_host, None)
+            if not infos:
+                raise ValueError(f"Could not resolve host {original_host!r}")
+            # Use the first resolved IP
+            resolved_ip = str(infos[0][4][0])
+        except OSError as exc:
+            raise ValueError(f"Could not resolve host {original_host!r}") from exc
+
+    # 3. Validate resolved IP against forbidden subnets (TOCTOU guard)
+    if is_imds_host(resolved_ip) or is_private_host(resolved_ip):
+        raise ValueError("DNS rebinding detected: host resolved to forbidden subnet")
+
+    # Ensure IPv6 IPs are bracketed in the URL
+    try:
+        addr = ipaddress.ip_address(resolved_ip)
+        if isinstance(addr, ipaddress.IPv6Address):
+            url_ip = f"[{resolved_ip}]"
+        else:
+            url_ip = resolved_ip
+    except ValueError:
+        url_ip = resolved_ip
+
+    # 4. Connect directly to validated IP with Host header
+    netloc = url_ip
+    if parsed.port:
+        netloc = f"{url_ip}:{parsed.port}"
+
+    new_url = urllib.parse.urlunparse((
+        parsed.scheme,
+        netloc,
+        parsed.path,
+        parsed.params,
+        parsed.query,
+        parsed.fragment
+    ))
+
+    new_req = urllib.request.Request(
+        new_url,
+        data=req.data,
+        headers=req.headers,
+        origin_req_host=req.origin_req_host,
+        unverifiable=req.unverifiable,
+        method=req.get_method()
+    )
+    if not new_req.has_header("Host"):
+        new_req.add_unredirected_header("Host", parsed.netloc)
+
+    return _SAFE_URL_OPENER.open(new_req, timeout=timeout)

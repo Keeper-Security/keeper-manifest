@@ -15,6 +15,7 @@ from pydantic import (
     Discriminator,
     Field,
     PositiveInt,
+    SecretStr,
     SerializeAsAny,
     Tag,
     field_validator,
@@ -358,7 +359,7 @@ class PamConfigurationAws(_PamConfigBase):
     environment: Literal["aws"] = "aws"
     aws_id: str | None = None
     aws_access_key_id: str | None = None
-    aws_secret_access_key: str | None = None
+    aws_secret_access_key: SecretStr | None = None
     aws_region_names: list[str] | None = None
 
 
@@ -366,7 +367,7 @@ class PamConfigurationAzure(_PamConfigBase):
     environment: Literal["azure"] = "azure"
     az_entra_id: str | None = None
     az_client_id: str | None = None
-    az_client_secret: str | None = None
+    az_client_secret: SecretStr | None = None
     az_subscription_id: str | None = None
     az_tenant_id: str | None = None
     az_resource_groups: list[str] | None = None
@@ -387,7 +388,7 @@ class PamConfigurationDomain(_PamConfigBase):
 class PamConfigurationGcp(_PamConfigBase):
     environment: Literal["gcp"] = "gcp"
     gcp_id: str | None = None
-    gcp_service_account_key: str | None = None
+    gcp_service_account_key: SecretStr | None = None
     gcp_google_admin_email: str | None = None
     gcp_region_names: list[str] | None = None
 
@@ -395,7 +396,7 @@ class PamConfigurationGcp(_PamConfigBase):
 class PamConfigurationGithub(_PamConfigBase):
     environment: Literal["github"] = "github"
     github_id: str | None = None
-    personal_access_token: str | None = None
+    personal_access_token: SecretStr | None = None
     github_base_url: str | None = None
 
 
@@ -403,7 +404,7 @@ class PamConfigurationHashicorp(_PamConfigBase):
     environment: Literal["hashicorp"] = "hashicorp"
     hashicorp_id: str | None = None
     vault_base_url: str | None = None
-    vault_token: str | None = None
+    vault_token: SecretStr | None = None
     vault_namespace: str | None = None
     vault_mount_path: str | None = None
 
@@ -413,7 +414,7 @@ class PamConfigurationOci(_PamConfigBase):
     oci_id: str | None = None
     oci_admin_id: str | None = None
     oci_admin_public_key: str | None = None
-    oci_admin_private_key: str | None = None
+    oci_admin_private_key: SecretStr | None = None
     oci_tenancy: str | None = None
     oci_region: str | None = None
 
@@ -467,9 +468,9 @@ class PamUser(_Model):
     title: str
     notes: str | None = None
     login: str | None = None
-    password: str | None = None
+    password: SecretStr | None = None
     generate: bool | None = None
-    private_pem_key: str | None = None
+    private_pem_key: SecretStr | None = None
     distinguished_name: str | None = None
     connect_database: str | None = None
     managed: bool | None = None
@@ -488,7 +489,7 @@ class LoginRecord(_Model):
     title: str
     notes: str | None = None
     login: str | None = None
-    password: str | None = None
+    password: SecretStr | None = None
     generate: bool | None = None
     otp: str | None = None
 

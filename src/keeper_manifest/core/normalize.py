@@ -304,28 +304,58 @@ def _pam_import_lift_shared_folders_section(
             out["shared_folders"] = shared_folders
 
 
+def normalize_lifted_collection(
+    doc: dict[str, Any],
+    pam_data: dict[str, Any] | None,
+    out: dict[str, Any],
+    assign_ref: Callable[[str, str], str],
+    *,
+    key: str,
+    prefix: str,
+    seed_keys: tuple[str, ...],
+    default_seed: str,
+) -> None:
+    """Consolidated helper to lift a collection of items into the target manifest."""
+    if key in doc:
+        source = doc[key]
+    elif pam_data is not None and isinstance(pam_data.get(key), list):
+        source = pam_data[key]
+    elif key == "gateways" and isinstance(doc.get("pam_configuration"), dict):
+        gateway_name = str(doc["pam_configuration"].get("gateway_name", "")).strip()
+        if gateway_name:
+            source = [{"name": gateway_name}]
+        else:
+            return
+    else:
+        return
+
+    out[key] = []
+    for item in source:
+        node = dict(item)
+        seed = next((str(node.get(k)) for k in seed_keys if node.get(k)), default_seed)
+        node.setdefault("uid_ref", assign_ref(seed, prefix))
+        if key == "gateways":
+            node.setdefault("mode", "reference_existing")
+        elif key == "resources":
+            _pam_import_lift_nested_users(node, assign_ref)
+        out[key].append(node)
+
+
 def _pam_import_lift_gateways(
     doc: dict[str, Any],
     out: dict[str, Any],
     assign_ref: Callable[[str, str], str],
 ) -> None:
-    if "gateways" in doc:
-        out["gateways"] = []
-        for gateway in doc["gateways"]:
-            item = dict(gateway)
-            item.setdefault("uid_ref", assign_ref(item.get("name", "gateway"), "gw"))
-            item.setdefault("mode", "reference_existing")
-            out["gateways"].append(item)
-    elif isinstance(doc.get("pam_configuration"), dict):
-        gateway_name = str(doc["pam_configuration"].get("gateway_name", "")).strip()
-        if gateway_name:
-            out["gateways"] = [
-                {
-                    "uid_ref": assign_ref(gateway_name, "gw"),
-                    "name": gateway_name,
-                    "mode": "reference_existing",
-                }
-            ]
+    normalize_lifted_collection(
+        doc,
+        None,
+        out,
+        assign_ref,
+        key="gateways",
+        prefix="gw",
+        seed_keys=("name",),
+        default_seed="gateway",
+    )
 
 
 def _pam_import_lift_pam_configurations(
@@ -371,18 +401,16 @@ def _pam_import_lift_resources(
     out: dict[str, Any],
     assign_ref: Callable[[str, str], str],
 ) -> None:
-    if "resources" in doc:
-        source = doc["resources"]
-    elif isinstance(pam_data.get("resources"), list):
-        source = pam_data["resources"]
-    else:
-        return
-    out["resources"] = []
-    for res in source:
-        item = dict(res)
-        item.setdefault("uid_ref", assign_ref(item.get("title", "resource"), "res"))
-        _pam_import_lift_nested_users(item, assign_ref)
-        out["resources"].append(item)
+    normalize_lifted_collection(
+        doc,
+        pam_data,
+        out,
+        assign_ref,
+        key="resources",
+        prefix="res",
+        seed_keys=("title",),
+        default_seed="resource",
+    )
 
 
 def _pam_import_lift_users(
@@ -391,18 +419,16 @@ def _pam_import_lift_users(
     out: dict[str, Any],
     assign_ref: Callable[[str, str], str],
 ) -> None:
-    if "users" in doc:
-        source = doc["users"]
-    elif isinstance(pam_data.get("users"), list):
-        source = pam_data["users"]
-    else:
-        return
-    out["users"] = []
-    for user in source:
-        item = dict(user)
-        seed = item.get("title") or item.get("login") or "user"
-        item.setdefault("uid_ref", assign_ref(seed, "usr"))
-        out["users"].append(item)
+    normalize_lifted_collection(
+        doc,
+        pam_data,
+        out,
+        assign_ref,
+        key="users",
+        prefix="usr",
+        seed_keys=("title", "login"),
+        default_seed="user",
+    )
 
 
 def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -> dict[str, Any]:
@@ -424,14 +450,41 @@ def from_pam_import_json(document: dict[str, Any], *, name: str | None = None) -
         out["projects"] = doc["projects"]
 
     _pam_import_lift_shared_folders_section(doc, out, assign_ref)
-    _pam_import_lift_gateways(doc, out, assign_ref)
+    normalize_lifted_collection(
+        doc,
+        None,
+        out,
+        assign_ref,
+        key="gateways",
+        prefix="gw",
+        seed_keys=("name",),
+        default_seed="gateway",
+    )
     _pam_import_lift_pam_configurations(doc, out, assign_ref)
 
     raw_pam = doc.get("pam_data")
     pam_data: dict[str, Any] = raw_pam if isinstance(raw_pam, dict) else {}
 
-    _pam_import_lift_resources(doc, pam_data, out, assign_ref)
-    _pam_import_lift_users(doc, pam_data, out, assign_ref)
+    normalize_lifted_collection(
+        doc,
+        pam_data,
+        out,
+        assign_ref,
+        key="resources",
+        prefix="res",
+        seed_keys=("title",),
+        default_seed="resource",
+    )
+    normalize_lifted_collection(
+        doc,
+        pam_data,
+        out,
+        assign_ref,
+        key="users",
+        prefix="usr",
+        seed_keys=("title", "login"),
+        default_seed="user",
+    )
 
     return out
 

@@ -20,7 +20,11 @@ from typing import Any
 
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError, CollisionError
+from keeper_manifest.core.errors import (
+    CapabilityError,
+    CollisionError,
+    translates_commander_errors,
+)
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.outcome_helpers import (
@@ -422,17 +426,15 @@ class PamCoreHandler:
             rows.sort(key=lambda r: str(r["name"]).casefold())
             return rows
 
-        try:
+        @translates_commander_errors(
+            action_name="discover_managed_companies",
+            family="pam-environment.v1",
+            next_action="ensure MSP admin session; run `keeper msp-down` then retry",
+        )
+        def _execute_discover() -> list[dict[str, Any]]:
             return self._with_keeper_session_refresh(_run_discover)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="pam-environment.v1",
-                exc=exc,
-                reason=f"MSP managed-company discover failed: {type(exc).__name__}: {exc}",
-                next_action="ensure MSP admin session; run `keeper msp-down` then retry",
-            ) from exc
+
+        return _execute_discover()
 
     def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
         """Load SDK-owned KSM applications from Commander app-list output."""
@@ -1827,7 +1829,13 @@ class PamCoreHandler:
 
     def pam_gateway_rows_with_params(self, params: Any) -> list[dict[str, str]]:
         """Return gateway rows using MC-scoped KeeperParams from _with_mc_context."""
-        try:
+        @translates_commander_errors(
+            action_name="pam_gateway_rows_with_params",
+            family="pam-environment.v1",
+            command="pam gateway list",
+            next_action="check managed-company context and retry",
+        )
+        def _execute_gateway_list() -> Any:
             api = keeper_api_module()
             gateway_list_command_cls = pam_gateway_list_command_class()
 
@@ -1836,15 +1844,9 @@ class PamCoreHandler:
                 api.query_enterprise(params)
             except Exception:  # noqa: BLE001 - intentional broad catch: best-effort enterprise warmup
                 pass
-            raw = gateway_list_command_cls().execute(params, format="json")
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family="pam-environment.v1",
-                command="pam gateway list",
-                exc=exc,
-                reason=f"MC-scoped pam gateway list failed: {type(exc).__name__}: {exc}",
-                next_action="check managed-company context and retry",
-            ) from exc
+            return gateway_list_command_cls().execute(params, format="json")
+
+        raw = _execute_gateway_list()
         data = _load_json(
             raw if isinstance(raw, str) else "",
             command="pam gateway list --format json",
@@ -1941,7 +1943,12 @@ class PamCoreHandler:
         if not self._supports_pam_project_export():
             return None
         try:
-            raw = self._run_cmd(["pam", "project", "export", "--project-uid", project_uid])
+            from keeper_manifest.providers.commander_version import supports_export_owned_only
+
+            cmd = ["pam", "project", "export", "--project-uid", project_uid]
+            if supports_export_owned_only():
+                cmd.append("--owned-only")
+            raw = self._run_cmd(cmd)
             data = _load_json(
                 raw,
                 command="pam project export --project-uid <uid>",
