@@ -361,7 +361,7 @@ def apply_epm_policy_plan(
             continue
 
         if change.kind is ChangeKind.DELETE:
-            kwargs = {"policy": [_epm_policy_target(change)]}
+            kwargs = {"policy": [_epm_policy_target(change)], "force": True}
             if dry_run:
                 outcomes.append(_epm_dry_run_outcome(change, kwargs, "delete"))
                 continue

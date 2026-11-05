@@ -145,7 +145,7 @@ def test_epm_policy_delete_called_on_delete(monkeypatch: pytest.MonkeyPatch) -> 
     outcomes = provider.apply_epm_policy_plan(_plan(change))
 
     assert [outcome.action for outcome in outcomes] == ["delete"]
-    assert calls == [(params, {"policy": ["POLICY123"]})]
+    assert calls == [(params, {"policy": ["POLICY123"], "force": True})]
 
 
 def test_epm_dry_run_skips(monkeypatch: pytest.MonkeyPatch) -> None:
