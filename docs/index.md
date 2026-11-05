@@ -5,6 +5,8 @@ description: Keeper Manifest. Describe your Keeper tenant in YAML, plan changes,
 
 # Keeper Manifest
 
+![Keeper Manifest](assets/keeper-manifest-banner.png)
+
 Manage your Keeper setup as code - write a file, preview the change, apply it.
 
 Designed for platform engineers and DevOps teams managing Keeper at scale.
@@ -12,6 +14,8 @@ Designed for platform engineers and DevOps teams managing Keeper at scale.
 ```text
 write  →  validate  →  plan  →  apply
 ```
+
+![Write, validate, plan, apply](assets/keeper-manifest-lifecycle.svg)
 
 ## Three workflows
 
@@ -21,19 +25,19 @@ Pick the path that matches your job. Each follows the same loop; only the starti
 
 Declare gateways, PAM configurations, machines, databases, rotation, and workflows in YAML. Review the plan in CI, apply on merge.
 
-**Start here:** [PAM administrator use case](use-cases/pam-administrator.md) · [Quick start (vault record)](start/QUICK_START.md) · [PAM family overview](capabilities/TOUR.md#manage-pam-declaratively)
+**Start here:** [PAM administrator use case](use-cases/pam-administrator.md), [Quick start (vault record)](start/QUICK_START.md), [PAM family overview](capabilities/TOUR.md#manage-pam-declaratively)
 
 ### 2. Safe adoption
 
 Export what you already have, tighten the YAML in Git, then `import` to write ownership markers - without rebuilding the tenant from scratch.
 
-**Start here:** [Adopt an existing tenant](operations/adopt-existing-tenant.md) · [`export` / `discover` / `import` in the command reference](reference/CLI_REFERENCE.md)
+**Start here:** [Adopt an existing tenant](operations/adopt-existing-tenant.md), [`export` / `discover` / `import` in the command reference](reference/CLI_REFERENCE.md)
 
 ### 3. AI-safe planning
 
 Connect an MCP-compatible assistant for **validate** and **plan** only. `apply` stays with humans or CI - the MCP server does not expose it.
 
-**Start here:** [AI assistant integration](use-cases/ai-assistant-mcp.md) · [MCP server reference](mcp/MCP_SERVER.md)
+**Start here:** [AI assistant integration](use-cases/ai-assistant-mcp.md), [MCP server reference](mcp/MCP_SERVER.md)
 
 ---
 
@@ -61,7 +65,6 @@ Keeper Manifest is a component of KeeperPAM. It wraps Commander; it does not rep
 
 | Tool | What it does |
 | --- | --- |
-| Keeper Admin Console | Interactive web UI for day-to-day administration |
 | Keeper Commander | Imperative CLI and automation toolkit |
 | Keeper Terraform Provider | Create and manage Keeper enterprise, MSP, and sharing resources via Terraform (Commander Service Mode) |
 | **Keeper Manifest** | Declarative GitOps layer over Commander: YAML manifests, reviewable plans, reproducible apply |
@@ -87,7 +90,7 @@ Keeper Manifest complements Terraform: many teams use Terraform for cloud infra 
 - Install: [Installation](start/INSTALLATION.md) and [Authentication](start/LOGIN.md)
 - First manifest: [Quick start](start/QUICK_START.md)
 - Automation: [CI/CD integration](integrations/GITHUB_ACTIONS.md)
-- Ongoing ops: [Adopt](operations/adopt-existing-tenant.md) · [Drift watch](operations/drift-watch.md) · [Reports](operations/reports.md)
+- Ongoing ops: [Adopt](operations/adopt-existing-tenant.md), [Drift watch](operations/drift-watch.md), [Reports](operations/reports.md)
 
 ## Help and feedback
 

@@ -11,13 +11,13 @@ Every manifest file declares a `schema:` family (for example `pam-environment.v1
 
 | Tier | Badge | What it means for you |
 | --- | --- | --- |
-| **Supported** | ✅ | A Commander apply path exists and is live-proven for the documented slice. Unsupported fields fail closed with a clear conflict. |
-| **Preview** | ⚡ | Code and tests are wired; live proof or Commander readback may still be incomplete. Safe for pilots with eyes on the plan output. |
-| **Schema-only** | 🔵 / 🔶 | YAML validates and mock-plan works. No Commander apply today, or delivery goes through REST/env/CLI shim only. |
+| **Supported** | ![Live](../assets/badges/badge-live-light.svg#only-light)![Live](../assets/badges/badge-live-dark.svg#only-dark) | A Commander apply path exists and is live-proven for the documented slice. Unsupported fields fail closed with a clear conflict. |
+| **Preview** | ![Preview](../assets/badges/badge-preview-light.svg#only-light)![Preview](../assets/badges/badge-preview-dark.svg#only-dark) | Code and tests are wired; live proof or Commander readback may still be incomplete. Safe for pilots with eyes on the plan output. |
+| **Schema-only** | ![Coming soon](../assets/badges/badge-coming-soon-light.svg#only-light)![Coming soon](../assets/badges/badge-coming-soon-dark.svg#only-dark) | YAML validates and mock-plan works. No Commander apply today, or delivery goes through REST/env/CLI shim only. |
 
 Schema-only rows include **Roadmap** families (waiting on Keeper/Commander APIs) and **Gap / shim** families (for example `keeper-terraform.v1`, `keeper-k8s-eso.v1`).
 
-## Counts (v0.1.0 contract)
+## Counts (the current release line contract)
 
 | Tier | Families |
 | --- | ---: |
@@ -32,7 +32,7 @@ Deprecated duplicate schema paths are excluded from support counts. The authorit
 
 1. Find the family in **Capability status**.
 2. Note the tier and any readback or delete limitations in the Notes column.
-3. Run `keeper-manifest plan … --provider mock` in CI even for Supported families - plans are cheap and catch schema drift early.
+3. Run `keeper-manifest plan ... --provider mock` in CI even for Supported families - plans are cheap and catch schema drift early.
 4. Use `--provider commander` only after the plan looks right and the family row is Supported or Preview with known limits.
 
 ## Do not say
@@ -43,4 +43,4 @@ Deprecated duplicate schema paths are excluded from support counts. The authorit
 ## See also
 
 - [Capability tour](../capabilities/TOUR.md) - narrative grouped by job to be done
-- [Gap analysis](../capabilities/GAP_ANALYSIS.md) - engineering breakdown of partial vs gap rows
+- [Gap analysis](../capabilities/CAPABILITY_STATUS.md) - engineering breakdown of partial vs gap rows

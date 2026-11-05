@@ -14,7 +14,6 @@ members = [
     "keeper-manifest",
     "keeper-manifest-drift-watch",
     "keeper-manifest-mcp-server",
-    "keeper-manifest-webui",
 ]
 
 [[package]]
@@ -1575,48 +1574,6 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.10" },
 ]
 provides-extras = ["dev", "test"]
-
-[[package]]
-name = "keeper-manifest-webui"
-version = "0.2.0"
-source = { editable = "src/keeper-manifest-webui" }
-dependencies = [
-    { name = "fastapi" },
-    { name = "keeper-manifest" },
-    { name = "pydantic" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.optional-dependencies]
-dev = [
-    { name = "httpx" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "ruff" },
-]
-mcp = [
-    { name = "keeper-manifest-mcp-server" },
-]
-test = [
-    { name = "httpx" },
-    { name = "pytest" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "fastapi", specifier = ">=0.110" },
-    { name = "httpx", marker = "extra == 'dev'" },
-    { name = "httpx", marker = "extra == 'test'" },
-    { name = "keeper-manifest", editable = "." },
-    { name = "keeper-manifest-mcp-server", marker = "extra == 'mcp'", editable = "src/keeper-manifest-mcp-server" },
-    { name = "mypy", marker = "extra == 'dev'" },
-    { name = "pydantic", specifier = ">=2.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=7.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.10" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.27" },
-]
-provides-extras = ["dev", "test", "mcp"]
 
 [[package]]
 name = "keeper-mlkem"

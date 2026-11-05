@@ -11,7 +11,7 @@ Shortest path from a clean machine to useful `keeper-manifest plan` output. The 
 Use this path when the goal is a quick review rather than a full live apply.
 
 ```bash
-python3 -m pip install -e ".[dev]"
+uv sync --extra dev
 keeper-manifest doctor
 keeper-manifest --provider mock validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest --provider mock plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --json
@@ -28,7 +28,7 @@ Optional reviewer checks:
 
 ```bash
 python3 -m mkdocs build --strict
-python3 -m pytest -q tests/ -k 'not live'
+uv run pytest -q tests/ -k 'not live'
 ```
 
 Only operators with a disposable test tenant should run live smoke:
@@ -38,14 +38,14 @@ python3 scripts/smoke/smoke.py --dry-run --profile <test-profile> --log-level IN
 python3 scripts/smoke/smoke.py --profile <test-profile> --log-level INFO
 ```
 
-The sanitized latest live result is [`LIVE_TEST_RESULTS.md`](../capabilities/LIVE_TEST_RESULTS.md): Commander 18.0.3, 7/7 PAM scenarios, create -> verify -> NOOP re-plan -> destroy.
+The sanitized latest live result is [`LIVE_TEST_RESULTS.md`](../capabilities/LIVE_TEST_RESULTS.md): 7/7 PAM scenarios, create -> verify -> NOOP re-plan -> destroy.
 
 ## Prerequisites
 
 - Python 3.11 or newer and `pip`.
 - Git.
 - Optional: a Keeper enterprise test account for live steps.
-- Keeper Commander 18.x, installed automatically as a Keeper Manifest dependency.
+- Keeper Commander supported by the dependency window in `pyproject.toml`, installed automatically as a Keeper Manifest dependency.
 - Optional: KSM config and SSH tunnel config if your PAM test path needs them.
 
 If `plan` exits **2**, that is normal when changes are present. If `validate` exits **3**, or any command exits **4** or **5**, stop and capture the stderr. Do not retry `apply` blindly.
@@ -63,12 +63,12 @@ If your organization uses a Commander config file, point Commander/Keeper Manife
 
 ## 1. Install (2 min)
 
-PyPI publication is the v0.1.0 release step. Install from source before that tag:
+PyPI publication is the release step. Until then, install from source:
 
 ```bash
 git clone https://github.com/Keeper-Security/keeper-manifest
 cd keeper-manifest
-python3 -m pip install -e ".[dev]"  # from git clone
+uv sync --extra dev  # from git clone
 ```
 
 Expected output: `Successfully installed keeper-manifest-0.1.x`
@@ -165,7 +165,7 @@ Only apply if the plan shows the new team and no conflicts:
 keeper-manifest --provider commander apply test-team.yaml --auto-approve
 ```
 
-`apply` routes mutations through Keeper Manifest’s Commander execution layer (not loose shell loops): compatible sharing/removal verbs are **coalesced into a single `keeper --batch-mode` stream**, **paced at ~1.1s boundaries** against the platform’s **10 mutations / 10 s** burst budget, with **Managed Company session contexts cached** across consecutive operations targeting the same MC. Large manifests therefore scale on **steady-state throughput** instead of spawning **N** independent subprocess-auth cycles.
+`apply` routes mutations through Keeper Manifest's Commander execution layer (not loose shell loops): compatible sharing/removal verbs are **coalesced into a single `keeper --batch-mode` stream**, **paced at ~1.1s boundaries** against the platform's **10 mutations / 10 s** burst budget, with **Managed Company session contexts cached** across consecutive operations targeting the same MC. Large manifests therefore scale on **steady-state throughput** instead of spawning **N** independent subprocess-auth cycles.
 
 Expected output:
 
@@ -217,7 +217,7 @@ keeper-manifest audit explain <run-dir>/audit.log --summary
 
 Expected output: `Audit chain: ok` plus event count and first/last event IDs.
 
-## Useful shipped commands (v0.1.0)
+## Useful shipped commands (the current release line)
 
 These are current public surfaces. Preview features are labelled and may require optional sibling packages.
 
@@ -255,8 +255,8 @@ Expected output includes managed-company create/update/delete rows and exits **2
 
 ## 9. Boundaries and next surfaces
 
-- PyPI publication is the v0.1.0 GA release step. If install fails with "No matching distribution found", use the GitHub fallback above.
-- Authentication uses Commander-compatible environment variables or config files in v0.1.0.
+- PyPI publication is the GA release step. If install fails with "No matching distribution found", use the GitHub fallback above.
+- Authentication uses Commander-compatible environment variables or config files in the current release line.
 - Enterprise team cleanup/idempotency depends on Commander returning stable team identifiers. If the re-plan is not clean, stop and clean up through your approved admin process.
 - PAM surfaces with preview-gated or Commander-only paths remain plan-only until Capability Status marks their live path green.
 

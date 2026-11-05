@@ -24,7 +24,6 @@ VERSION_FILES=(
   "pyproject.toml"
   "src/keeper-manifest-mcp-server/pyproject.toml"
   "src/keeper-manifest-drift-watch/pyproject.toml"
-  "src/keeper-manifest-webui/pyproject.toml"
 )
 
 die() {

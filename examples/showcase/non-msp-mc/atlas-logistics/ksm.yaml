@@ -1,5 +1,5 @@
 # =============================================================================
-# STANDALONE (non-MSP) · Atlas Logistics · KSM
+# STANDALONE (non-MSP), Atlas Logistics, KSM
 # =============================================================================
 # FAMILY: keeper-ksm.v1 - Commander-backed (LIVE-capable).
 # AUTH CONTEXT: Atlas's own enterprise-admin auth (NO target_mc - standalone).

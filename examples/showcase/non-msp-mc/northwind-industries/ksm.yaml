@@ -1,5 +1,5 @@
 # =============================================================================
-# STANDALONE (non-MSP) · Northwind Industries · KSM
+# STANDALONE (non-MSP), Northwind Industries, KSM
 # =============================================================================
 # FAMILY: keeper-ksm.v1 - Commander-backed (LIVE-capable).
 # AUTH CONTEXT: Northwind's own enterprise-admin auth (NO target_mc - standalone).

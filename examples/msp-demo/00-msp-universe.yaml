@@ -5,7 +5,7 @@
 # Apply this manifest against the MSP parent account.
 #
 # Gateway assignments (defined in 02-gateway-infrastructure.yaml):
-#   GW-MSP-CORE       → FinTech MCs   (lab · ec2-user_gateway-net)
+#   GW-MSP-CORE       → FinTech MCs   (lab, ec2-user_gateway-net)
 #   GW-HEALTHCARE-01  → Healthcare + Legal MCs
 #   GW-SAAS-01        → SaaS + Retail MCs
 #   GW-OT-01          → Manufacturing MCs

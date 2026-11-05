@@ -13,7 +13,7 @@ targets: ["*"]
 
 `keeper-manifest` is a lifecycle tool: `validate -> plan -> apply`, with
 `diff`, `import`, `export`/`discover` as side paths. Full command index and
-exit-code table live in [`AGENTS.md`](../../../AGENTS.md) (generated from
+exit-code table live in `AGENTS.md` (generated from
 [`.rulesync/rules/overview.md`](../../rules/overview.md) - edit that source,
 not the generated file).
 

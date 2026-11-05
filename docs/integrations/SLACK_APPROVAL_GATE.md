@@ -1,9 +1,9 @@
 # Slack approval gate (`slack-approval-gate.v1`)
 
-**Integration target:** Keeper’s Slack workspace app + manifest-declared `slack-approval-gate.v1` policies consumed by `keeper_manifest.integrations.slack_gate`
+**Integration target:** Keeper's Slack workspace app + manifest-declared `slack-approval-gate.v1` policies consumed by `keeper_manifest.integrations.slack_gate`
 **Support classification:** **planned / Commander upstream-gap on live apply semantics** - matrix row (`slack-approval-gate.v1`) shows **`apply(commander)` planned**; Capability Status omits a Supported bullet, so this lane remains guarded automation.
 
-Keeper’s Slack app reached general availability (Keeper release notes) - Manifest gates align GitOps approvals with emoji-reaction workflows.
+Keeper's Slack app reached general availability (Keeper release notes) - Manifest gates align GitOps approvals with emoji-reaction workflows.
 
 ## What this gives you
 
@@ -21,7 +21,7 @@ Treat `SLACK_BOT_TOKEN` as tightly scoped infra secrets - not committed tokens.
 
 Worked example cited in-repository:
 
-[`examples/slack_gate/acme-slack-approval.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/slack_gate/acme-slack-approval.yaml)
+[`examples/slack-gate/acme-slack-approval.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/slack-gate/acme-slack-approval.yaml)
 
 Conceptual excerpt:
 
@@ -68,9 +68,9 @@ Regional compliance logging for ephemeral Slack message retention policies.
 ## Try it
 
 ```bash
-keeper-manifest --provider mock validate examples/slack_gate/acme-slack-approval.yaml
+keeper-manifest --provider mock validate examples/slack-gate/acme-slack-approval.yaml
 export SLACK_BOT_TOKEN=xoxb-acme-lab-demo-token
-keeper-manifest --provider mock apply examples/slack_gate/acme-slack-approval.yaml --dry-run
+keeper-manifest --provider mock apply examples/slack-gate/acme-slack-approval.yaml --dry-run
 ```
 
 ## Where to go next

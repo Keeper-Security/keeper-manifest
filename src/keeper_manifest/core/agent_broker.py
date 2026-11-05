@@ -185,7 +185,7 @@ def _resolve_and_validate(opts: BrokerOptions) -> ResolvedIdentity:
 
 _MANIFEST_SEARCH_DIRS = [
     Path("."),
-    Path("examples/agent_kit"),
+    Path("examples/agent-kit"),
     Path.home() / ".config/keeper-manifest",
     Path.home() / ".config" / "keeper_manifest",
 ]

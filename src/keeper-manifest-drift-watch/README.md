@@ -14,7 +14,7 @@ The daemon never applies changes itself - it surfaces drift so a human
 ## Install
 
 ```bash
-pip install keeper-manifest-drift-watch
+uv pip install keeper-manifest-drift-watch
 ```
 
 The `keeper-manifest` main distribution ships the `keeper-manifest drift-watch`

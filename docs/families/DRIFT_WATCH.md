@@ -5,7 +5,7 @@
 
 ## What this gives you
 
-`keeper-manifest drift-watch` runs a timed loop: plan a manifest, interpret exit codes, and optionally open pull requests when drift is detected. It turns “declarative intent vs tenant reality” into a continuous signal suitable for the same review mechanics you use for code.
+`keeper-manifest drift-watch` runs a timed loop: plan a manifest, interpret exit codes, and optionally open pull requests when drift is detected. It turns "declarative intent vs tenant reality" into a continuous signal suitable for the same review mechanics you use for code.
 
 ## When you'd reach for it
 
@@ -13,7 +13,7 @@ Reach for this when you already trust `plan --json` output and want unattended d
 
 Security architects often pair this with refusal packs and capability-honest examples: drift-watch does not invent apply safety; it surfaces differences for humans or downstream automation.
 
-Run it only on hosts with tightly scoped GitHub tokens or SCM credentials: the loop’s power is opening automation that can propose broad changes. Combine organization-level branch protection, mandatory reviews, and separate apply workflows so drift-watch never merges its own patches unchecked.
+Run it only on hosts with tightly scoped GitHub tokens or SCM credentials: the loop's power is opening automation that can propose broad changes. Combine organization-level branch protection, mandatory reviews, and separate apply workflows so drift-watch never merges its own patches unchecked.
 
 ## Shape
 
@@ -62,7 +62,7 @@ keeper-manifest drift-watch examples/use-cases/security-architect/acme-refusal-p
 
 ## Design notes
 
-Drift watch builds on the plan engine’s deterministic exit codes and JSON summaries - without those, autonomous loops would be unsafe. Keep `KEEPER_MANIFEST_PREVIEW` semantics stable: substring match on `drift-watch` is the current tripwire. Operators should scope `KEEPER_MANIFEST_GITHUB_REPO` and tokens only on hosts that already run privileged automation; the command does not replace IAM review.
+Drift watch builds on the plan engine's deterministic exit codes and JSON summaries - without those, autonomous loops would be unsafe. Keep `KEEPER_MANIFEST_PREVIEW` semantics stable: substring match on `drift-watch` is the current tripwire. Operators should scope `KEEPER_MANIFEST_GITHUB_REPO` and tokens only on hosts that already run privileged automation; the command does not replace IAM review.
 
 Expect transient **5** exits when Commander sessions expire mid-loop - teach supervisors to restart auth instead of mutating manifests to silence errors. Logging includes manifest path, interval, and last plan hash (if available) so operators can correlate PRs with daemon cycles without leaking secrets from plan JSON.
 
@@ -70,7 +70,7 @@ Add health checks that fail closed when preview env vars disappear mid-run - oth
 
 Prefer systemd/launchd units with explicit `Environment=KEEPER_MANIFEST_PREVIEW=drift-watch` so operators can `systemctl cat` the guardrail instead of hunting shell profiles.
 
-Document an on-call playbook for “plan flip-flops” caused by legitimate emergency console edits - sometimes the correct outcome is merging a hotfix manifest, not silencing the daemon.
+Document an on-call playbook for "plan flip-flops" caused by legitimate emergency console edits - sometimes the correct outcome is merging a hotfix manifest, not silencing the daemon.
 
 Require service accounts running drift-watch to use short-lived machine identities rotated faster than the drift interval - long-lived personal tokens undo the security story.
 

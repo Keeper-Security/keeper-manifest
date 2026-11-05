@@ -33,7 +33,7 @@ Drive redirection is not in that list. It's stored inside the record's typed `pa
 ## Prereqs
 
 ```bash
-pip install keepercommander
+uv pip install keepercommander
 keeper shell        # once, to register a persistent device token in ~/.keeper/config.json
 ```
 

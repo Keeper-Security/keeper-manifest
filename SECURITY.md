@@ -32,7 +32,6 @@ Keeper Manifest is designed around fail-closed defaults that are covered by regr
 - Audit-sink failures abort with exit code `5`.
 - Existing KSM config passthrough requires `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`.
 - The MCP server dispatches typed tool handlers and does not execute arbitrary OS commands.
-- The WebUI binds to loopback by default, requires explicit opt-in for non-loopback binds, and uses bearer auth for exposed sessions.
 - Inbound webhook integrations fail closed when their `*_WEBHOOK_SECRET` variable is unset.
 - Live-smoke transcripts run through UID fingerprinting and secret-key redaction before write.
 

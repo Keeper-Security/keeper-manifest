@@ -13,7 +13,7 @@ the first example.
 ## Step 1: rehearse by importing with `--dry-run`
 
 ```bash
-pip install -e ".[dev]"
+uv sync --extra dev
 keeper-manifest adopt \
   examples/03-rehearse-vs-apply/fixtures/demo-run-dir \
   --dry-run \

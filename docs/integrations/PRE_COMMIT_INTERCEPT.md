@@ -11,7 +11,7 @@ Keeper Manifest orchestrates detection and remediation scaffolding; `apply` agai
 
 ## When you'd reach for it
 
-Reach for this on developer workstations and in CI jobs that mimic “what would have been staged” scans when teams cannot mandate local hooks uniformly.
+Reach for this on developer workstations and in CI jobs that mimic "what would have been staged" scans when teams cannot mandate local hooks uniformly.
 
 Assume any secret that reached a remote repository needs rotation - not deletion from history alone.
 
@@ -62,4 +62,4 @@ keeper-manifest pre-commit scan --json
 
 ## Design notes
 
-Pattern tables live beside the CLI under `keeper_manifest/cli/_precommit/`. The hook shim is POSIX shell forwarding to `keeper-manifest`. `emit-manifest` performs offline YAML sanity checks - follow with `keeper-manifest validate` for full schema conformance. Architectural contract ties this flow to refusal-pack style prevention (`docs/architecture/intent-vs-reality.md`).
+Pattern tables live beside the CLI under `keeper_manifest/cli/_precommit/`. The hook shim is POSIX shell forwarding to `keeper-manifest`. `emit-manifest` performs offline YAML sanity checks - follow with `keeper-manifest validate` for full schema conformance. The prevention posture is summarized in [`audit-chain.md`](../architecture/audit-chain.md).

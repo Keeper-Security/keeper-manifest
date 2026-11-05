@@ -1,5 +1,5 @@
 # =============================================================================
-# PERSONA · MSP ADMINISTRATOR
+# PERSONA, MSP ADMINISTRATOR
 # =============================================================================
 # WHO: the MSP operator who owns the parent tenant and provisions MCs.
 # AUTH CONTEXT: MSP-PARENT auth. This is the ONLY persona that creates MCs.

@@ -42,14 +42,14 @@ def doctor() -> None:
         table.add_row("keepercommander", "✓ ok", kc_ver)
     except metadata.PackageNotFoundError:
         critical_ok = False
-        table.add_row("keepercommander", "✗ missing", "pip install keepercommander>=18.0.0,<19")
+        table.add_row("keepercommander", "✗ missing", "uv pip install keepercommander>=18.0.0,<19")
 
     try:
         keeper_manifest_ver = metadata.version("keeper-manifest")
         table.add_row("keeper-manifest version", "✓ ok", keeper_manifest_ver)
     except metadata.PackageNotFoundError:
         table.add_row(
-            "keeper-manifest version", "○ unknown", "pip install -e . or use a release wheel"
+            "keeper-manifest version", "○ unknown", "uv sync --extra dev or use a release wheel"
         )
 
     if os.environ.get("KEEPER_EMAIL"):
@@ -103,7 +103,7 @@ def orient() -> None:
     console.print(cmd_table)
     console.print()
     console.print("[bold]Quick start[/]")
-    console.print("  1. pip install -e '.[dev]'")
+    console.print("  1. uv sync --extra dev")
     console.print("  2. keeper-manifest doctor")
     console.print("  3. keeper-manifest validate examples/…  (see repo)")
     console.print("  4. keeper-manifest --provider mock plan …")
@@ -117,89 +117,6 @@ def orient() -> None:
     console.print(prov)
     console.print()
     console.print("Full agent runbook: docs/AGENT_RUNBOOK.md")
-
-
-@click.command("webui")
-@click.option("--host", default="127.0.0.1", show_default=True, help="Bind address")
-@click.option("--port", default=8765, show_default=True, type=int, help="Bind port")
-@click.option(
-    "--reload",
-    is_flag=True,
-    help="Enable uvicorn auto-reload (development only)",
-)
-@click.option(
-    "--insecure-bind",
-    is_flag=True,
-    help="Allow binding to a non-loopback host. Pair with --token.",
-)
-@click.option(
-    "--token",
-    default=None,
-    help=(
-        "Bearer token required on /api/* requests. Required when "
-        "--insecure-bind is set. Also readable from KEEPER_MANIFEST_WEBUI_TOKEN."
-    ),
-)
-@click.option(
-    "--dev-token",
-    default=None,
-    help="Development-only bearer token shortcut. Never use in production.",
-)
-@click.option(
-    "--workspace",
-    type=click.Path(path_type=Path),
-    default=None,
-    help=("Workspace root for manifest browsing. Also readable from KEEPER_MANIFEST_WORKSPACE."),
-)
-def webui(
-    host: str,
-    port: int,
-    reload: bool,
-    insecure_bind: bool,
-    token: str | None,
-    dev_token: str | None,
-    workspace: Path | None,
-) -> None:
-    """Launch the browser-based keeper-manifest web UI.
-
-    The UI is a thin client over the existing CLI: every action endpoint
-    shells out to ``keeper-manifest`` and surfaces stdout / stderr / exit code in the
-    browser. Open http://HOST:PORT in your browser after the server starts.
-
-    Loopback-only by default. Pass ``--insecure-bind --token <secret>`` to
-    expose the UI to a network; without those flags non-loopback binds are
-    refused outright. The web UI ships as a separate distribution::
-
-        pip install keeper-manifest-webui
-    """
-    try:
-        from keeper_manifest_webui.server import run as run_webui
-    except ImportError as exc:
-        click.echo(
-            "The Keeper Manifest web UI ships as a separate distribution.\n"
-            "Install it with: pip install keeper-manifest-webui",
-            err=True,
-        )
-        click.echo(f"  detail: {exc}", err=True)
-        sys.exit(EXIT_CAPABILITY)
-    if token and dev_token:
-        raise click.UsageError("pass only one of --token or --dev-token")
-    effective_token = token or dev_token
-    # The "listening on" line was previously echoed BEFORE run_webui()'s bind
-    # safety check; on a refused non-loopback bind that produced a misleading
-    # banner. Move the echo to after the safety checks have passed by hooking
-    # into uvicorn via run_webui's banner suppression - easiest portable
-    # implementation: wrap run_webui with a try/except that re-raises the
-    # SystemExit cleanly. The actual "listening" line is also printed by
-    # uvicorn itself, so we can drop the duplicate here.
-    run_webui(
-        host=host,
-        port=port,
-        reload=reload,
-        insecure_bind=insecure_bind,
-        token=effective_token,
-        workspace=workspace,
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -520,7 +437,7 @@ def bootstrap_ksm_cmd(
     if result.created_admin_record:
         payload["warning"] = (
             "admin record created with placeholder fields; populate login/password/oneTimeCode "
-            "in Web UI"
+            "in Keeper Vault"
         )
     click.echo(json.dumps(payload, separators=(",", ":")))
     sys.exit(EXIT_OK)
@@ -551,7 +468,7 @@ def _load_commander_config_params() -> Any:
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keepercommander is required for bootstrap-ksm commander login mode: {exc}",
-            next_action="pip install keepercommander>=18.0.0,<19",
+            next_action="uv pip install keepercommander>=18.0.0,<19",
         ) from exc
 
     config_path = Path.home() / ".keeper" / "config.json"

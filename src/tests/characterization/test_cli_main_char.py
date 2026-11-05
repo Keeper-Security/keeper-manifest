@@ -76,7 +76,6 @@ def test_help_lists_current_lazy_registered_subcommands() -> None:
         "staleness-report",
         "validate",
         "verify",
-        "webui",
     }
     for command in cli_main.main.commands:
         assert command in result.output

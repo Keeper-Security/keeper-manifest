@@ -1,5 +1,5 @@
 # =============================================================================
-# SAAS & TECH PAM PACK - Aurea Analytics · Nexbridge Systems · Stackwise
+# SAAS & TECH PAM PACK - Aurea Analytics, Nexbridge Systems, Stackwise
 # =============================================================================
 # Rotated DB/SSH users nested under their resource (GA path).
 # Autofill-only users kept at top level as type: login.
@@ -27,7 +27,7 @@ resources:
 
   - uid_ref: res.aurea.db-warehouse
     type: pamDatabase
-    title: "db-warehouse-01 · Aurea Analytics (PostgreSQL)"
+    title: "db-warehouse-01, Aurea Analytics (PostgreSQL)"
     pam_configuration_uid_ref: cfg.saas.core
     shared_folder: resources
     host: dsk-demo-f2-pg-01
@@ -44,7 +44,7 @@ resources:
 
   - uid_ref: res.aurea.spark-head
     type: pamMachine
-    title: "spark-head-01 · Aurea Analytics"
+    title: "spark-head-01, Aurea Analytics"
     pam_configuration_uid_ref: cfg.saas.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -62,7 +62,7 @@ resources:
 
   - uid_ref: res.nexbridge.mule-runtime
     type: pamMachine
-    title: "mule-runtime-01 · Nexbridge Systems"
+    title: "mule-runtime-01, Nexbridge Systems"
     pam_configuration_uid_ref: cfg.saas.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -81,7 +81,7 @@ resources:
 
   - uid_ref: res.nexbridge.db-config
     type: pamDatabase
-    title: "db-config-01 · Nexbridge Systems (MySQL)"
+    title: "db-config-01, Nexbridge Systems (MySQL)"
     pam_configuration_uid_ref: cfg.saas.core
     shared_folder: resources
     host: dsk-demo-f2-mysql-01
@@ -98,7 +98,7 @@ resources:
 
   - uid_ref: res.nexbridge.anypoint-portal
     type: pamRemoteBrowser
-    title: "anypoint-portal (RBI) · Nexbridge"
+    title: "anypoint-portal (RBI), Nexbridge"
     pam_configuration_uid_ref: cfg.saas.core
     shared_folder: resources
     url: "https://rbi-target-portal:8443/"
@@ -112,7 +112,7 @@ resources:
 
   - uid_ref: res.stackwise.ci-runner
     type: pamMachine
-    title: "ci-runner-01 · Stackwise Labs"
+    title: "ci-runner-01, Stackwise Labs"
     pam_configuration_uid_ref: cfg.saas.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -131,6 +131,6 @@ resources:
 users:
   - uid_ref: pamuser.nexbridge.anypoint-admin
     type: login
-    title: "anypoint-admin · Nexbridge portal"
+    title: "anypoint-admin, Nexbridge portal"
     login: "admin@nexbridge.keeper-demo.com"
     generate: true

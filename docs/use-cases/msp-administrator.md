@@ -49,7 +49,7 @@ keeper-manifest --provider commander plan msp-target-admins/acme.yaml
 keeper-manifest --provider commander apply msp-target-admins/acme.yaml --auto-approve
 ```
 
-MSPs rehearse onboarding using committed manifests under [`../../examples/msp-demo/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/msp-demo/); sanitized indices referenced from [`../live-proof/README.md`](../live-proof/README.md) narrate Commander evidence trails. Treat sample enterprise IDs strictly as illustrative.
+MSPs rehearse onboarding using committed manifests under [`../../examples/msp-demo/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/msp-demo/); sanitized Commander evidence is summarized in [`LIVE_TEST_RESULTS.md`](../capabilities/LIVE_TEST_RESULTS.md). Treat sample enterprise IDs strictly as illustrative.
 
 ## Combining families
 
@@ -69,7 +69,7 @@ scim_providers:
 
 ## Where to go next
 
-- [`../families/MSP_FAMILY_DESIGN.md`](../families/MSP_FAMILY_DESIGN.md)
+- [`../msp/target-admin-provisioning.md`](../msp/target-admin-provisioning.md)
 - [`../msp/README.md`](../msp/README.md)
 - [`../capabilities/COMMANDER_COVERAGE.md`](../capabilities/COMMANDER_COVERAGE.md)
 - [`../../examples/templates/multi-domain-msp.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/templates/multi-domain-msp.yaml)

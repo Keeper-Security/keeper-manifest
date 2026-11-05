@@ -69,6 +69,6 @@ Tool wrappers log `mcp.tool.start`, `mcp.tool.complete`, and `mcp.tool.error` wi
 
 ## See also
 
-- [Resource limits audit](../security/resource-limits-audit.md) for the bounded-input controls these logs expose.
+- [Resource limits audit](../security/threat-model.md) for the bounded-input controls these logs expose.
 - [Routine verification runbook](runbooks/01-routine-verification.md) for day-to-day operator checks.
 - [Testing](./testing.md) for validation commands that can run with JSON logs enabled.

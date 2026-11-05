@@ -31,7 +31,7 @@ keeper-manifest apply examples/use-cases/manifests-in-vault/specs.yaml \
 ## Pull live YAML back
 
 After applying against a live tenant and editing the `manifest_yaml`
-field in the Web Vault UI:
+field in the Vault browser:
 
 ```bash
 keeper-manifest pull examples/use-cases/manifests-in-vault/specs.yaml \
@@ -42,7 +42,7 @@ The command writes each entry's live YAML body to its declared
 `source_path`. Drift versus the manifest's pinned SHA-256 is logged
 WARN (not error - the operator may have intentionally edited).
 
-## How operators read the Web Vault UI surface
+## How operators read the Vault browser surface
 
 Each record's title shows up in the operator's vault tree (default
 folder name: `keeper-manifest-specs`). Clicking the record reveals:

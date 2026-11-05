@@ -1,6 +1,6 @@
 # `keeper-manifest-spec.v1`
 
-> **Author once. Edit in the Web Vault UI. Pull back. Re-apply.**
+> **Author once. Edit in the Vault browser. Pull back. Re-apply.**
 >
 > Treat your declarative state itself as a versioned secret in the
 > Keeper Vault.
@@ -17,7 +17,7 @@ Vault and edit a record's multiline field is not.
 `keeper-manifest-spec.v1` stores Keeper Manifest YAMLs as clear-text
 records in the Keeper Vault, one record per YAML body. Each record
 carries the YAML in a multiline typed field plus metadata (source path,
-family hint, SHA-256, last-synced timestamp). The Web Vault UI renders
+family hint, SHA-256, last-synced timestamp). The Vault browser renders
 the multiline field as an in-place textarea - click, edit, save. The
 `keeper-manifest pull` command reads the live YAML back to disk so the
 GitOps workflow stays consistent.
@@ -37,7 +37,6 @@ GitOps workflow stays consistent.
 `keeper-manifest-spec.v1` is **not** the right tool when:
 
 - The YAML carries secrets you do not want plaintext-readable in the
-  Web UI. (Use `keeper-vault.v1` or `ai-token.v1` for those.)
 - The YAML changes are programmatic / CI-driven. The repo's plain
   files are already the right surface - this family is for human-driven
   edits.
@@ -57,7 +56,7 @@ on-disk specs.yaml      ─▶  keeper-manifest apply  ─▶  records appear in
 
 1. `keeper-manifest apply specs.yaml` - CREATE / UPDATE / DELETE rows
    land in the Vault folder pinned by `KEEPER_MANIFEST_SPECS_FOLDER`.
-2. Operator opens the Web Vault UI, finds the record by title, clicks
+2. Operator opens the Vault browser, finds the record by title, clicks
    the `manifest_yaml` field, edits in place, saves.
 3. `keeper-manifest pull specs.yaml` reads the live YAML back. When
    the live SHA-256 differs from the one pinned in the manifest, the
@@ -118,7 +117,6 @@ specs:
   - uid_ref: spec.rotation-policy
     title: "Rotation policy"
     lock:                   # per-entry override
-      mode: off             # this one is operator-editable in the Web UI
     manifest_yaml: |
       schema: rotation-policy.v1
       ...
@@ -130,11 +128,11 @@ unlock them. The lock gate runs **before** any provider call, so a
 sealed entry never touches the vault even if the provider would have
 accepted the change.
 
-## Web Vault UI editing surface
+## Vault browser editing surface
 
 The default record type is `generalNote` - a Keeper built-in. It works
 with no admin pre-registration; the multiline `manifest_yaml` field
-renders as a textarea in the Web Vault UI. Edit, save, you're done.
+renders as a textarea in the Vault browser. Edit, save, you're done.
 
 If your enterprise admin pre-registers a custom `keeperManifestSpec`
 record type (Web Vault → Admin Console → Record Types → Add), the
@@ -142,13 +140,11 @@ provider will use it transparently when you set `record_type:
 keeperManifestSpec` on the manifest entry. The custom type buys:
 
 - Monospace styling on the `manifest_yaml` field.
-- A dedicated record-type category in the Web UI sidebar.
 - Type-aware field templates so future spec records pre-populate the
   metadata labels.
 
 We do **not** call any admin-set `register_record_type` Commander verb
-from the SDK - the upstream API is not stable in Commander 17.2.x. The
-gap is tracked openly. Pre-register via the Web UI or
+from the SDK - the upstream API is not stable across Commander patch releases. The
 `keeper record-type-add` and the SDK uses whatever you've defined.
 
 ## Environment variables
@@ -177,8 +173,8 @@ app's config file.
 | Plan (mock) | **supported** - `--provider mock` produces deterministic CREATE / UPDATE / NOOP / DELETE rows. |
 | Apply (mock) | **supported** - round-trip apply → edit → pull verified by the offline suite. |
 | Apply (commander) | **partial** - the Commander backend wraps `keepercommander.commands.recordv3.RecordAddCommand` / `RecordEditCommand`; standard `generalNote` storage works without custom record-type registration. Live verification remains operator-gated. |
-| Web Vault UI rendering | **expected behaviour pending live verification by operator** - the Web Vault UI is a Keeper Vault contract, not a Manifest contract; the multiline-field rendering has been verified by inspection but not by a live screenshot in this build. |
-| Custom record type registration | **upstream-gap** - admin-set `register_record_type` is not exposed via the Commander Python module in Commander 17.2.x. Pre-register the custom record type via the Web Vault UI; the SDK uses whatever you've defined. |
+| Vault browser rendering | **expected behaviour pending live verification by operator** - the Vault browser is a Keeper Vault contract, not a Manifest contract; the multiline-field rendering has been verified by inspection but not by a live screenshot in this build. |
+| Custom record type registration | **upstream-gap** - admin-set `register_record_type` is not exposed via the Commander Python module. Pre-register the custom record type via the Vault browser; the SDK uses whatever you've defined. |
 
 ## Worked example
 

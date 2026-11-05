@@ -24,12 +24,12 @@ Contributor install is standard Python editable mode:
 cd /path/to/keeper-manifest
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e '.[dev]'
+uv sync --extra dev
 keeper-manifest doctor
 keeper-manifest validate examples/minimal.yaml
 ```
 
-Live Keeper access is optional and must follow `docs/operations/LIVE_TEST_RUNBOOK.md`.
+Live Keeper access is optional and must follow [`testing.md`](../operations/testing.md).
 
 ## Repo Layout
 
@@ -44,7 +44,6 @@ keeper_manifest/
   integrations/              Bridges for CSPM, secret scanners, k8s, etc.
   extras/                    Pattern helpers and optional utilities
 keeper_manifest/              Main package import root
-webui/                       Browser UI entrypoint and static assets
 tests/                       Quality checks and fixtures
 docs/                        Product docs, designs, runbooks, release docs
 examples/                    Copy-paste manifests
@@ -107,7 +106,7 @@ CommanderLibraryProvider      Library-provider native library provider, gated
 
 Commander surfaces matter most:
 
-- `keepercommander>=18.0,<19` is the compatibility range in `pyproject.toml`.
+- The `keepercommander` compatibility range is declared in `pyproject.toml`.
 - Many write paths still use Commander command classes or CLI-compatible argv.
 - Service mode exists but is not the default production provider.
 - Library-provider native library provider is behind `KEEPER_MANIFEST_LIBRARY_PROVIDER_LIVE=1`; do not promote it
@@ -217,7 +216,7 @@ The fastest run-dir to Keeper Manifest smoke path is the committed fixture in th
 
 ```bash
 cd /path/to/keeper-manifest
-pip install -e ".[dev]"
+uv sync --extra dev
 keeper-manifest adopt examples/01-verify-existing-rundir/fixtures/demo-run-dir --dry-run --verbose
 ```
 
@@ -263,7 +262,7 @@ Path B status depends on upstream publication of the anonymised D1 fixture. Trea
 
 Contributor quality gates live in [`../operations/testing.md`](../operations/testing.md). Keep this onboarding path focused on product commands.
 
-Coverage gap tracking lives in [`../quality/coverage-gap-analysis.md`](../quality/coverage-gap-analysis.md).
+Coverage expectations are tracked by the contributor quality gates in [`testing.md`](../operations/testing.md).
 
 Test layout:
 

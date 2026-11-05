@@ -1,17 +1,17 @@
 # Migration path - Keeper migration tool run-dirs into manifests
 
 **Integration target:** [Keeper Migration Tool (`keeper-migrate`, `keeper_tenant_migrate` package)](https://docs.keeper.io/) run directories consumed by `keeper-manifest adopt`
-**Support classification:** **tooling adjacent to Keeper Manifest families** - import helper obeys the same Capability Status boundaries as whichever families (`keeper-vault`, `pam-environment`, MSP, …) appear in synthesized YAML (`CAPABILITY_STATUS.md` remains authoritative).
+**Support classification:** **tooling adjacent to Keeper Manifest families** - import helper obeys the same Capability Status boundaries as whichever families (`keeper-vault`, `pam-environment`, MSP, ...) appear in synthesized YAML (`CAPABILITY_STATUS.md` remains authoritative).
 
 ## What this gives you
 
-Promote artefacts produced by Keeper’s migration toolchain into reviewable Keeper Manifest YAML with integrity checks (`audit.log`, `manifest.csv.sha256`, `SHA256SUMS.txt`) preserved as evidence before `validate → plan → apply`.
+Promote artefacts produced by Keeper's migration toolchain into reviewable Keeper Manifest YAML with integrity checks (`audit.log`, `manifest.csv.sha256`, `SHA256SUMS.txt`) preserved as evidence before `validate → plan → apply`.
 
 Flows are ingestion → sanitization/`discover`-style scaffolding → reviewer edits → converge through standard CLI verbs.
 
 ## When you'd reach for it
 
-Teams already fluent in Keeper’s migration toolchain need a deterministic bridge into Git-reviewed manifests instead of juggling run-dirs indefinitely.
+Teams already fluent in Keeper's migration toolchain need a deterministic bridge into Git-reviewed manifests instead of juggling run-dirs indefinitely.
 
 Retain raw run-dir immutability; treat Keeper Manifest manifests as forwards-looking desired state - not a raw dump replay.
 
@@ -53,7 +53,7 @@ Upstream migration defects route to Keeper Migration Tool maintainers; Keeper Ma
 
 ## How it combines
 
-- Pair with `PRE_COMMIT_INTERCEPT.md` after adopting to ensure developers don’t reintroduce plaintext secrets while editing manifests.
+- Pair with `PRE_COMMIT_INTERCEPT.md` after adopting to ensure developers don't reintroduce plaintext secrets while editing manifests.
 - Follow persona [`vault-records-admin.md`](../use-cases/vault-records-admin.md) when adopted vault rows need folder promotion logic.
 - Use `pam-administrator.md` when migrating PAM-heavy exports into `pam-environment`.
 

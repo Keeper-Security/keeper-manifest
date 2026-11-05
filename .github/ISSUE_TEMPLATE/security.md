@@ -4,9 +4,9 @@ about: Non-sensitive security improvements only. For vulnerabilities, see SECURI
 labels: security
 ---
 
-⚠ For **vulnerabilities**, report via SECURITY.md - do NOT open a public issue.
+WARNING: For **vulnerabilities**, report via SECURITY.md - do NOT open a public issue.
 
-**Component** (WebUI / CLI / MCP server / migrate scanner / etc.):
+**Component** (CLI / MCP server / run broker / migrate scanner / etc.):
 
 **Improvement description**:
 

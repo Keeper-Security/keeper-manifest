@@ -12,7 +12,6 @@ globs: ["**/*"]
 - Python `>=3.11`, tested through 3.14 (see `classifiers` in `pyproject.toml`).
 - `uv` workspace with four packages: root `keeper_manifest/` plus
   `src/keeper-manifest-mcp-server/`, `src/keeper-manifest-drift-watch/`,
-  `src/keeper-manifest-webui/`.
 - Core dependencies: `click` (CLI), `pydantic` v2 (schemas/models),
   `networkx` (dependency graphs), `pyyaml`, `rich` (terminal output),
   `jsonschema`, `keepercommander` (pinned exact version - see below),
@@ -74,25 +73,24 @@ uv run pytest -q tests/path/to/test_x.py    # one file while iterating
   catch the omission.
 - Live tenant tests (`pytest tests/live/`) are opt-in only:
   `KEEPER_MANIFEST_LIVE_TENANT=1` plus the env vars in
-  `docs/operations/LIVE_TEST_RUNBOOK.md`. Never run them without
+  `docs/operations/testing.md`. Never run them without
   Keeper-approved credentials for the target tenant.
 - `task gates` runs the **full root pytest config**, not just `tests/` -
   this includes the sibling package suites
   (`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`,
-  `keeper-manifest-webui`). A change that only runs the root `tests/`
   directory has not been fully validated.
 
 ## Documentation style
 
-Full guide: `docs/STYLE.md`. Key points for anyone (agent or human) editing
+Key points for anyone (agent or human) editing
 docs:
 
 - Second person for instruction, first-person plural only for project-wide
   design statements.
 - Name the limit - every capability claim links or inlines its edge case.
 - One h1 per page; never skip heading levels.
-- `docs/families/*.md` and `docs/integrations/*.md` follow the standard
-  templates in `docs/STYLE.md` - don't invent a new shape per file.
+- `docs/families/*.md` and `docs/integrations/*.md` follow the existing
+  family and integration page shapes - don't invent a new shape per file.
 - `SCAFFOLD.md` files are author-only design notes, excluded from the
   published mkdocs site (`mkdocs.yml` `exclude_docs:`) - keep them current
   when files move, but don't link to them from public docs.

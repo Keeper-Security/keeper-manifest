@@ -1,6 +1,6 @@
 # Library API reference (Python)
 
-This page gives the user-facing summary of the Python library API. The canonical contract - including the full signature list, deprecation policy, and stability guarantees - lives at [`LIBRARY_API.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/LIBRARY_API.md) and is the source of truth.
+This page gives the user-facing summary of the Python library API. The canonical contract - including the full signature list, deprecation policy, and stability guarantees - lives at [`LIBRARY_API.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/LIBRARY_API.md) and is the source of truth.
 
 ## How to import
 
@@ -25,7 +25,7 @@ Both expose the same symbols; new code should prefer `keeper_manifest.api`.
 
 | Tier | Surface | Contract |
 |---|---|---|
-| **Tier 1 - Stable** | `keeper_manifest.api`, `keeper_manifest.shim`, exports listed in `keeper_manifest.__all__` | SEMVER per [`SEMVER.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/SEMVER.md). No breaking changes within a major. |
+| **Tier 1 - Stable** | `keeper_manifest.api`, `keeper_manifest.shim`, exports listed in `keeper_manifest.__all__` | SEMVER per [`SEMVER.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/SEMVER.md). No breaking changes within a major. |
 | **Tier 2 - Best-effort** | Importable modules outside `__all__` (e.g. `keeper_manifest.core.*`, `keeper_manifest.providers.*`) | May change between minor releases. `CHANGELOG.md` documents material changes. |
 | **Tier 3 - Internal** | Underscore-prefixed names, test helpers, MCP implementation modules | No stability guarantees. Subject to change without notice. |
 
@@ -60,7 +60,7 @@ Other modules remain importable by their full module path, but only the names ab
 | `api.diff(manifest, provider=...)` | Field-level diff between manifest and provider state. |
 | `api.export(provider=..., scope=...)` | Snapshot provider state into a YAML manifest. |
 
-The full signature list, parameter semantics, and return shapes are at [`LIBRARY_API.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/LIBRARY_API.md).
+The full signature list, parameter semantics, and return shapes are at [`LIBRARY_API.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/LIBRARY_API.md).
 
 ## Adjacent surfaces
 

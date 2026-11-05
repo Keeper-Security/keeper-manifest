@@ -1,5 +1,5 @@
 # =============================================================================
-# PERSONA · COMPLIANCE ENGINEER
+# PERSONA, COMPLIANCE ENGINEER
 # =============================================================================
 # WHO: renders audit evidence bundles for assessors.
 # AUTH CONTEXT: MC-ADMIN auth. Render with `keeper-manifest bundle <file>`.

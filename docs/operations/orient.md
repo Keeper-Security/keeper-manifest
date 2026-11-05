@@ -37,7 +37,7 @@ You see, at a glance:
 keeper-manifest doctor
 ```
 
-Every row should read **✓ ok** before a live apply.
+Every row should read **ok** before a live apply.
 
 ### When to use it
 

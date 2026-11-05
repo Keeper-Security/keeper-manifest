@@ -3,26 +3,25 @@
 Keeper Manifest follows a [ReleaseFlow](http://releaseflow.org/)-style model.
 `main` is trunk. All four distributions in this repo (`keeper-manifest`,
 `keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`,
-`keeper-manifest-webui`) are released together under a single version number.
 
 ## The flow
 
 ```text
 main ──●──●──●──────────────────────────────●── (release-please PR merges)
         \                                   ↑
-         release/v0.2.0 ──●──●──●──●────────┘  (single PR back to main)
-         v0.2.0-rc1  rc2  rc3  finalize
+         release/vX.Y.Z ──●──●──●──●────────┘  (single PR back to main)
+         vX.Y.Z-rc1  rc2  rc3  finalize
 ```
 
-1. **Cut**: from `main`, run `task release:cut -- 0.2.0` (or
-   `scripts/release/cut_release.sh 0.2.0`). This creates `release/v0.2.0`,
-   sets every package's version to `0.2.0rc1`, and pushes a `v0.2.0-rc1` tag.
-2. **Stabilize**: cherry-pick fixes onto `release/v0.2.0` as needed. Bump the
-   rc with `task release:bump-rc` after each fix - this pushes `v0.2.0-rc2`,
-   `v0.2.0-rc3`, etc.
+1. **Cut**: from `main`, run `task release:cut -- X.Y.Z` (or
+   `scripts/release/cut_release.sh X.Y.Z`). This creates `release/vX.Y.Z`,
+   sets every package's version to `X.Y.Zrc1`, and pushes a `vX.Y.Z-rc1` tag.
+2. **Stabilize**: cherry-pick fixes onto `release/vX.Y.Z` as needed. Bump the
+   rc with `task release:bump-rc` after each fix - this pushes `vX.Y.Z-rc2`,
+   `vX.Y.Z-rc3`, etc.
 3. **Finalize**: once the branch is ready, run `task release:finalize`. This
-   strips the `rcN` suffix back to `0.2.0` and pushes the commit.
-4. **Merge**: open **one PR**, `release/v0.2.0` → `main`, and merge it.
+   strips the `rcN` suffix back to `X.Y.Z` and pushes the commit.
+4. **Merge**: open **one PR**, `release/vX.Y.Z` → `main`, and merge it.
    That's the only PR in this flow that carries release-branch commits into
    `main`.
 5. **GA release (automatic)**: [release-please](https://github.com/googleapis/release-please)
@@ -61,7 +60,7 @@ main ──●──●──●────────────────
 `vX.Y.Z-rcN` tags pushed by `cut_release.sh` are plain git tags - no GitHub
 Release object is created for them. `publish.yml` and `sbom.yml` only trigger
 on `release: published`, so an rc tag never reaches PyPI or the SBOM
-pipeline. Use rc tags for internal testing (`pip install git+...@v0.2.0-rc1`
+pipeline. Use rc tags for internal testing (`uv pip install git+...@vX.Y.Z-rc1`
 style installs, or checking out the tag directly) before the single PR into
 `main`.
 
@@ -69,7 +68,7 @@ style installs, or checking out the tag directly) before the single PR into
 
 The script only ever rewrites the top-level `version = "..."` line in each of
 the four `pyproject.toml` files. It never touches the pinned
-`keepercommander==X.Y.Z` runtime dependency - that pin is bumped separately,
+the `keepercommander` runtime dependency in `pyproject.toml` - that pin is bumped separately,
 on its own schedule, via `scripts/sync_upstream.py`.
 
 The version written to the release branch during rc/finalize is a
@@ -113,6 +112,6 @@ and transitions the publisher from pending to active.
 After the workflow finishes:
 
 ```bash
-pip install --upgrade keeper-manifest
+uv pip install keeper-manifest
 keeper-manifest --version
 ```

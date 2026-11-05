@@ -39,11 +39,10 @@ and don't regress it:
   in committed files - `detect-secrets` (`.secrets.baseline`) and the
   `secret-scan` workflow are the mechanical check, but review by eye too;
   the scanner only catches shapes it recognizes.
-- `docs/RELEASE_PREP.md`-style internal review notes and per-wave audit
-  documents are fine to keep for history but should not read as
-  Keeper-internal-only in tone (see the "Internal-ish markers" review
-  pattern in that file) - operator-facing guidance like "do not treat X as
-  Y" is fine; anything naming internal systems, non-public URLs, or
+- Internal review notes and per-wave audit documents are fine to keep for
+  history but should not read as Keeper-internal-only in tone. Operator-facing
+  guidance like "do not treat X as Y" is fine; anything naming internal
+  systems, non-public URLs, or
   employee-only processes is not.
 - `SCAFFOLD.md` files are author-only and excluded from the published docs
   site - don't let internal-only shorthand leak from a `SCAFFOLD.md` into a

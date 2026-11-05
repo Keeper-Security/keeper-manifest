@@ -1,5 +1,5 @@
 # =============================================================================
-# FINTECH PAM PACK - Meridian Trust · Apex Payments · Cornerstone CU
+# FINTECH PAM PACK - Meridian Trust, Apex Payments, Cornerstone CU
 # =============================================================================
 # BUG-22 ROOT CAUSE: Commander's `pam project extend` validates admin
 #   credentials at resource-creation time. Any resource with nested pamUser
@@ -9,7 +9,7 @@
 #   resources they belong to (circular dependency within a single extend call),
 #   nested pamUser records are intentionally omitted here.
 #
-#   POST-APPLY STEPS (Commander CLI - see BUGS-AND-IMPROVEMENTS.md BUG-22):
+#   POST-APPLY STEPS (Commander CLI - see  BUG-22):
 #   1. Create pamUser records and place them in acme-fintech-pam - Users folder
 #   2. pam rotation edit -rs <resource_uid> --admin-user <admin_uid>
 #   3. pam rotation edit -u <user_uid> --rotation on --cron "0 2 * * 0"
@@ -44,7 +44,7 @@ resources:
 
   - uid_ref: res.meridian.bastion
     type: pamMachine
-    title: "bastion-01 · Meridian Trust"
+    title: "bastion-01, Meridian Trust"
     pam_configuration_uid_ref: cfg.fintech.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -62,7 +62,7 @@ resources:
 
   - uid_ref: res.meridian.advisory-portal
     type: pamRemoteBrowser
-    title: "advisory-portal (RBI) · Meridian Trust"
+    title: "advisory-portal (RBI), Meridian Trust"
     pam_configuration_uid_ref: cfg.fintech.core
     shared_folder: resources
     url: "https://rbi-target-portal:8443/"
@@ -78,7 +78,7 @@ resources:
 
   - uid_ref: res.apex.db-transactions
     type: pamDatabase
-    title: "db-transactions-01 · Apex Payments (MySQL)"
+    title: "db-transactions-01, Apex Payments (MySQL)"
     pam_configuration_uid_ref: cfg.fintech.core
     shared_folder: resources
     host: dsk-demo-f2-mysql-01
@@ -94,7 +94,7 @@ resources:
 
   - uid_ref: res.apex.payment-portal
     type: pamRemoteBrowser
-    title: "payment-portal (RBI) · Apex Payments"
+    title: "payment-portal (RBI), Apex Payments"
     pam_configuration_uid_ref: cfg.fintech.core
     shared_folder: resources
     url: "https://rbi-target-portal:8443/"
@@ -110,7 +110,7 @@ resources:
 
   - uid_ref: res.cornerstone.db-core-banking
     type: pamDatabase
-    title: "db-core-banking-01 · Cornerstone CU (PostgreSQL)"
+    title: "db-core-banking-01, Cornerstone CU (PostgreSQL)"
     pam_configuration_uid_ref: cfg.fintech.core
     shared_folder: resources
     host: dsk-demo-f2-pg-01
@@ -126,7 +126,7 @@ resources:
 
   - uid_ref: res.cornerstone.teller-jump
     type: pamMachine
-    title: "teller-jump-01 · Cornerstone CU"
+    title: "teller-jump-01, Cornerstone CU"
     pam_configuration_uid_ref: cfg.fintech.core
     shared_folder: resources
     host: dsk-demo-f2-linux-01
@@ -147,12 +147,12 @@ resources:
 users:
   - uid_ref: pamuser.meridian.portal-admin
     type: login
-    title: "portal-admin · Meridian Trust advisory portal"
+    title: "portal-admin, Meridian Trust advisory portal"
     login: "portal-admin@meridian-trust.keeper-demo.com"
     generate: true
 
   - uid_ref: pamuser.apex.portal-admin
     type: login
-    title: "portal-admin · Apex Payments portal"
+    title: "portal-admin, Apex Payments portal"
     login: "portal-admin@apex-pay.keeper-demo.com"
     generate: true

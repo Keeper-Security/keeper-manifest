@@ -84,5 +84,5 @@ keeper-manifest run --token ksm://acme-ksm/ci -- ./deploy.sh
 
 ### See also
 
-* [Migrate to Keeper](../migrate-to-keeper)
-* [Credential Handling](../security/credential-handling)
+* [Migration](../start/MIGRATION.md)
+* [Credential Handling](../security/credential-handling.md)

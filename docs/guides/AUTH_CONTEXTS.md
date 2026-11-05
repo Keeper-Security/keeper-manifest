@@ -9,7 +9,7 @@ cannot perform every operation in the same manifest.
 
 ## Current Contract
 
-In v0.1.0, `keeper-manifest apply` loads one manifest document and uses one
+In the current release line, `keeper-manifest apply` loads one manifest document and uses one
 active session for the whole plan. It does not switch between an MSP
 administrator and a tenant user during one apply.
 
@@ -84,7 +84,7 @@ what.
 
 ## Future Multi-Context Apply
 
-Multi-context apply is a v0.2.x design idea, not a v0.1.0 feature.
+Multi-context apply is a future release design idea, not a current-release feature.
 
 The proposed shape is an `auth_contexts:` block in the manifest envelope, with
 each resource family declaring which context it requires. Keeper Manifest would

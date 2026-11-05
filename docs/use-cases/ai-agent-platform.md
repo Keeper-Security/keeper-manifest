@@ -4,7 +4,7 @@
 
 ## Current operating surface
 
-`nhi-agent.v1`, `ai-agent.v1`, and `ai-token.v1` ship JSON Schema plus deterministic offline planners. **`apply` with Keeper Commander stays upstream-gap**: these schemas align with Keeper NHI / AI governance roadmap work, but Commander 18.0.3 does not expose declarative lifecycle writers yet. `ai-token.v1` uses REST/env providers without Commander mixins (see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) and matrix rows). **Production-usable now:** strict `validate` / `plan` loops, `keeper-manifest run` for brokered child processes, `keeper-manifest mcp serve` for trusted governance integrations, and families such as `mcp-secrets-binding.v1` for declaring integration intent. `agent-memory-policy.v1`, `agentic-skill-policy.v1`, and `mcp-server-allowlist.v1` surface **mock plan/apply** while Keeper ships the required Commander policy-engine APIs.
+`nhi-agent.v1`, `ai-agent.v1`, and `ai-token.v1` ship JSON Schema plus deterministic offline planners. **`apply` with Keeper Commander stays upstream-gap**: these schemas align with Keeper NHI / AI governance roadmap work, but Keeper Commander does not expose declarative lifecycle writers yet. `ai-token.v1` uses REST/env providers without Commander mixins (see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) and matrix rows). **Production-usable now:** strict `validate` / `plan` loops, `keeper-manifest run` for brokered child processes, `keeper-manifest mcp serve` for trusted governance integrations, and families such as `mcp-secrets-binding.v1` for declaring integration intent. `agent-memory-policy.v1`, `agentic-skill-policy.v1`, and `mcp-server-allowlist.v1` surface **mock plan/apply** while Keeper ships the required Commander policy-engine APIs.
 
 ## What works, preview, and gap
 
@@ -14,7 +14,7 @@
 | `keeper-manifest run` | Works | Broker a child process from an identity card, redact argv/env, emit audit records |
 | MCP governance | Works | Read, validate, plan, and dry-run trusted manifests; MCP does not hot-apply |
 | `mcp-secrets-binding.v1`, `mcp-server-allowlist.v1`, agent policy families | Preview | Mock apply and documentation of intended control plane until Keeper policy APIs land |
-| Commander-backed NHI / AI lifecycle apply | Gap | Commander 18.0.3 has useful reporting primitives, but no declarative create/update/delete/readback surface for these objects |
+| Commander-backed NHI / AI lifecycle apply | Gap | Keeper Commander has useful reporting primitives, but no declarative create/update/delete/readback surface for these objects |
 | `ai-token.v1` live minting | REST/env lane | Configure endpoint env vars when the Keeper AI capability-token service is available; otherwise it remains mock-plan only |
 
 ## Snapshot your existing tenant
@@ -41,7 +41,7 @@ python3 -m keeper_manifest.cli plan manifests/ai/nhi.yaml --json
 **Brokered execution** with explicit identity cards:
 
 ```
-python3 -m keeper_manifest.cli run --identity ci-bot --manifest examples/agent_kit/keeper-manifest-run-ci-bot.yaml --dry-run -- echo ok
+python3 -m keeper_manifest.cli run --identity ci-bot --manifest examples/agent-kit/keeper-manifest-run-ci-bot.yaml --dry-run -- echo ok
 ```
 
 `run` binds an `ai-token.v1` document, prepares audit metadata (`--audit-sink` optional), then execs your helper - treat `--dry-run` as mandatory when rehearsing pipelines.
@@ -52,7 +52,7 @@ Dual MCP posture:
 python3 -m keeper_manifest.cli mcp serve
 ```
 
-Trusted tools ship inside this repo ([`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md)). Companion governance-heavy tools live in `keeper-manifest-mcp-server` and must be pinned independently for read/propose segregation ([`../../keeper-manifest-mcp-server/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/README.md)). Untrusted LLM clients stay on read/propose-class tools; **`auto_approve` stays off** for apply shims without explicit human approval workflows.
+Trusted tools ship inside this repo ([`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md)). Companion governance-heavy tools live in `keeper-manifest-mcp-server` and must be pinned independently for read/propose segregation ([`../../src/keeper-manifest-mcp-server/README.md`](../../src/keeper-manifest-mcp-server/README.md)). Untrusted LLM clients stay on read/propose-class tools; **`auto_approve` stays off** for apply shims without explicit human approval workflows.
 
 ## Combining families
 
@@ -72,7 +72,7 @@ tokens:
 
 ## Where to go next
 
-- [`../families/NHI_AI_AGENT_DESIGN.md`](../families/NHI_AI_AGENT_DESIGN.md)
+- [`../families/NHI_GOVERNANCE.md`](../families/NHI_GOVERNANCE.md)
 - [`../families/NHI_GOVERNANCE.md`](../families/NHI_GOVERNANCE.md)
 - [`../families/KEEPER_MANIFEST_RUN.md`](../families/KEEPER_MANIFEST_RUN.md)
 - [`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md)

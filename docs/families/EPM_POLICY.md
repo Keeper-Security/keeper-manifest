@@ -45,7 +45,7 @@ Wrapper-level live proof for `keeper-epm.v1` remains pending. Direct `epm-policy
 ## How it combines
 
 - Composes with `identity-compliance` and **security-architect** walkthroughs as supported `epm-policy.v1` intent on PEDM-enabled tenants; keep broader `keeper-epm.v1` wrapper claims preview until wrapper proof lands.
-- Shares validation tooling with other policy families (`keeper-policy.v1`) only at the CLI “manifest loads” layer; enforcement stacks differ.
+- Shares validation tooling with other policy families (`keeper-policy.v1`) only at the CLI "manifest loads" layer; enforcement stacks differ.
 - Example scaffold: [`examples/epm/acme-epm-policies.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/epm/acme-epm-policies.yaml).
 
 ## Try it

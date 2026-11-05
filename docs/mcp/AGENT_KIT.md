@@ -2,7 +2,7 @@
 
 ## What is Keeper SAK?
 
-Keeper **Security Agent Kit (SAK)** available **v1.0.0** on **4 April 2026**. It lets AI coding assistants (Claude Code, AI assistant, Codex, GitHub Copilot, and similar) use **Keeper Secrets Manager (KSM)** and **Commander** without embedding raw credentials in prompts or environment files. SAK publishes three skills:
+Keeper **Security Agent Kit (SAK)** available on **4 April 2026**. It lets AI coding assistants (Claude Code, AI assistant, Codex, GitHub Copilot, and similar) use **Keeper Secrets Manager (KSM)** and **Commander** without embedding raw credentials in prompts or environment files. SAK publishes three skills:
 
 | Skill | Role |
 | ----- | ---- |
@@ -24,7 +24,7 @@ The typed model is `AgentKitManifestV1` in `keeper_manifest/core/models_agent_ki
 
 ## Example manifest
 
-See `examples/agent_kit/acme-agent-kit.yaml`.
+See `examples/agent-kit/acme-agent-kit.yaml`.
 
 ## Integration with other families
 
@@ -33,6 +33,6 @@ See `examples/agent_kit/acme-agent-kit.yaml`.
 
 ## Commander apply status
 
-**Upstream-gap:** there is no Commander API today that applies SAK skill configuration from this manifest. Treat `keeper-agent-kit.v1` as **governance + validation** (CI, policy-as-code, human review). Installation and runtime wiring remain via **Claude Plugin Marketplace**, **`npx` skills**, or your org’s distribution path for SAK, until a stable apply surface exists.
+**Upstream-gap:** there is no Commander API today that applies SAK skill configuration from this manifest. Treat `keeper-agent-kit.v1` as **governance + validation** (CI, policy-as-code, human review). Installation and runtime wiring remain via **Claude Plugin Marketplace**, **`npx` skills**, or your org's distribution path for SAK, until a stable apply surface exists.
 
-Validate offline: `keeper-manifest validate examples/agent_kit/acme-agent-kit.yaml`.
+Validate offline: `keeper-manifest validate examples/agent-kit/acme-agent-kit.yaml`.

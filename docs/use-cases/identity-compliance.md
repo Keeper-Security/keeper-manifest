@@ -4,7 +4,7 @@
 
 ## Current operating surface
 
-`keeper-policy.v1` non-audit rows apply via Commander `enterprise-role --enforcement` (see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)); audit-policy enforcement remains upstream-gap. **`keeper-enterprise.v1` applies nodes, roles, users, role memberships, and non-audit enforcement rows through Commander today.** Enforcement rows write correctly; Commander 18.0.3 does not return them in plan readback, so operators suppress that field with `--plan-ignore-fields enforcements` during proof loops.
+`keeper-policy.v1` non-audit rows apply via Commander `enterprise-role --enforcement` (see [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)); audit-policy enforcement remains upstream-gap. **`keeper-enterprise.v1` applies nodes, roles, users, role memberships, and non-audit enforcement rows through Commander today.** Enforcement rows write correctly; Keeper Commander does not return them in plan readback, so operators suppress that field with `--plan-ignore-fields enforcements` during proof loops.
 
 `keeper-scim.v1` push paths are Commander-backed (`ScimPushCommand`). Enterprise **read-heavy reporting** spans `keeper-manifest report`.
 
@@ -61,8 +61,8 @@ python3 -m keeper_manifest.cli refusal iam/policy-acme.yaml
 
 ## Where to go next
 
-- [`../families/ENTERPRISE_WRITE_DESIGN.md`](../families/ENTERPRISE_WRITE_DESIGN.md)
-- [`../families/TEAMS_ROLES_WRITE_DESIGN.md`](../families/TEAMS_ROLES_WRITE_DESIGN.md)
+- [`../capabilities/CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
+- [`../capabilities/COMMANDER_COVERAGE.md`](../capabilities/COMMANDER_COVERAGE.md)
 - [`../families/NHI_GOVERNANCE.md`](../families/NHI_GOVERNANCE.md)
 - [`../compliance/control-mapping.md`](../compliance/control-mapping.md)
 

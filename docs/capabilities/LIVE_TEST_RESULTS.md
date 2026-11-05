@@ -4,7 +4,7 @@
 
 **Tenants:** lab sandbox and MSP admin sandbox (sanitized)
 **Provider:** `--provider commander`
-**Evidence files:** [`../live-proof/2026-06-03-lab-live-proof.md`](../live-proof/2026-06-03-lab-live-proof.md), [`../live-proof/2026-06-03-msp-live-proof.md`](../live-proof/2026-06-03-msp-live-proof.md)
+**Evidence:** raw transcripts are held internally and are not published in this documentation tree.
 **Worker boundary:** evidence was captured before this documentation pass; no additional live Keeper commands are implied by this report.
 
 | Surface | Command shape | Result | Level proven |
@@ -14,7 +14,7 @@
 | Enterprise online validate | `KEEPER_CONFIG=<keeper-config.json> keeper-manifest --provider commander validate tests/fixtures/examples/enterprise-teams/environment.yaml --online` | RC 0; `online: 20 enterprise objects` | Online validation/read proof |
 | Workflow live smoke | `KEEPER_MANIFEST_SMOKE_PAM_CONFIG_UID=<pam-config-uid> pytest tests/live/test_workflow_live.py` | RC 0; `test_workflow_create_and_delete` passed in about 10.4s | Full create, readback, delete round-trip |
 | MSP environment | `KEEPER_CONFIG=<msp-commander-config.json> keeper-manifest --provider commander plan examples/msp/02-with-modules.yaml` | RC 2; `+1 create` managed company `Example Partner` | MSP authenticated plan/delta only |
-| MSP target-admin bootstrap | `KEEPER_CONFIG=<msp-commander-config.json> keeper-manifest --provider commander plan examples/05-msp-target-admin-bootstrap/manifest.yaml` | RC 0; clean noop (`+0/~0/-0`) | MSP authenticated idempotent plan only |
+| MSP target-admin bootstrap | `KEEPER_CONFIG=<msp-commander-config.json> keeper-manifest --provider commander plan examples/06-msp-target-admin-bootstrap/manifest.yaml` | RC 0; clean noop (`+0/~0/-0`) | MSP authenticated idempotent plan only |
 
 ### Phase G green surfaces
 
@@ -51,7 +51,7 @@ No SaaS rotation apply proof is claimed until that PAM user UID exists.
 **Tenant:** Keeper lab tenant (sanitized)
 **Profile:** `lab` smoke profile with KSM-backed credentials
 **Commander provider:** `--provider commander`
-**Commander version:** 18.0.3
+**Commander version:** see `keeper-manifest doctor` for the runtime version
 **Lab infrastructure:** lab SSH tunnel to lab host; Keeper Gateway container healthy; Linux, PostgreSQL, MySQL, LDAP, and RBI target containers running
 **Smoke command:** `python3 scripts/smoke/smoke.py --profile lab --log-level INFO`
 **Lifecycle contract:** create -> verify -> re-plan NOOP -> destroy
@@ -80,7 +80,7 @@ No SaaS rotation apply proof is claimed until that PAM user UID exists.
 **noop_verified=7/7**
 **destroy_verified=7/7**
 **schema_surface= pam-environment.v1**
-**promotion_effect:** PAM machine, database, directory, remote-browser, nested user, nested rotation, and attachment paths are supported slices for v0.1.0.
+**promotion_effect:** PAM machine, database, directory, remote-browser, nested user, nested rotation, and attachment paths are supported slices for the current release line.
 
 ## L02 Enterprise Live Results - 2026-05-17
 

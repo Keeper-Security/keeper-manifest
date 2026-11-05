@@ -9,7 +9,7 @@ against a fictional MSP (`acme-demo`).
 > runs under the **mock provider** (`--provider mock`) - no tenant, no network,
 > deterministic output. The `plan` excerpts are real captures from running the
 > showcase manifests through `keeper-manifest --provider mock` on
-> `release/v0.1.0`. Nothing here was applied to a live tenant.
+> `release/vX.Y.Z`. Nothing here was applied to a live tenant.
 
 ---
 
@@ -21,13 +21,13 @@ Retail, SaaS, Manufacturing, and Legal (3 MCs each). The layers:
 
 | Layer | Path | Auth context | Purpose |
 |---|---|---|---|
-| 0 · Universe | `00-msp-universe.yaml` | MSP-admin | The 18 MCs, plans, seats, add-ons. |
-| 1 · Bootstrap | `bootstrap/<mc>.yaml` (18) | MSP-admin | One target-admin per MC. |
-| 2 · Shared infra | `shared/*.yaml` | MSP-admin | Shared PAM gateways + platform KSM apps. |
-| 3 · Per-MC stacks | `per-mc/<vertical>/*.yaml` | MC-admin | One representative MC per vertical drives 35 families. |
-| 4 · Personas | `personas/*.yaml` | mixed | The "who runs what" slices - the spine of this guide. |
-| 5 · Non-MSP MC | `non-msp-mc/<company>/*.yaml` | MC-admin | Standalone customers, no MSP parent. |
-| 6 · Roadmap-gap | `roadmap-gap/*.yaml` (20) | n/a | `# STATUS: ROADMAP` slices - validate + mock plan only. |
+| 0, Universe | `00-msp-universe.yaml` | MSP-admin | The 18 MCs, plans, seats, add-ons. |
+| 1, Bootstrap | `bootstrap/<mc>.yaml` (18) | MSP-admin | One target-admin per MC. |
+| 2, Shared infra | `shared/*.yaml` | MSP-admin | Shared PAM gateways + platform KSM apps. |
+| 3, Per-MC stacks | `per-mc/<vertical>/*.yaml` | MC-admin | One representative MC per vertical drives 35 families. |
+| 4, Personas | `personas/*.yaml` | mixed | The "who runs what" slices - the spine of this guide. |
+| 5, Non-MSP MC | `non-msp-mc/<company>/*.yaml` | MC-admin | Standalone customers, no MSP parent. |
+| 6, Roadmap-gap | `roadmap-gap/*.yaml` (20) | n/a | `# STATUS: ROADMAP` slices - validate + mock plan only. |
 
 Full tree map: [`examples/showcase/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/showcase/README.md).
 
@@ -84,7 +84,7 @@ keeper-manifest --provider mock plan examples/showcase/<path>.yaml
 Mock `plan` always prints a banner reminding you it is not live:
 
 ```text
-⚠  Running with mock provider - discovery is skipped; plan reflects manifest state only.
+WARNING: Running with mock provider - discovery is skipped; plan reflects manifest state only.
    Pass --provider commander to run against a live Keeper tenant.
 ```
 
@@ -108,7 +108,7 @@ under MSP-parent auth; every other persona runs under **MC-admin** auth.
 
 ---
 
-### 1 · MSP Administrator
+### 1, MSP Administrator
 
 **Who / what they want.** The MSP operator who owns the parent tenant and
 onboards customers. They want to declare a fleet of Managed Companies - plans,
@@ -144,7 +144,7 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/msp-administra
  create   managed_company   Helix Diagnostics  Helix Diagnostics Inc  -
  create   managed_company   Meridian Trust     Meridian Trust Partne  -
  create   managed_company   Prism Marketplace  Prism Marketplace      -
-+3 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++3 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 The full universe plans **+18 create** (one row per MC).
@@ -157,15 +157,15 @@ candidate. Use explicit Commander `msp-remove <id>` for live removal. A benign
 fresh-create UPDATE row can appear on re-plan.
 
 **Live evidence - APPLY-PROVEN (live, RC=0):**
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md).
-`msp-environment.v1` reconciled 18 MCs (`+0 create ~14 update ·4 noop`, **0 delete**)
+raw transcript held internally for the 2026-06-05 showcase run.
+`msp-environment.v1` reconciled 18 MCs (`+0 create ~14 update ,4 noop`, **0 delete**)
 and `msp-target-admin-bootstrap.v1` provisioned 18 MC admins (2 new + 16 idempotent)
-under MSP-admin auth - see Layer 0 / Layer 1 in the per-layer results table. Prior MSP proof:
-[`docs/live-proof/2026-06-03-msp-live-proof.md`](../live-proof/2026-06-03-msp-live-proof.md).
+under MSP-admin auth - see Layer 0 / Layer 1 in the per-layer results table. The
+prior 2026-06-03 MSP proof remains an internal baseline.
 
 ---
 
-### 2 · Customer (per-MC) Admin
+### 2, Customer (per-MC) Admin
 
 **Who / what they want.** The administrator inside a single Managed Company
 (Apex Payments here). They manage only their own org - nodes, users, roles - and
@@ -202,7 +202,7 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/customer-admin
  create   enterprise_node   node.apex.paym   Payments Platform    -
  create   enterprise_user   user.apex.admin  admin@apex-payments  -
  create   enterprise_role   role.apex.platf  Apex Platform Admin  -
-+4 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++4 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** Enterprise nodes, roles, users, and memberships are
@@ -214,14 +214,12 @@ from plan readback**, so they look like perpetual drift - apply with
 `keeper-enterprise.v1` is an MC-admin family and was **deliberately not applied** in the
 2026-06-05 showcase run: bringing it live requires re-authenticating as each MC's
 bootstrapped admin (the MSP session must not mutate the parent enterprise). See the
-"need MC-admin auth" / auth-split section of
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md).
-Enterprise apply itself is independently live-proven in the prior lab capture:
-[`docs/live-proof/2026-06-03-lab-live-proof.md`](../live-proof/2026-06-03-lab-live-proof.md).
+"need MC-admin auth" / auth-split section of the internal showcase transcript.
+Enterprise apply itself is independently live-proven in the prior lab capture.
 
 ---
 
-### 3 · PAM Administrator
+### 3, PAM Administrator
 
 **Who / what they want.** Owns gateways, PAM configs, and the reusable
 connection profiles consumed by per-MC PAM stacks. They want standard SSH/RDP
@@ -256,17 +254,16 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/pam-administra
  Action   Type                     uid_ref              Title              Keeper UID
  create   pam_connection_profile   pam-administrator..  linux-ssh-standa   -
  create   pam_connection_profile   pam-administrator..  windows-rdp-secu   -
-+2 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++2 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** Profile apply is live-proven; manifest-scoped readback
-matches `protocol`/`port` so applied rows re-plan as NOOP. **Commander 18.0.3
+matches `protocol`/`port` so applied rows re-plan as NOOP. **Keeper Commander
 has no standalone profile list/delete verb** - DAG-only fields, admin user, and
 launch-credential readback remain partial, and DELETE is absent.
 
 **Live evidence - mixed:** the paired `pam-environment.v1` **gateways are
-APPLY-PROVEN (live, RC=0)** - Layer 2 of
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md)
+APPLY-PROVEN (live, RC=0)** - Layer 2 of the internal 2026-06-05 showcase transcript
 created 4 shared gateways (`+4 create -0 delete`). `pam-connection-profile.v1`
 itself is an MC-admin family and is **PLAN-VALIDATED; live apply pending per-MC
 MC-admin auth** (see the auth-split section of the same proof). Note the
@@ -275,7 +272,7 @@ idempotent until onlining completes.
 
 ---
 
-### 4 · Vault / Records Admin
+### 4, Vault / Records Admin
 
 **Who / what they want.** Curates shared credential records and folder structure
 for an MC. They want login records (service accounts, partner tokens) declared
@@ -302,7 +299,7 @@ plain-text warning before the plan - in production, replace these with
 `generate: true`, `sealed: true`, or KSM refs:
 
 ```text
-⚠️  SECURITY WARNING - vault-records-admin.yaml contains 2 plain-text credential value(s):
+SECURITY WARNING - vault-records-admin.yaml contains 2 plain-text credential value(s):
    • records[0].fields[1].value  [password]
    • records[1].fields[1].value  [password]
    Preferred patterns:
@@ -316,7 +313,7 @@ ok: vault (2 uid_refs)
  Action   Type    uid_ref               Title                       Keeper UID
  create   login   rec.persona.shared..  Shared service account ...  -
  create   login   rec.persona.api-tok.. Partner API token (mirror)  -
-+2 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++2 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** **BUG-01:** creating records directly into a *new*
@@ -329,12 +326,11 @@ grants. Host fields **must** be `{ hostName, port }` objects.
 **Live evidence - PLAN-VALIDATED; live apply pending per-MC MC-admin auth.**
 `keeper-vault.v1` is an MC-admin family and was not applied in the 2026-06-05
 showcase run (it requires re-auth as the MC admin, not the MSP session). See the
-auth-split section of
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md).
+auth-split section of the internal showcase transcript.
 
 ---
 
-### 5 · KSM Owner / DevSecOps
+### 5, KSM Owner / DevSecOps
 
 **Who / what they want.** Owns the KSM apps that vend secrets to CI/CD and
 runtime workloads. They want an app, a client, a one-time bootstrap token, and a
@@ -365,7 +361,7 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/ksm-owner-devs
  create   ksm_token          tok.persona.ci..  persona-ci-otat    -
  create   ksm_client         dev.persona.ci..  persona-ci-runner  -
  create   ksm_record_share   share:keeper-...  keeper-ksm:app ->  -
-+4 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++4 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** App create/delete, one-time token generation, share
@@ -375,7 +371,7 @@ after the first apply; a residual token row is convergence, not drift. Generated
 token material is redacted and never stored in desired state.
 
 **Live evidence - APPLY-PROVEN (live, RC=0):**
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md).
+raw transcript held internally for the 2026-06-05 showcase run.
 `keeper-ksm.v1` went live two ways: the **platform apps** (Layer 2 - CI +
 drift-watch, `+6 create -0 delete`) and **per-MC stacks via `target_mc`** (Layer 3 -
 Meridian/fintech `+4 create`, Prism/retail `+5 create`), both `-0 delete`. The
@@ -384,7 +380,7 @@ the rest of each per-MC stack needs MC-admin auth (see the auth-split section).
 
 ---
 
-### 6 · Identity / Compliance Officer
+### 6, Identity / Compliance Officer
 
 **Who / what they want.** Governs identity lifecycle - nodes, roles, teams,
 users - and SCIM convergence for an MC. They want the org tree and a compliance
@@ -416,7 +412,7 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/identity-compl
  create   scim_role   role.persona.compli   Compliance Officers    -
  create   scim_team   team.persona.compli   Compliance             -
  create   scim_user   user.persona.cco      Chief Compliance Offi  -
-+5 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++5 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** SCIM push (Google / Active Directory) requires a
@@ -427,12 +423,11 @@ Customer Admin persona).
 **Live evidence - PLAN-VALIDATED; live apply pending per-MC MC-admin auth.**
 `keeper-scim.v1` is an MC-admin family and was not applied in the 2026-06-05
 showcase run (MSP session must not write the parent enterprise). See the
-auth-split section of
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md).
+auth-split section of the internal showcase transcript.
 
 ---
 
-### 7 · AI Platform Lead
+### 7, AI Platform Lead
 
 **Who / what they want.** Governs AI/agent access to PAM sessions and AI session
 anomaly monitoring. They want session policies (anomaly rules, recording
@@ -464,7 +459,7 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/ai-platform-le
  Action   Type                 uid_ref           Title               Keeper UID
  create   ai_session_policy    ai-platform-le..  dev-baseline-monit  -
  create   ai_session_policy    ai-platform-le..  prod-high-sensitiv  -
-+2 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++2 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** **There is no Commander apply path for this family.**
@@ -479,7 +474,7 @@ is the reproducible artifact.
 
 ---
 
-### 8 · Security Architect
+### 8, Security Architect
 
 **Who / what they want.** Sets enterprise-wide password, sharing, and 2FA
 posture. They want strong-password and phishing-resistant-2FA policies bound to
@@ -508,7 +503,7 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/security-archi
  Action   Type               uid_ref            Title             Keeper UID
  create   password_policy    policy.persona..   Admin password p  -
  create   two_fa_policy      policy.persona..   Admin 2FA         -
-+2 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++2 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** Non-audit enforcement rows (password, sharing, 2FA, IP
@@ -520,12 +515,11 @@ against your enterprise roles.
 **Live evidence - PLAN-VALIDATED; live apply pending per-MC MC-admin auth.**
 `keeper-policy.v1` enforcement rows are MC-admin scoped and were not applied in
 the 2026-06-05 showcase run (audit-policy rows have no Commander verb regardless).
-See the auth-split section of
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md).
+See the auth-split section of the internal showcase transcript.
 
 ---
 
-### 9 · Compliance Engineer
+### 9, Compliance Engineer
 
 **Who / what they want.** Renders audit-evidence bundles for assessors. They
 want NIST-style controls (AC-2, AC-17, IA-5) mapped to Commander reports and
@@ -559,7 +553,7 @@ $ keeper-manifest --provider mock plan examples/showcase/personas/compliance-eng
  create   compliance_evidence   compliance-eng..   compliance-eng..  -
  create   compliance_framework  compliance-eng..   fedramp-high      -
  create   compliance_framework  compliance-eng..   soc2-type2        -
-+5 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++5 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 **Honest caveats.** Report evidence generation works through Commander reports
@@ -571,8 +565,8 @@ manifests; keep them repo-relative.
 **Live evidence - PLAN-VALIDATED; live apply pending per-MC MC-admin auth.**
 `compliance-bundle.v1` renders under MC-admin auth and was not applied in the
 2026-06-05 showcase run; evidence remains *rendered, not cryptographically
-attested* regardless of auth. See the auth-split section of
-[`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md).
+attested* regardless of auth. See the auth-split section of the internal
+showcase transcript.
 
 ---
 
@@ -627,13 +621,13 @@ $ keeper-manifest --provider mock plan examples/showcase/non-msp-mc/northwind-in
  create   enterprise_node   node.northwind..  Plant Operations      -
  create   enterprise_user   user.northwind..  it-admin@northwind..  -
  create   enterprise_role   role.northwind..  Northwind Security A  -
-+5 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++5 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 
 $ keeper-manifest --provider mock plan examples/showcase/non-msp-mc/atlas-logistics/siem.yaml
                             Plan: atlas-siem-alerts
  Action   Type         uid_ref               Title              Keeper UID
  create   siem_alert   alert.atlas.admin..   Admin Action Moni  -
-+1 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++1 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 The footguns are identical to the MSP path: Northwind's nested admin `pamUser`
@@ -661,7 +655,7 @@ ok: schema-valid (nhi-agent.v1); uid_ref graph + online stages skipped (PAM-only
 $ keeper-manifest --provider mock plan examples/showcase/roadmap-gap/nhi-agent.yaml
                     Plan: nhi-agent
  Action   Type   uid_ref   Title   Keeper UID
-+0 create, ~0 update, -0 delete, !0 conflict, ·0 noop
++0 create, ~0 update, -0 delete, !0 conflict, ,0 noop
 ```
 
 Never present a roadmap family as a live capability. Each row in
@@ -700,11 +694,11 @@ per-family `validate` / `plan` / `apply` posture is in
 - [Persona slices README](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/showcase/personas/README.md) - the per-role manifest index.
 - [Capability Status](../capabilities/CAPABILITY_STATUS.md) - the support contract.
 - [Use cases by persona](./README.md) - the longer-form persona walkthroughs.
-- **Live evidence:** [`docs/live-proof/2026-06-05-msp-showcase-live-proof.md`](../live-proof/2026-06-05-msp-showcase-live-proof.md)
- - the 2026-06-05 18-MC showcase run. **APPLY-PROVEN (live, RC=0):**
+- **Live evidence:** raw transcript held internally for the 2026-06-05 18-MC
+  showcase run. **APPLY-PROVEN (live, RC=0):**
   `msp-environment.v1`, `msp-target-admin-bootstrap.v1`, `pam-environment.v1`
   (shared gateways), `keeper-ksm.v1` (platform apps **and** per-MC Meridian/Prism
   via `target_mc`). **PLAN-VALIDATED; live apply pending per-MC MC-admin auth:**
   the remaining 34 per-MC families (enterprise, vault, scim, policy, compliance,
-  rotation, workflow, …) - see the proof's auth-split section. AI families remain
+  rotation, workflow, ...) - see the proof's auth-split section. AI families remain
   N/A for live Commander apply (REST/env-only).

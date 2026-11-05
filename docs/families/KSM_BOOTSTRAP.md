@@ -53,7 +53,7 @@ Full declarative config-output lifecycle waits on Commander support. Bootstrap C
 ## Try it
 
 ```
-pip install 'keeper-manifest[ksm]'
+uv pip install 'keeper-manifest[ksm]'
 keeper login
 keeper-manifest bootstrap-ksm \
   --app-name acme-keeper-manifest-admin \
@@ -72,7 +72,6 @@ keeper-manifest validate examples/use-cases/ksm-owner/acme-ksm-apps.yaml
 
 Flags: `--create-admin-record`, `--overwrite`, `--first-access-minutes`, `--unlock-ip`, `--with-bus`. Re-bootstrap reuses apps by title, regenerates clients, and refuses to clobber config files without `--overwrite`. Cleanup requires Commander `secrets-manager app remove` plus record deletion only for disposable rows. Bus creation provisions `keeper-manifest-agent-bus-directory` with a `topics` custom field when enabled.
 
-Bootstrap touches multiple sensitive APIs (record share, app create, client redeem); enable Web UI auditing before running in regulated tenants so security teams can trace each step. If `--create-admin-record` is used, populate TOTP before relying on `KsmLoginHelper` - bootstrap intentionally does not enroll OTP on your behalf.
 
 Store `--config-out` paths in restricted directories (`chmod 600`) - KSM configs are bearer artifacts; loose permissions have triggered real incidents.
 

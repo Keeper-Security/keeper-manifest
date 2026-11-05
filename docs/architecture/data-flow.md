@@ -72,4 +72,4 @@ faster.
 
 - [Architecture overview](overview.md) for the high-level component map.
 - [Audit chain](audit-chain.md) for the hash/signature details behind the run-dir path.
-- [Resource limits audit](../security/resource-limits-audit.md) for byte, timeout, and depth caps on these flows.
+- [Resource limits audit](../security/threat-model.md) for byte, timeout, and depth caps on these flows.

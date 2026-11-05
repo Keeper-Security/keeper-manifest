@@ -175,7 +175,7 @@ def _parse(raw: str, suffix: str) -> Any:
         except ImportError as exc:  # pragma: no cover
             raise ManifestError(
                 reason="pyyaml is required to load YAML manifests",
-                next_action="`pip install pyyaml`",
+                next_action="`uv pip install pyyaml`",
             ) from exc
         data = _parse_yaml_bounded(raw, yaml)
         _validate_parse_depth(data)
@@ -223,7 +223,7 @@ def _parse_yaml_bounded(raw: str, yaml: Any) -> Any:
     recurses once per nesting level, so a ~40 KB document of the form
     `a: [[[[...]]]]` raised an unhandled `RecursionError` straight through the
     `except yaml.YAMLError` clause -- an unhandled traceback in the CLI and an
-    unhandled 500 in the WebUI.
+    unhandled operator-facing error.
     """
     if serialized_nesting_depth(raw) > _max_parse_depth():
         limit = _max_parse_depth()

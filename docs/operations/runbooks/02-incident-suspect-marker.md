@@ -103,4 +103,4 @@ Keeper Manifest-managed state.
 
 - [Routine verification](01-routine-verification.md) for the baseline checks to preserve.
 - [Rollback after failed import](03-rollback-after-failed-import.md) for recovery sequencing.
-- [ADR-0005](../../adr/ADR-0005-fail-closed-suspect-markers.md) for the fail-closed decision.
+- ADR-0005 for the fail-closed decision.

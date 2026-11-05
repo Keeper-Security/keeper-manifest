@@ -4,7 +4,7 @@ Full **`compliance-bundle.v1`** / **`continuous-evidence-stream.v1`** schemas ar
 so this persona folder uses packaged substitutes that still validate offline:
 
 - **`acme-compliance-policy.yaml`** - `keeper-policy.v1` password posture row (non-audit enforcement narrative).
-- **`acme-drive-evidence-stub.yaml`** - empty `keeper-drive.v1` envelope for “evidence folder” discussions; apply remains preview/private.
+- **`acme-drive-evidence-stub.yaml`** - empty `keeper-drive.v1` envelope for "evidence folder" discussions; apply remains preview/private.
 
 ## Commands
 

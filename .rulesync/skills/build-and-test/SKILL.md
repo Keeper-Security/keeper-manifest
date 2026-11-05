@@ -22,7 +22,6 @@ task install
 
 Runs `uv sync --all-extras --dev` (installs the root package plus
 `keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`, and
-`keeper-manifest-webui`, editable) and installs the `prek` git hooks
 (lint/format/mypy on commit, Conventional Commit enforcement on the message).
 
 ## The only accepted pre-commit / pre-PR gate
@@ -58,7 +57,7 @@ uv run pytest -q tests/path/to/specific_test.py   # one file while iterating
 - Live tenant tests (`pytest tests/live/`) are skipped by default. Do not
   opt in (`KEEPER_MANIFEST_LIVE_TENANT=1`) without Keeper-approved
   credentials and a read of
-  [`docs/operations/LIVE_TEST_RUNBOOK.md`](../../../docs/operations/LIVE_TEST_RUNBOOK.md).
+  [`docs/operations/testing.md`](../../../docs/operations/testing.md).
 
 ## Regenerating docs and SBOM while iterating
 

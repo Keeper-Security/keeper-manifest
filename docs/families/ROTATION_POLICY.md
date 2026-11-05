@@ -43,12 +43,12 @@ policies:
 
 ## What's still upstream
 
-[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) repeats under **Not planned (upstream gap)** that **`rotation-policy.v1` … live readback / round-trip** from Commander JSON lacks a stable export - use that line verbatim when customers ask for idle replan proof on rotation blocks alone.
+[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) repeats under **Not planned (upstream gap)** that **`rotation-policy.v1` ... live readback / round-trip** from Commander JSON lacks a stable export - use that line verbatim when customers ask for idle replan proof on rotation blocks alone.
 
 ## How it combines
 
 - [`examples/use-cases/pam-administrator/acme-rotation-policy.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-rotation-policy.yaml) references `res.acme.bastion` from [`acme-pam-baseline.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-pam-baseline.yaml).
-- Optional JIT linkage via [`JIT_ROTATION_LINK.md`](JIT_ROTATION_LINK.md).
+- Optional JIT linkage via `JIT_ROTATION_LINK.md`.
 
 ## Try it
 

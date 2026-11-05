@@ -13,7 +13,7 @@ locate a corrupted audit entry.
 ## Step 1: inspect the chain
 
 ```bash
-pip install -e ".[dev]"
+uv sync --extra dev
 keeper-manifest audit explain examples/04-audit-log-forensics/fixtures/corrupt-audit.log --summary
 ```
 

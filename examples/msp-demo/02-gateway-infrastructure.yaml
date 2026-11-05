@@ -72,9 +72,9 @@ gateways:
 # FinTech already has a PAM config in the operator's tenant so it is referenced
 # directly in fintech-pam.yaml as mode: reference_existing.
 #
-# Created PAM configs (post-gateway-apply, 2026-05-15):
-# | cfg.fintech.core    | AcmeFinTech - Core PAM Configuration   | <live UID> | gateway: <live UID> |
-# | cfg.healthcare.core | Healthcare - Core PAM Configuration     | TBD (create after GW comes online) |
-# | cfg.saas.core       | SaaS & Retail - Core PAM Configuration  | TBD |
-# | cfg.ot.core         | OT/Manufacturing - Core PAM Config      | TBD |
-# | cfg.legal.core      | Legal & Professional - PAM Config       | TBD |
+# PAM configs are assigned after each gateway is online:
+#   cfg.fintech.core    -> AcmeFinTech - Core PAM Configuration (existing live UID)
+#   cfg.healthcare.core -> Healthcare - Core PAM Configuration
+#   cfg.saas.core       -> SaaS & Retail - Core PAM Configuration
+#   cfg.ot.core         -> OT/Manufacturing - Core PAM Config
+#   cfg.legal.core      -> Legal & Professional - PAM Config

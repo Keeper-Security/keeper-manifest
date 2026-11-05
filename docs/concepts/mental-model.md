@@ -6,6 +6,8 @@ Read this once.
 
 Everything else in the docs builds on these five ideas.
 
+![Manifest, validate, plan, apply mental model](../assets/keeper-manifest-mental-model-flow.svg)
+
 ### The one-sentence version
 
 > You write a file that describes how you want your Keeper setup to look. Keeper Manifest compares that file to your live account, shows you the difference, and only after you approve makes the change.
@@ -18,9 +20,9 @@ The file is the record.
 
 A **manifest** is a YAML or JSON file describing desired state.
 
-That can include records, folders, PAM gateways, teams, policies, [KSM apps](../glossary) (apps that read shared secrets at runtime), enterprise [nodes](../glossary) (branches in the enterprise tree), or [sealed fields](../glossary) (one-time secret values you acknowledge explicitly).
+That can include records, folders, PAM gateways, teams, policies, [KSM apps](../glossary.md) (apps that read shared secrets at runtime), enterprise [nodes](../glossary.md) (branches in the enterprise tree), or [sealed fields](../glossary.md) (one-time secret values you acknowledge explicitly).
 
-Each resource gets a [`uid_ref`](../glossary) - a stable manifest-side name other resources can point at.
+Each resource gets a [`uid_ref`](../glossary.md) - a stable manifest-side name other resources can point at.
 
 ```yaml
 schema: keeper-vault.v1
@@ -76,7 +78,7 @@ In automation, pass `--auto-approve`.
 
 ### 4. Ownership markers are the safety rule
 
-An [ownership marker](../glossary) is a hidden field Keeper Manifest stamps on records it creates or adopts.
+An [ownership marker](../glossary.md) is a hidden field Keeper Manifest stamps on records it creates or adopts.
 
 > **No marker means no edit.**
 
@@ -100,7 +102,7 @@ Pick one with `--provider`.
 | `commander` | Talks to your real Keeper tenant through Keeper Commander.  | Real changes                        |
 | `service`   | Talks to a running Commander Service Mode daemon over HTTP. | Existing Service Mode setups        |
 
-See [Provider Modes](provider-modes).
+See [Provider Modes](provider-modes.md).
 
 ### The lifecycle at a glance
 

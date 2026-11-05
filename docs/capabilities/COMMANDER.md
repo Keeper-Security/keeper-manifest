@@ -10,36 +10,36 @@ have on disk, and the subset of Commander capabilities the SDK relies on.
 
 ## Target version
 
-| artefact | version | reference |
+| artefact | source | reference |
 |----------|---------|-----------|
-| Python module (`keepercommander`) | exact `18.0.13` wheel | `.commander-pin` = `040221b06d900aa8274f8b9f94ed02a7ed356951`; `.venv-e2e` reports package version `18.0.13` |
-| Bundled macOS `keeper` binary at `/Applications/Keeper Commander.app/Contents/Resources/app.asar/node_modules/.../keeper` | `17.1.14` | some operator workstations still have the older binary installed via the signed DMG |
+| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records the upstream source SHA; `keeper-manifest doctor` reports the installed package version |
+| Bundled macOS `keeper` binary at `/Applications/Keeper Commander.app/Contents/Resources/app.asar/node_modules/.../keeper` | local workstation install | some operator workstations still have an older binary installed via the signed DMG |
 | Upstream repo | [`Keeper-Security/Commander`](https://github.com/Keeper-Security/Commander) | branch `release` is the canonical source-of-truth for this pin |
 
-The SDK works with any `keeper` binary ≥ `17.1.14`, but **requires the Python
-module at `18.0.0` or newer** for the in-process code paths (`pam project
-import`/`extend`, `_write_marker`). `CommanderCliProvider.apply_plan()` reads
+The SDK uses the `keeper` binary for subprocess read/list/delete helpers, but **requires
+the Python module declared in `pyproject.toml`** for the in-process code paths
+(`pam project import`/`extend`, `_write_marker`). `CommanderCliProvider.apply_plan()` reads
 `importlib.metadata.version("keepercommander")` and raises `CapabilityError`
-before mutating the tenant when the installed wheel is below that floor (see
+before mutating the tenant when the installed wheel is below the supported floor (see
 `tests/test_commander_cli.py::test_apply_rejects_keepercommander_below_minimum`).
-If `pip show keepercommander` reports an older version, `apply` will fail with
-that gate even when the `keeper` binary is newer.
+If `pip show keepercommander` reports an unsupported version, `apply` will fail with
+that gate even when the `keeper` binary itself is newer.
 
 ## Lockstep policy
 
 Keeper Manifest releases track the **Keeper Commander Python module minor line** declared in
-`pyproject.toml` (`keepercommander==18.0.13` today). Each tagged Keeper Manifest release
+`pyproject.toml`. Each tagged Keeper Manifest release
 expects that Commander patch; mismatched installs risk silent argv drift on PAM
 verbs (`pam rotation edit`, `pam workflow create`, project import/extend flags).
 Bump procedure: upgrade Commander in a clean venv, run the verification gate plus smoke,
-refresh `docs/capabilities/COMMANDER.md` + `deploy/requirements-pinned.txt`, then tag Keeper Manifest.
+refresh `docs/capabilities/COMMANDER.md` + `examples/deploy/requirements-pinned.txt`, then tag Keeper Manifest.
 
 ## Why two versions matter
 
 Three concrete deltas that the SDK has to work around:
 
-1. `record-update` - Commander `17.1.14` (binary) does **not** ship a
-   `record-update` command. Commander `17.2.x` adds it but the typed-field syntax
+1. `record-update` - older Commander binaries do **not** ship a
+   `record-update` command. Later binaries add it but the typed-field syntax
    (`-cf label=value`) is unstable across patch releases. The SDK bypasses
    the subcommand entirely: `_write_marker` calls `record_management.
    update_record` through the in-process Python API instead.
@@ -47,36 +47,34 @@ Three concrete deltas that the SDK has to work around:
    cannot resume a persistent-login session for these two verbs (they
    re-prompt for `User(Email):` mid-run). The SDK routes them through
    `PAMProjectImportCommand.execute(params, ...)` in-process.
-3. **`pam gateway list` / `pam config list --format json`** - only
-   available on `18.0.0+` (release branch). Older binaries fall back to
+3. **`pam gateway list` / `pam config list --format json`** - required
+   Commander command surfaces. Older binaries fall back to
    ASCII tables, which the SDK no longer parses. If a downgrade is
    required, re-add `_parse_ascii_table` from git history
    (commit `31a8014^`).
 
 ## Version notes
 
-### Commander 17.2.x notes
+### Commander feature notes
 
-17.2.14+: JSON import methods now accept stringified JSON as filename (not just local file path), enabling cleaner SDK-level integration. Relevant to `keeper-manifest export` pipeline when piping Commander JSON output directly.
+Workflow command support: JSON import methods now accept stringified JSON as filename (not just local file path), enabling cleaner SDK-level integration. Relevant to `keeper-manifest export` pipeline when piping Commander JSON output directly.
 
-18.0.0 (2026-04-28): PAM/Workflow/Rotation fixes. The release includes
+2026-04-28 Commander floor note: PAM/Workflow/Rotation fixes. The release includes
 gateway lifecycle verbs, KSM app delete/share-update helpers, PAM workflow,
 privileged access, tunnel, SaaS rotation surfaces, and project import/extend
 JIT writers used by Keeper Manifest.
 
-18.0.13 (2026-07-17 upstream package; rechecked 2026-07-24): CyberArk PAM import
+2026-07-17 upstream package note; rechecked 2026-07-24: CyberArk PAM import
 (`pam project cyberark-import`), CNAPP config/queue commands, native
 `secrets-manager usage --format json`, GitHub PAM configuration flags
 (`pamGitHubConfiguration`), NSF-aware PAM/workflow helpers, Bitwarden
 collections import, Slack approval/sync helpers, and `import --no-shortcuts`.
 Keeper Manifest wires the GitHub PAM config shape and native KSM usage report
-now; the other surfaces are inventoried in
-[`COMMANDER_18.0.13_DELTA.md`](./COMMANDER_18.0.13_DELTA.md) pending
-schema/readback design.
+now; the other surfaces remain inventoried until schema/readback design is complete.
 
 ## Commander Service Mode
 
-Commander `18.0.0` ships Service Mode as the `service-create`,
+Keeper Commander ships Service Mode as the `service-create`,
 `service-start`, `service-stop`, and `service-status` commands. It does not use
 a `keeper service-mode start` / `stop` command name. The running service exposes
 REST API v2 with async command submission, status polling, result retrieval, and
@@ -122,9 +120,9 @@ the same plan conflicts or `CapabilityError` rows as CLI mode.
 | `mkdir -uf <path>` | scaffolding the `PAM Environments` tree | user-folder flag |
 | `mkdir -sf --manage-users --manage-records --can-edit --can-share <path>` | per-project Resources/Users shared folders | shared-folder flag |
 | `secrets-manager share add --app <app> --secret <sf_uid> --editable` | bind scaffolded shared folders to the gateway's KSM app | |
-| `pam gateway list --format json` | resolve `mode: reference_existing` gateway UID / KSM app UID | ships in `18.0.0+` |
+| `pam gateway list --format json` | resolve `mode: reference_existing` gateway UID / KSM app UID | required Commander command surface |
 | `pam gateway new/edit/remove` | gateway lifecycle for `mode: create`, rename/node edits, and delete rows | in-process Commander command classes |
-| `pam config list --format json` | resolve reference-existing PAM configuration UID | ships in `18.0.0+` |
+| `pam config list --format json` | resolve reference-existing PAM configuration UID | required Commander command surface |
 | `enterprise-info -n/-u/-r/-t -v --format json` | `keeper-enterprise.v1` read-only discover plus team/role reports | list output includes nodes, users, roles, and teams; relationship columns are selected with `--columns` |
 | `rm --force <uid>` | delete orphaned managed records in `apply --allow-delete` | `--force` skips the interactive confirm |
 
@@ -159,7 +157,7 @@ before `keeper-manifest` if their local `KeeperParams` cache is stale.
 |------|-------------------|------------|
 | Discover / `validate --online` | `api.query_enterprise` → enterprise payload | **Supported** on `commander` provider (requires MSP admin login). |
 | Plan / diff (live rows) | same discover path | **Supported** when discover succeeds. |
-| `apply` (MC create/update/delete) | `msp-add`, `msp-update`, `msp-remove` via `keepercommander.commands.msp.MSPAddCommand` / `MSPUpdateCommand` / `MSPRemoveCommand` | **Supported** in `CommanderCliProvider` - `apply_msp_plan` calls `MSPAddCommand.execute(params, name, plan, seats, file_plan, addon, node)` and returns `mc_enterprise_id`. Requires MSP admin login and tenant `msp_permits`. MSP `import` (marker write) is deferred - see [`MSP_FAMILY_DESIGN.md`](../families/MSP_FAMILY_DESIGN.md). |
+| `apply` (MC create/update/delete) | `msp-add`, `msp-update`, `msp-remove` via `keepercommander.commands.msp.MSPAddCommand` / `MSPUpdateCommand` / `MSPRemoveCommand` | **Supported** in `CommanderCliProvider` - `apply_msp_plan` calls `MSPAddCommand.execute(params, name, plan, seats, file_plan, addon, node)` and returns `mc_enterprise_id`. Requires MSP admin login and tenant `msp_permits`. MSP `import` (marker write) is deferred - see [`MSP_FAMILY_DESIGN.md`](../msp/target-admin-provisioning.md). |
 
 ### Post-import connection / RBI tuning field map
 
@@ -187,7 +185,7 @@ Map each manifest field to one bucket (see [`docs/capabilities/CAPABILITY_STATUS
 | **upstream-gap** | No safe Commander writer in the pinned matrix, or no typed manifest path - schema exists where noted; apply stays preview-gated or conflicted. |
 
 Rows in the table below mix **offline apply-wired** (argv exists) with readback
-truth: treat “tuning-supported (offline apply-wired)” **without** a P3.1
+truth: treat "tuning-supported (offline apply-wired)" **without** a P3.1
 bucket assignment as **at best** `edit-supported-dirty` until a proof or
 `test_rbi_readback` / smoke names them.
 
@@ -211,7 +209,7 @@ Status vocabulary:
   flag and the SDK maps the manifest field to argv, resolves live Keeper UIDs
   after rediscovery, and unit-tests `_run_cmd()` execution. Live proof remains
   pending.
-- **Unsupported / unknown** means the SDK has no first-class model field, no
+- **Unsupported / unknown** means the SDK has no model field, no
   confirmed import key, no edit hook, or no verification path yet.
 
 **`pamRemoteBrowser` - P3.1 bucket (2026-04-28)**
@@ -257,7 +255,7 @@ Status vocabulary:
 
 | command | reason |
 |---------|--------|
-| `pam project export` | Native in Commander 18.0.3; Keeper Manifest probes for it and synthesizes with `get` + `ls` on older installs. |
+| `pam project export` | Native in Keeper Commander; Keeper Manifest probes for it and synthesizes with `get` + `ls` on older installs. |
 | `pam project remove` / `destroy` | **does not exist**. Destroy is per-record via `rm --force`. |
 | `record-update` via subprocess | version-fragile (see above); in-process API used instead. |
 | Interactive `keeper login` / `keeper sync-down` | subprocess would prompt; `deploy_watcher.keeper_login()` handles both via `KeeperParams`. |
@@ -266,10 +264,10 @@ Status vocabulary:
 
 ```bash
 # 1. The binary must be on PATH and respond to --version
-keeper --version  # expect ≥ 17.1.14, preferably 18.0.0+
+keeper --version  # verify the installed binary; `keeper-manifest doctor` reports runtime versions
 
 # 2. The Python module must match (install with pipx so CLI still works)
-python3 -m keepercommander --version  # expect 18.0.13 for this repo pin
+python3 -m keepercommander --version  # verify the runtime version with `keeper-manifest doctor`
 
 # 3. JSON output must be wired for PAM listings
 keeper pam gateway list --format json | jq .gateways | head
@@ -285,12 +283,12 @@ If any of these fail, `keeper-sdk apply --provider commander` will raise a
 
 ## Pin churn policy
 
-- **Patch bumps** (`18.0.x → 18.0.y`): re-run the smoke test; no code change
+- **Patch bumps**: re-run the smoke test; no code change
   unless Commander returns an error.
-- **Minor bumps** (`18.0.x → 18.1.x`): re-read this page; diff
+- **Minor bumps**: re-read this page; diff
   `keepercommander/commands/pam_import/` and `commands/discoveryrotation.py`
   against the last-pinned HEAD; update capability table.
-- **Major bumps** (`18.x → 19.x`): full review sweep - expect renames of the
+- **Major bumps**: full review sweep - expect renames of the
   in-process classes we import by qualified path.
 
 ## Known Commander gaps affecting Keeper Manifest
@@ -299,15 +297,15 @@ These are upstream Commander limitations that affect Keeper Manifest capabilitie
 not Keeper Manifest bugs - the SDK detects them and exits with code 5 plus a `next_action`
 string on stderr.
 
-| Gap | Commander version | Impact | Workaround |
+| Gap | Commander surface | Impact | Workaround |
 |-----|------------------|--------|------------|
-| PAM rotation readback JSON | `PAMCreateRecordRotationCommand` exists as `pam rotation edit` in `18.0.0+` with `--schedulejson`, `--schedulecron`, `--on-demand`, `--enable`, and `--disable`; `pam rotation info --format=json` ships in 18.0.3+ | **Resolved for 18.0.3+** - probe-gated JSON readback; discovery/readback diff active. 17.x installs keep the exit-5 path. | Apply schedules with `keeper-manifest --provider commander apply <rotation-policy.yaml>`; use `keeper pam rotation info` (human-readable) for operator inspection on pre-18.0.3 installs |
-| MSP apply (MC create/update/delete) | `msp-add`, `msp-update`, `msp-remove` present in `18.0.0+` | **Resolved** - `apply_msp_plan` is fully wired. Requires MSP admin session and tenant `msp_permits`. Use `--provider commander`. |
-| Declarative JIT lifecycle | Commander 18.0.13 has `pam connection jit` runtime/session primitives but no complete policy lifecycle/readback contract | Keeper Manifest supports JIT through `pam project import` / `pam project extend`; standalone policy ownership waits on a Commander writer | Use the manifest import/extend lifecycle for supported PAM resources |
+| PAM rotation readback JSON | `PAMCreateRecordRotationCommand` plus `pam rotation info --format=json` | **Resolved when runtime probes pass** - discovery/readback diff active. Older Commander installs keep the exit-5 path. | Apply schedules with `keeper-manifest --provider commander apply <rotation-policy.yaml>`; use `keeper pam rotation info` for operator inspection when JSON probing fails |
+| MSP apply (MC create/update/delete) | `msp-add`, `msp-update`, `msp-remove` | **Resolved** - `apply_msp_plan` is fully wired. Requires MSP admin session and tenant `msp_permits`. Use `--provider commander`. |
+| Declarative JIT lifecycle | `pam connection jit` runtime/session primitives exist, but no complete policy lifecycle/readback contract | Keeper Manifest supports JIT through `pam project import` / `pam project extend`; standalone policy ownership waits on a Commander writer | Use the manifest import/extend lifecycle for supported PAM resources |
 | KSM config-output redemption | Token add, record share, app create/update/delete are wired when Commander exposes those surfaces; config-output redemption is not a steady-state API | Unsupported rows exit 5 with `next_action` | Use Secrets Manager console for config-output redemption |
-| `pam project export` | Native in Commander 18.0.3 | Keeper Manifest uses native export when the runtime probe passes and synthesizes export on older installs | `keeper-manifest export <project.json>` covers the use case |
-| CyberArk migration import | `pam project cyberark-import` ships in 18.0.13 and mutates Keeper directly after PVWA fetch/map phases | Keeper Manifest has a probe and inventory entry only; no manifest adoption bridge is claimed without a reviewable skeleton/readback contract | Run Commander directly for CyberArk import, then use Keeper Manifest `discover` / `import` for manifest adoption where supported |
-| CNAPP remediation queue | `pam cnapp config` and `pam cnapp queue` ship in 18.0.12+ | Candidate bridge for `cspm-remediation.v1`; no Keeper Manifest apply ownership until queue item schema/readback is designed | Use Commander CNAPP commands directly or external CSPM webhooks |
+| `pam project export` | Native in Keeper Commander | Keeper Manifest uses native export when the runtime probe passes and synthesizes export on older installs | `keeper-manifest export <project.json>` covers the use case |
+| CyberArk migration import | `pam project cyberark-import` mutates Keeper directly after PVWA fetch/map phases | Keeper Manifest has a probe and inventory entry only; no manifest adoption bridge is claimed without a reviewable skeleton/readback contract | Run Commander directly for CyberArk import, then use Keeper Manifest `discover` / `import` for manifest adoption where supported |
+| CNAPP remediation queue | `pam cnapp config` and `pam cnapp queue` | Candidate bridge for `cspm-remediation.v1`; no Keeper Manifest apply ownership until queue item schema/readback is designed | Use Commander CNAPP commands directly or external CSPM webhooks |
 
 ## Automated capability mirror
 
@@ -330,11 +328,11 @@ checkout. The SHA that was used for the current check-in is pinned in
 cd path/to/Commander && git fetch && git checkout <new-sha>
 cd path/to/keeper-manifest
 echo <new-sha> > .commander-pin
-python scripts/sync_upstream.py
+uv run uv run python scripts/sync_upstream.py
 git add .commander-pin docs/capabilities/CAPABILITY_MATRIX.md
 git commit -m "chore(upstream): bump Commander pin to <new-sha>"
 ```
 
 See [`docs/capabilities/CAPABILITY_STATUS.md`](CAPABILITY_STATUS.md)
 for the policy governing when and how this pin is moved (replaces the
-legacy `keeper-pam-declarative/DRIFT_POLICY.md`).
+legacy drift-policy notes).

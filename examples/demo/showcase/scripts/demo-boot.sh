@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Showcase demo boot sequence — lab session, validation, optional folder apply.
+# Showcase demo boot sequence - lab session, validation, optional folder apply.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"

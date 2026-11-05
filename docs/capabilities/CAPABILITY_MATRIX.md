@@ -134,7 +134,7 @@ _Class: `keepercommander.commands.tunnel_and_connections.PAMRbiEditCommand`_
 
 ## Vault / folder CLI flags (extracted)
 
-_Record + shared-folder + folder listing commands for `keeper-vault.v1` / `keeper-vault-sharing.v1` - see `docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md`._
+_Record + shared-folder + folder listing commands for `keeper-vault.v1` / `keeper-vault-sharing.v1` - extracted by `scripts/sync_upstream.py`._
 
 ### get
 
@@ -219,13 +219,13 @@ _Class: `keepercommander.commands.record.SearchCommand`_
 | --device | optional | flag | treat pattern as a PAM Gateway UID (exact) or controllerName (case-insensitive substring). Prints full Gateway info and PAM Configs bound to it. Incompatible with --regex and --categories. |
 | --format | optional | str | output format |
 | --regex | optional | flag | treat pattern as a regular expression instead of space-separated search terms |
-| -c | optional | append[str] | Category to search — repeatable: "r" = records, "s" = shared folders, "t" = teams, "d" = Nested Share folders. Pass multiple times (e.g. -c s -c d) or combine letters (e.g. -c sd). Default when omitted: all categories (rstd). |
+| -c | optional | append[str] | Category to search - repeatable: "r" = records, "s" = shared folders, "t" = teams, "d" = Nested Share folders. Pass multiple times (e.g. -c s -c d) or combine letters (e.g. -c sd). Default when omitted: all categories (rstd). |
 | -v | optional | flag | verbose output |
 | <pattern> | optional | str | search terms (space-separated, order independent) |
 
 ## Enterprise commands (extracted)
 
-_Explicit `sync_upstream.py` registry rows for `keeper-enterprise.v1`  - see `docs/integrations/SYNC_UPSTREAM_EXTRACTOR.md`._
+_Explicit `sync_upstream.py` registry rows for `keeper-enterprise.v1`._
 
 ### enterprise-down
 

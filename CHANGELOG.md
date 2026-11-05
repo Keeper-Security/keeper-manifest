@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- Removed the `keeper-manifest-webui` distribution ahead of the public release.
+
 ### Added
 - Dogfood `scripts/dogfood/`, KC-1361 sharing CONFLICT, tree JSON probe, 429 next_action, `propertyFile` type, wave-3 docs.
 - Alignment registry + Commander `upstream/release` delta docs; MCP/Terraform positioning; keepersdk spike stub; CNAPP design note.
@@ -29,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   supply-chain pins. Source-store migration bridges now require explicit plaintext-output
   opt-in and write approved artifacts with owner-only permissions.
 - WebUI `POST /api/migrate/apply` defaults to dry-run and requires `"I understand"` ack for `--no-dry-run` (same gate as apply/import).
-- Commander claim hygiene: 18.0.13 is the published pin (PyPI + GitHub Latest); obsolete “pin 18.0.8” / “not on PyPI” guidance removed from review + CMP.
+- Commander claim hygiene: 18.0.13 is the published pin (PyPI + GitHub Latest); obsolete "pin 18.0.8" / "not on PyPI" guidance removed from review + CMP.
 - Service-mode HTTP 429 `next_action` prefers JSON `error` / `result_code` (Commander #2226).
 - **WebUI P2 platform pack:** family×capability dashboard
   (`/api/capability-dashboard`), Vault Spec browse/inspect/pull
@@ -38,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subprocess).
 - **WebUI manage/visualize pack:** in-browser manifest editor (gated writes),
   structured Diff from `plan --json` with field tables + drill-down drawer,
-  Graph / Blast / Ops (discover·export·adopt dry-run·orient) / Coverage /
+  Graph / Blast / Ops (discover,export,adopt dry-run,orient) / Coverage /
   History views; Interactive CLI blocks `apply`/`import`/`run`. New routes:
   `/api/blast-radius`, `/api/graph`, `/api/families`, `/api/discover`,
   `/api/export`, `/api/adopt`, `/api/capability-matrix`.
@@ -69,12 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `keeper-manifest plan` / apply work on password sessions without relying on
   the live-pytest conftest warmup. Fixes `Not an enterprise admin` on
   `discover_epm_policies` while `keeper pedm policy list` succeeded. Live
-  proof: [`docs/live-proof/2026-07-08-commander-18.0.11-pedm-lab-smoke.md`](docs/live-proof/2026-07-08-commander-18.0.11-pedm-lab-smoke.md).
+  proof: `2026-07-08-commander-18.0.11-pedm-lab-smoke` (internal lab evidence).
 - **USS discovery + policy readback (Commander 18.0.11 lab):** parse Commander's
   empty USS list human message (ANSI-colored) as `{}`, accept list return values
   from `PAMUniversalSyncConfigListCommand`, and hydrate enterprise before
   `discover_policies`. Live proof:
-  [`docs/live-proof/2026-07-08-commander-18.0.11-uss-lab-smoke.md`](docs/live-proof/2026-07-08-commander-18.0.11-uss-lab-smoke.md).
+  `2026-07-08-commander-18.0.11-uss-lab-smoke` (internal lab evidence).
 
 ### Changed
 - **KSM usage reports:** `keeper-manifest report ksm-usage` now prefers

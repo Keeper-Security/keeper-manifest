@@ -13,7 +13,7 @@ Orchestration options include Argo **`PreSync` hooks** invoking `keeper-manifest
 
 Operationalize Git-reviewed PAM/KSM manifests when auditors expect PR authorship tying back to infra changes - not only workstation CLI sessions.
 
-Pair with `GITHUB_ACTIONS.md` for deterministic PR `plan` output before merges; GitOps executes post-merge `apply` with elevated credentials segregated into deploy roles.
+Pair with `GITHUB_ACTIONS.md` for deterministic PR `plan` output before merges; GitOps executes post-merge `apply` with privileged credentials segregated into deploy roles.
 
 ## Shape
 

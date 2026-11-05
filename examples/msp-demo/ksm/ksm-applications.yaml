@@ -13,7 +13,7 @@ records:
 
   - uid_ref: rec.ksm.apex.ci-pipeline
     type: login
-    title: "KSM · Apex Payments - CI Pipeline"
+    title: "KSM, Apex Payments - CI Pipeline"
     notes: |
       KSM Application: apex-ci-pipeline
       Consumer: GitHub Actions (KEEPER_SECRET_ID env)
@@ -29,7 +29,7 @@ records:
 
   - uid_ref: rec.ksm.apex.fraud-engine
     type: login
-    title: "KSM · Apex Payments - Fraud Engine"
+    title: "KSM, Apex Payments - Fraud Engine"
     notes: |
       KSM Application: apex-fraud-engine
       Consumer: AWS Lambda (env injection via KSM SDK)
@@ -44,7 +44,7 @@ records:
 
   - uid_ref: rec.ksm.elevate.shopify-webhook
     type: login
-    title: "KSM · Elevate Commerce - Shopify Webhook"
+    title: "KSM, Elevate Commerce - Shopify Webhook"
     notes: |
       KSM Application: elevate-shopify-webhook
       Consumer: Vercel serverless (KEEPER_ONE_TIME_TOKEN)
@@ -59,7 +59,7 @@ records:
 
   - uid_ref: rec.ksm.stackwise.github-actions
     type: login
-    title: "KSM · Stackwise Labs - GitHub Actions"
+    title: "KSM, Stackwise Labs - GitHub Actions"
     notes: |
       KSM Application: stackwise-github-actions
       Consumer: GitHub Actions (KEEPER_SECRET_ID in workflow env)
@@ -75,7 +75,7 @@ records:
 
   - uid_ref: rec.ksm.aurea.snowflake-etl
     type: login
-    title: "KSM · Aurea Analytics - Snowflake ETL"
+    title: "KSM, Aurea Analytics - Snowflake ETL"
     notes: |
       KSM Application: aurea-snowflake-etl
       Consumer: dbt Cloud (env vars via KSM CLI)
@@ -90,7 +90,7 @@ records:
 
   - uid_ref: rec.ksm.aurea.openai
     type: login
-    title: "KSM · Aurea Analytics - OpenAI API"
+    title: "KSM, Aurea Analytics - OpenAI API"
     notes: |
       KSM Application: aurea-openai
       Consumer: Python data pipeline (KSM SDK)
@@ -105,7 +105,7 @@ records:
 
   - uid_ref: rec.ksm.hartwell.docusign
     type: login
-    title: "KSM · Hartwell & Crane - DocuSign API"
+    title: "KSM, Hartwell & Crane - DocuSign API"
     notes: |
       KSM Application: hartwell-docusign
       Consumer: iManage integration (Python SDK)
@@ -120,7 +120,7 @@ records:
 
   - uid_ref: rec.ksm.prism.aws-lambda
     type: login
-    title: "KSM · Prism Marketplace - AWS Lambda"
+    title: "KSM, Prism Marketplace - AWS Lambda"
     notes: |
       KSM Application: prism-aws-lambda
       Consumer: AWS Lambda (IAM role + KSM SDK)

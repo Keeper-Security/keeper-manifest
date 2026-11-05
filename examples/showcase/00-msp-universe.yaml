@@ -1,11 +1,11 @@
 # =============================================================================
-# SHOWCASE · MSP UNIVERSE - acme-demo MSP parent tenant
+# SHOWCASE, MSP UNIVERSE - acme-demo MSP parent tenant
 # =============================================================================
 # FAMILY SUPPORT BUCKET (anchor: capability_audit.py):
 #   msp-environment.v1 ............ Commander-backed (LIVE-capable)
 #
 # 18 Managed Companies across 6 verticals (3 each):
-#   FinTech · Healthcare · Retail · SaaS · Manufacturing · Legal
+#   FinTech, Healthcare, Retail, SaaS, Manufacturing, Legal
 #
 # AUTH CONTEXT: apply this against the MSP PARENT account (MSP-admin auth).
 #   Do NOT mix MSP-admin and MC-admin operations in a single apply - see

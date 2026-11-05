@@ -1,7 +1,7 @@
 version: "3.9"
 
 # ──────────────────────────────────────────────────────────────────────────────
-# ACME Corp — Demo Application Stack
+# ACME Corp - Demo Application Stack
 # This file intentionally contains hardcoded credentials for demonstration
 # purposes.  keeper-manifest migrate scan will detect every secret below.
 # ──────────────────────────────────────────────────────────────────────────────

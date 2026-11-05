@@ -8,7 +8,7 @@ description: Install and configure the Keeper Manifest MCP server.
 ## Install
 
 ```bash
-pip install keeper-manifest-mcp-server
+uv pip install keeper-manifest-mcp-server
 ```
 
 The MCP server can run through `keeper-manifest mcp serve` or the standalone `keeper-manifest-mcp-server` package. Both expose the same read and plan tools.

@@ -6,7 +6,6 @@
 2. Alignment unit probes for Commander **18.0.13** pin + `upstream/release` wiring
    (KC-1361 CONFLICT, tree JSON ACL parse, propertyFile schema, service 429,
    NSF fixtures)
-3. WebUI migrate-apply dry-run + `"I understand"` ack tests
 
 ## Semantics
 
@@ -29,9 +28,9 @@ bash scripts/dogfood/run_dogfood.sh /tmp/my-evidence
 
 Operator lab state is mirrored in:
 
-- `~/.config/keeper-manifest/lab-pin.json`
-- DSK `~/.config/dsk/profiles/{lab,msplab}/meta.json` (`keeper_manifest_sha`)
-- Smoke `~/.config/keeper-manifest/profiles/{default,lab,msplab}.json` (`repo_sha`)
+- the keeper-manifest lab pin JSON under the operator config directory
+- DSK profile metadata for lab and msplab (`keeper_manifest_sha`)
+- smoke profile JSON for default, lab, and msplab (`repo_sha`)
 
 These should match the checkout SHA after each land. Published Commander pin remains
 `keepercommander==18.0.13`. Release-tip tree JSON ACL path is probe-gated

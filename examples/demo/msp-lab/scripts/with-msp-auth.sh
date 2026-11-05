@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-# with-msp-auth.sh — wrap any command with MSP-admin auth env vars
+# with-msp-auth.sh - wrap any command with MSP-admin auth env vars
 #
 # Resolves MSP admin credentials from KSM (set KEEPER_MANIFEST_KSM_CREDS_RECORD_UID).
 # keeper_manifest.auth.KsmLoginHelper. No local profile mutation.
@@ -17,7 +17,7 @@
 #   - ~/.keeper/ksm-config.json with lab KSM app access
 #   - keeper-manifest installed (pip install -e . from repo root, or PATH'd)
 #
-# First-run note: Commander may prompt for device approval — operator approves
+# First-run note: Commander may prompt for device approval - operator approves
 # on phone/email, after which device-token persists in ~/.keeper/.
 # ============================================================
 

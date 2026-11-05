@@ -2,7 +2,6 @@
 # Login records bound to acme-vault-sharing.yaml folder uid_ref.
 #
 # Security: credential values are intentionally empty. Two patterns:
-#   1. Post-apply: set real values via Vault Web UI or Commander
 #   2. Bulk seed:  create a companion acme-vault-records-seed.yaml with
 #                  sealed: true, add the real values, then:
 #                    keeper-manifest apply --ack-sealed acme-vault-records-seed.yaml
@@ -38,6 +37,5 @@ records:
       - type: keyPair
         label: SSH Key
         value: []
-        # SSH key pair - set post-apply via Vault Web UI (Upload key pair),
         # or include in a sealed seed manifest for unattended import.
         # NEVER put private key material in a committed manifest file.

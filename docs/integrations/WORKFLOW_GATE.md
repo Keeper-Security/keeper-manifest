@@ -50,8 +50,8 @@ For `workflow_settings` embedded on PAM resources, use `keeper-workflow.v1` frag
 ## What's supported today
 
 - **`workflow-gate.v1` offline validation** + mocks (matrix `yes` `validate/plan/mock apply` columns).
-- **`workflow-gate.v1` Commander apply/readback** via `WorkflowCreateCommand` / `WorkflowUpdateCommand` / `WorkflowDeleteCommand` / `WorkflowReadCommand` (Commander **18.0.0+**).
-- **`keeper-workflow.v1` Commander apply** (`CAPABILITY_STATUS.md` supported bullet - Commander **>= 17.2.14** / **18.0.0**).
+- **`workflow-gate.v1` Commander apply/readback** via `WorkflowCreateCommand` / `WorkflowUpdateCommand` / `WorkflowDeleteCommand` / `WorkflowReadCommand` (a Commander release that exposes the required command surface).
+- **`keeper-workflow.v1` Commander apply** (`CAPABILITY_STATUS.md` supported bullet - a Commander release that exposes `pam workflow create/update`).
 
 ## What's still upstream
 

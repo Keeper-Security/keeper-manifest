@@ -230,7 +230,7 @@ class CredentialResolver:
                     f"KSM record {ref.uid[:8]}... field {ref.field_type!r}{label_hint} is empty"
                 ),
                 next_action=(
-                    "populate the field in Keeper Web UI, or check the field_type / label"
+                    "populate the field in Keeper Vault browser, or check the field_type / label"
                 ),
             )
         return str(value)

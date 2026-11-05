@@ -7,9 +7,9 @@ description: Persona-first paths through Keeper Manifest.
 
 Keeper Manifest solves a different problem depending on who you are. Jump to yours.
 
-| You are… | You want to… | Start here |
+| You are... | You want to... | Start here |
 |---|---|---|
-| An **MSP operator** | Manage many child companies + their PAM stacks as code, spot drift per customer | [MSP / managed companies](./msp-managed-companies.md) ★ |
+| An **MSP operator** | Manage many child companies + their PAM stacks as code, spot drift per customer | [MSP / managed companies](./msp-managed-companies.md) |
 | A **PAM administrator** | Declare gateways, configs, machines, rotation and apply them repeatably | [PAM administrator](./pam-administrator.md) |
 | A **platform / DevOps engineer** | Gate Keeper changes behind PRs and CI, like any other IaC | [Platform / DevOps (CI/CD)](./platform-devops-cicd.md) |
 | A **security / compliance owner** | Keep secrets out of files, produce audit evidence, prove control | [Security & Compliance](./security-and-compliance.md) |

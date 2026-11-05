@@ -1,6 +1,6 @@
 ### Keeper Manifest MCP Server
 
-Companion package exposing a **read-only and propose-only** slice of Keeper Manifest through the [Model Context Protocol](https://modelcontextprotocol.io/) so AI clients (Claude Desktop, Cursor, ChatGPT, custom agents) can inspect manifests, run `validate` / `plan` / `apply --dry-run` via the same CLI entrypoint customers already use, and return mock governance proposals without embedding a bespoke integration. Trust split: the server keeps Commander out of the MCP process (`assert_no_apply`), shells out to `python -m keeper_manifest.cli` for native verbs, and never registers an apply tool. For lifecycle tools, reports, and KSM bus calls that run in-process inside the main repo, see [`docs/mcp/MCP_SERVER.md`](../docs/mcp/MCP_SERVER.md).
+Companion package exposing a **read-only and propose-only** slice of Keeper Manifest through the [Model Context Protocol](https://modelcontextprotocol.io/) so AI clients (Claude Desktop, Cursor, ChatGPT, custom agents) can inspect manifests, run `validate` / `plan` / `apply --dry-run` via the same CLI entrypoint customers already use, and return mock governance proposals without embedding a bespoke integration. Trust split: the server keeps Commander out of the MCP process (`assert_no_apply`), shells out to `python -m keeper_manifest.cli` for native verbs, and never registers an apply tool. For lifecycle tools, reports, and KSM bus calls that run in-process inside the main repo, see [`docs/mcp/MCP_SERVER.md`](../../docs/mcp/MCP_SERVER.md).
 
 ### About this companion
 
@@ -11,16 +11,16 @@ The server ships next to the core `keeper-manifest` distribution so teams can ad
 ### Installation
 
 ```
-pip install keeper-manifest-mcp-server
-pip install keeper-manifest
+uv pip install keeper-manifest-mcp-server
+uv tool install keeper-manifest
 ```
 
 Or from a checkout of this repository:
 
 ```
 git clone https://github.com/Keeper-Security/keeper-manifest.git
-cd keeper-manifest/keeper-manifest-mcp-server
-pip install -e ".[dev]"
+cd keeper-manifest/src/keeper-manifest-mcp-server
+uv sync --extra dev
 ```
 
 Requires Python 3.11 or newer.
@@ -45,7 +45,7 @@ Use `--test-list-tools` to print registered tool metadata as JSON and exit. Poin
 
 Registered tool names use the `keeper-manifest.` prefix (fourteen tools). Implementations map 1:1 to the modules under `keeper_manifest_mcp_server/tools/` (including `km_validate` / `km_plan` / `km_apply_dry` for CLI dispatch).
 
-1. **Manifest inspection (YAML on disk)** - `keeper-manifest.list_records`, `keeper-manifest.inspect_record`, `keeper-manifest.list_principals`, `keeper-manifest.blast_radius`: load the manifest from `KEEPER_MANIFEST_MCP_MANIFEST` or the bundled sample, list or open records with grants and metadata redacted at the boundary, and compute blast-radius style relationships. See [`docs/families/`](../docs/families/) for schema context by family.
+1. **Manifest inspection (YAML on disk)** - `keeper-manifest.list_records`, `keeper-manifest.inspect_record`, `keeper-manifest.list_principals`, `keeper-manifest.blast_radius`: load the manifest from `KEEPER_MANIFEST_MCP_MANIFEST` or the bundled sample, list or open records with grants and metadata redacted at the boundary, and compute blast-radius style relationships. See [`docs/families/`](../../docs/families/) for schema context by family.
 
 2. **Policy and refusal** - `keeper-manifest.refusal_explain`, `keeper-manifest.policy_check`: read a manifest path and return refusal rows (for example shared-credential grant counts) and an aggregated pack status.
 
@@ -53,9 +53,9 @@ Registered tool names use the `keeper-manifest.` prefix (fourteen tools). Implem
 
 4. **Validate and plan** - `keeper-manifest.validate_manifest`, `keeper-manifest.plan_manifest`, `keeper-manifest.apply_manifest_dry`: subprocess to `python -m keeper_manifest.cli validate|plan|apply --dry-run`; `plan_manifest` and `apply_manifest_dry` accept `provider` (`mock` default, `commander` optional for live planning or dry-run rehearsal against authenticated sessions in the child). Output is captured as structured fields and passed through the package redactor.
 
-5. **Family discovery** - `keeper-manifest.list_families`, `keeper-manifest.describe_family`: sorted IDs from `SCHEMA_RESOURCE_BY_FAMILY` and a short description with schema resource path (and a best-effort example path when running from a full repo checkout). Current registry size matches the core package (**55** families; see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). See [`docs/capabilities/CAPABILITY_STATUS.md`](../docs/capabilities/CAPABILITY_STATUS.md) for support tier per family.
+5. **Family discovery** - `keeper-manifest.list_families`, `keeper-manifest.describe_family`: sorted IDs from `SCHEMA_RESOURCE_BY_FAMILY` and a short description with schema resource path (and a best-effort example path when running from a full repo checkout). Current registry size matches the core package (**55** families; see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../../docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). See [`docs/capabilities/CAPABILITY_STATUS.md`](../../docs/capabilities/CAPABILITY_STATUS.md) for support tier per family.
 
-This package does **not** expose compliance report envelopes or KSM bus tools; those ship on the MCP surface documented in [`docs/mcp/MCP_SERVER.md`](../docs/mcp/MCP_SERVER.md) inside the main `keeper-manifest` install.
+This package does **not** expose compliance report envelopes or KSM bus tools; those ship on the MCP surface documented in [`docs/mcp/MCP_SERVER.md`](../../docs/mcp/MCP_SERVER.md) inside the main `keeper-manifest` install.
 
 ### Trust and security
 
@@ -64,11 +64,11 @@ This package does **not** expose compliance report envelopes or KSM bus tools; t
 ### Configuration
 
 - **`KEEPER_MANIFEST_MCP_MANIFEST`**: optional path to the YAML manifest used by inspection and propose tools; when unset, a bundled `sample.yaml` next to the package is used.
-- **Commander / `keeper-manifest`**: for `plan_manifest` or `apply_manifest_dry` with `provider=commander`, configure the child CLI the same way you would for normal Commander sessions (environment variables and session files as documented in [`docs/start/QUICK_START.md`](../docs/start/QUICK_START.md)).
+- **Commander / `keeper-manifest`**: for `plan_manifest` or `apply_manifest_dry` with `provider=commander`, configure the child CLI the same way you would for normal Commander sessions (environment variables and session files as documented in [`docs/start/QUICK_START.md`](../../docs/start/QUICK_START.md)).
 
 ### Integrations
 
-**Claude Desktop** - Add a server entry that runs this package’s executable. Example:
+**Claude Desktop** - Add a server entry that runs this package's executable. Example:
 
 ```json
 {
@@ -91,17 +91,17 @@ This package does **not** expose compliance report envelopes or KSM bus tools; t
 
 ```
 cd keeper-manifest-mcp-server
-python3 -m pytest -q
+uv run pytest -q
 ```
 
-The repository’s capability doc also suggests `pytest -q keeper-manifest-mcp-server/tests/ -k 'not live'` when running from the monorepo root.
+The repository's capability doc also suggests `pytest -q src/keeper-manifest-mcp-server/tests/ -k 'not live'` when running from the monorepo root.
 
 ### Where to read next
 
-- [`docs/capabilities/TOUR.md`](../docs/capabilities/TOUR.md) - capability overview for the underlying Keeper Manifest (this companion exposes a subset).
-- [`docs/use-cases/ai-agent-platform.md`](../docs/use-cases/ai-agent-platform.md) - AI platform persona: MCP posture, guarded execution, and how this package fits next to the main repo MCP server.
-- [`docs/mcp/MCP_SERVER.md`](../docs/mcp/MCP_SERVER.md) - in-repo MCP server tools (`validate` / `plan` / `apply`, reports, bus) for customers who need that surface.
-- [`docs/families/`](../docs/families/) - design notes and briefs for manifest families tools may mention.
+- [`docs/capabilities/TOUR.md`](../../docs/capabilities/TOUR.md) - capability overview for the underlying Keeper Manifest (this companion exposes a subset).
+- [`docs/use-cases/ai-agent-platform.md`](../../docs/use-cases/ai-agent-platform.md) - AI platform persona: MCP posture, guarded execution, and how this package fits next to the main repo MCP server.
+- [`docs/mcp/MCP_SERVER.md`](../../docs/mcp/MCP_SERVER.md) - in-repo MCP server tools (`validate` / `plan` / `apply`, reports, bus) for customers who need that surface.
+- [`docs/families/`](../../docs/families/) - design notes and briefs for manifest families tools may mention.
 
 ### About Keeper Security
 

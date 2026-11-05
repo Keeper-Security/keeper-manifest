@@ -64,7 +64,7 @@ keeper-manifest report personal-shared-candidates --json --quiet
 
 - **Persona walkthrough:** [`docs/use-cases/vault-records-admin.md`](../use-cases/vault-records-admin.md)
 - **Sample JSON:** [`examples/reports/personal-shared-sample-output.json`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/reports/personal-shared-sample-output.json)
-- **Architecture context:** [`docs/architecture/intent-vs-reality.md`](../architecture/intent-vs-reality.md)
+- **Architecture context:** [`audit-chain.md`](../architecture/audit-chain.md)
 
 ## Design notes
 

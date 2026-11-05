@@ -1,8 +1,8 @@
-# SCAFFOLD — `keeper-manifest-mcp-server/` (MCP server for Keeper Manifest (9 tools, read+propose, never apply))
+# SCAFFOLD - `keeper-manifest-mcp-server/` (MCP server for Keeper Manifest (9 tools, read+propose, never apply))
 
 **Audience:** any LLM agent working inside `keeper-manifest-mcp-server/`.
 **Status:** active
-**Pair with:** `README.md` and `../SCAFFOLD.md`.
+**Pair with:** `README.md` and the repository-root `README.md`.
 
 ## Purpose (1 paragraph)
 
@@ -10,29 +10,29 @@
 
 ## Read order (numbered)
 
-1. `README.md` — safety contract, install, tool list, and manifest configuration.
-2. `keeper_manifest_mcp_server/server.py` — MCP registration and tool dispatch.
-3. `keeper_manifest_mcp_server/safety.py` — apply-blocking invariants.
-4. `keeper_manifest_mcp_server/redact.py` — output redaction rules.
-5. `tests/test_protocol_compliance.py` — protocol and registration expectations.
+1. `README.md` - safety contract, install, tool list, and manifest configuration.
+2. `keeper_manifest_mcp_server/server.py` - MCP registration and tool dispatch.
+3. `keeper_manifest_mcp_server/safety.py` - apply-blocking invariants.
+4. `keeper_manifest_mcp_server/redact.py` - output redaction rules.
+5. `tests/test_protocol_compliance.py` - protocol and registration expectations.
 
 ## Layout (compact tree)
 
 ```text
 keeper-manifest-mcp-server/
-  README.md — user-facing server overview and safety contract
-  SCAFFOLD.md — this agent landing page
-  pyproject.toml — package metadata and dependencies
-  demo.sh — local demo helper
-  keeper_manifest_mcp_server/ — implementation package
-  keeper_manifest_mcp_server/server.py — MCP server and tool registration
-  keeper_manifest_mcp_server/tools/ — individual tool implementations
-  keeper_manifest_mcp_server/mock_provider.py — safe proposal backend
-  keeper_manifest_mcp_server/redact.py — redaction helpers
-  keeper_manifest_mcp_server/receipt.py — unsigned receipt generation
-  keeper_manifest_mcp_server/safety.py — apply-blocking checks
-  tests/ — protocol, manifest, and redaction tests
-  examples/ — Claude Desktop config and sample session
+  README.md - user-facing server overview and safety contract
+  SCAFFOLD.md - this agent landing page
+  pyproject.toml - package metadata and dependencies
+  demo.sh - local demo helper
+  keeper_manifest_mcp_server/ - implementation package
+  keeper_manifest_mcp_server/server.py - MCP server and tool registration
+  keeper_manifest_mcp_server/tools/ - individual tool implementations
+  keeper_manifest_mcp_server/mock_provider.py - safe proposal backend
+  keeper_manifest_mcp_server/redact.py - redaction helpers
+  keeper_manifest_mcp_server/receipt.py - unsigned receipt generation
+  keeper_manifest_mcp_server/safety.py - apply-blocking checks
+  tests/ - protocol, manifest, and redaction tests
+  examples/ - Claude Desktop config and sample session
 ```
 
 ## Per-folder pointers (table)
@@ -66,7 +66,7 @@ keeper-manifest-mcp-server/
 - Never add live `keeper-manifest apply`, Commander mutation, KSM write, or vault write behavior to this server; humans apply plans separately.
 - Tool output must remain redacted; add a failing test before widening any returned fields.
 - Keep compatibility with plain local invocation; client-specific registration (Claude Desktop, etc.) lives in `examples/`.
-- Use `../SCAFFOLD.md` for repository navigation and the README for package-level operational commands.
+- Use the repository-root `README.md` for repository navigation and this package README for package-level operational commands.
 
 ## Reconciliation note
 

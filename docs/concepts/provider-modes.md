@@ -8,7 +8,9 @@ description: Choose the backend Keeper Manifest runs against.
 
 Every Keeper Manifest command runs against a **provider**. Same manifest, different backend. Choose with `--provider` or the `KEEPER_MANIFEST_PROVIDER` environment variable.
 
-Read [Mental Model](mental-model) first if you want the bigger picture.
+![Choose mock, commander, or service provider mode](../assets/keeper-manifest-provider-mode-decision.svg)
+
+Read [Mental Model](mental-model.md) first if you want the bigger picture.
 
 ### Happy path
 
@@ -32,7 +34,7 @@ keeper-manifest plan my-setup.yaml --provider commander
 keeper-manifest apply my-setup.yaml --provider commander --auto-approve
 ```
 
-Use it for real applies from your desktop. Start with [Authentication](../installation-and-setup/authentication).
+Use it for real applies from your desktop. Start with [Authentication](../start/LOGIN.md).
 
 ### Advanced: Service Mode
 
@@ -47,7 +49,7 @@ Use it only when that daemon is already part of your setup.
 
 > Service mode uses one API key against one session. It is not a multi-tenant control plane, and per-customer credential scoping is not available today.
 
-Authentication for service mode lives with the daemon. For CI and headless login patterns, see [Advanced Authentication (CI / headless)](../installation-and-setup/advanced-authentication-ci-headless).
+Authentication for service mode lives with the daemon. For CI and headless login patterns, see [Authentication](../start/LOGIN.md).
 
 ### Which do I pick?
 
@@ -63,4 +65,4 @@ A Commander daemon is already running?  → service
 * Not every family is fully writable through Commander yet.
 * Unsupported capabilities show up as **conflicts** in the plan instead of failing silently.
 
-Next: use [Quick Start](../quick-start) for a first run, or go to [CI/CD Integration](../ci-cd-integration) for automation.
+Next: use [Quick Start](../start/QUICK_START.md) for a first run, or go to [GitHub Actions integration](../integrations/GITHUB_ACTIONS.md) for automation.

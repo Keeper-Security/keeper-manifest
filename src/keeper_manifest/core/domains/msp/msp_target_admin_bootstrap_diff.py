@@ -33,7 +33,7 @@ keys at load time (``extra='forbid'``) so the field-removal path should
 never fire in practice - :func:`scrub_password_fields` is the "wear two
 seat-belts" guard against a future refactor regressing the contract.
 
-See ``examples/05-msp-target-admin-bootstrap/bootstrap.py`` for the design
+See ``examples/06-msp-target-admin-bootstrap/bootstrap.py`` for the design
 rationale and enterprise_diff reference path.
 """
 

@@ -14,8 +14,8 @@ clearer impact analysis, and cleaner adoption of new Keeper capabilities.
   removed and applied again, operators get a clear map from the logical name in
   the manifest (`uid_ref`) to the previous and new Keeper record IDs, plus a
   warning when recreate would break anything that still points at the old ID.
-- **Richer impact analysis before delete or rotate.** Beyond “what else in this
-  manifest depends on this item,” impact analysis surfaces live consumers -
+- **Richer impact analysis before delete or rotate.** Beyond "what else in this
+  manifest depends on this item," impact analysis surfaces live consumers -
   shares, Secrets Manager apps, and related links - so high-risk deletes are
   visible before you confirm them.
 - **Delete remains opt-in.** Destructive apply continues to require
@@ -25,7 +25,7 @@ clearer impact analysis, and cleaner adoption of new Keeper capabilities.
 
 - **Domain and email aliases that plan cleanly.** After aliases are applied,
   plan/apply can confirm they already match the tenant (fewer noisy false
-  “change” rows).
+  "change" rows).
 - **Honest guidance when the platform cannot read something back.** Where Keeper
   does not yet return a setting in inventory (for example some enterprise policy
   fields), the plan output says so and points to the supported workaround instead
@@ -57,9 +57,9 @@ clearer impact analysis, and cleaner adoption of new Keeper capabilities.
 
 Track Commander tags vs `upstream/release`, NSF/MCP/Terraform readiness, and
 dogfood attach points in
-[`ALIGNMENT_REGISTRY.md`](../capabilities/ALIGNMENT_REGISTRY.md). Post-tag
+`ALIGNMENT_REGISTRY.md`. Post-tag
 Commander commits that are not yet on the published pin live in
-[`COMMANDER_RELEASE_BRANCH_DELTA.md`](../capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md).
+`COMMANDER_RELEASE_BRANCH_DELTA.md`.
 
 ## Recommended near-term focus
 

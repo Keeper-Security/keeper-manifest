@@ -106,27 +106,6 @@ run_pytest_case align_property_file tests/test_vault_property_file_schema.py
 run_pytest_case align_service_429 tests/test_service_mode_429_next_action.py
 run_pytest_case align_nsf_fixtures tests/test_nsf_pam_action_fixture.py tests/test_sharing_nsf_fixtures.py
 
-# --- WebUI migrate ack (from webui package) ---
-if [[ -d "${REPO_ROOT}/keeper-manifest-webui/tests" ]]; then
-  echo "== webui_migrate_ack ==" | tee -a "${EVIDENCE_DIR}/SUMMARY.md"
-  set +e
-  (
-    cd "${REPO_ROOT}/keeper-manifest-webui"
-    "${PYTHON}" -m pytest \
-      tests/test_server.py::test_migrate_apply_defaults_to_dry_run \
-      tests/test_server.py::test_migrate_apply_live_requires_ack \
-      -q --tb=line
-  ) >"${EVIDENCE_DIR}/webui_migrate_ack.log" 2>&1
-  rc=$?
-  set -e
-  if [[ ${rc} -eq 0 ]]; then
-    echo "PASS webui migrate apply dry-run + ack" | tee -a "${EVIDENCE_DIR}/SUMMARY.md"
-    pass=$((pass + 1))
-  else
-    echo "FAIL webui migrate ack rc=${rc}" | tee -a "${EVIDENCE_DIR}/SUMMARY.md"
-    fail=$((fail + 1))
-  fi
-fi
 
 {
   echo ""

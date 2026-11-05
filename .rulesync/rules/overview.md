@@ -41,27 +41,24 @@ Everything is deterministic, dry-runnable, and speaks integer exit codes.
 ## Install
 
 ```bash
-pip install -e ".[dev]"     # contributor install (this repo)
-pip install keeper-manifest # once published to PyPI
+uv sync --extra dev     # contributor install (this repo)
+uv tool install keeper-manifest # once published to PyPI
 ```
 
 ## Monorepo layout
 
 This repository carries the main `keeper-manifest` package plus three
 optional sibling distributions. The main package lives in `keeper_manifest/`.
-The siblings are [`keeper-manifest-mcp-server/`](./src/keeper-manifest-mcp-server/),
-[`keeper-manifest-webui/`](./src/keeper-manifest-webui/), and
-[`keeper-manifest-drift-watch/`](./src/keeper-manifest-drift-watch/); launchers in
+The siblings are `keeper-manifest-mcp-server/`,
+`keeper-manifest-drift-watch/`; launchers in
 this CLI hand off to those packages when installed.
 
 Sibling entry points:
 
-- MCP server: [`README.md`](./src/keeper-manifest-mcp-server/README.md),
-  [`SCAFFOLD.md`](./src/keeper-manifest-mcp-server/SCAFFOLD.md).
-- WebUI: [`README.md`](./src/keeper-manifest-webui/README.md),
-  [`SCAFFOLD.md`](./src/keeper-manifest-webui/SCAFFOLD.md).
-- Drift watch: [`README.md`](./src/keeper-manifest-drift-watch/README.md),
-  [`SCAFFOLD.md`](./src/keeper-manifest-drift-watch/SCAFFOLD.md).
+- MCP server: `README.md`,
+  `SCAFFOLD.md`.
+- Drift watch: `README.md`,
+  `SCAFFOLD.md`.
 
 ## Subcommand index
 
@@ -84,7 +81,6 @@ Sibling entry points:
 | `audit` | Replay the structured audit log of past applies. | 0 |
 | `verify` | Verify a signed JSON envelope from a previous `export`. | 0 / 1 |
 | `keeper-run` | Thin Commander pass-through (legacy convenience). | child's exit |
-| `webui` | Launcher for the sibling `keeper-manifest-webui` package. | 0 / 4 (capability) |
 | `mcp serve` | Launcher for the sibling `keeper-manifest-mcp-server` package. | 0 / 1 |
 | `spiffe-verify` | Verify a JWT-SVID against a `spiffe-binding.v1` manifest. | 0 / 1 / 5 |
 | `orient` | One-shot tenant orientation report for new operators. | 0 / 5 |
@@ -158,7 +154,7 @@ Select via `--provider {mock,commander,service}` or env var
 > api-key against one Commander session; per-MC / per-persona credential scoping
 > is **not** available today (roadmap: an MCP front-door). Do not present it as a
 > multi-tenant MSP control plane. See
-> [`docs/capabilities/COMMANDER_SERVICE_MODE.md`](./docs/capabilities/COMMANDER_SERVICE_MODE.md).
+> `docs/capabilities/COMMANDER_SERVICE_MODE.md`.
 
 ## Authentication
 
@@ -200,7 +196,7 @@ mkdocs build. All checks must pass before a change lands.
 
 Live tenant tests (`pytest tests/live/`) are skipped by default; opt in with
 `KEEPER_MANIFEST_LIVE_TENANT=1` plus the env vars in
-[`docs/operations/LIVE_TEST_RUNBOOK.md`](./docs/operations/LIVE_TEST_RUNBOOK.md).
+[`docs/operations/testing.md`](../../docs/operations/testing.md).
 
 ## Security defaults
 
@@ -218,20 +214,18 @@ The agent broker (`keeper-manifest run`) is **fail-closed**:
 - `--max-seconds` requires `IntRange(min=1)`.
 
 The `pre-commit` verb refuses to overwrite hooks not installed by
-Keeper Manifest. The sibling `keeper-manifest-webui` distribution
 defends against DNS-rebinding via a Host-header allowlist (loopback by
 default). All inbound webhook integrations fail closed when their
-`*_WEBHOOK_SECRET` env var is unset. See [`SECURITY.md`](./SECURITY.md)
+`*_WEBHOOK_SECRET` env var is unset. See `SECURITY.md`
 for the full posture.
 
 ## Manifest families (58 total)
 
-See [`docs/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](./docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
-for the family×verb matrix,
-[`docs/CAPABILITY_STATUS.md`](./docs/capabilities/CAPABILITY_STATUS.md) for the row-by-row
-support contract, and [`docs/PAM_PARITY_PROGRAM.md`](./docs/capabilities/PAM_PARITY_PROGRAM.md)
-for per-family parity-bar status. The auto-generated Commander upstream
-surface snapshot at [`docs/CAPABILITY_MATRIX.md`](./docs/capabilities/CAPABILITY_MATRIX.md)
+See `docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`
+for the family×verb matrix and
+`docs/capabilities/CAPABILITY_STATUS.md` for the row-by-row
+support contract and per-family parity-bar status. The auto-generated Commander upstream
+surface snapshot at `docs/capabilities/CAPABILITY_MATRIX.md`
 is the *upstream verb table*, not a per-family matrix. The most-used:
 
 - `pam-environment.v1`, `pam-connection-profile.v1`, `gateway-ha.v1`
@@ -260,14 +254,14 @@ matrix, ADRs, live-proof) stay repo-native.
 
 | Question | Read |
 |---|---|
-| What is this and does it duplicate Keeper-native? | [`keeper-alignment/index.md`](docs/keeper-alignment/index.md) |
-| Pitch / executive summary | [`docs/about/PITCH_EXEC_SUMMARY.md`](./docs/about/PITCH_EXEC_SUMMARY.md) |
-| Roadmap / Commander alignment scorecard | [`docs/capabilities/ALIGNMENT_REGISTRY.md`](./docs/capabilities/ALIGNMENT_REGISTRY.md) |
-| Commander release-branch delta (post-tag) | [`docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md`](./docs/capabilities/COMMANDER_RELEASE_BRANCH_DELTA.md) |
-| Folder-by-folder navigation | [`LLM_SCAFFOLD.md`](./docs/LLM_SCAFFOLD.md) and `SCAFFOLD.md` files in every package |
-| Architecture | [`README.md`](./README.md) "Architecture, in one paragraph" |
-| Live test runbook | [`docs/operations/LIVE_TEST_RUNBOOK.md`](./docs/operations/LIVE_TEST_RUNBOOK.md) |
-| Threat model + security | [`SECURITY.md`](./SECURITY.md) and [`docs/security/threat-model.md`](./docs/security/threat-model.md) |
+| What is this and does it duplicate Keeper-native? | `README.md` and `docs/concepts/family-maturity.md` |
+| Pitch / executive summary | `README.md` |
+| Roadmap / Commander alignment scorecard | `docs/capabilities/COMPATIBILITY.md` |
+| Commander release-branch delta (post-tag) | `docs/capabilities/COMPATIBILITY.md` |
+| Folder-by-folder navigation | `LLM_SCAFFOLD.md` and `SCAFFOLD.md` files in every package |
+| Architecture | `README.md` "Architecture, in one paragraph" |
+| Live test runbook | [`docs/operations/testing.md`](../../docs/operations/testing.md) |
+| Threat model + security | `SECURITY.md` and `docs/security/threat-model.md` |
 
 ## Known gaps (honest registry)
 

@@ -1,11 +1,11 @@
 # Terraform and OpenTofu - infra plus Keeper intent side by side
 
-**Integration target:** Terraform / OpenTofu (registry Keeper provider or in-repo scaffolding under `terraform/`)  
+**Integration target:** Terraform / OpenTofu (registry Keeper provider or in-repo scaffolding under `integrations/terraform/`)  
 **Support classification:** `keeper-terraform.v1` shells out to **`terraform` CLI** - **not Commander-backed**. Core PAM/Vault manifests remain Commander-backed independently. [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) (**Not planned**) documents this split.
 
 ## What this gives you
 
-Use Terraform/OpenTofu for cloud infrastructure primitives and selectively use Keeper Manifest for Keeper tenant semantics (`pam-environment.v1`, `keeper-vault.v1`, `keeper-ksm.v1`, MSP families, …) with clear writer ownership markers. `keeper-terraform.v1` documents directional mappings (`tf_source`, `keeper_manifest_source`, declared **bidirectional** comparisons) while still delegating execution to Terraform’s **`plan`/`apply`**.
+Use Terraform/OpenTofu for cloud infrastructure primitives and selectively use Keeper Manifest for Keeper tenant semantics (`pam-environment.v1`, `keeper-vault.v1`, `keeper-ksm.v1`, MSP families, ...) with clear writer ownership markers. `keeper-terraform.v1` documents directional mappings (`tf_source`, `keeper_manifest_source`, declared **bidirectional** comparisons) while still delegating execution to Terraform's **`plan`/`apply`**.
 
 Flows are **intent out** toward Terraform artifacts (generated HCL) without Keeper Manifest rewriting Terraform state.
 
@@ -37,7 +37,7 @@ resource_mappings:
 Operational hand-off:
 
 ```bash
-terraform -chdir=terraform/acme output -json > /tmp/acme.tfoutputs.json
+terraform -chdir=integrations/terraform/acme output -json > /tmp/acme.tfoutputs.json
 # Values feed YAML via your templating; then:
 keeper-manifest validate manifests/acme-pam.yaml
 keeper-manifest --provider commander plan manifests/acme-pam.yaml --json
@@ -45,8 +45,8 @@ keeper-manifest --provider commander plan manifests/acme-pam.yaml --json
 
 ## What's supported today
 
-- Module scaffolds, examples, and bridges under [`terraform/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/terraform/) (see [`terraform/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/terraform/README.md)).
-- Official registry provider documentation for Keeper’s Terraform offerings, including “Commander provider” lineage where named by the registry.
+- Module scaffolds, examples, and bridges under [`integrations/terraform/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/integrations/terraform/) (see [`integrations/terraform/README.md`](../../integrations/terraform/README.md)).
+- Official registry provider documentation for Keeper's Terraform offerings, including "Commander provider" lineage where named by the registry.
 - `keeper-terraform.v1` mapping manifest validation + codegen path that feeds Terraform workspaces after operator review (**matrix marks `partial`/`warning` interplay**).
 
 ## What's still upstream
@@ -62,8 +62,8 @@ Declarative `apply(commander)` does **not** exist for `keeper-terraform.v1`; Ter
 ## Try it
 
 ```bash
-keeper-manifest validate terraform/examples/acme-keeper-mapping.yaml  # illustrative path - adjust to repo fixtures
-terraform -chdir=terraform/acme plan
+keeper-manifest validate integrations/terraform/examples/acme-keeper-mapping.yaml  # illustrative path - adjust to repo fixtures
+terraform -chdir=integrations/terraform/acme plan
  keeper-manifest --provider mock plan manifests/acme-shared-intent.yaml --json | jq '.summary'
 ```
 

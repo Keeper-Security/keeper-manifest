@@ -1,5 +1,5 @@
 # =============================================================================
-# PERSONA · CUSTOMER (per-MC) ADMIN
+# PERSONA, CUSTOMER (per-MC) ADMIN
 # =============================================================================
 # WHO: the administrator inside a single Managed Company (Apex Payments).
 # AUTH CONTEXT: MC-ADMIN auth (NOT MSP-parent). Manages only their own org.

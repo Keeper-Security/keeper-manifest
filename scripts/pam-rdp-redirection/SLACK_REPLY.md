@@ -11,10 +11,10 @@ Todd - here you go. Two scripts plus a README in `scripts/pam-rdp-redirection/`:
 Workflow:
 
 ```
-pip install keepercommander
-python scripts/pam-rdp-redirection/set_rdp_redirection.py --inspect | head -60
+uv pip install keepercommander
+uv run python scripts/pam-rdp-redirection/set_rdp_redirection.py --inspect | head -60
 # note the exact key name your tenant uses (release-dependent), then:
-python scripts/pam-rdp-redirection/set_rdp_redirection.py \
+uv run python scripts/pam-rdp-redirection/set_rdp_redirection.py \
     --folder-uid <YOUR_SHARED_FOLDER_UID> \
     --field enable_drive_redirection=true \
     --dry-run

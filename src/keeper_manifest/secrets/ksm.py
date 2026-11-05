@@ -37,7 +37,7 @@ auditing / logging.
 Field-name conventions
 ----------------------
 
-The Commander admin-login record produced by the Keeper Web UI carries
+The Commander admin-login record produced by the Keeper Vault browser carries
 typed fields ``login`` (email), ``password``, and ``oneTimeCode``
 (``otpauth://`` URI). :func:`load_keeper_login_from_ksm` defaults to
 those names but accepts overrides via the ``KEEPER_MANIFEST_KSM_*_FIELD``
@@ -145,7 +145,7 @@ def _import_ksm_core() -> Any:
     except ImportError as exc:
         raise CapabilityError(
             reason=f"keeper_secrets_manager_core is required for KSM-backed access: {exc}",
-            next_action="pip install 'keeper-manifest[ksm]' (or pip install keeper-secrets-manager-core>=17)",
+            next_action="uv pip install 'keeper-manifest[ksm]' (or pip install keeper-secrets-manager-core>=17)",
         ) from exc
     return keeper_secrets_manager_core, FileKeyValueStorage
 
@@ -427,7 +427,7 @@ class KsmSecretStore:
         raise CapabilityError(
             reason=(f"KSM record {uid[:6]}... has no field type={field_type!r} label={label!r}"),
             next_action=(
-                "verify the field exists on the record (Keeper Web UI → record → fields), "
+                "verify the field exists on the record (Keeper Vault browser → record → fields), "
                 "or drop the label to take the first matching typed field"
             ),
         )
@@ -497,7 +497,7 @@ def load_keeper_login_from_ksm(
                 f"{login_field!r} / {password_field!r} / {totp_field!r}"
             ),
             next_action=(
-                "populate the record's typed fields via Keeper Web UI, or override "
+                "populate the record's typed fields via Keeper Vault browser, or override "
                 "field names via KEEPER_MANIFEST_KSM_LOGIN_FIELD / "
                 "KEEPER_MANIFEST_KSM_PASSWORD_FIELD / KEEPER_MANIFEST_KSM_TOTP_FIELD"
             ),

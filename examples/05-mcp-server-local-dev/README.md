@@ -14,7 +14,7 @@ two records. Secret values are intentionally absent.
 
 ```bash
 cd keeper-manifest-mcp-server
-pip install -e ".[dev,test]"
+uv sync --extra dev --extra test
 keeper-manifest-mcp-server --test-list-tools
 ```
 

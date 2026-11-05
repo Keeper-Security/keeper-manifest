@@ -32,7 +32,6 @@ task install
 
 1. Runs `uv sync --all-extras --dev` - installs the root package plus the
    `keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`, and
-   `keeper-manifest-webui` workspace members, editable, along with `prek` and
    `detect-secrets`.
 2. Installs the [prek](https://github.com/j178/prek) git hooks (lint/format/mypy
    on commit, Conventional Commit format on the commit message).
@@ -71,7 +70,7 @@ uv run pytest -q tests/path/to/specific_test.py
 
 - `uv run detect-secrets audit .secrets.baseline` - no unaudited high-confidence findings
 
-Live tenant tests are opt-in. Do not run them unless you have Keeper-approved credentials for the target tenant and have read [`docs/operations/LIVE_TEST_RUNBOOK.md`](./docs/operations/LIVE_TEST_RUNBOOK.md).
+Live tenant tests are opt-in. Do not run them unless you have Keeper-approved credentials for the target tenant and have read [`docs/operations/testing.md`](docs/operations/testing.md).
 
 ## Supported families for community PRs
 

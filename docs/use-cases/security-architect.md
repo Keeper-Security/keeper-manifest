@@ -60,7 +60,7 @@ Approve apply only once refusal + MCP policy checks satisfy your control matrix.
 - [`../security/threat-model.md`](../security/threat-model.md)
 - [`../security/POLICY_AS_CODE.md`](../security/POLICY_AS_CODE.md)
 - [`../families/DRIFT_WATCH.md`](../families/DRIFT_WATCH.md)
-- [`../../keeper-manifest-mcp-server/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/README.md)
+- [`../../src/keeper-manifest-mcp-server/README.md`](../../src/keeper-manifest-mcp-server/README.md)
 
 ## Verification status
 

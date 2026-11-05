@@ -1,12 +1,12 @@
 # Keeper Manifest - MSP Showcase
 
-A comprehensive, **sanitized**, layered manifest set exercising **all 58**
+A **sanitized**, layered manifest set exercising **all 58**
 manifest families against a fictional MSP (`acme-demo`) with **18 Managed
-Companies (MCs)** across **6 verticals** (FinTech · Healthcare · Retail · SaaS
-· Manufacturing · Legal - 3 MCs each).
+Companies (MCs)** across **6 verticals** (FinTech, Healthcare, Retail, SaaS
+, Manufacturing, Legal - 3 MCs each).
 
 > **OFFLINE / PUBLIC examples.** Every value is illustrative. No real UIDs,
-> emails, IPs, or KSM record UIDs. Emails use `@example.com` / `@augenblik.eu`,
+> emails, IPs, or KSM record UIDs. Emails use `@example.com`,
 > record UIDs use `REPLACE_WITH_YOUR_*`, IPs use RFC-5737 ranges
 > (`192.0.2.0/24`). `manager:` marker = `keeper-manifest-showcase`.
 
@@ -24,13 +24,13 @@ All 95 manifests in this tree validate clean under the mock provider.
 
 | Layer | Path | Schema(s) | Auth context | Purpose |
 |---|---|---|---|---|
-| **0 · Universe** | `00-msp-universe.yaml` | `msp-environment.v1` | **MSP-admin** | The 18 MCs, plans, seats, add-ons. The root of the demo. |
-| **1 · Bootstrap** | `bootstrap/<mc>.yaml` (18) | `msp-target-admin-bootstrap.v1` | **MSP-admin** | One target-admin per MC, `admin: true`, TOTP enrol, reserved-domain email. Run **after** the universe, **before** any per-MC stack. |
-| **2 · Shared infra** | `shared/01-gateways.yaml`, `shared/02-ksm-platform-apps.yaml` | `pam-environment.v1`, `keeper-ksm.v1` | **MSP-admin** | Shared PAM gateways (4) + platform KSM apps (CI / drift-watch / MCP). |
-| **3 · Per-MC stacks** | `per-mc/<vertical>/*.yaml` | 35 families | **MC-admin** | One representative MC per vertical drives the 20 Commander-backed + 15 partial families. |
-| **4 · Personas** | `personas/*.yaml` + `personas/README.md` | 9 families | mixed (per-file) | One slice per operator persona - the "who runs what" view. |
-| **5 · Non-MSP MC** | `non-msp-mc/<company>/*.yaml` + README | enterprise/pam/ksm/vault/rotation/siem | **MC-admin** | 2-3 STANDALONE enterprise customers - same families, no MSP parent. |
-| **6 · Roadmap-gap** | `roadmap-gap/*.yaml` (20) | 16 upstream-gap + 2 REST/env + 2 CLI-shim | n/a (mock/plan only) | `# STATUS: ROADMAP` slices - validate + mock plan ONLY, never live. |
+| **0, Universe** | `00-msp-universe.yaml` | `msp-environment.v1` | **MSP-admin** | The 18 MCs, plans, seats, add-ons. The root of the demo. |
+| **1, Bootstrap** | `bootstrap/<mc>.yaml` (18) | `msp-target-admin-bootstrap.v1` | **MSP-admin** | One target-admin per MC, `admin: true`, TOTP enrol, reserved-domain email. Run **after** the universe, **before** any per-MC stack. |
+| **2, Shared infra** | `shared/01-gateways.yaml`, `shared/02-ksm-platform-apps.yaml` | `pam-environment.v1`, `keeper-ksm.v1` | **MSP-admin** | Shared PAM gateways (4) + platform KSM apps (CI / drift-watch / MCP). |
+| **3, Per-MC stacks** | `per-mc/<vertical>/*.yaml` | 35 families | **MC-admin** | One representative MC per vertical drives the 20 Commander-backed + 15 partial families. |
+| **4, Personas** | `personas/*.yaml` + `personas/README.md` | 9 families | mixed (per-file) | One slice per operator persona - the "who runs what" view. |
+| **5, Non-MSP MC** | `non-msp-mc/<company>/*.yaml` + README | enterprise/pam/ksm/vault/rotation/siem | **MC-admin** | 2-3 STANDALONE enterprise customers - same families, no MSP parent. |
+| **6, Roadmap-gap** | `roadmap-gap/*.yaml` (20) | 16 upstream-gap + 2 REST/env + 2 CLI-shim | n/a (mock/plan only) | `# STATUS: ROADMAP` slices - validate + mock plan ONLY, never live. |
 
 ---
 
@@ -102,9 +102,9 @@ that company's own admin auth.
 
 ## Per-family support-bucket coverage (all 58)
 
-Buckets (from `capability_audit.py`): **CB** = Commander-backed (live-capable) ·
-**P** = partial (live with caveats) · **RE** = REST/env-only · **CS** = CLI-shim
-(mock only) · **RG** = upstream-gap ROADMAP (mock/plan only).
+Buckets (from `capability_audit.py`): **CB** = Commander-backed (live-capable) ,
+**P** = partial (live with caveats), **RE** = REST/env-only, **CS** = CLI-shim
+(mock only), **RG** = upstream-gap ROADMAP (mock/plan only).
 
 ### Commander-backed - 20 (live-capable)
 
@@ -194,12 +194,12 @@ Buckets (from `capability_audit.py`): **CB** = Commander-backed (live-capable) �
 
 | Vertical | Managed Companies |
 |---|---|
-| FinTech | Meridian Trust Partners · Apex Payment Solutions · Cornerstone Credit Union |
-| Healthcare | Helix Diagnostics Inc · Cardeon Medical Systems · PacificCare Clinics |
-| Retail | Elevate Commerce Group · Nordic Goods Co · Prism Marketplace |
-| SaaS | Stackwise Labs · Aurea Analytics · Nexbridge Systems |
-| Manufacturing | Irongate Fabrication · Lumina Packaging · Tethys Controls |
-| Legal | Hartwell & Crane LLP · Veritas Compliance Group · Quorum Advisory Partners |
+| FinTech | Meridian Trust Partners, Apex Payment Solutions, Cornerstone Credit Union |
+| Healthcare | Helix Diagnostics Inc, Cardeon Medical Systems, PacificCare Clinics |
+| Retail | Elevate Commerce Group, Nordic Goods Co, Prism Marketplace |
+| SaaS | Stackwise Labs, Aurea Analytics, Nexbridge Systems |
+| Manufacturing | Irongate Fabrication, Lumina Packaging, Tethys Controls |
+| Legal | Hartwell & Crane LLP, Veritas Compliance Group, Quorum Advisory Partners |
 
 Per-MC stacks use **one representative MC per vertical** to keep the family
 matrix readable; the pattern copies to the other two MCs in each vertical by

@@ -6,7 +6,7 @@
 
 Families such as `compliance-bundle.v1`, `continuous-evidence-stream.v1`, `cmmc-profile.v1`, and `dora-profile.v1` **validate and plan with mock / offline apply surfaces**. `compliance-bundle.v1` generates evidence files from Commander reports; continuous evidence, CMMC, and DORA remain dry-run mapping/schedule lanes until Keeper compliance APIs reach GA. AI Act and PQC profiles remain mock-only governance contracts.
 
-Practical takeaway: auditors still receive trustworthy **schema validation + deterministic plan summaries** plus **automated Collector JSON** from bundled `keeper-manifest report` invocations referenced under each manifest’s `controls[]` block (`report`, `report_args`, `evidence_file` triples documented in [`../../examples/compliance/compliance-bundle.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/compliance/compliance-bundle.yaml)).
+Practical takeaway: auditors still receive trustworthy **schema validation + deterministic plan summaries** plus **automated Collector JSON** from bundled `keeper-manifest report` invocations referenced under each manifest's `controls[]` block (`report`, `report_args`, `evidence_file` triples documented in [`../../examples/compliance/compliance-bundle.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/compliance/compliance-bundle.yaml)).
 
 ## Snapshot your existing tenant
 

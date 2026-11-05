@@ -28,7 +28,6 @@ Rules you must not break:
    names still exist before using them. Never hand-edit a `version = "..."`
    line in any of the four `pyproject.toml` files (root,
    `src/keeper-manifest-mcp-server`, `src/keeper-manifest-drift-watch`,
-   `src/keeper-manifest-webui`) outside that script.
 3. Never touch the pinned `keepercommander==X.Y.Z` runtime dependency - that
    moves separately via `scripts/sync_upstream.py`, on its own schedule.
 4. rc tags (`vX.Y.Z-rcN`) are plain git tags with no GitHub Release object -
@@ -49,7 +48,7 @@ Rules you must not break:
 Verification after a publish:
 
 ```bash
-pip install --upgrade keeper-manifest
+uv pip install keeper-manifest
 keeper-manifest --version
 ```
 
