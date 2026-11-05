@@ -233,7 +233,7 @@ vault_credential_ref: "UID:record-field"
 
 ## Security posture
 
-Security posture is summarized in [`SECURITY.md`](../SECURITY.md), with the resolved findings below kept as the reviewer-facing audit trail.
+Security posture is summarized in [`SECURITY.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md), with the resolved findings below kept as the reviewer-facing audit trail.
 
 ### Resolved findings
 

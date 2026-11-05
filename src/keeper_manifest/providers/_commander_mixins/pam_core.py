@@ -1049,8 +1049,17 @@ class _PamCoreMixin:
         """Return PAM configuration rows using Commander's JSON output (cached per session)."""
         return self._pam_core_handler().pam_config_rows()
 
-    def _try_native_pam_project_export(self, project_uid: str) -> dict[str, Any] | None:
+    def _try_native_pam_project_export(
+        self,
+        project_uid: str,
+        *,
+        owned_only: bool = False,
+    ) -> dict[str, Any] | None:
         """Try Commander's native PAM project export command."""
+        if owned_only:
+            return self._pam_core_handler().try_native_pam_project_export(
+                project_uid, owned_only=True
+            )
         return self._pam_core_handler().try_native_pam_project_export(project_uid)
 
     def _synthesise_pam_project_export(self, project_uid: str) -> dict[str, Any]:

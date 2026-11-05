@@ -392,8 +392,10 @@ def _fetch_custom_type_fields(config_path: Path, type_name: str) -> list[dict[st
     if type_name in _RECORD_TYPE_CACHE:
         return _RECORD_TYPE_CACHE[type_name]
     stderr_console = Console(stderr=True)
+    cmd_adopt_mod = sys.modules.get("keeper_manifest.cli.cmd_adopt")
+    open_session = getattr(cmd_adopt_mod, "_open_commander_session", _open_commander_session)
     try:
-        params = _open_commander_session(str(config_path))
+        params = open_session(str(config_path))
         fields = _resolve_from_record_type_cache(params, type_name, stderr_console)
     except ImportError as exc:
         stderr_console.print(

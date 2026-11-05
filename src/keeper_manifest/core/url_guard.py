@@ -218,14 +218,9 @@ def safe_urlopen(url_or_request: str | urllib.request.Request, *, timeout: float
     if parsed.port:
         netloc = f"{url_ip}:{parsed.port}"
 
-    new_url = urllib.parse.urlunparse((
-        parsed.scheme,
-        netloc,
-        parsed.path,
-        parsed.params,
-        parsed.query,
-        parsed.fragment
-    ))
+    new_url = urllib.parse.urlunparse(
+        (parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment)
+    )
 
     new_req = urllib.request.Request(
         new_url,
@@ -233,7 +228,7 @@ def safe_urlopen(url_or_request: str | urllib.request.Request, *, timeout: float
         headers=req.headers,
         origin_req_host=req.origin_req_host,
         unverifiable=req.unverifiable,
-        method=req.get_method()
+        method=req.get_method(),
     )
     if not new_req.has_header("Host"):
         new_req.add_unredirected_header("Host", parsed.netloc)

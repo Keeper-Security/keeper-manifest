@@ -231,7 +231,7 @@ def compute_diff(
             )
 
     reference_only_uid_refs: set[str] = set()
-    for cfg in (manifest_data.get("pam_configurations") or []):
+    for cfg in manifest_data.get("pam_configurations") or []:
         if cfg.get("mode") == "reference_existing":
             reference_only_uid_refs.add(cfg["uid_ref"])
 
@@ -281,7 +281,9 @@ def compute_overlay_diff(
         if k in write_only_keys and got is None:
             continue
         if isinstance(want, dict):
-            if not isinstance(got, dict) or compute_overlay_diff(got, want, ignored_keys, write_only_keys):
+            if not isinstance(got, dict) or compute_overlay_diff(
+                got, want, ignored_keys, write_only_keys
+            ):
                 changed.append(k)
         elif got != want:
             changed.append(k)
@@ -1149,9 +1151,7 @@ def _compute_diff_fields_for_resource(
     else:
         strategy_cls = _RESOURCE_DIFF_STRATEGIES.get(resource_type, DefaultDiffStrategy)
         strategy = strategy_cls()
-    return strategy.compute_fields(
-        live.payload, payload, marker=live.marker, uid_ref=uid_ref
-    )
+    return strategy.compute_fields(live.payload, payload, marker=live.marker, uid_ref=uid_ref)
 
 
 def _normalize_vault_login_custom_before_after(

@@ -211,7 +211,6 @@ def test_from_pam_import_json_lifts_hashicorp_config_type_to_environment() -> No
     assert validate_manifest(lifted) == "pam-environment.v1"
 
 
-
 # ---------------------------------------------------------------------------
 # load_manifest_string
 

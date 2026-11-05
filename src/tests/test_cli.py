@@ -56,7 +56,7 @@ def test_validate_json_pam_offline(minimal_manifest_path: Path) -> None:
 
 def test_validate_json_scaffold_vault() -> None:
     repo_root = Path(__file__).resolve().parents[2]
-    path = repo_root / "examples" / "scaffold_only" / "vaultMinimal.yaml"
+    path = repo_root / "examples" / "scaffold-only" / "vaultMinimal.yaml"
     result = _run(["validate", str(path), "--json"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output.strip())
@@ -70,7 +70,7 @@ def test_validate_json_scaffold_vault() -> None:
 
 def test_validate_json_scaffold_vault_one_login() -> None:
     repo_root = Path(__file__).resolve().parents[2]
-    path = repo_root / "examples" / "scaffold_only" / "vaultOneLogin.yaml"
+    path = repo_root / "examples" / "scaffold-only" / "vaultOneLogin.yaml"
     result = _run(["validate", str(path), "--json"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output.strip())
@@ -80,7 +80,7 @@ def test_validate_json_scaffold_vault_one_login() -> None:
 
 
 def _vault_minimal_path() -> Path:
-    return Path(__file__).resolve().parents[2] / "examples" / "scaffold_only" / "vaultMinimal.yaml"
+    return Path(__file__).resolve().parents[2] / "examples" / "scaffold-only" / "vaultMinimal.yaml"
 
 
 def test_validate_vault_online_requires_commander() -> None:

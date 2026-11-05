@@ -427,7 +427,7 @@ class PamCoreHandler:
             return rows
 
         @translates_commander_errors(
-            action_name="discover_managed_companies",
+            action_name="MSP managed-company discover",
             family="pam-environment.v1",
             next_action="ensure MSP admin session; run `keeper msp-down` then retry",
         )
@@ -1829,6 +1829,7 @@ class PamCoreHandler:
 
     def pam_gateway_rows_with_params(self, params: Any) -> list[dict[str, str]]:
         """Return gateway rows using MC-scoped KeeperParams from _with_mc_context."""
+
         @translates_commander_errors(
             action_name="pam_gateway_rows_with_params",
             family="pam-environment.v1",
@@ -1938,7 +1939,12 @@ class PamCoreHandler:
         return rows
 
     # ── PROJECT EXPORT / SCAFFOLD READBACK ──────────────────────────────────────
-    def try_native_pam_project_export(self, project_uid: str) -> dict[str, Any] | None:
+    def try_native_pam_project_export(
+        self,
+        project_uid: str,
+        *,
+        owned_only: bool = False,
+    ) -> dict[str, Any] | None:
         """Try Commander's native PAM project export command."""
         if not self._supports_pam_project_export():
             return None
@@ -1946,7 +1952,7 @@ class PamCoreHandler:
             from keeper_manifest.providers.commander_version import supports_export_owned_only
 
             cmd = ["pam", "project", "export", "--project-uid", project_uid]
-            if supports_export_owned_only():
+            if owned_only and supports_export_owned_only():
                 cmd.append("--owned-only")
             raw = self._run_cmd(cmd)
             data = _load_json(

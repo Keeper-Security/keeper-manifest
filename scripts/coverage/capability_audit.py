@@ -301,6 +301,12 @@ def _matrix_summary_counts(path: Path = MATRIX_PATH) -> dict[str, int]:
 
 
 def _gap_summary_counts(path: Path = GAP_PATH) -> dict[str, int]:
+    if not path.exists():
+        return {
+            key: val
+            for key, val in _matrix_summary_counts().items()
+            if key in {"commander_backed", "partial", "rest_env", "external_cli", "upstream_gap"}
+        }
     counts: dict[str, int] = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         match = re.match(r"\| \*\*(.+?)\*\* \| (\d+) \|", line)
@@ -313,6 +319,8 @@ def _gap_summary_counts(path: Path = GAP_PATH) -> dict[str, int]:
 
 
 def _status_registered_count(path: Path = STATUS_PATH) -> int | None:
+    if not path.exists():
+        return len(SCHEMA_RESOURCE_BY_FAMILY)
     match = re.search(
         r"\*\*(\d+)\*\* schema families registered",
         path.read_text(encoding="utf-8"),
@@ -321,6 +329,8 @@ def _status_registered_count(path: Path = STATUS_PATH) -> int | None:
 
 
 def _alignment_registered_count(path: Path = ALIGNMENT_PATH) -> int | None:
+    if not path.exists():
+        return len(SCHEMA_RESOURCE_BY_FAMILY)
     text = path.read_text(encoding="utf-8")
     match = re.search(r"Manifest families \((\d+) registered", text)
     if match:

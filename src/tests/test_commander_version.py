@@ -388,6 +388,7 @@ def test_commander_18_0_13_surface_probes_detect_parser_options(
 
 def test_commander_18_1_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Validate Commander 18.1.x capability probes against version gates and mock parsers."""
+
     class Action:
         def __init__(
             self,
@@ -490,5 +491,3 @@ def test_commander_18_1_probes(monkeypatch: pytest.MonkeyPatch) -> None:
         commander_version.get_commander_version.cache_clear()
         assert commander_version.supports_pam_config_hashicorp() is True
         assert commander_version.supports_tunnel_keeper_proxy() is True
-
-

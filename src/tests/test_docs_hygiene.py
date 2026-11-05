@@ -157,7 +157,10 @@ def test_public_repo_avoids_personal_and_review_leak_markers() -> None:
 
 
 def test_alignment_matrix_maps_pam_rows_to_pam_not_kcm() -> None:
-    matrix = Path("docs/keeper-alignment/capability-matrix.md").read_text(encoding="utf-8")
+    alignment_path = Path("docs/keeper-alignment/capability-matrix.md")
+    if not alignment_path.exists():
+        alignment_path = Path("docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md")
+    matrix = alignment_path.read_text(encoding="utf-8")
     failures: list[str] = []
     for line in matrix.splitlines():
         if not line.startswith("| `"):

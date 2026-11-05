@@ -52,7 +52,7 @@ Dual MCP posture:
 python3 -m keeper_manifest.cli mcp serve
 ```
 
-Trusted tools ship inside this repo ([`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md)). Companion governance-heavy tools live in `keeper-manifest-mcp-server` and must be pinned independently for read/propose segregation ([`../../src/keeper-manifest-mcp-server/README.md`](../../src/keeper-manifest-mcp-server/README.md)). Untrusted LLM clients stay on read/propose-class tools; **`auto_approve` stays off** for apply shims without explicit human approval workflows.
+Trusted tools ship inside this repo ([`../mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md)). Companion governance-heavy tools live in `keeper-manifest-mcp-server` and must be pinned independently for read/propose segregation ([`src/keeper-manifest-mcp-server/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/README.md)). Untrusted LLM clients stay on read/propose-class tools; **`auto_approve` stays off** for apply shims without explicit human approval workflows.
 
 ## Combining families
 

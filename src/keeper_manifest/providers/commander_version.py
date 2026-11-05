@@ -377,9 +377,7 @@ def supports_export_owned_only() -> bool:
     """Probe the imported package for ``export --owned-only`` support (18.1.2+)."""
     if get_commander_version() < (18, 1, 2):
         return False
-    command_cls = _command_class(
-        "keepercommander.importer.commands", "RecordExportCommand"
-    )
+    command_cls = _command_class("keepercommander.importer.commands", "RecordExportCommand")
     if command_cls is None:
         return False
     parser = _command_parser(command_cls)

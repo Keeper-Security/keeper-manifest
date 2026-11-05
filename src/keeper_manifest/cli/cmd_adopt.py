@@ -13,6 +13,7 @@ Run-dir layout expected::
     ├── audit.log                # or records_export/audit.log
     └── SHA256SUMS.txt
 """
+
 from __future__ import annotations
 
 from keeper_manifest.core.adoption import (
@@ -128,33 +129,92 @@ DEFAULT_MAX_ARTIFACT_BYTES = 100 * 1024 * 1024
 DEFAULT_MAX_ARTIFACT_DEPTH = 64
 DEFAULT_MAX_MANIFEST_CSV_ROWS = 1000000
 DEFAULT_MAX_SIGNATURE_PUBKEY_BYTES = 16 * 1024
-DEFAULT_COMMANDER_SERVER_ALLOWLIST = ('keepersecurity.com', 'keepersecurity.eu', 'keepersecurity.com.au', 'govcloud.keepersecurity.us')
+DEFAULT_COMMANDER_SERVER_ALLOWLIST = (
+    "keepersecurity.com",
+    "keepersecurity.eu",
+    "keepersecurity.com.au",
+    "govcloud.keepersecurity.us",
+)
 _LOG = get_logger(__name__)
-_SOURCE_UID_PATTERN = re.compile('^[A-Za-z0-9_-]{1,64}$')
-_SHA256SUMS_PATH_PATTERN = re.compile('^[A-Za-z0-9_./-]+$')
-_SUPPORTED_CONTRACT_VERSIONS = {'1.0', '1.1'}
-_DEFAULT_CONTRACT_VERSION = '1.0'
-_SUPPORTED_INVENTORY_SCHEMA_VERSIONS = frozenset({'1.0', '1.1'})
-_RECORDS_EXPORT_DIR_NAMES = ('records_export', 'records-export')
-_REQUIRED_SHA256SUM_FILES = frozenset({'inventory.json', 'manifest.csv', 'records_import.json'})
+_SOURCE_UID_PATTERN = re.compile("^[A-Za-z0-9_-]{1,64}$")
+_SHA256SUMS_PATH_PATTERN = re.compile("^[A-Za-z0-9_./-]+$")
+_SUPPORTED_CONTRACT_VERSIONS = {"1.0", "1.1"}
+_DEFAULT_CONTRACT_VERSION = "1.0"
+_SUPPORTED_INVENTORY_SCHEMA_VERSIONS = frozenset({"1.0", "1.1"})
+_RECORDS_EXPORT_DIR_NAMES = ("records_export", "records-export")
+_REQUIRED_SHA256SUM_FILES = frozenset({"inventory.json", "manifest.csv", "records_import.json"})
 _RECORD_TYPE_CACHE: dict[str, list[dict[str, Any]]] = {}
 _COMMANDER_SESSION: Any = None
 
-@click.command('adopt')
-@click.argument('run_dir', type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option('--output', '-o', default=None, type=click.Path(path_type=Path), help='Write manifest YAML here (default: stdout when --dry-run)')
-@click.option('--dry-run', is_flag=True, default=False, help='Show plan without writing markers')
-@click.option('--auto-approve', is_flag=True, default=False, help='Skip confirmation prompt')
-@click.option('--skip-audit-verify', is_flag=True, default=False, help='Skip audit.log chain verification')
-@click.option('--skip-sha256', is_flag=True, default=False, help='Skip SHA256SUMS.txt verification')
-@click.option('--allow-unsigned-artifacts', is_flag=True, default=False, help='Allow consuming migration run-dir outputs lacking SHA256SUMS.txt when dry-run is disabled.')
-@click.option('--suspect-threshold', default=0, show_default=True, type=int, help='Max allowed suspect-marker rows before aborting')
-@click.option('--verbose', '-v', is_flag=True, default=False, help='Extra logging')
-@click.option('--require-output-signature', is_flag=True, default=False, help='Require SHA256SUMS.txt.minisig before consuming migration tool output.')
-@click.option('--signature-pubkey', default=None, type=click.Path(exists=True, dir_okay=False, path_type=Path), help='Minisign public key file used to verify SHA256SUMS.txt.minisig.')
-@click.option('--signature-pubkey-keeper-record', default=None, help='Keeper record UID containing the minisign public key. Current offline CLI sessions should use --signature-pubkey FILE.')
-@click.option('--commander-config', default=None, envvar='KEEPER_MANIFEST_KEEPER_CONFIG', help='Path to Keeper Commander config (e.g. ~/.keeper/config.json). When provided, resolves custom record type field schemas from the live vault.', type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def adopt_cmd(run_dir: Path, output: Path | None, dry_run: bool, auto_approve: bool, skip_audit_verify: bool, skip_sha256: bool, allow_unsigned_artifacts: bool, suspect_threshold: int, verbose: bool, require_output_signature: bool, signature_pubkey: Path | None, signature_pubkey_keeper_record: str | None, commander_config: Path | None) -> None:
+
+@click.command("adopt")
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option(
+    "--output",
+    "-o",
+    default=None,
+    type=click.Path(path_type=Path),
+    help="Write manifest YAML here (default: stdout when --dry-run)",
+)
+@click.option("--dry-run", is_flag=True, default=False, help="Show plan without writing markers")
+@click.option("--auto-approve", is_flag=True, default=False, help="Skip confirmation prompt")
+@click.option(
+    "--skip-audit-verify", is_flag=True, default=False, help="Skip audit.log chain verification"
+)
+@click.option("--skip-sha256", is_flag=True, default=False, help="Skip SHA256SUMS.txt verification")
+@click.option(
+    "--allow-unsigned-artifacts",
+    is_flag=True,
+    default=False,
+    help="Allow consuming migration run-dir outputs lacking SHA256SUMS.txt when dry-run is disabled.",
+)
+@click.option(
+    "--suspect-threshold",
+    default=0,
+    show_default=True,
+    type=int,
+    help="Max allowed suspect-marker rows before aborting",
+)
+@click.option("--verbose", "-v", is_flag=True, default=False, help="Extra logging")
+@click.option(
+    "--require-output-signature",
+    is_flag=True,
+    default=False,
+    help="Require SHA256SUMS.txt.minisig before consuming migration tool output.",
+)
+@click.option(
+    "--signature-pubkey",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Minisign public key file used to verify SHA256SUMS.txt.minisig.",
+)
+@click.option(
+    "--signature-pubkey-keeper-record",
+    default=None,
+    help="Keeper record UID containing the minisign public key. Current offline CLI sessions should use --signature-pubkey FILE.",
+)
+@click.option(
+    "--commander-config",
+    default=None,
+    envvar="KEEPER_MANIFEST_KEEPER_CONFIG",
+    help="Path to Keeper Commander config (e.g. ~/.keeper/config.json). When provided, resolves custom record type field schemas from the live vault.",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+def adopt_cmd(
+    run_dir: Path,
+    output: Path | None,
+    dry_run: bool,
+    auto_approve: bool,
+    skip_audit_verify: bool,
+    skip_sha256: bool,
+    allow_unsigned_artifacts: bool,
+    suspect_threshold: int,
+    verbose: bool,
+    require_output_signature: bool,
+    signature_pubkey: Path | None,
+    signature_pubkey_keeper_record: str | None,
+    commander_config: Path | None,
+) -> None:
     """Adopt legacy migrated records under Keeper Manifest ownership.
 
     Reads a legacy run-dir (OUTPUT_CONTRACT.md v1.0), verifies integrity,
@@ -171,86 +231,128 @@ def adopt_cmd(run_dir: Path, output: Path | None, dry_run: bool, auto_approve: b
       5 = audit chain corrupt or suspect-threshold exceeded
     """
     console = Console()
-    log_event(_LOG, 'adopt_import.start', run_dir=str(run_dir), dry_run=dry_run, skip_audit_verify=skip_audit_verify, skip_sha256=skip_sha256, require_output_signature=require_output_signature)
+    log_event(
+        _LOG,
+        "adopt_import.start",
+        run_dir=str(run_dir),
+        dry_run=dry_run,
+        skip_audit_verify=skip_audit_verify,
+        skip_sha256=skip_sha256,
+        require_output_signature=require_output_signature,
+    )
     if commander_config is not None:
         try:
             _validate_commander_config(Path(commander_config))
         except ImportError as e:
-            raise click.BadParameter(str(e), param_hint='--commander-config') from e
+            raise click.BadParameter(str(e), param_hint="--commander-config") from e
     if require_output_signature and skip_sha256:
-        console.print('[red]error:[/] --require-output-signature and --skip-sha256 cannot be combined: --require-output-signature only verifies the signed inventory.json hash, so skipping SHA256SUMS.txt verification would leave manifest.csv unverified against the signed artifact set')
+        console.print(
+            "[red]error:[/] --require-output-signature and --skip-sha256 cannot be combined: --require-output-signature only verifies the signed inventory.json hash, so skipping SHA256SUMS.txt verification would leave manifest.csv unverified against the signed artifact set"
+        )
         sys.exit(EXIT_CAPABILITY)
     contract_checked = False
     if not dry_run and (not require_output_signature) and (not allow_unsigned_artifacts):
-        console.print('[red]error:[/] detached output signature is required for live adoption; pass --require-output-signature with a trusted public key, or explicitly pass --allow-unsigned-artifacts for a controlled exception')
+        console.print(
+            "[red]error:[/] detached output signature is required for live adoption; pass --require-output-signature with a trusted public key, or explicitly pass --allow-unsigned-artifacts for a controlled exception"
+        )
         sys.exit(EXIT_CAPABILITY)
     if require_output_signature:
-        _verify_output_signature(run_dir, console, signature_pubkey=signature_pubkey, signature_pubkey_keeper_record=signature_pubkey_keeper_record, verbose=verbose)
+        _verify_output_signature(
+            run_dir,
+            console,
+            signature_pubkey=signature_pubkey,
+            signature_pubkey_keeper_record=signature_pubkey_keeper_record,
+            verbose=verbose,
+        )
         if not _verify_signed_inventory_hash(run_dir, console):
             sys.exit(EXIT_CAPABILITY)
         try:
             _check_contract_version(run_dir, console)
         except ImportError as exc:
-            console.print(f'[red]error:[/] {exc}')
+            console.print(f"[red]error:[/] {exc}")
             sys.exit(EXIT_GENERIC)
         contract_checked = True
-    manifest_csv = run_dir / 'manifest.csv'
+    manifest_csv = run_dir / "manifest.csv"
     if not manifest_csv.exists():
-        console.print(f'[red]error:[/] {run_dir} does not contain manifest.csv - not a migration run-dir', highlight=False)
+        console.print(
+            f"[red]error:[/] {run_dir} does not contain manifest.csv - not a migration run-dir",
+            highlight=False,
+        )
         sys.exit(EXIT_GENERIC)
-    audit_log = resolve_audit_log_path(run_dir / 'audit.log')
+    audit_log = resolve_audit_log_path(run_dir / "audit.log")
     if not skip_audit_verify:
         if not audit_log.exists():
-            console.print('[yellow]warn:[/] audit.log not found - pass --skip-audit-verify to suppress this check')
+            console.print(
+                "[yellow]warn:[/] audit.log not found - pass --skip-audit-verify to suppress this check"
+            )
             sys.exit(EXIT_CAPABILITY)
         try:
             _verify_audit_log(audit_log)
         except AuditChainCorrupt as exc:
-            console.print(f'[red]audit chain corrupt:[/] {exc}')
+            console.print(f"[red]audit chain corrupt:[/] {exc}")
             sys.exit(EXIT_CAPABILITY)
         except ImportError as exc:
-            console.print(f'[red]error:[/] {exc}')
+            console.print(f"[red]error:[/] {exc}")
             sys.exit(EXIT_GENERIC)
         if verbose:
-            console.print('[green]audit.log:[/] hash chain consistent (not cryptographically signed)')
-        log_event(_LOG, 'adopt_import.audit_verified', run_dir=str(run_dir))
+            console.print(
+                "[green]audit.log:[/] hash chain consistent (not cryptographically signed)"
+            )
+        log_event(_LOG, "adopt_import.audit_verified", run_dir=str(run_dir))
     if not skip_sha256:
         if not _verify_manifest_csv_sidecar(run_dir, console, verbose):
             sys.exit(EXIT_CAPABILITY)
-        if not _verify_sha256sums(run_dir, console, verbose, dry_run=dry_run, allow_unsigned_artifacts=allow_unsigned_artifacts):
+        if not _verify_sha256sums(
+            run_dir,
+            console,
+            verbose,
+            dry_run=dry_run,
+            allow_unsigned_artifacts=allow_unsigned_artifacts,
+        ):
             sys.exit(EXIT_CAPABILITY)
-        log_event(_LOG, 'adopt_import.sha256_verified', run_dir=str(run_dir))
+        log_event(_LOG, "adopt_import.sha256_verified", run_dir=str(run_dir))
     if not contract_checked:
         try:
             _check_contract_version(run_dir, console)
         except ImportError as exc:
-            console.print(f'[red]error:[/] {exc}')
+            console.print(f"[red]error:[/] {exc}")
             sys.exit(EXIT_GENERIC)
     try:
         manifest_rows = _parse_manifest_csv(manifest_csv)
     except (OSError, csv.Error, ImportError) as exc:
-        console.print(f'[red]error:[/] cannot read manifest.csv: {type(exc).__name__}')
+        console.print(f"[red]error:[/] cannot read manifest.csv: {type(exc).__name__}")
         sys.exit(EXIT_GENERIC)
     records_export_dir = _records_export_dir(run_dir)
     try:
-        paired, unpaired_count, skipped_count = _collect_rows(manifest_rows, records_export_dir, verbose, console, suspect_threshold)
+        paired, unpaired_count, skipped_count = _collect_rows(
+            manifest_rows, records_export_dir, verbose, console, suspect_threshold
+        )
     except ImportError as exc:
-        console.print(f'[red]error:[/] {exc}')
+        console.print(f"[red]error:[/] {exc}")
         sys.exit(EXIT_GENERIC)
     suspect_rows = [r for r in paired if r.suspect]
     suspect_count = len(suspect_rows)
     clean_paired = [r for r in paired if not r.suspect]
-    table = Table(show_header=True, header_style='bold')
-    table.add_column('Category')
-    table.add_column('Count', justify='right')
-    table.add_row('paired (adoption candidates)', str(len(clean_paired)))
-    table.add_row('[yellow]suspect (pre-existing marker)[/]', str(suspect_count))
-    table.add_row('unpaired / ambiguous', str(unpaired_count))
-    table.add_row('skipped', str(skipped_count))
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Category")
+    table.add_column("Count", justify="right")
+    table.add_row("paired (adoption candidates)", str(len(clean_paired)))
+    table.add_row("[yellow]suspect (pre-existing marker)[/]", str(suspect_count))
+    table.add_row("unpaired / ambiguous", str(unpaired_count))
+    table.add_row("skipped", str(skipped_count))
     console.print(table)
-    log_event(_LOG, 'adopt_import.rows_collected', paired=len(clean_paired), suspect=suspect_count, unpaired=unpaired_count, skipped=skipped_count)
+    log_event(
+        _LOG,
+        "adopt_import.rows_collected",
+        paired=len(clean_paired),
+        suspect=suspect_count,
+        unpaired=unpaired_count,
+        skipped=skipped_count,
+    )
     if suspect_count > suspect_threshold:
-        console.print(f'[red]abort:[/] {suspect_count} suspect row(s) exceeds threshold {suspect_threshold}. Inspect {records_export_dir.name}/ for pre-existing ownership markers before proceeding.')
+        console.print(
+            f"[red]abort:[/] {suspect_count} suspect row(s) exceeds threshold {suspect_threshold}. Inspect {records_export_dir.name}/ for pre-existing ownership markers before proceeding."
+        )
         sys.exit(EXIT_CAPABILITY)
     manifest_name = run_dir.name
     if dry_run and (not clean_paired):
@@ -258,41 +360,43 @@ def adopt_cmd(run_dir: Path, output: Path | None, dry_run: bool, auto_approve: b
             content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
             if not _write_output_manifest(output, content, console):
                 sys.exit(EXIT_GENERIC)
-            console.print(f'manifest YAML written to {output}')
+            console.print(f"manifest YAML written to {output}")
         else:
-            click.echo('Dry-run: no records adopted, nothing to write.')
+            click.echo("Dry-run: no records adopted, nothing to write.")
         raise SystemExit(0)
     if not clean_paired:
-        console.print('no paired records to adopt.')
+        console.print("no paired records to adopt.")
         if output:
             content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
             if not _write_output_manifest(output, content, console):
                 sys.exit(EXIT_GENERIC)
-            console.print(f'manifest YAML written to {output}')
+            console.print(f"manifest YAML written to {output}")
         sys.exit(EXIT_OK)
     if dry_run:
-        console.print(f'[dim]dry-run:[/] {len(clean_paired)} record(s) would be adopted')
+        console.print(f"[dim]dry-run:[/] {len(clean_paired)} record(s) would be adopted")
         if output:
             content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
             if not _write_output_manifest(output, content, console):
                 sys.exit(EXIT_GENERIC)
-            console.print(f'manifest YAML written to {output}')
+            console.print(f"manifest YAML written to {output}")
         elif verbose:
             console.print(_build_manifest_yaml(clean_paired, manifest_name, commander_config))
-        log_event(_LOG, 'adopt_import.dry_run_complete', candidates=len(clean_paired))
+        log_event(_LOG, "adopt_import.dry_run_complete", candidates=len(clean_paired))
         sys.exit(EXIT_OK)
     if not auto_approve:
-        click.confirm(f'Adopt {len(clean_paired)} record(s) by writing ownership markers?', abort=True)
+        click.confirm(
+            f"Adopt {len(clean_paired)} record(s) by writing ownership markers?", abort=True
+        )
     outcomes = _write_markers(clean_paired, manifest_name, console, verbose)
-    adopted = sum(1 for o in outcomes if o['status'] == 'adopted')
-    errors = sum(1 for o in outcomes if o['status'] == 'error')
-    console.print(f'[green]done:[/] {adopted} adopted, {errors} error(s)')
-    log_event(_LOG, 'adopt_import.complete', adopted=adopted, errors=errors)
+    adopted = sum(1 for o in outcomes if o["status"] == "adopted")
+    errors = sum(1 for o in outcomes if o["status"] == "error")
+    console.print(f"[green]done:[/] {adopted} adopted, {errors} error(s)")
+    log_event(_LOG, "adopt_import.complete", adopted=adopted, errors=errors)
     if output:
         content = _build_manifest_yaml(clean_paired, manifest_name, commander_config)
         if not _write_output_manifest(output, content, console):
             sys.exit(EXIT_GENERIC)
-        console.print(f'manifest YAML written to {output}')
+        console.print(f"manifest YAML written to {output}")
     if errors:
         sys.exit(EXIT_GENERIC)
     sys.exit(EXIT_OK)

@@ -29,7 +29,7 @@ from keeper_manifest.core.resource_limits import (
 )
 
 try:
-    import kopf
+    import kopf  # isort: skip
     import kubernetes
 
     _KOPF_AVAILABLE = True
