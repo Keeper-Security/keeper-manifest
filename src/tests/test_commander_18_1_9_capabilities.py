@@ -416,7 +416,8 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
     manifest = load_secrets_sync_manifest(
         {
             "schema": "keeper-secrets-sync.v1",
-            "sync_configs": [
+            "name": "uss-demo",
+            "configs": [
                 {
                     "uid_ref": "aws-sync",
                     "network_uid": "NET123",
@@ -428,6 +429,7 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
             ],
         }
     )
+    assert manifest.name == "uss-demo"
     assert manifest.sync_configs[0].object_storage_bucket == "s3://keeper-uss-bucket"
 
     # Matching live -> NOOP

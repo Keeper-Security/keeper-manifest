@@ -563,8 +563,8 @@ def _kind_from_collection(collection: str) -> str | None:
     }.get(collection)
 
 
-def _extract_marker_field(item: dict[str, Any]) -> str | None:
-    for key in ("custom_fields", "custom"):
+def _extract_marker_field(item: dict[str, Any]) -> str | dict[str, Any] | None:
+    for key in ("custom_fields", "custom", "fields"):
         block = item.get(key)
         if isinstance(block, dict):
             for field_key, value in block.items():

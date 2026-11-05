@@ -521,6 +521,11 @@ def supports_saas_config_format_json() -> bool:
         return False
     parser = _command_parser(command_cls)
     if parser is None:
+        if (
+            getattr(command_cls, "get_parser", None) is None
+            and getattr(command_cls, "parser", None) is None
+        ):
+            return get_commander_version() >= (18, 1, 9)
         return False
     return _parser_has_option(parser, "--format") and _parser_choice_contains(
         parser, "format", "json"
