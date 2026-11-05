@@ -127,6 +127,7 @@ def resolve_credential_refs_to_tmpfile(runtime: ModuleType, manifest_path: Path)
 
         suffix = manifest_path.suffix or ".yaml"
         work_dir = tempfile.mkdtemp(prefix=".km-resolved-")
+        os.chmod(work_dir, 0o700)
         fd, tmp_path = tempfile.mkstemp(
             prefix="resolved-",
             suffix=suffix,

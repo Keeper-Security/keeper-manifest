@@ -22,7 +22,7 @@ import os
 import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -34,16 +34,39 @@ logger = logging.getLogger(__name__)
 
 
 def _sanitize_log(value: object, max_len: int = 200) -> str:
-    """Strip newlines and truncate user-controlled values before logging."""
-    return str(value)[:max_len].replace("\n", "\\n").replace("\r", "\\r")
+    """Strip control characters and truncate user-controlled values before logging/reflecting."""
+    raw = str(value)[:max_len].replace("\n", "\\n").replace("\r", "\\r")
+    return "".join(ch if (32 <= ord(ch) < 127 or ord(ch) > 159) else "?" for ch in raw)
 
 
 _COMMANDER_TIMEOUT_SECONDS = 60
+_MAX_SEGMENT_LENGTH = 256
 _TOKEN_ENV = "ESO_BRIDGE_TOKEN"  # nosec B105 - env var *name*, not a credential value
 # Minimum shared-secret length. 32 chars is `secrets.token_urlsafe(24)`-sized.
 _MIN_TOKEN_LENGTH = 32
 DEFAULT_RECORD_JSON_BYTES = 1_048_576
 DEFAULT_RECORD_JSON_DEPTH = 32
+
+
+def _validate_eso_segment(value: object, *, label: str) -> str | None:
+    """Return an error reason if *value* is not a safe ESO path segment, else None."""
+    if not isinstance(value, str) or not value.strip():
+        return f"invalid {label}: must be a non-empty string"
+    if len(value) > _MAX_SEGMENT_LENGTH:
+        return f"invalid {label}: exceeds maximum length of {_MAX_SEGMENT_LENGTH}"
+    if value.startswith("-"):
+        return f"invalid {label}: must not start with '-'"
+    if (
+        any(
+            ord(ch) < 32
+            or ord(ch) == 127
+            or ch in {"\u0085", "\u2028", "\u2029", "/", "\\"}
+            for ch in value
+        )
+        or value in {".", ".."}
+    ):
+        return f"invalid {label}: contains forbidden characters"
+    return None
 
 
 def _max_record_json_bytes() -> int:
@@ -125,6 +148,9 @@ def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
 
 def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     """Fetch a Keeper record via Commander CLI subprocess."""
+    if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
+        logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
+        return None
     env = os.environ.copy()
     try:
         result = subprocess.run(
@@ -169,6 +195,9 @@ def _resolve_uid_ref(uid_ref: str) -> dict[str, str] | None:
     KSM: set KSM_CONFIG_FILE or KEEPER_CREDENTIAL.
     Commander: set KEEPER_EMAIL + KEEPER_PASSWORD + KEEPER_TOTP_SECRET.
     """
+    if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
+        logger.warning("Refusing invalid uid_ref: '%s'", _sanitize_log(uid_ref))
+        return None
     mode = _detect_fetch_mode()
     logger.debug("ESO bridge fetch mode: %s", mode)
     if mode == "ksm":
@@ -209,20 +238,38 @@ class _EsoBridgeHandler(BaseHTTPRequestHandler):
             self._respond(401, {"error": "bridge authentication required"})
             return
         parsed = urlparse(self.path)
-        parts = parsed.path.strip("/").split("/")
+        raw_parts = parsed.path.lstrip("/").split("/")
 
         # Expected: /secrets/<uid_ref> or /secrets/<uid_ref>/<field>
-        if len(parts) < 2 or parts[0] != "secrets":
+        if not raw_parts or raw_parts[0] != "secrets":
             self._respond(404, {"error": "path must be /secrets/<uid_ref>"})
             return
 
-        uid_ref = parts[1]
-        explicit_field = len(parts) > 2
-        field = parts[2].lower() if explicit_field else "password"
+        if len(raw_parts) not in (2, 3):
+            self._respond(
+                400,
+                {"error": "invalid path: expected /secrets/<uid_ref> or /secrets/<uid_ref>/<field>"},
+            )
+            return
+
+        uid_ref = unquote(raw_parts[1])
+        uid_error = _validate_eso_segment(uid_ref, label="uid_ref")
+        if uid_error is not None:
+            self._respond(400, {"error": uid_error})
+            return
+
+        explicit_field = len(raw_parts) == 3
+        raw_field = unquote(raw_parts[2]) if explicit_field else "password"
+        if explicit_field:
+            field_error = _validate_eso_segment(raw_field, label="field")
+            if field_error is not None:
+                self._respond(400, {"error": field_error})
+                return
+        field = raw_field.lower()
 
         fields = _resolve_uid_ref(uid_ref)
         if fields is None:
-            self._respond(404, {"error": f"uid_ref '{uid_ref}' not found"})
+            self._respond(404, {"error": f"uid_ref '{_sanitize_log(uid_ref)}' not found"})
             return
 
         if explicit_field:
@@ -233,7 +280,7 @@ class _EsoBridgeHandler(BaseHTTPRequestHandler):
             # e.g. `/secrets/<uid>/username` must never be handed the
             # password instead.
             if field not in fields:
-                self._respond(404, {"error": f"field '{parts[2]}' not found"})
+                self._respond(404, {"error": f"field '{_sanitize_log(raw_field)}' not found"})
                 return
             value = fields[field]
         else:
@@ -249,6 +296,7 @@ class _EsoBridgeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
 
 
 def run_bridge(port: int = 8080, host: str | None = None) -> None:

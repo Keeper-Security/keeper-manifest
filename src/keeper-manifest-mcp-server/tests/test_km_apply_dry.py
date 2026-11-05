@@ -88,7 +88,8 @@ def test_km_apply_dry_rejects_live_provider_without_opt_in(monkeypatch, tmp_path
     result = km_apply_dry(str(manifest), provider="commander")
 
     assert result == {
-        "error": "provider 'commander' not allowed; set KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS=1 to enable live providers"
+        "error": "provider 'commander' not allowed; set KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS=1 to enable live providers",
+        "redacted": True,
     }
 
 
@@ -103,7 +104,8 @@ def test_km_apply_dry_rejects_live_provider_with_falsey_opt_in(monkeypatch, tmp_
     result = km_apply_dry(str(manifest), provider="commander")
 
     assert result == {
-        "error": "provider 'commander' not allowed; set KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS=1 to enable live providers"
+        "error": "provider 'commander' not allowed; set KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS=1 to enable live providers",
+        "redacted": True,
     }
 
 

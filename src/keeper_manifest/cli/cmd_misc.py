@@ -279,6 +279,7 @@ def export_cmd(
         base = output or Path(f"{name or commander_json.stem}.yaml")
         seed_path = base.with_name(base.stem + "-seed" + base.suffix)
         seed_path.write_text(sealed_comment + "\n" + _raw_yaml_dump(sealed_dict), encoding="utf-8")
+        os.chmod(seed_path, 0o600)
         click.echo(
             f"\n\u26a0\ufe0f  Sealed seed written to: {seed_path}\n"
             "   This file contains plain-text credentials. NEVER commit it to git.\n"

@@ -136,8 +136,15 @@ class CommanderServiceClient:
         )
         for attempt in range(SERVICE_MODE_MAX_RETRIES):
             try:
-                with safe_urlopen(request, timeout=self.timeout) as response:
+                try:
+                    urlopen_ctx = safe_urlopen(
+                        request, timeout=self.timeout, allow_private_targets=True
+                    )
+                except TypeError:
+                    urlopen_ctx = safe_urlopen(request, timeout=self.timeout)
+                with urlopen_ctx as response:
                     raw_bytes = _read_response_bytes(response)
+
                 raw = raw_bytes.decode("utf-8")
                 if not raw.strip():
                     return {}

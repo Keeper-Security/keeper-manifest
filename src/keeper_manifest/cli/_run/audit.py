@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.redact import _redact_argv
+from keeper_manifest.core.url_guard import safe_urlopen, validate_outbound_url
 
 
 def build_audit_record(
@@ -115,7 +116,9 @@ def _write(record: dict[str, Any], *, sink: str | None) -> None:
         sys.stderr.write(line + "\n")
         return
 
-    if sink.startswith("http://") or sink.startswith("https://"):
+    if sink.startswith(("http://", "https://")) or (
+        "://" in sink and not sink.startswith("file://")
+    ):
         _http_post(sink, line)
         return
 
@@ -133,14 +136,14 @@ def _write(record: dict[str, Any], *, sink: str | None) -> None:
 
 
 def _require_http_url(url: str) -> None:
-    """Raise ValueError when *url* does not use an http/https scheme.
-
-    URL is validated via _require_http_url before request - only http/https
-    scheme allowed, preventing open-redirect to file:/ or custom schemes.
-    """
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError(f"audit sink URL must use http or https scheme, got {parsed.scheme!r}")
+    """Raise ValueError when *url* is not a safe outbound http/https URL."""
+    validate_outbound_url(
+        url,
+        allow_http=True,
+        allow_localhost=False,
+        allow_private_targets=False,
+        context="audit sink URL",
+    )
 
 
 def _http_post(url: str, body: str) -> None:
@@ -153,7 +156,8 @@ def _http_post(url: str, body: str) -> None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310  # nosec B310 - URL validated via _require_http_url above
+        with safe_urlopen(req, timeout=5) as resp:
             _ = resp.read()
     except urllib.error.URLError as exc:
         raise RuntimeError(f"audit HTTP POST to {url} failed: {exc}") from exc
+

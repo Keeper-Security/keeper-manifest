@@ -88,11 +88,15 @@ class ApplyCheckpoint:
         )
         tmp = Path(tmp_name)
         try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(json.dumps(data, indent=2))
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.chmod(tmp, 0o600)
             os.replace(tmp, self._path)
+            os.chmod(self._path, 0o600)
         finally:
             tmp.unlink(missing_ok=True)
 

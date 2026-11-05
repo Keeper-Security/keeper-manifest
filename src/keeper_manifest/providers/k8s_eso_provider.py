@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -95,9 +96,13 @@ class K8sEsoProvider(Provider):
         command = ["kubectl", "apply"]
         if dry_run:
             command.append("--dry-run=client")
-        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tmp:
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".yaml", delete=False, encoding="utf-8"
+        ) as tmp:
+            os.chmod(tmp.name, 0o600)
             yaml.safe_dump_all(resources, tmp, sort_keys=False)
             tmp_path = Path(tmp.name)
+        os.chmod(tmp_path, 0o600)
         try:
             subprocess.run(
                 [*command, "-f", str(tmp_path)],
@@ -105,6 +110,7 @@ class K8sEsoProvider(Provider):
                 text=True,
                 timeout=_KUBECTL_TIMEOUT_SECONDS,
             )
+
         except FileNotFoundError as exc:
             raise CapabilityError(
                 reason="kubectl not found",
