@@ -221,8 +221,9 @@ def _parse_commander_json_rows(
     *,
     command: str,
     dict_keys: tuple[str, ...],
-    missing_keys_label: str,
+    missing_keys_label: str = "",
 ) -> list[dict[str, Any]]:
+    effective_label = missing_keys_label or "/".join(dict_keys) or "records"
     text = keeper_runner.extract_json_array_stdout(raw)
     try:
         parsed = json.loads(text)
@@ -240,7 +241,7 @@ def _parse_commander_json_rows(
         maybe_rows = _first_list_value(parsed, dict_keys)
         if maybe_rows is None:
             raise CapabilityError(
-                reason=f"{command} JSON object did not contain {missing_keys_label}",
+                reason=f"{command} JSON object did not contain {effective_label}",
                 context={"keys": sorted(str(k) for k in parsed.keys())[:20]},
                 next_action=f"upgrade Keeper Commander or inspect `keeper {command} --format json`",
             )

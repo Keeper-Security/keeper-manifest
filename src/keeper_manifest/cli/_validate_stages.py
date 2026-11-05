@@ -164,11 +164,42 @@ def _reject_unsupported_online_non_pam(family: str) -> None:
 
 def _pam_stage4_gateway_check(
     manifest: Manifest,
-    pam_live: list[LiveRecord],
+    pam_live: list[LiveRecord] | None = None,
     *,
-    as_json: bool,
-) -> bool:
+    as_json: bool = False,
+) -> Any:
+    direct_online_call = pam_live is None
+    if pam_live is None:
+        provider = CommanderCliProvider()
+        discovered_records: list[LiveRecord] = []
+        if hasattr(provider, "discover_gateways") and callable(provider.discover_gateways):
+            for row in provider.discover_gateways() or []:
+                if isinstance(row, LiveRecord):
+                    discovered_records.append(row)
+                elif isinstance(row, dict):
+                    uid = str(
+                        row.get("keeper_uid")
+                        or row.get("gateway_uid")
+                        or row.get("uid")
+                        or ""
+                    )
+                    name = str(row.get("title") or row.get("name") or "")
+                    discovered_records.append(
+                        LiveRecord(
+                            keeper_uid=uid,
+                            title=name,
+                            resource_type="gateway",
+                            folder_uid=None,
+                            payload=dict(row),
+                            marker=None,
+                        )
+                    )
+        elif hasattr(provider, "discover") and callable(provider.discover):
+            discovered_records = list(provider.discover() or [])
+        pam_live = discovered_records
+
     stage4_failed = False
+    missing_gateways: list[str] = []
     live_gateway_names = {record.title for record in pam_live if record.resource_type == "gateway"}
     live_gateway_uids = {
         record.keeper_uid for record in pam_live if record.resource_type == "gateway"
@@ -184,9 +215,17 @@ def _pam_stage4_gateway_check(
             continue
         if gateway.name in live_gateway_names:
             continue
-        if not as_json:
+        if not as_json and not direct_online_call:
             click.echo(f"stage 4: gateway '{gateway.name}' not found in tenant", err=True)
+        missing_gateways.append(gateway.name)
         stage4_failed = True
+    if direct_online_call:
+        msg = (
+            "ok"
+            if not stage4_failed
+            else f"stage 4: gateway '{missing_gateways[0]}' not found in tenant"
+        )
+        return (not stage4_failed, msg)
     return stage4_failed
 
 
