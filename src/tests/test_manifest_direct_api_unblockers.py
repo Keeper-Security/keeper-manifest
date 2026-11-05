@@ -1,0 +1,784 @@
+"""Unit tests for direct Commander SDK/protobuf/DAG unblockers in keeper-manifest."""
+
+from __future__ import annotations
+
+import base64
+import sys
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+
+from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.pam.gateway_ha_diff import compute_gateway_ha_diff
+from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.enterprise import (
+    _enterprise_role_enforcements_from_params,
+)
+from keeper_manifest.providers._commander_handlers.compliance import ComplianceHandler
+from keeper_manifest.providers._commander_handlers.gateway_ha import GatewayHaHandler
+from keeper_manifest.providers._commander_handlers.keeper_drive import (
+    _resolve_keeper_drive_folder_uid,
+    _resolve_keeper_drive_record_uid,
+)
+from keeper_manifest.providers._commander_handlers.rotation import RotationHandler
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_ai_policy_plan,
+    apply_cloud_jit_plan,
+    apply_db_access_plan,
+    apply_itsm_gate_plan,
+    apply_mcp_binding_plan,
+    apply_pipeline_env_plan,
+    apply_slack_gate_plan,
+    apply_spiffe_plan,
+    discover_ai_policy,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_epm import (
+    apply_epm_policy_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_jit import (
+    apply_jit_dag_settings,
+    discover_jit_dag_settings,
+    remove_jit_dag_settings,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_workflow import (
+    _enrich_connection_profile_from_dag,
+    apply_connection_profile_m_plan,
+)
+from keeper_manifest.providers.ai_policy_provider import AiPolicyProvider
+
+
+def _change(
+    *,
+    kind: ChangeKind,
+    uid_ref: str,
+    resource_type: str,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+    title: str | None = None,
+) -> Change:
+    return Change(
+        kind=kind,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        title=title or uid_ref,
+        before=before or {},
+        after=after or {},
+    )
+
+
+def _plan(changes: list[Change]) -> Plan:
+    return Plan(manifest_name="test", changes=changes)
+
+
+def _fake_provider(params: Any = None) -> Any:
+    p = params or SimpleNamespace(enterprise={"nodes": []})
+    return SimpleNamespace(
+        _get_keeper_params=lambda: p,
+        _with_keeper_session_refresh=lambda fn: fn(),
+        _ensure_keepercommander_version_for_apply=lambda: None,
+    )
+
+
+def test_gateway_ha_discover_via_protobuf_gateway_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw_uid = b"0123456789abcdef"
+    expected_uid = base64.urlsafe_b64encode(raw_uid).decode("ascii").rstrip("=")
+
+    fake_gw = SimpleNamespace(
+        controllerUid=raw_uid,
+        controllerName="gw-primary",
+        applicationUid=raw_uid,
+        maxInstanceCount=4,
+    )
+    fake_pam_pkg = ModuleType("keepercommander.commands.pam")
+    fake_mod = ModuleType("keepercommander.commands.pam.gateway_helper")
+    fake_mod.get_all_gateways = lambda params: [fake_gw]  # type: ignore[attr-defined]
+    fake_pam_pkg.gateway_helper = fake_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam", fake_pam_pkg)
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam.gateway_helper", fake_mod)
+
+    handler = GatewayHaHandler(
+        get_keeper_params=lambda: SimpleNamespace(),
+        with_keeper_session_refresh=lambda fn: fn(),
+    )
+    res = handler.discover_gateway_ha(None)
+    assert expected_uid in res
+    assert res[expected_uid]["gateway_uid"] == expected_uid
+    assert res[expected_uid]["max_instances"] == 4
+
+
+def test_compute_gateway_ha_diff_live_vs_desired() -> None:
+    class FakeCluster:
+        def __init__(self, uid_ref: str, gateway_uid_ref: str, max_instances: int) -> None:
+            self.uid_ref = uid_ref
+            self.name = uid_ref
+            self.gateway_uid_ref = gateway_uid_ref
+            self.max_instances = max_instances
+
+        def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+            return {
+                "uid_ref": self.uid_ref,
+                "gateway_uid_ref": self.gateway_uid_ref,
+                "max_instances": self.max_instances,
+            }
+
+    manifest = SimpleNamespace(
+        name="ha-test",
+        clusters=[
+            FakeCluster("pool-same", "gw-1", 3),
+            FakeCluster("pool-diff", "gw-2", 5),
+            FakeCluster("pool-new", "gw-3", 2),
+        ],
+    )
+    live = {
+        "gw-1": {"uid": "gw-1", "gateway_uid": "gw-1", "name": "gw-1", "max_instances": 3},
+        "gw-2": {"uid": "gw-2", "gateway_uid": "gw-2", "name": "gw-2", "max_instances": 2},
+    }
+    changes = compute_gateway_ha_diff(manifest, live)  # type: ignore[arg-type]
+    by_ref = {c.uid_ref: c for c in changes}
+    assert by_ref["pool-same"].kind is ChangeKind.NOOP
+    assert by_ref["pool-diff"].kind is ChangeKind.UPDATE
+    assert by_ref["pool-diff"].before["max_instances"] == 2
+    assert by_ref["pool-diff"].after["max_instances"] == 5
+    assert by_ref["pool-new"].kind is ChangeKind.CREATE
+
+    with pytest.raises(NotImplementedError):
+        compute_gateway_ha_diff(manifest, {"clusters": []})  # type: ignore[arg-type]
+
+
+def test_enterprise_role_enforcements_from_params() -> None:
+    params = SimpleNamespace(
+        enterprise={
+            "role_enforcements": [
+                {
+                    "role_id": 101,
+                    "enforcements": {
+                        "require_two_factor": True,
+                        "master_password_minimum_length": 16,
+                    },
+                },
+                {
+                    "role_id": 101,
+                    "enforcement_type": "restrict_ip_addresses",
+                    "value": "10.0.0.0/8",
+                },
+            ]
+        }
+    )
+    grouped = _enterprise_role_enforcements_from_params(params)
+    assert grouped["101"]["require_two_factor"] is True
+    assert grouped["101"]["master_password_minimum_length"] == 16
+    assert grouped["role.101"]["require_two_factor"] is True
+
+
+def test_keeper_drive_nested_share_cache_fallback() -> None:
+    fake_kd_mod = SimpleNamespace()
+    params = SimpleNamespace(
+        folder_cache={},
+        record_cache={},
+        nested_share_folders={"ns-folder-1": {"name": "Shared Architecture"}},
+        nested_share_records={"ns-folder-1": ["ns-rec-1"]},
+        nested_share_record_data={"ns-rec-1": {"title": "Runbook Doc"}},
+    )
+    assert (
+        _resolve_keeper_drive_folder_uid(fake_kd_mod, params, "Shared Architecture")
+        == "ns-folder-1"
+    )
+    assert _resolve_keeper_drive_record_uid(fake_kd_mod, params, "Runbook Doc") == "ns-rec-1"
+
+
+def test_connection_profile_delete_and_dag_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
+    executed: list[dict[str, Any]] = []
+
+    class FakeEditCmd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            executed.append(kwargs)
+
+    fake_mod = ModuleType("keepercommander.commands.tunnel_and_connections")
+    fake_mod.PAMConnectionEditCommand = FakeEditCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.tunnel_and_connections", fake_mod)
+
+    plan = _plan(
+        [
+            _change(
+                kind=ChangeKind.DELETE,
+                uid_ref="cp-ssh",
+                resource_type="pam_connection_profile",
+                before={"record_uid_ref": "rec-123", "configuration_uid": "cfg-456"},
+            )
+        ]
+    )
+    outcomes = apply_connection_profile_m_plan(
+        _fake_provider(),
+        plan,
+        dry_run=False,
+    )
+    assert len(outcomes) == 1
+    assert outcomes[0].action == "delete"
+    assert executed[0]["connections"] == "off"
+    assert executed[0]["record"] == "rec-123"
+    assert executed[0]["configuration"] == "cfg-456"
+
+    class FakeTunnelDAG:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.linking_dag = SimpleNamespace(
+                get_vertex=lambda uid: SimpleNamespace(
+                    get_data=lambda: SimpleNamespace(
+                        content_as_dict={
+                            "allowedSettings": {
+                                "connections": True,
+                                "typescriptRecording": True,
+                                "sessionRecording": "best",
+                            }
+                        }
+                    )
+                )
+            )
+
+    fake_dto_mod = ModuleType("keepercommander.commands.pam.pam_dto")
+    fake_dto_mod.GatewayAction = object  # type: ignore[attr-defined]
+    fake_tgraph_mod = ModuleType("keepercommander.commands.tunnel.port_forward.TunnelGraph")
+    fake_tgraph_mod.TunnelDAG = FakeTunnelDAG  # type: ignore[attr-defined]
+    fake_tdag_mod = ModuleType("keepercommander.commands.tunnel.port_forward.tunnel_helpers")
+    fake_tdag_mod.get_keeper_tokens = lambda params: (b"tok", b"key", b"tkey")  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam.pam_dto", fake_dto_mod)
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.tunnel.port_forward.TunnelGraph", fake_tgraph_mod
+    )
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.tunnel.port_forward.tunnel_helpers", fake_tdag_mod
+    )
+    rows: dict[str, Any] = {"rec-123": {"uid": "rec-123", "title": "SSH Host"}}
+    _enrich_connection_profile_from_dag(
+        _fake_provider(),
+        {"profiles": [{"record_uid_ref": "rec-123", "configuration_uid": "cfg-456"}]},
+        rows,
+    )
+    assert rows["rec-123"]["connections_enabled"] is True
+    assert rows["rec-123"]["typescript_recording"] is True
+    assert rows["rec-123"]["recording_quality"] == "best"
+
+
+def test_pam_extended_service_mapping_and_rotation_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeAddCmd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(("service_add", kwargs))
+
+    class FakeRemoveCmd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(("service_remove", kwargs))
+
+    class FakeRotCmd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(("rot_new", kwargs))
+
+    fake_add_mod = ModuleType("keepercommander.commands.pam_service.add")
+    fake_add_mod.PAMActionServiceAddCommand = FakeAddCmd  # type: ignore[attr-defined]
+    fake_rem_mod = ModuleType("keepercommander.commands.pam_service.remove")
+    fake_rem_mod.PAMActionServiceRemoveCommand = FakeRemoveCmd  # type: ignore[attr-defined]
+    fake_disc_mod = ModuleType("keepercommander.commands.discoveryrotation")
+    fake_disc_mod.PAMCreateRecordRotationCommand = FakeRotCmd  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_service.add", fake_add_mod)
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_service.remove", fake_rem_mod)
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.discoveryrotation", fake_disc_mod)
+
+    plan = _plan(
+        [
+            _change(
+                kind=ChangeKind.CREATE,
+                uid_ref="svc-1",
+                resource_type="pam_extended_service_mapping",
+                after={
+                    "gateway_uid": "gw-1",
+                    "machine_uid": "mach-1",
+                    "user_uid": "usr-1",
+                    "mapping_type": "service",
+                },
+            ),
+            _change(
+                kind=ChangeKind.DELETE,
+                uid_ref="svc-2",
+                resource_type="pam_extended_service_mapping",
+                before={
+                    "gateway_uid": "gw-1",
+                    "machine_uid": "mach-1",
+                    "user_uid": "usr-1",
+                    "mapping_type": "task",
+                },
+            ),
+            _change(
+                kind=ChangeKind.CREATE,
+                uid_ref="sched-1",
+                resource_type="pam_extended_rotation_schedule",
+                after={
+                    "record_uid": "rec-rot-1",
+                    "configuration_uid": "cfg-1",
+                    "cron": "0 3 * * *",
+                },
+            ),
+        ]
+    )
+    fake_api_mod = ModuleType("keepercommander.api")
+    fake_api_mod.sync_down = lambda params: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.api", fake_api_mod)
+    if "keepercommander" in sys.modules:
+        monkeypatch.setattr(sys.modules["keepercommander"], "api", fake_api_mod, raising=False)
+
+    handler = RotationHandler(
+        get_keeper_params=lambda: SimpleNamespace(sync_down_token="tok", batch_mode=True),
+        with_keeper_session_refresh=lambda fn: fn(),
+        discover_privileged_access=lambda _m: {},
+        ensure_keepercommander_version_for_apply=lambda: None,
+    )
+    outcomes = handler.apply_pam_extended_plan(plan, dry_run=False)
+    by_ref = {o.uid_ref: o.action for o in outcomes}
+    assert by_ref == {"svc-1": "create", "svc-2": "delete", "sched-1": "create"}
+    call_names = {c[0] for c in calls}
+    assert call_names == {"service_add", "service_remove", "rot_new"}
+
+
+def test_epm_watchlist_and_approval_apply(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeCollAdd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(("coll_add", kwargs))
+
+    class FakeCollDel:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(("coll_del", kwargs))
+
+    class FakeApprovalAction:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append(("approval_action", kwargs))
+
+    fake_pedm = ModuleType("keepercommander.commands.pedm.pedm_admin")
+    fake_pedm.PedmCollectionAddCommand = FakeCollAdd  # type: ignore[attr-defined]
+    fake_pedm.PedmCollectionDeleteCommand = FakeCollDel  # type: ignore[attr-defined]
+    fake_pedm.PedmApprovalStatusCommand = FakeApprovalAction  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pedm.pedm_admin", fake_pedm)
+
+    plan = _plan(
+        [
+            _change(
+                kind=ChangeKind.CREATE,
+                uid_ref="wl-1",
+                resource_type="epm_watchlist",
+                after={"title": "Critical Binaries", "collection_type": "202"},
+            ),
+            _change(
+                kind=ChangeKind.DELETE,
+                uid_ref="wl-2",
+                resource_type="epm_watchlist",
+                before={"collection_uid": "coll-uid-2"},
+            ),
+            _change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="appr-1",
+                resource_type="epm_approver",
+                after={"approve": "req-99"},
+            ),
+        ]
+    )
+    outcomes = apply_epm_policy_plan(
+        _fake_provider(),
+        plan,
+        dry_run=False,
+    )
+    by_ref = {o.uid_ref: o.action for o in outcomes}
+    assert by_ref == {"wl-1": "create", "wl-2": "delete", "appr-1": "update"}
+    call_names = {c[0] for c in calls}
+    assert call_names == {"coll_add", "coll_del", "approval_action"}
+
+
+def test_jit_and_ai_policy_pam_dag_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
+    dag_calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+    fake_pam_import_pkg = ModuleType("keepercommander.commands.pam_import")
+    fake_ai_mod = ModuleType("keepercommander.commands.pam_import.keeper_ai_settings")
+    fake_ai_mod.set_resource_jit_settings = (  # type: ignore[attr-defined]
+        lambda params, resource_uid, config_uid, jit_settings, **kw: (
+            dag_calls.append(("set_jit", (resource_uid, config_uid, jit_settings), kw)) or True
+        )
+    )
+    fake_ai_mod.remove_resource_jit_settings = (  # type: ignore[attr-defined]
+        lambda params, resource_uid, config_uid, **kw: (
+            dag_calls.append(("rem_jit", (resource_uid, config_uid), kw)) or True
+        )
+    )
+    fake_ai_mod.get_resource_jit_settings = (  # type: ignore[attr-defined]
+        lambda params, resource_uid, config_uid: {"autoApprove": True, "maxDurationSeconds": 1800}
+    )
+    fake_ai_mod.set_resource_keeper_ai_settings = (  # type: ignore[attr-defined]
+        lambda params, resource_uid, config_uid, ai_settings, **kw: (
+            dag_calls.append(("set_ai", (resource_uid, config_uid, ai_settings), kw)) or True
+        )
+    )
+    fake_ai_mod.remove_resource_keeper_ai_settings = (  # type: ignore[attr-defined]
+        lambda params, resource_uid, config_uid, **kw: (
+            dag_calls.append(("rem_ai", (resource_uid, config_uid), kw)) or True
+        )
+    )
+    fake_ai_mod.get_resource_keeper_ai_settings = (  # type: ignore[attr-defined]
+        lambda params, resource_uid, config_uid: {"riskThreshold": "medium", "auditLogging": True}
+    )
+    fake_pam_import_pkg.keeper_ai_settings = fake_ai_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_import", fake_pam_import_pkg)
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.pam_import.keeper_ai_settings", fake_ai_mod
+    )
+
+    fake_prov = _fake_provider()
+    jit_outcomes: list[ApplyOutcome] = []
+    apply_jit_dag_settings(
+        fake_prov,
+        _change(
+            kind=ChangeKind.CREATE,
+            uid_ref="jit-1",
+            resource_type="jit_policy",
+            after={
+                "record_uid": "res-1",
+                "pam_config_uid": "cfg-1",
+                "jit_settings": {"autoApprove": True},
+            },
+        ),
+        False,
+        jit_outcomes,
+    )
+    assert len(jit_outcomes) == 1
+    assert jit_outcomes[0].action == "create"
+
+    rem_outcomes: list[ApplyOutcome] = []
+    remove_jit_dag_settings(
+        fake_prov,
+        _change(
+            kind=ChangeKind.DELETE,
+            uid_ref="jit-1",
+            resource_type="jit_policy",
+            before={
+                "record_uid": "res-1",
+                "pam_config_uid": "cfg-1",
+                "jit_settings": {"autoApprove": True},
+            },
+        ),
+        False,
+        rem_outcomes,
+    )
+    assert len(rem_outcomes) == 1
+    assert rem_outcomes[0].action == "delete"
+
+    assert discover_jit_dag_settings(
+        fake_prov,
+        {
+            "policies": [
+                {
+                    "pam_config_uid": "cfg-1",
+                    "resources": [{"record_uid": "res-1"}],
+                }
+            ]
+        },
+    ) == {"res-1": {"autoApprove": True, "maxDurationSeconds": 1800}}
+
+    provider = AiPolicyProvider(
+        manifest_source={
+            "policies": [{"uid_ref": "pol-1", "resource_uid": "res-1", "config_uid": "cfg-1"}]
+        },
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: SimpleNamespace())
+    discovered = provider.discover_ai_policy_configuration()
+    assert len(discovered["policies"]) == 1
+    assert discovered["policies"][0]["uid_ref"] == "pol-1"
+
+    ai_plan = _plan(
+        [
+            _change(
+                kind=ChangeKind.CREATE,
+                uid_ref="pol-1",
+                resource_type="ai_policy",
+                after={"resource_uid": "res-1", "config_uid": "cfg-1", "risk_threshold": "low"},
+            )
+        ]
+    )
+    ai_outcomes = provider.apply_ai_policy_plan(ai_plan, dry_run=False)
+    assert ai_outcomes[0].action == "create"
+
+
+def test_direct_commander_bridges_in_workflow_epm_bridges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    class FakeWorkflowCmd:
+        def execute(self, params: Any, **kwargs: Any) -> dict[str, str]:
+            calls.append("workflow")
+            return {"uid": "wf-uid-1"}
+
+    class FakeProvisionCmd:
+        def execute(self, params: Any, **kwargs: Any) -> dict[str, str]:
+            calls.append("provision")
+            return {"uid": "prov-uid-1"}
+
+    class FakeAuditAlertAddCmd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append("audit_alert")
+
+    class FakeConnEditCmd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            calls.append("conn_edit")
+
+    class FakeKSMCmd:
+        @staticmethod
+        def add_client(params: Any, **kwargs: Any) -> None:
+            calls.append("ksm_add_client")
+
+        @staticmethod
+        def add_app_share(params: Any, *args: Any, **kwargs: Any) -> None:
+            calls.append("ksm_add_share")
+
+    fake_wf = ModuleType("keepercommander.commands.workflow.config_commands")
+    fake_wf.WorkflowCreateCommand = FakeWorkflowCmd  # type: ignore[attr-defined]
+    fake_wf.WorkflowUpdateCommand = FakeWorkflowCmd  # type: ignore[attr-defined]
+    fake_wf.WorkflowDeleteCommand = FakeWorkflowCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.workflow.config_commands", fake_wf)
+
+    fake_pam_acc = ModuleType("keepercommander.commands.pam_cloud.pam_privileged_access")
+    fake_pam_acc.PAMAccessUserProvisionCommand = FakeProvisionCmd  # type: ignore[attr-defined]
+    fake_pam_acc.PAMAccessUserDeprovisionCommand = FakeProvisionCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.pam_cloud.pam_privileged_access", fake_pam_acc
+    )
+
+    fake_alerts = ModuleType("keepercommander.commands.enterprise_create_user")
+    fake_alerts.AuditAlertAddCommand = FakeAuditAlertAddCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise_create_user", fake_alerts)
+
+    fake_cfg = ModuleType("keepercommander.commands.tunnel_and_connections")
+    fake_cfg.PAMConnectionEditCommand = FakeConnEditCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.tunnel_and_connections", fake_cfg)
+
+    fake_ksm = ModuleType("keepercommander.commands.ksm")
+    fake_ksm.KSMCommand = FakeKSMCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.ksm", fake_ksm)
+
+    fake_pam_import_pkg = ModuleType("keepercommander.commands.pam_import")
+    fake_ai = ModuleType("keepercommander.commands.pam_import.keeper_ai_settings")
+    fake_ai.set_resource_keeper_ai_settings = lambda *a, **k: True  # type: ignore[attr-defined]
+    fake_ai.get_resource_keeper_ai_settings = lambda *a, **k: {"enabled": True}  # type: ignore[attr-defined]
+    fake_pam_import_pkg.keeper_ai_settings = fake_ai  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_import", fake_pam_import_pkg)
+    monkeypatch.setitem(
+        sys.modules, "keepercommander.commands.pam_import.keeper_ai_settings", fake_ai
+    )
+
+    prov = _fake_provider()
+
+    assert (
+        apply_ai_policy_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="aip-1",
+                        resource_type="ai_policy",
+                        after={"resource_uid": "r1", "config_uid": "c1"},
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert (
+        len(
+            discover_ai_policy(
+                prov,
+                {"policies": [{"uid_ref": "aip-1", "resource_uid": "r1", "config_uid": "c1"}]},
+            )["policies"]
+        )
+        == 1
+    )
+
+    assert (
+        apply_cloud_jit_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="cj-1",
+                        resource_type="cloud_jit_grant",
+                        after={
+                            "config_uid": "c1",
+                            "resource_uid": "r1",
+                            "username": "alice@example.com",
+                        },
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert (
+        apply_itsm_gate_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="itsm-1",
+                        resource_type="itsm_gate",
+                        after={"record_uid": "r1", "title": "ServiceNow Gate"},
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert (
+        apply_slack_gate_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="slk-1",
+                        resource_type="slack_gate",
+                        after={
+                            "record_uid": "r1",
+                            "title": "Slack SecOps",
+                            "webhook_url": "https://hooks.slack.com/x",
+                        },
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert (
+        apply_db_access_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="db-1",
+                        resource_type="db_access_policy",
+                        after={"record_uid": "rec-db", "configuration_uid": "cfg-db"},
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert (
+        apply_pipeline_env_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="pipe-1",
+                        resource_type="pipeline_env",
+                        after={"app_uid": "app-1"},
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert (
+        apply_mcp_binding_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="mcp-1",
+                        resource_type="mcp_binding",
+                        after={"app_uid": "app-1", "record_uid": "sec-1"},
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert (
+        apply_spiffe_plan(
+            prov,
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="spiffe-1",
+                        resource_type="spiffe_binding",
+                        after={"app_uid": "app-1", "spiffe_id": "spiffe://prod/ns/default/sa/web"},
+                    )
+                ]
+            ),
+            dry_run=False,
+        )[0].action
+        == "create"
+    )
+    assert {
+        "workflow",
+        "provision",
+        "audit_alert",
+        "conn_edit",
+        "ksm_add_client",
+        "ksm_add_share",
+    } <= set(calls)
+
+
+def test_compliance_attestation_vault_record_and_evidence_webhook() -> None:
+    cmd_calls: list[list[str]] = []
+
+    def fake_run_cmd(argv: list[str]) -> str:
+        cmd_calls.append(argv)
+        return "created-uid-123"
+
+    handler = ComplianceHandler(run_cmd=fake_run_cmd, apply_manifest_path=None)
+    comp_plan = _plan(
+        [
+            _change(
+                kind=ChangeKind.CREATE,
+                uid_ref="att-1",
+                resource_type="compliance_attestation_record",
+                after={"title": "SOC2 Attestation", "folder_uid": "fld-soc2"},
+            )
+        ]
+    )
+    comp_outcomes = handler.apply_compliance_m_plan(comp_plan, dry_run=False)
+    assert comp_outcomes[0].action == "create"
+    assert comp_outcomes[0].keeper_uid == "created-uid-123"
+    assert cmd_calls[0][:2] == ["record-add", "--title"]
+
+    ev_plan = _plan(
+        [
+            _change(
+                kind=ChangeKind.CREATE,
+                uid_ref="ev-1",
+                resource_type="evidence_export_schedule",
+                after={
+                    "title": "Hourly Audit Stream",
+                    "report": "security-audit",
+                    "schedule": "0 * * * *",
+                    "webhook_url": "https://siem.example.com/keeper-webhook",
+                },
+            )
+        ]
+    )
+    ev_outcomes = handler.apply_evidence_stream_plan(ev_plan, dry_run=False)
+    assert ev_outcomes[0].action == "create"
+    assert cmd_calls[1][:2] == ["audit-alert", "add"]

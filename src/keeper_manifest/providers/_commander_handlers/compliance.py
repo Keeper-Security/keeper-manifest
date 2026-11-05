@@ -74,13 +74,53 @@ class ComplianceHandler:
                 outcomes.append(self.apply_compliance_evidence_export(change, dry_run=dry_run))
                 continue
             if change.resource_type == "compliance_attestation_record":
-                outcomes.append(_attestation_reference_outcome(change, dry_run=dry_run))
+                outcomes.append(self._apply_attestation_record(change, dry_run=dry_run))
                 continue
             if change.resource_type == "compliance_framework":
                 outcomes.append(_framework_outcome(change, dry_run=dry_run))
                 continue
             outcomes.append(_noop_outcome(change, family=_COMPLIANCE_FAMILY, dry_run=dry_run))
         return outcomes
+
+    def _apply_attestation_record(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+        if dry_run:
+            return _attestation_reference_outcome(change, dry_run=True)
+        after = change.after or {}
+        folder_uid = str(after.get("folder_uid") or after.get("folder_uid_ref") or "").strip()
+        if not folder_uid:
+            return _attestation_reference_outcome(change, dry_run=False)
+        title = str(after.get("title") or change.uid_ref or "Compliance Attestation").strip()
+        record_type = str(after.get("record_type") or "login").strip()
+        notes = str(
+            after.get("notes")
+            or after.get("description")
+            or f"Compliance attestation for {change.uid_ref}"
+        )
+        raw = self._run_cmd(
+            [
+                "record-add",
+                "--title",
+                title,
+                "--record-type",
+                record_type,
+                "--folder",
+                folder_uid,
+                f"notes={notes}",
+            ]
+        )
+        keeper_uid = (raw or "").strip() or (change.uid_ref or "")
+        return ApplyOutcome(
+            uid_ref=change.uid_ref or "",
+            keeper_uid=keeper_uid,
+            action="create" if change.kind is ChangeKind.CREATE else "update",
+            details={
+                "dry_run": False,
+                "family": _COMPLIANCE_FAMILY,
+                "mode": "vault-attestation-record",
+                "folder_uid": folder_uid,
+                "vault_attestation_supported": True,
+            },
+        )
 
     def discover_evidence_stream(self, manifest_source: Any) -> dict[str, Any]:
         """Commander readback for evidence_stream not yet available."""
@@ -97,25 +137,75 @@ class ComplianceHandler:
         *,
         dry_run: bool = False,
     ) -> list[ApplyOutcome]:
-        """Plan continuous-evidence-stream.v1 as scheduled exports, not streaming."""
+        """Plan continuous-evidence-stream.v1 as scheduled exports or audit-alert webhooks."""
+        changes = _plan_changes(plan)
         if not dry_run:
-            raise CapabilityError.from_command(
-                family=_EVIDENCE_STREAM_FAMILY,
-                reason=(
-                    "continuous-evidence-stream.v1 is a scheduled evidence export "
-                    "declaration; Commander has no scheduler or streaming apply verb"
-                ),
-                next_action=(
-                    "run `keeper-manifest plan` and wire the listed Commander reports "
-                    "into cron, CI, drift-watch, or another scheduler"
-                ),
+            has_unbacked_schedule = any(
+                c.resource_type == "evidence_export_schedule"
+                and c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+                and not str(
+                    (c.after or {}).get("webhook_url") or (c.after or {}).get("webhook") or ""
+                ).strip()
+                for c in changes
             )
+            if has_unbacked_schedule or not any(
+                c.resource_type == "evidence_export_schedule"
+                and c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+                for c in changes
+            ):
+                raise CapabilityError.from_command(
+                    family=_EVIDENCE_STREAM_FAMILY,
+                    reason=(
+                        "continuous-evidence-stream.v1 is a scheduled evidence export "
+                        "declaration; Commander has no scheduler or streaming apply verb"
+                    ),
+                    next_action=(
+                        "run `keeper-manifest plan` and wire the listed Commander reports "
+                        "into cron, CI, drift-watch, or another scheduler"
+                    ),
+                )
         outcomes: list[ApplyOutcome] = []
-        for change in _plan_changes(plan):
+        for change in changes:
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(_reason_conflict_outcome(change))
                 continue
             if change.resource_type == "evidence_export_schedule":
+                webhook_url = str(
+                    (change.after or {}).get("webhook_url")
+                    or (change.after or {}).get("webhook")
+                    or ""
+                ).strip()
+                if (
+                    not dry_run
+                    and webhook_url
+                    and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+                ):
+                    name = str(
+                        (change.after or {}).get("title")
+                        or (change.after or {}).get("report")
+                        or change.uid_ref
+                        or "evidence-stream"
+                    ).strip()
+                    raw = self._run_cmd(
+                        ["audit-alert", "add", "--name", name, "--webhook", webhook_url]
+                    )
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid=(raw or "").strip() or name,
+                            action="create" if change.kind is ChangeKind.CREATE else "update",
+                            details={
+                                "dry_run": False,
+                                "family": _EVIDENCE_STREAM_FAMILY,
+                                "mode": "audit-alert-webhook",
+                                "streaming": True,
+                                "webhook_url": webhook_url,
+                                "report": str(change.after.get("report", "")),
+                                "schedule": str(change.after.get("schedule", "")),
+                            },
+                        )
+                    )
+                    continue
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=change.uid_ref or "",
@@ -239,6 +329,10 @@ def _raise_if_attestation_apply_required(changes: Iterable[Change]) -> None:
             ChangeKind.UPDATE,
             ChangeKind.DELETE,
         ):
+            after = change.after or {}
+            folder_uid = str(after.get("folder_uid") or after.get("folder_uid_ref") or "").strip()
+            if folder_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                continue
             raise CapabilityError.from_command(
                 family=_COMPLIANCE_FAMILY,
                 reason=(

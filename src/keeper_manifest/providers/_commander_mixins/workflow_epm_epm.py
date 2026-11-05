@@ -271,13 +271,36 @@ def discover_epm_policies(
         ) from exc
 
 
+def _epm_collection_kwargs(change: Any, *, for_update: bool) -> dict[str, Any]:
+    payload = change.after or change.before
+    name = str(
+        payload.get("name") or change.title or change.uid_ref or "keeper-manifest-epm-collection"
+    )
+    raw_type = str(payload.get("collection_type") or payload.get("target") or "application").lower()
+    entries = _epm_split_list(payload.get("entries") or payload.get("collection_value") or [name])
+    kwargs: dict[str, Any] = {
+        "collection_type": raw_type,
+        "collection_value": entries or [name],
+    }
+    if for_update:
+        target = str(
+            change.keeper_uid
+            or payload.get("collection")
+            or payload.get("collection_uid")
+            or change.uid_ref
+            or name
+        )
+        kwargs["collection"] = target
+    return kwargs
+
+
 def apply_epm_policy_plan(
     provider: Any,
     plan: Plan,
     *,
     dry_run: bool = False,
 ) -> list[ApplyOutcome]:
-    """Apply ``epm-policy.v1`` / policy rows from ``keeper-epm.v1`` through PEDM."""
+    """Apply ``epm-policy.v1`` / policy & watchlist rows from ``keeper-epm.v1`` through PEDM."""
     outcomes: list[ApplyOutcome] = []
     command_classes: dict[str, Any] = {}
     for change in _plan_changes(plan):
@@ -291,6 +314,122 @@ def apply_epm_policy_plan(
                 )
             )
             continue
+
+        if change.resource_type in {"epm_watchlist", "epm_collection"}:
+            if change.kind is ChangeKind.CREATE:
+                c_kwargs = _epm_collection_kwargs(change, for_update=False)
+                if dry_run:
+                    outcomes.append(_epm_dry_run_outcome(change, c_kwargs, "create"))
+                    continue
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_EPM_COMMAND_MODULE,
+                    command_name="PedmCollectionAddCommand",
+                    kwargs=c_kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="coll_add",
+                    failure_label="EPM watchlist/collection create",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=change.keeper_uid or "",
+                        action="create",
+                        details={"dry_run": False, "kwargs": c_kwargs},
+                    )
+                )
+                continue
+            if change.kind is ChangeKind.UPDATE:
+                c_kwargs = _epm_collection_kwargs(change, for_update=True)
+                if dry_run:
+                    outcomes.append(_epm_dry_run_outcome(change, c_kwargs, "update"))
+                    continue
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_EPM_COMMAND_MODULE,
+                    command_name="PedmCollectionUpdateCommand",
+                    kwargs=c_kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="coll_update",
+                    failure_label="EPM watchlist/collection update",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=change.keeper_uid or str(c_kwargs.get("collection") or ""),
+                        action="update",
+                        details={"dry_run": False, "kwargs": c_kwargs},
+                    )
+                )
+                continue
+            if change.kind is ChangeKind.DELETE:
+                target = _epm_policy_target(change)
+                c_kwargs = {"collection": [target], "force": True}
+                if dry_run:
+                    outcomes.append(_epm_dry_run_outcome(change, c_kwargs, "delete"))
+                    continue
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_EPM_COMMAND_MODULE,
+                    command_name="PedmCollectionDeleteCommand",
+                    kwargs=c_kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="coll_delete",
+                    failure_label="EPM watchlist/collection delete",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=change.keeper_uid or target,
+                        action="delete",
+                        details={"dry_run": False, "kwargs": c_kwargs},
+                    )
+                )
+                continue
+
+        if change.resource_type in {"epm_approver", "epm_approval"}:
+            payload = change.after or change.before
+            approve_uids = _epm_split_list(payload.get("approve") or payload.get("approve_uids"))
+            deny_uids = _epm_split_list(payload.get("deny") or payload.get("deny_uids"))
+            if approve_uids or deny_uids:
+                a_kwargs: dict[str, Any] = {}
+                if approve_uids:
+                    a_kwargs["approve"] = approve_uids
+                if deny_uids:
+                    a_kwargs["deny"] = deny_uids
+                if dry_run:
+                    outcomes.append(_epm_dry_run_outcome(change, a_kwargs, change.kind.value))
+                    continue
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_EPM_COMMAND_MODULE,
+                    command_name="PedmApprovalStatusCommand",
+                    kwargs=a_kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="approval_status",
+                    failure_label="EPM approval status update",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=change.keeper_uid or "",
+                        action=change.kind.value,
+                        details={"dry_run": False, "kwargs": a_kwargs},
+                    )
+                )
+                continue
 
         if change.resource_type not in {"epm_policy", "epm_policy_rule"}:
             details: dict[str, Any] = {"dry_run": dry_run, "skipped": change.resource_type}

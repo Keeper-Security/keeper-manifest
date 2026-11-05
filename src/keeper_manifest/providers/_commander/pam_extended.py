@@ -26,11 +26,12 @@ from keeper_manifest.providers.commander_cli import _ref_leaf
 
 _PAM_EXTENDED_ROTATION_SCHEDULE = "pam_extended_rotation_schedule"
 _PAM_EXTENDED_DISCOVERY_RULE = "pam_extended_discovery_rule"
+_PAM_EXTENDED_SERVICE_MAPPING = "pam_extended_service_mapping"
 
-# Only discovery_rule is live-wired; rotation_schedule raises at apply time.
 _PAM_EXTENDED_SUPPORTED_TYPES = {
     _PAM_EXTENDED_ROTATION_SCHEDULE,
     _PAM_EXTENDED_DISCOVERY_RULE,
+    _PAM_EXTENDED_SERVICE_MAPPING,
 }
 
 _PAM_EXTENDED_CONFIG_KEYS = (
@@ -218,7 +219,9 @@ def _pam_extended_discovery_gateway(change: Change) -> str:
     Looks for ``gateway_uid_ref`` in the payload; raises if absent since the
     Commander command requires it.
     """
-    value = _pam_extended_payload_value(change, "gateway_uid_ref", "gateway_ref", "gateway")
+    value = _pam_extended_payload_value(
+        change, "gateway_uid_ref", "gateway_uid", "gateway_ref", "gateway"
+    )
     if value not in (None, ""):
         return _pam_extended_clean_ref(value)
     raise CapabilityError(
@@ -235,13 +238,69 @@ def _pam_extended_discovery_gateway(change: Change) -> str:
     )
 
 
+def _pam_extended_schedule_record_uid(change: Change) -> str | None:
+    value = _pam_extended_payload_value(
+        change, "record_uid", "record_uid_ref", "target_record_uid", "target_record_uid_ref"
+    )
+    if value not in (None, ""):
+        return _pam_extended_clean_ref(value)
+    return None
+
+
 def _pam_extended_command_spec(change: Change) -> tuple[str, str, dict[str, Any], list[str]]:
     name = _pam_extended_change_name(change)
     if change.resource_type == _PAM_EXTENDED_ROTATION_SCHEDULE:
-        # Named rotation-schedule API is absent in Commander 18.0.0.
-        # PAMCreateRecordRotationCommand is per-record only.
-        # Raise a CapabilityError here so apply_pam_extended_plan can surface it
-        # with the workaround hint before touching any live state.
+        record_uid = _pam_extended_schedule_record_uid(change)
+        if record_uid:
+            config_uid = _pam_extended_payload_value(change, *_PAM_EXTENDED_CONFIG_KEYS)
+            cfg_clean = (
+                _pam_extended_clean_ref(config_uid) if config_uid not in (None, "") else None
+            )
+            if change.kind is ChangeKind.DELETE:
+                del_kwargs: dict[str, Any] = {
+                    "record_name": record_uid,
+                    "disable": True,
+                    "force": True,
+                }
+                if cfg_clean:
+                    del_kwargs["config"] = cfg_clean
+                del_argv = [
+                    "pam",
+                    "rotation",
+                    "edit",
+                    "--record",
+                    record_uid,
+                    "--disable",
+                    "--force",
+                ]
+                if cfg_clean:
+                    del_argv += ["--config", cfg_clean]
+                return (_DR_MODULE, "PAMCreateRecordRotationCommand", del_kwargs, del_argv)
+            cron_expr = _pam_extended_schedule_cron(change)
+            rot_kwargs: dict[str, Any] = {
+                "record_name": record_uid,
+                "schedule_cron_data": [cron_expr],
+                "enable": True,
+                "force": True,
+            }
+            if cfg_clean:
+                rot_kwargs["config"] = cfg_clean
+            rot_argv = [
+                "pam",
+                "rotation",
+                "edit",
+                "--record",
+                record_uid,
+                "--schedulecron",
+                cron_expr,
+                "--enable",
+                "--force",
+            ]
+            if cfg_clean:
+                rot_argv += ["--config", cfg_clean]
+            return (_DR_MODULE, "PAMCreateRecordRotationCommand", rot_kwargs, rot_argv)
+
+        # Named rotation-schedule API without a target record_uid is absent in Commander 18.0.0.
         raise CapabilityError(
             reason=(
                 "pam_extended_rotation_schedule apply is upstream-gap: "
@@ -255,6 +314,86 @@ def _pam_extended_command_spec(change: Change) -> tuple[str, str, dict[str, Any]
                 "rotation directly. Watch for a future Commander release that exposes "
                 "named rotation-schedule management."
             ),
+        )
+
+    if change.resource_type == _PAM_EXTENDED_SERVICE_MAPPING:
+        machine_raw = _pam_extended_payload_value(
+            change, "machine_uid", "machine_uid_ref", "resource_uid", "resource_uid_ref"
+        )
+        user_raw = _pam_extended_payload_value(
+            change, "user_uid", "user_uid_ref", "credential_uid", "credential_uid_ref"
+        )
+        if machine_raw in (None, "") or user_raw in (None, ""):
+            raise CapabilityError(
+                reason=(
+                    "pam_extended_service_mapping without machine_uid_ref and user_uid_ref "
+                    "is not supported for Commander PAMActionServiceAddCommand"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="set machine_uid_ref, user_uid_ref, and gateway_uid_ref on service_mappings[]",
+            )
+        gateway = _pam_extended_discovery_gateway(change)
+        machine_uid = _pam_extended_clean_ref(machine_raw)
+        user_uid = _pam_extended_clean_ref(user_raw)
+        svc_type = str(
+            _pam_extended_payload_value(change, "service_type", "type") or "service"
+        ).strip()
+        if change.kind is ChangeKind.DELETE:
+            rm_kwargs: dict[str, Any] = {
+                "gateway": gateway,
+                "machine_uid": machine_uid,
+                "user_uid": user_uid,
+                "type": svc_type,
+            }
+            rm_argv = [
+                "pam",
+                "action",
+                "service",
+                "remove",
+                "--gateway",
+                gateway,
+                "--machine",
+                machine_uid,
+                "--user",
+                user_uid,
+                "--type",
+                svc_type,
+            ]
+            return (
+                "keepercommander.commands.pam_service.remove",
+                "PAMActionServiceRemoveCommand",
+                rm_kwargs,
+                rm_argv,
+            )
+        add_kwargs: dict[str, Any] = {
+            "gateway": gateway,
+            "machine_uid": machine_uid,
+            "user_uid": user_uid,
+            "type": svc_type,
+            "name": name,
+        }
+        add_argv = [
+            "pam",
+            "action",
+            "service",
+            "add",
+            "--gateway",
+            gateway,
+            "--machine",
+            machine_uid,
+            "--user",
+            user_uid,
+            "--type",
+            svc_type,
+            "--name",
+            name,
+        ]
+        return (
+            "keepercommander.commands.pam_service.add",
+            "PAMActionServiceAddCommand",
+            add_kwargs,
+            add_argv,
         )
 
     if change.resource_type == _PAM_EXTENDED_DISCOVERY_RULE:

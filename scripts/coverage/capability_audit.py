@@ -566,6 +566,14 @@ _DISCOVER_METHOD_FAMILY_OVERRIDES: dict[str, str] = {
     "discover_identity_configuration": "keeper-integrations-identity.v1",
     "discover_device_approval": "device-approval.v1",
     "discover_automators": "keeper-automator.v1",
+    "discover_ai_policy": "keeper-ai-policy.v1",
+    "discover_cloud_jit": "cloud-jit.v1",
+    "discover_itsm_gate": "itsm-approval-gate.v1",
+    "discover_slack_gate": "slack-approval-gate.v1",
+    "discover_db_access": "db-access-policy.v1",
+    "discover_pipeline_env": "pipeline-ephemeral-environment.v1",
+    "discover_mcp_binding": "mcp-secrets-binding.v1",
+    "discover_spiffe": "spiffe-binding.v1",
 }
 
 

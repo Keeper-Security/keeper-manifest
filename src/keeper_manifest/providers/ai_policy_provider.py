@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.ai_policy_diff import compute_ai_policy_diff
+from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.models_ai_policy import AI_POLICY_FAMILY, AiPolicyManifestV1
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.providers.rest_provider_base import (
@@ -47,17 +51,26 @@ class AiPolicyProvider(KeeperRestProvider):
         return self.apply_ai_policy_plan(self.plan(manifest), dry_run=dry_run)
 
     def discover_ai_policy_configuration(self) -> dict[str, Any]:
-        # ENDPOINT-UNKNOWN: no dedicated Keeper AI session-policy REST readback
-        # API is confirmed. The path is override-driven.
-        endpoint = self._endpoint(read=True)
+        try:
+            endpoint = self._endpoint(read=True)
+        except CapabilityError:
+            dag_cfg = self._discover_pam_dag_ai_policies()
+            if dag_cfg is not None:
+                return dag_cfg
+            raise
         response = self._rest_post(endpoint, {"method": "GET", "family": AI_POLICY_FAMILY})
         return config_from_response(response, blocks=_BLOCKS)
 
     def apply_ai_policy_plan(self, plan: Plan, *, dry_run: bool = False) -> list[Any]:
         if dry_run or not plan_has_mutations(plan):
             return outcomes_from_plan(plan, dry_run=dry_run, family=AI_POLICY_FAMILY)
-        # ENDPOINT-UNKNOWN: see discover_ai_policy_configuration.
-        endpoint = self._endpoint(read=False)
+        try:
+            endpoint = self._endpoint(read=False)
+        except CapabilityError:
+            dag_outcomes = self._apply_pam_dag_ai_policy_plan(plan)
+            if dag_outcomes is not None:
+                return dag_outcomes
+            raise
         config = getattr(
             self,
             "_last_desired_config",
@@ -68,6 +81,103 @@ class AiPolicyProvider(KeeperRestProvider):
             {"method": "PUT", "family": AI_POLICY_FAMILY, "configuration": config},
         )
         return outcomes_from_plan(plan, dry_run=dry_run, family=AI_POLICY_FAMILY, endpoint=endpoint)
+
+    def _discover_pam_dag_ai_policies(self) -> dict[str, Any] | None:
+        desired = getattr(self, "_last_desired_config", None) or self._manifest_source
+        if not isinstance(desired, Mapping):
+            return None
+        policies = desired.get("policies") or []
+        if not isinstance(policies, list) or not policies:
+            return None
+        targets: list[tuple[Mapping[str, Any], str, str]] = []
+        for pol in policies:
+            if not isinstance(pol, Mapping):
+                continue
+            res_uid, cfg_uid = _extract_dag_target(pol)
+            if res_uid and cfg_uid:
+                targets.append((pol, res_uid, cfg_uid))
+        if not targets:
+            return None
+        try:
+            import importlib  # noqa: PLC0415
+
+            keeper_ai_settings = importlib.import_module(
+                "keepercommander.commands.pam_import.keeper_ai_settings"
+            )
+        except ImportError:
+            return None
+        params = self._get_keeper_params()
+        live_policies: list[dict[str, Any]] = []
+        for pol, res_uid, cfg_uid in targets:
+            settings = keeper_ai_settings.get_resource_keeper_ai_settings(params, res_uid, cfg_uid)
+            if isinstance(settings, Mapping) and settings:
+                merged = dict(pol)
+                merged.update(settings)
+                live_policies.append(merged)
+        return {"policies": live_policies}
+
+    def _apply_pam_dag_ai_policy_plan(self, plan: Plan) -> list[ApplyOutcome] | None:
+        actionable: list[tuple[Any, str, str, dict[str, Any]]] = []
+        for change in plan.changes:
+            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+                continue
+            payload = change.after if change.kind is not ChangeKind.DELETE else change.before
+            if not isinstance(payload, Mapping):
+                return None
+            res_uid, cfg_uid = _extract_dag_target(payload)
+            if not (res_uid and cfg_uid):
+                return None
+            ai_dict = _extract_ai_settings_dict(payload)
+            actionable.append((change, res_uid, cfg_uid, ai_dict))
+        if not actionable:
+            return None
+        try:
+            import importlib  # noqa: PLC0415
+
+            keeper_ai_settings = importlib.import_module(
+                "keepercommander.commands.pam_import.keeper_ai_settings"
+            )
+        except ImportError:
+            return None
+        params = self._get_keeper_params()
+        outcomes: list[ApplyOutcome] = []
+        for change, res_uid, cfg_uid, ai_dict in actionable:
+            if change.kind is ChangeKind.DELETE:
+                keeper_ai_settings.remove_resource_keeper_ai_settings(params, res_uid, cfg_uid)
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=res_uid,
+                        action="delete",
+                        details={
+                            "dry_run": False,
+                            "family": AI_POLICY_FAMILY,
+                            "native": "keeper_ai_settings.remove_resource_keeper_ai_settings",
+                            "resource_uid": res_uid,
+                            "config_uid": cfg_uid,
+                        },
+                    )
+                )
+            else:
+                keeper_ai_settings.set_resource_keeper_ai_settings(
+                    params, res_uid, cfg_uid, ai_dict
+                )
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=res_uid,
+                        action=change.kind.value,
+                        details={
+                            "dry_run": False,
+                            "family": AI_POLICY_FAMILY,
+                            "native": "keeper_ai_settings.set_resource_keeper_ai_settings",
+                            "resource_uid": res_uid,
+                            "config_uid": cfg_uid,
+                            "ai_settings": ai_dict,
+                        },
+                    )
+                )
+        return outcomes
 
     def _endpoint(self, *, read: bool) -> str:
         return endpoint_from_env_or_override(
@@ -88,6 +198,50 @@ def _order(manifest: AiPolicyManifestV1) -> list[str]:
 def _desired_config(manifest: AiPolicyManifestV1) -> dict[str, Any]:
     data = manifest.model_dump(mode="json", exclude_none=True, by_alias=True)
     return {"policies": data.get("policies") or []}
+
+
+def _clean_ref(raw: Any) -> str:
+    text = str(raw or "").strip()
+    for prefix in ("keeper-vault:records:", "pam-environment:pam_configurations:"):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+    return text
+
+
+def _extract_dag_target(policy: Mapping[str, Any]) -> tuple[str, str]:
+    res_raw = (
+        policy.get("resource_uid")
+        or policy.get("resource_uid_ref")
+        or policy.get("record_uid")
+        or policy.get("record_uid_ref")
+    )
+    cfg_raw = (
+        policy.get("config_uid")
+        or policy.get("pam_config_uid")
+        or policy.get("pam_configuration_uid_ref")
+        or policy.get("configuration_uid")
+    )
+    return (_clean_ref(res_raw), _clean_ref(cfg_raw))
+
+
+def _extract_ai_settings_dict(policy: Mapping[str, Any]) -> dict[str, Any]:
+    explicit = policy.get("ai_settings")
+    if isinstance(explicit, Mapping):
+        return dict(explicit)
+    out: dict[str, Any] = {
+        "enabled": bool(policy.get("enabled", True)),
+        "recording_required": bool(policy.get("recording_required", False)),
+    }
+    for key in (
+        "session_terminate",
+        "anomaly_threshold",
+        "baseline_window_days",
+        "alert_channels",
+        "blocked_commands",
+    ):
+        if key in policy and policy[key] is not None:
+            out[key] = policy[key]
+    return out
 
 
 __all__ = ["AiPolicyProvider"]

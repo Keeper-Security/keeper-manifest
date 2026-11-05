@@ -144,6 +144,9 @@ def _connection_profile_record(change: Change) -> str:
     for value in (
         change.keeper_uid,
         change.after.get("record_uid_ref"),
+        change.after.get("record_uid"),
+        change.before.get("record_uid_ref"),
+        change.before.get("record_uid"),
         change.uid_ref,
     ):
         if value not in (None, ""):
@@ -481,6 +484,46 @@ def apply_connection_profile_m_plan(
             continue
 
         if change.kind is ChangeKind.DELETE:
+            before = change.before if isinstance(change.before, Mapping) else {}
+            cfg_uid = (
+                before.get("pam_configuration_uid_ref")
+                or before.get("pam_config_uid_ref")
+                or before.get("configuration_uid")
+                or before.get("configuration")
+            )
+            if cfg_uid not in (None, ""):
+                rec_uid = _connection_profile_record(change)
+                del_kwargs: dict[str, Any] = {
+                    "record": rec_uid,
+                    "configuration": str(cfg_uid),
+                    "connections": "off",
+                    "connections_recording": "off",
+                    "typescript_recording": "off",
+                }
+                if dry_run:
+                    outcomes.append(_workflow_dry_run_outcome(change, del_kwargs, "delete"))
+                    continue
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_CONNECTION_COMMAND_MODULE,
+                    command_name="PAMConnectionEditCommand",
+                    kwargs=del_kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="edit",
+                    failure_label="pam-connection-profile.v1 delete",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=str(rec_uid),
+                        action="delete",
+                        details={"dry_run": False, "kwargs": del_kwargs},
+                    )
+                )
+                continue
             outcomes.append(
                 ApplyOutcome(
                     uid_ref=change.uid_ref or "",
@@ -504,6 +547,94 @@ def apply_connection_profile_m_plan(
     return outcomes
 
 
+def _enrich_connection_profile_from_dag(
+    provider: Any,
+    manifest_source: Any,
+    rows: dict[str, Any],
+) -> None:
+    """Enrich discovered connection profile rows from PAM TunnelDAG DATA edges when available."""
+    try:
+        from keepercommander.commands.pam.pam_dto import GatewayAction  # noqa: PLC0415
+        from keepercommander.commands.tunnel.port_forward.tunnel_helpers import (  # noqa: PLC0415
+            get_keeper_tokens,
+        )
+        from keepercommander.commands.tunnel.port_forward.TunnelGraph import (  # noqa: PLC0415
+            TunnelDAG,
+        )
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        params = provider._get_keeper_params()
+        if params is None:
+            return
+        encrypted_session_token, encrypted_transmission_key, transmission_key = get_keeper_tokens(
+            params
+        )
+    except Exception:  # noqa: BLE001
+        return
+
+    data = _source_dict(manifest_source)
+    profiles = data.get("profiles") or []
+    cfg_by_record: dict[str, str] = {}
+    if isinstance(profiles, list):
+        for prof in profiles:
+            if not isinstance(prof, Mapping):
+                continue
+            rec_ref = (
+                prof.get("record_uid_ref")
+                or prof.get("record_uid")
+                or prof.get("keeper_uid")
+                or prof.get("uid_ref")
+            )
+            cfg_ref = (
+                prof.get("pam_configuration_uid_ref")
+                or prof.get("pam_config_uid_ref")
+                or prof.get("configuration_uid")
+                or prof.get("configuration")
+            )
+            if rec_ref and cfg_ref:
+                cfg_by_record[_ref_leaf(str(rec_ref), "keeper-vault:records:")] = _ref_leaf(
+                    str(cfg_ref), "pam-environment:pam_configurations:"
+                )
+
+    _ = GatewayAction
+    tdag_cache: dict[str, Any] = {}
+    for rec_uid, row in rows.items():
+        cfg_uid = cfg_by_record.get(rec_uid)
+        if not cfg_uid:
+            continue
+        try:
+            if cfg_uid not in tdag_cache:
+                tdag_cache[cfg_uid] = TunnelDAG(
+                    params,
+                    encrypted_session_token,
+                    encrypted_transmission_key,
+                    cfg_uid,
+                    transmission_key=transmission_key,
+                )
+            tdag = tdag_cache[cfg_uid]
+            v = tdag.linking_dag.get_vertex(rec_uid)
+            if v is None:
+                continue
+            edge = v.get_data()
+            content = edge.content_as_dict if edge is not None else None
+            if not isinstance(content, Mapping):
+                continue
+            allowed = content.get("allowedSettings")
+            if isinstance(allowed, Mapping):
+                conns = allowed.get("connections")
+                if isinstance(conns, bool):
+                    row["connections_enabled"] = conns
+                ts_rec = allowed.get("typescriptRecording")
+                if isinstance(ts_rec, bool):
+                    row["typescript_recording"] = ts_rec
+                sess_rec = allowed.get("sessionRecording")
+                if isinstance(sess_rec, str) and sess_rec:
+                    row["recording_quality"] = sess_rec
+        except Exception:  # noqa: BLE001
+            continue
+
+
 def discover_connection_profile_m(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read manifest-scoped PAM connection settings from target resource records."""
     targets = _connection_profile_targets(manifest_source)
@@ -517,4 +648,6 @@ def discover_connection_profile_m(provider: Any, manifest_source: Any) -> dict[s
         if record.keeper_uid not in targets:
             continue
         rows[record.keeper_uid] = _connection_profile_live_row(record)
+    if rows:
+        _enrich_connection_profile_from_dag(provider, manifest_source, rows)
     return rows

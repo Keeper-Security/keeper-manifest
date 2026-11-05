@@ -556,6 +556,7 @@ class PamCoreHandler:
         try:
             from keeper_manifest.providers._commander.enterprise import (
                 _enterprise_aliases_from_params,
+                _enterprise_role_enforcements_from_params,
             )
 
             params = mc_params if mc_params is not None else self._get_keeper_params()
@@ -584,6 +585,28 @@ class PamCoreHandler:
                 if extras:
                     user["aliases"] = sorted(set(extras))
             provisional["aliases"] = alias_rows
+
+            role_enfs = _enterprise_role_enforcements_from_params(params)
+            if role_enfs:
+                enf_rows: list[dict[str, Any]] = []
+                for role in provisional.get("roles") or []:
+                    if not isinstance(role, dict):
+                        continue
+                    k_uid = str(role.get("keeper_uid") or "")
+                    u_ref = str(role.get("uid_ref") or "")
+                    matched_enfs = role_enfs.get(k_uid) or role_enfs.get(u_ref)
+                    if matched_enfs:
+                        role["enforcements"] = dict(matched_enfs)
+                        if u_ref:
+                            enf_rows.append(
+                                {
+                                    "uid_ref": f"enforcement.{u_ref}",
+                                    "role_uid_ref": f"keeper-enterprise:roles:{u_ref}",
+                                    "enforcements": dict(matched_enfs),
+                                }
+                            )
+                if enf_rows:
+                    provisional["enforcements"] = enf_rows
             return provisional
         except Exception:  # noqa: BLE001 - best-effort alias readback
             return _enterprise_manifest_from_commander_rows(
@@ -1384,9 +1407,7 @@ class PamCoreHandler:
                         else None
                     )
                     usr_sf = (
-                        shared_folders.get("users")
-                        if isinstance(shared_folders, Mapping)
-                        else None
+                        shared_folders.get("users") if isinstance(shared_folders, Mapping) else None
                     )
                     ext_res_folder = (
                         src.get("resources_folder") if isinstance(src, Mapping) else None
@@ -1561,6 +1582,19 @@ class PamCoreHandler:
                         _apc_outcome.details["post_import_tuning_argvs"] = post_import_argvs
                         _apc_outcome.details["post_import_tuning_executed"] = True
                     drift = _field_drift(change.after or {}, live.payload)
+                    if (
+                        change.resource_type == "pamRemoteBrowser"
+                        and change.kind is ChangeKind.UPDATE
+                        and "url" in drift
+                        and (change.after or {}).get("url")
+                    ):
+                        new_url = str((change.after or {})["url"])
+                        self._run_cmd(
+                            ["record-update", "--record", live.keeper_uid, f"rbiUrl={new_url}"]
+                        )
+                        drift = dict(drift)
+                        drift.pop("url", None)
+                        _apc_outcome.details["rbi_url_updated"] = new_url
                     if drift:
                         _apc_outcome.details["field_drift"] = drift
                     else:
