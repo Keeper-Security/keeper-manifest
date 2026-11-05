@@ -35,14 +35,24 @@ from keeper_manifest.core.diff import (
     _index_live,
     _raise_live_record_collisions,
 )
-from keeper_manifest.core.diff_helpers import _marker_value
-from keeper_manifest.core.errors import OwnershipError
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    MARKER_FIELD_LABEL as MARKER_FIELD_LABEL,
+)
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _check_marker_supported,
+    _extract_live_marker,
+    _extract_uid_ref,
+    _live_keeper_uid,
+    _unwrap_row_payload,
+    _with_encoded_marker,
+)
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _marker_value as _marker_value,
+)
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import (
     MANAGER_NAME,
-    MARKER_FIELD_LABEL,
     MARKER_VERSION,
-    encode_marker,
 )
 from keeper_manifest.core.vault_models import VaultManifestV1, normalize_vault_record_type
 
@@ -50,6 +60,17 @@ _RECORD_TYPE_RESOURCE = "record_type"
 _RECORD_TYPE_WRAPPER_KEYS = frozenset({"keeper_uid", "title", "resource_type", "payload", "marker"})
 _ATTACHMENT_RESOURCE_TYPE = "attachment"
 _ATTACHMENT_DIFF_FIELDS = ("content_hash", "size", "mime_type")
+_ATTACHMENT_PROMOTED_KEYS = (
+    "uid_ref",
+    "record_uid_ref",
+    "name",
+    "title",
+    "size",
+    "mime_type",
+    "content_hash",
+    "content_sha256",
+)
+_ATTACHMENT_WRAPPER_KEYS = ("marker", "payload")
 _MISSING = object()
 _KEEPER_FILL_UID_REF = "keeper_fill:tenant"
 _KEEPER_FILL_RESOURCE_TYPE = "keeper_fill"
@@ -95,10 +116,7 @@ def _normalise_live_vault_record_types(live_records: list[LiveRecord]) -> list[L
 
 def _record_type_payload(record_type_def: dict[str, Any]) -> dict[str, Any]:
     """Return provider-normalised payload from a raw or LiveRecord-like dict."""
-    payload = record_type_def.get("payload")
-    if isinstance(payload, dict):
-        return dict(payload)
-    return {k: v for k, v in record_type_def.items() if k not in _RECORD_TYPE_WRAPPER_KEYS}
+    return _unwrap_row_payload(record_type_def, wrapper_keys=_RECORD_TYPE_WRAPPER_KEYS)
 
 
 def _record_type_marker(record_type_def: dict[str, Any]) -> dict[str, Any] | None:
@@ -127,22 +145,16 @@ def _record_type_change_payload(
     uid_ref: str | None,
     manifest_name: str,
 ) -> dict[str, Any]:
-    out = dict(payload)
-    if uid_ref:
-        out["marker"] = encode_marker(
-            uid_ref=uid_ref,
-            manifest=manifest_name,
-            resource_type=_RECORD_TYPE_RESOURCE,
-        )
-    return out
+    return _with_encoded_marker(
+        payload,
+        uid_ref=uid_ref,
+        manifest_name=manifest_name,
+        resource_type=_RECORD_TYPE_RESOURCE,
+    )
 
 
 def _record_type_live_uid(live: dict[str, Any]) -> str | None:
-    for key in ("keeper_uid", "record_type_id", "id", "uid"):
-        value = live.get(key)
-        if value is not None:
-            return str(value)
-    return None
+    return _live_keeper_uid(live, ("record_type_id", "id"), fallback_keys=("uid",))
 
 
 def _record_type_title(record_type_def: dict[str, Any]) -> str:
@@ -307,39 +319,27 @@ def _attachment_marker(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _attachment_payload(row: dict[str, Any]) -> dict[str, Any]:
-    nested = row.get("payload")
-    if isinstance(nested, dict):
-        payload = dict(nested)
-        for key in (
-            "uid_ref",
-            "record_uid_ref",
-            "name",
-            "title",
-            "size",
-            "mime_type",
-            "content_hash",
-            "content_sha256",
-        ):
-            if key in row and key not in payload:
-                payload[key] = row[key]
-        return payload
-    payload = dict(row)
-    payload.pop("marker", None)
-    payload.pop("payload", None)
-    return payload
+    return _unwrap_row_payload(
+        row,
+        _ATTACHMENT_PROMOTED_KEYS,
+        wrapper_keys=_ATTACHMENT_WRAPPER_KEYS,
+    )
 
 
 def _attachment_uid_ref(
     payload: dict[str, Any],
     marker: dict[str, Any] | None = None,
 ) -> str | None:
-    uid_ref = payload.get("uid_ref") or (marker or {}).get("uid_ref")
-    return str(uid_ref) if uid_ref else None
+    return _extract_uid_ref(payload, marker)
 
 
 def _attachment_keeper_uid(live: dict[str, Any]) -> str | None:
-    keeper_uid = live.get("keeper_uid") or live.get("file_uid") or live.get("attachment_uid")
-    return str(keeper_uid) if keeper_uid else None
+    return _live_keeper_uid(
+        live,
+        ("file_uid", "attachment_uid"),
+        fallback_keys=(),
+        truthy_only=True,
+    )
 
 
 def _attachment_title(payload: dict[str, Any]) -> str:
@@ -539,32 +539,11 @@ def _defined_keeper_fill(block: dict[str, Any] | None) -> bool:
 
 
 def _keeper_fill_marker(live_keeper_fill: dict[str, Any]) -> dict[str, Any] | None:
-    marker = _marker_value(live_keeper_fill.get("marker"))
-    if marker:
-        return marker
-
-    custom = live_keeper_fill.get("custom")
-    if isinstance(custom, dict):
-        if custom.get("manager") or custom.get("uid_ref"):
-            return custom
-        marker = _marker_value(custom.get(MARKER_FIELD_LABEL))
-        if marker:
-            return marker
-    elif isinstance(custom, list):
-        for entry in custom:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("label") != MARKER_FIELD_LABEL and entry.get("name") != MARKER_FIELD_LABEL:
-                continue
-            marker = _marker_value(entry.get("value"))
-            if marker:
-                return marker
-    return None
+    return _extract_live_marker(live_keeper_fill, include_custom_fields=False)
 
 
 def _keeper_fill_keeper_uid(live_keeper_fill: dict[str, Any]) -> str | None:
-    value = live_keeper_fill.get("keeper_uid") or live_keeper_fill.get("uid")
-    return str(value) if value else None
+    return _live_keeper_uid(live_keeper_fill, fallback_keys=("uid",), truthy_only=True)
 
 
 def _keeper_fill_change(
@@ -691,14 +670,13 @@ def _compute_keeper_fill_changes(
                 manifest_name=manifest_name,
             )
         ]
-    if marker.get("version") not in (None, MARKER_VERSION):
-        raise OwnershipError(
-            reason=f"marker version {marker.get('version')} not supported by core v{MARKER_VERSION}",
-            uid_ref=_KEEPER_FILL_UID_REF,
-            resource_type=_KEEPER_FILL_RESOURCE_TYPE,
-            live_identifier=_keeper_fill_keeper_uid(live_block),
-            next_action="upgrade the declarative core or rewrite the marker",
-        )
+    _check_marker_supported(
+        marker,
+        uid_ref=_KEEPER_FILL_UID_REF,
+        resource_type=_KEEPER_FILL_RESOURCE_TYPE,
+        live_identifier=_keeper_fill_keeper_uid(live_block),
+        require_manager=False,
+    )
 
     if not desired_defined:
         if allow_delete:

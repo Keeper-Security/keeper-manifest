@@ -14,7 +14,26 @@ from datetime import UTC, datetime
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.diff_helpers import _marker_value
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _DEFAULT_WRAPPER_KEYS as _WRAPPER_KEYS,
+)
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    MARKER_FIELD_LABEL as MARKER_FIELD_LABEL,
+)
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _check_marker_supported as _check_marker_supported,
+)
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _extract_uid_ref,
+    _live_keeper_uid,
+    _managed_by_manifest,
+    _unwrap_row_payload,
+    _with_encoded_marker,
+)
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _marker_value as _marker_value,
+)
 from keeper_manifest.core.domains.vault.sharing_diff_helpers import (
     grantee_parts as _grantee_parts,
 )
@@ -25,13 +44,6 @@ from keeper_manifest.core.domains.vault.sharing_diff_helpers import (
     owner_share_conflict_reason,
     shared_folder_owner_email_map,
 )
-from keeper_manifest.core.errors import OwnershipError
-from keeper_manifest.core.metadata import (
-    MANAGER_NAME,
-    MARKER_FIELD_LABEL,
-    MARKER_VERSION,
-    encode_marker,
-)
 from keeper_manifest.core.sharing_models import SharingManifestV1
 
 _SHARING_FOLDER_RESOURCE = "sharing_folder"
@@ -39,6 +51,17 @@ _SHARED_FOLDER_RESOURCE = "sharing_shared_folder"
 _RECORD_SHARE_RESOURCE = "sharing_record_share"
 _SHARE_FOLDER_RESOURCE = "sharing_share_folder"
 _FOLDER_DIFF_FIELDS = ("path", "parent_folder_uid_ref", "color")
+_FOLDER_WRAPPER_KEYS = (
+    "keeper_uid",
+    "folder_uid",
+    "uid",
+    "resource_type",
+    "title",
+    "payload",
+    "marker",
+    "custom",
+    "custom_fields",
+)
 _SHARED_FOLDER_DIFF_FIELDS = (
     "name",
     "default_manage_records",
@@ -106,65 +129,31 @@ class _LiveShareFolder:
 
 
 def _folder_marker(live_folder: dict[str, Any]) -> dict[str, Any] | None:
-    marker = _marker_value(live_folder.get("marker"))
-    if marker:
-        return marker
-
-    custom = live_folder.get("custom") or live_folder.get("custom_fields")
-    if isinstance(custom, dict):
-        if custom.get("manager") or custom.get("uid_ref"):
-            return custom
-        marker = _marker_value(custom.get(MARKER_FIELD_LABEL))
-        if marker:
-            return marker
-    elif isinstance(custom, list):
-        for entry in custom:
-            if not isinstance(entry, dict):
-                continue
-            if entry.get("label") != MARKER_FIELD_LABEL and entry.get("name") != MARKER_FIELD_LABEL:
-                continue
-            marker = _marker_value(entry.get("value"))
-            if marker:
-                return marker
-    return None
+    return _extract_live_marker(live_folder, include_custom_fields=True)
 
 
 def _folder_payload(live_folder: dict[str, Any]) -> dict[str, Any]:
-    nested = live_folder.get("payload")
-    if isinstance(nested, dict):
-        payload = dict(nested)
-        for key in ("uid_ref", "path", "parent_folder_uid_ref", "color"):
-            if key in live_folder and key not in payload:
-                payload[key] = live_folder[key]
-        return payload
-
-    payload = dict(live_folder)
-    for key in (
-        "keeper_uid",
-        "folder_uid",
-        "uid",
-        "resource_type",
-        "title",
-        "payload",
-        "marker",
-        "custom",
-        "custom_fields",
-    ):
-        payload.pop(key, None)
-    return payload
+    return _unwrap_row_payload(
+        live_folder,
+        ("uid_ref", "path", "parent_folder_uid_ref", "color"),
+        wrapper_keys=_FOLDER_WRAPPER_KEYS,
+    )
 
 
 def _folder_keeper_uid(live_folder: dict[str, Any]) -> str | None:
-    value = live_folder.get("keeper_uid") or live_folder.get("folder_uid") or live_folder.get("uid")
-    return str(value) if value else None
+    return _live_keeper_uid(
+        live_folder,
+        ("folder_uid",),
+        fallback_keys=("uid",),
+        truthy_only=True,
+    )
 
 
 def _folder_uid_ref(
     payload: dict[str, Any],
     marker: dict[str, Any] | None,
 ) -> str | None:
-    value = payload.get("uid_ref") or (marker or {}).get("uid_ref")
-    return str(value) if value else None
+    return _extract_uid_ref(payload, marker)
 
 
 def _folder_path(payload: dict[str, Any]) -> str | None:
@@ -181,47 +170,13 @@ def _desired_folder_payload(
     *,
     manifest_name: str,
 ) -> dict[str, Any]:
-    out = dict(payload)
-    out["marker"] = encode_marker(
+    return _with_encoded_marker(
+        payload,
         uid_ref=str(payload["uid_ref"]),
-        manifest=manifest_name,
+        manifest_name=manifest_name,
         resource_type=_SHARING_FOLDER_RESOURCE,
         parent_uid_ref=payload.get("parent_folder_uid_ref"),
     )
-    return out
-
-
-def _check_marker_supported(
-    marker: dict[str, Any],
-    *,
-    uid_ref: str | None,
-    resource_type: str = _SHARING_FOLDER_RESOURCE,
-) -> None:
-    if marker.get("manager") != MANAGER_NAME:
-        return
-    if marker.get("version") not in (None, MARKER_VERSION):
-        raise OwnershipError(
-            reason=f"marker version {marker.get('version')} not supported by core v{MARKER_VERSION}",
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action="upgrade the declarative core or rewrite the marker",
-        )
-
-
-def _managed_by_manifest(
-    marker: dict[str, Any] | None,
-    *,
-    uid_ref: str | None,
-    manifest_name: str,
-    resource_type: str,
-) -> bool:
-    if not marker:
-        return False
-    _check_marker_supported(marker, uid_ref=uid_ref, resource_type=resource_type)
-    if marker.get("manager") != MANAGER_NAME:
-        return False
-    marker_manifest = marker.get("manifest")
-    return not marker_manifest or marker_manifest == manifest_name
 
 
 def _folder_managed_by_manifest(
@@ -403,45 +358,10 @@ def _compute_folders_changes(
     return changes
 
 
-_WRAPPER_KEYS = {
-    "keeper_uid",
-    "folder_uid",
-    "shared_folder_uid",
-    "share_uid",
-    "record_uid",
-    "uid",
-    "resource_type",
-    "title",
-    "payload",
-    "marker",
-    "custom",
-    "custom_fields",
-}
-
-
 def _sharing_row_payload(
     live_row: dict[str, Any], promoted_keys: tuple[str, ...]
 ) -> dict[str, Any]:
-    nested = live_row.get("payload")
-    if isinstance(nested, dict):
-        payload = dict(nested)
-        for key in promoted_keys:
-            if key in live_row and key not in payload:
-                payload[key] = live_row[key]
-        return payload
-
-    payload = dict(live_row)
-    for key in _WRAPPER_KEYS:
-        payload.pop(key, None)
-    return payload
-
-
-def _live_keeper_uid(live_row: dict[str, Any], extra_keys: tuple[str, ...] = ()) -> str | None:
-    for key in ("keeper_uid", *extra_keys, "share_uid", "uid"):
-        value = live_row.get(key)
-        if value is not None:
-            return str(value)
-    return None
+    return _unwrap_row_payload(live_row, promoted_keys, wrapper_keys=_WRAPPER_KEYS)
 
 
 def _payload_str(payload: dict[str, Any], key: str) -> str | None:
@@ -546,13 +466,12 @@ def _desired_shared_folder_payload(
     *,
     manifest_name: str,
 ) -> dict[str, Any]:
-    out = dict(payload)
-    out["marker"] = encode_marker(
+    return _with_encoded_marker(
+        payload,
         uid_ref=str(payload["uid_ref"]),
-        manifest=manifest_name,
+        manifest_name=manifest_name,
         resource_type=_SHARED_FOLDER_RESOURCE,
     )
-    return out
 
 
 def _shared_folder_diff_fields(
@@ -784,14 +703,13 @@ def _desired_record_share_payload(
     *,
     manifest_name: str,
 ) -> dict[str, Any]:
-    out = dict(payload)
-    out["marker"] = encode_marker(
+    return _with_encoded_marker(
+        payload,
         uid_ref=str(payload["uid_ref"]),
-        manifest=manifest_name,
+        manifest_name=manifest_name,
         resource_type=_RECORD_SHARE_RESOURCE,
         parent_uid_ref=str(payload["record_uid_ref"]),
     )
-    return out
 
 
 def _index_manifest_record_shares(
@@ -1101,14 +1019,13 @@ def _desired_share_folder_payload(
     *,
     manifest_name: str,
 ) -> dict[str, Any]:
-    out = dict(payload)
-    out["marker"] = encode_marker(
+    return _with_encoded_marker(
+        payload,
         uid_ref=str(payload["uid_ref"]),
-        manifest=manifest_name,
+        manifest_name=manifest_name,
         resource_type=_SHARE_FOLDER_RESOURCE,
         parent_uid_ref=str(payload["shared_folder_uid_ref"]),
     )
-    return out
 
 
 def _index_manifest_share_folders(

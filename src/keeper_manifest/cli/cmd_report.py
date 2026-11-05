@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,43 @@ Available reports:
   personal-shared-candidates  Personal-vault records exhibiting shared-secret behaviour (promotion candidates).
 """
 
+_DEFAULT_SANITIZE_UIDS_HELP = (
+    "Fingerprint UID-like substrings in all string fields (live-transcript mode)"
+)
+
+
+def _common_report_options(
+    quiet_help: str,
+    *,
+    sanitize_uids_help: str = _DEFAULT_SANITIZE_UIDS_HELP,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Attach the shared ``--quiet``, ``--sanitize-uids``, and ``--keeper-bin`` options."""
+
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        for opt in reversed(
+            (
+                click.option("--quiet", is_flag=True, help=quiet_help),
+                click.option("--sanitize-uids", is_flag=True, help=sanitize_uids_help),
+                click.option(
+                    "--keeper-bin",
+                    default=None,
+                    envvar="KEEPER_BIN",
+                    help="Path to keeper CLI (default: keeper on PATH)",
+                ),
+            )
+        ):
+            func = opt(func)
+        return func
+
+    return decorator
+
+
+def _json_compat_option(
+    help_text: str,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Attach a no-op ``--json`` compatibility flag without forwarding an unused parameter."""
+    return click.option("--json", is_flag=True, expose_value=False, help=help_text)
+
 
 def _emit_report_json(payload: dict[str, Any]) -> None:
     """Print report envelope; exit 1 if ``secret_leak_check`` flags output."""
@@ -64,6 +102,33 @@ def _emit_report_error(exc: BaseException) -> None:
     click.echo(f"report error: {redact(str(exc))}", err=True)
 
 
+def _run_commander_report(
+    runner: Callable[..., dict[str, Any]],
+    /,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Execute a Commander-backed report runner with standard auth env and error handling."""
+    try:
+        return runner(
+            **kwargs,
+            config_file=os.environ.get("KEEPER_CONFIG"),
+            password=os.environ.get("KEEPER_PASSWORD"),
+        )
+    except CapabilityError as exc:
+        _emit_report_error(exc)
+        sys.exit(EXIT_CAPABILITY)
+
+
+def _run_and_emit_json_report(
+    runner: Callable[..., dict[str, Any]],
+    /,
+    **kwargs: Any,
+) -> None:
+    """Execute a Commander-backed report runner and emit its redacted JSON envelope."""
+    payload = _run_commander_report(runner, **kwargs)
+    _emit_report_json(payload)
+
+
 @click.group("report", help=_REPORT_HELP)
 def report_cli() -> None:
     """Run read-only Commander reports."""
@@ -82,22 +147,7 @@ def report_cli() -> None:
     help="Optional folder path or UID to scope the report",
 )
 @click.option("-v", "--verbose", is_flag=True, help="Verbose Commander columns")
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint record_uid values instead of printing raw UIDs",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Fingerprint record_uid values instead of printing raw UIDs")
 def report_password_report(
     policy: str,
     folder: str | None,
@@ -109,21 +159,15 @@ def report_password_report(
     """Weak-password rows from Commander ``password-report`` (JSON envelope)."""
     from keeper_manifest.cli._report.password import run_password_report
 
-    try:
-        payload = run_password_report(
-            policy=policy,
-            folder=folder,
-            verbose=verbose,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
-    _emit_report_json(payload)
+    _run_and_emit_json_report(
+        run_password_report,
+        policy=policy,
+        folder=folder,
+        verbose=verbose,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
 
 @report_cli.command("compliance-report")
@@ -138,22 +182,7 @@ def report_password_report(
     show_default=True,
     help="Exit 0 with a warning envelope when the no-rebuild compliance cache is empty",
 )
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint record_uid values in JSON output",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Fingerprint record_uid values in JSON output")
 def report_compliance_report(
     node: str | None,
     username: tuple[str, ...],
@@ -171,23 +200,18 @@ def report_compliance_report(
         run_compliance_report,
     )
 
-    try:
-        payload = run_compliance_report(
-            node=node,
-            username=username,
-            team=team,
-            rebuild=rebuild,
-            no_cache=no_cache,
-            no_fail_on_empty=no_fail_on_empty,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
+    payload = _run_commander_report(
+        run_compliance_report,
+        node=node,
+        username=username,
+        team=team,
+        rebuild=rebuild,
+        no_cache=no_cache,
+        no_fail_on_empty=no_fail_on_empty,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
     if payload.get("warning") == "cache_empty":
         click.echo(COMPLIANCE_CACHE_EMPTY_WARNING, err=True)
     _emit_report_json(payload)
@@ -213,22 +237,7 @@ def report_compliance_report(
     is_flag=True,
     help="Skip confirmation prompts (Commander non-interactive)",
 )
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint record_uid when using --record-details",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Fingerprint record_uid when using --record-details")
 def report_security_audit_report(
     node: tuple[str, ...],
     record_details: bool,
@@ -242,23 +251,17 @@ def report_security_audit_report(
     """Enterprise security audit summary via ``keeper security-audit report``."""
     from keeper_manifest.cli._report.security_audit import run_security_audit_report
 
-    try:
-        payload = run_security_audit_report(
-            nodes=node,
-            record_details=record_details,
-            breachwatch=breachwatch,
-            score_type=score_type,
-            force=force,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
-    _emit_report_json(payload)
+    _run_and_emit_json_report(
+        run_security_audit_report,
+        nodes=node,
+        record_details=record_details,
+        breachwatch=breachwatch,
+        score_type=score_type,
+        force=force,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
 
 @report_cli.command("risk-report")
@@ -267,22 +270,7 @@ def report_security_audit_report(
     is_flag=True,
     help="Include Commander benchmark descriptions when available",
 )
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Keep output in quiet report mode",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Keep output in quiet report mode")
 def report_risk_report(
     description: bool,
     quiet: bool,
@@ -292,23 +280,17 @@ def report_risk_report(
     """Enterprise risk benchmark rows via ``keeper risk-management``."""
     from keeper_manifest.cli._report.risk import run_risk_report
 
-    try:
-        payload = run_risk_report(
-            description=description,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
-    _emit_report_json(payload)
+    _run_and_emit_json_report(
+        run_risk_report,
+        description=description,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
 
 @report_cli.command("vault-health")
-@click.option("--json", "as_json", is_flag=True, help="Emit JSON (default; compatibility flag)")
+@_json_compat_option("Emit JSON (default; compatibility flag)")
 @click.option(
     "--shared-threshold",
     "--shared-user-threshold",
@@ -325,24 +307,8 @@ def report_risk_report(
     show_default=True,
     help="Flag records not modified for more than this many days",
 )
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint record_uid values in JSON output",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Fingerprint record_uid values in JSON output")
 def report_vault_health(
-    as_json: bool,
     shared_threshold: int,
     stale_days: int,
     quiet: bool,
@@ -350,49 +316,26 @@ def report_vault_health(
     keeper_bin: str | None,
 ) -> None:
     """Summarize vault counts, shared folders, orphans, and password posture via ``list-records`` + ``shared-folder-list`` JSON."""
-    _ = as_json
     from keeper_manifest.cli._report.vault_health import run_vault_health_report
 
-    try:
-        payload = run_vault_health_report(
-            shared_threshold=shared_threshold,
-            stale_days=stale_days,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
-    _emit_report_json(payload)
+    _run_and_emit_json_report(
+        run_vault_health_report,
+        shared_threshold=shared_threshold,
+        stale_days=stale_days,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
 
 @report_cli.command("team-report")
-@click.option("--json", "as_json", is_flag=True, help="Emit JSON envelope (default; CLI parity)")
+@_json_compat_option("Emit JSON envelope (default; CLI parity)")
 @click.option(
     "--node", default=None, help="Limit enterprise + compliance reports to this node (name or UID)"
 )
 @click.option("--team", multiple=True, help="Limit to team UID or name (repeatable)")
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint team_uid values instead of printing raw UIDs",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Fingerprint team_uid values instead of printing raw UIDs")
 def report_team_report(
-    as_json: bool,
     node: str | None,
     team: tuple[str, ...],
     quiet: bool,
@@ -400,47 +343,24 @@ def report_team_report(
     keeper_bin: str | None,
 ) -> None:
     """Per-team members, role names, and shared-folder rows (enterprise + compliance)."""
-    _ = as_json  # CLI parity; envelope is always JSON on stdout
     from keeper_manifest.cli._report.team_report_cmd import run_team_report
 
-    try:
-        payload = run_team_report(
-            node=node,
-            teams=team,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
-    _emit_report_json(payload)
+    _run_and_emit_json_report(
+        run_team_report,
+        node=node,
+        teams=team,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
 
 @report_cli.command("team-roles")
 @click.option("--node", default=None, help="Node ID or name (Commander --node)")
-@click.option("--json", "as_json", is_flag=True, help="Emit JSON (default; kept for compatibility)")
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint team_uid / role_id values instead of raw identifiers",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_json_compat_option("Emit JSON (default; kept for compatibility)")
+@_common_report_options("Fingerprint team_uid / role_id values instead of raw identifiers")
 def report_team_roles(
     node: str | None,
-    as_json: bool,
     quiet: bool,
     sanitize_uids: bool,
     keeper_bin: str | None,
@@ -448,38 +368,20 @@ def report_team_roles(
     """Enterprise team → roles → permission matrix from ``keeper enterprise-info``."""
     from keeper_manifest.cli._report.team_roles import run_team_roles_report
 
-    try:
-        payload = run_team_roles_report(
-            node=node,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
-    _emit_report_json(payload)
+    _run_and_emit_json_report(
+        run_team_roles_report,
+        node=node,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
 
 @report_cli.command("ksm-usage")
 @click.option("--json", "as_json", is_flag=True, help="Emit KSM usage as JSON")
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint app_uid values in JSON output; suppress table when --json is set",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in output",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
+@_common_report_options(
+    "Fingerprint app_uid values in JSON output; suppress table when --json is set",
+    sanitize_uids_help="Fingerprint UID-like substrings in output",
 )
 @click.pass_context
 def report_ksm_usage(
@@ -533,9 +435,7 @@ def report_ksm_usage(
 
 
 @report_cli.command("role-report")
-@click.option(
-    "--json", "as_json", is_flag=True, help="Emit JSON envelope (default; kept for parity)"
-)
+@_json_compat_option("Emit JSON envelope (default; kept for parity)")
 @click.option(
     "--node",
     default=None,
@@ -547,24 +447,8 @@ def report_ksm_usage(
     default=None,
     help="Only include roles matching this Role ID or name (case-insensitive)",
 )
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint role identifiers in nested structures (role/member IDs)",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Fingerprint role identifiers in nested structures (role/member IDs)")
 def report_role_report(
-    as_json: bool,
     role_filter: str | None,
     node: str | None,
     quiet: bool,
@@ -572,24 +456,16 @@ def report_role_report(
     keeper_bin: str | None,
 ) -> None:
     """Enterprise role summary via ``enterprise-info -r`` + ``enterprise-role --format json``."""
-    del as_json
-
     from keeper_manifest.cli._report.role_report import run_role_report
 
-    try:
-        payload = run_role_report(
-            node=node,
-            role=role_filter,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
-    _emit_report_json(payload)
+    _run_and_emit_json_report(
+        run_role_report,
+        node=node,
+        role=role_filter,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
 
 @report_cli.command("personal-shared-candidates")
@@ -616,22 +492,7 @@ def report_role_report(
     type=click.Path(writable=True),
     help="Write output to this file path instead of stdout",
 )
-@click.option(
-    "--quiet",
-    is_flag=True,
-    help="Fingerprint record_uid values instead of printing raw UIDs",
-)
-@click.option(
-    "--sanitize-uids",
-    is_flag=True,
-    help="Fingerprint UID-like substrings in all string fields (live-transcript mode)",
-)
-@click.option(
-    "--keeper-bin",
-    default=None,
-    envvar="KEEPER_BIN",
-    help="Path to keeper CLI (default: keeper on PATH)",
-)
+@_common_report_options("Fingerprint record_uid values instead of printing raw UIDs")
 def report_personal_shared_candidates(
     days: int,
     min_score: float,
@@ -664,19 +525,14 @@ def report_personal_shared_candidates(
         run_personal_shared_candidates,
     )
 
-    try:
-        payload = run_personal_shared_candidates(
-            days=days,
-            min_score=min_score,
-            quiet=quiet,
-            sanitize_uids=sanitize_uids,
-            keeper_bin=keeper_bin,
-            config_file=os.environ.get("KEEPER_CONFIG"),
-            password=os.environ.get("KEEPER_PASSWORD"),
-        )
-    except CapabilityError as exc:
-        _emit_report_error(exc)
-        sys.exit(EXIT_CAPABILITY)
+    payload = _run_commander_report(
+        run_personal_shared_candidates,
+        days=days,
+        min_score=min_score,
+        quiet=quiet,
+        sanitize_uids=sanitize_uids,
+        keeper_bin=keeper_bin,
+    )
 
     rows: list[Any] = payload.get("rows", [])
 
@@ -732,6 +588,25 @@ def _make_provider_from_ctx(ctx: click.Context) -> Any:
     return MockProvider()
 
 
+def _render_external_roles_table(target_mc: str, roles: list[Any]) -> str:
+    """Format external-roles discovery output as a plain-text table."""
+    lines = [
+        f"Target MC: {target_mc} ({len(roles)} role(s))",
+        f"{'ROLE_ID':<20} {'NAME':<32} {'NODE_ID':<20}",
+        f"{'-' * 20} {'-' * 32} {'-' * 20}",
+    ]
+    for role in roles:
+        if not isinstance(role, dict):
+            continue
+        role_id = str(
+            role.get("role_id") or role.get("enterprise_role_id") or role.get("id") or ""
+        )
+        name = str(role.get("name") or role.get("displayname") or "")
+        node_id = str(role.get("node_id") or "")
+        lines.append(f"{role_id:<20} {name:<32} {node_id:<20}")
+    return "\n".join(lines)
+
+
 @report_cli.command("external-roles")
 @click.option(
     "--target-mc",
@@ -777,6 +652,9 @@ def report_external_roles(
         _emit_report_error(exc)
         sys.exit(EXIT_CAPABILITY)
     roles = tree.get("roles", []) if isinstance(tree, dict) else []
+    if output_format == "table":
+        click.echo(_render_external_roles_table(target_mc, roles))
+        return
     result = {"target_mc": target_mc, "roles": roles, "count": len(roles)}
     click.echo(json.dumps(result, indent=2))
 
