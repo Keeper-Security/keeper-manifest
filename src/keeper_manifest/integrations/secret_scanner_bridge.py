@@ -64,8 +64,7 @@ def _validate_uid_ref(uid_ref: object) -> str:
     if uid_ref.startswith("-"):
         raise ScannerBridgeError("invalid uid_ref: must not start with '-'")
     if any(
-        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"}
-        for ch in uid_ref
+        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"} for ch in uid_ref
     ):
         raise ScannerBridgeError("invalid uid_ref: contains control characters")
     return uid_ref
@@ -351,4 +350,3 @@ def handle_alert(
         result["rotation"] = rotation_result
 
     return result
-

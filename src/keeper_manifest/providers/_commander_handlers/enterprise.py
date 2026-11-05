@@ -416,11 +416,7 @@ def _resolve_node_ref_to_display_name(
     s = str(ref or "")
     if not s:
         return ""
-    bare = (
-        s[len(_ENTERPRISE_NODE_REF_PREFIX) :]
-        if s.startswith(_ENTERPRISE_NODE_REF_PREFIX)
-        else s
-    )
+    bare = s[len(_ENTERPRISE_NODE_REF_PREFIX) :] if s.startswith(_ENTERPRISE_NODE_REF_PREFIX) else s
     if node_map:
         mapped = node_map.get(bare) or node_map.get(s)
         if mapped:
@@ -1944,7 +1940,9 @@ class EnterpriseHandler:
                     node_uid_to_name[_strip_node_ref(str(n_uid))] = str(n_name)
         for chg in plan.changes:
             if chg.resource_type == "enterprise_node" and chg.uid_ref:
-                chg_name = (chg.after or {}).get("name") or (chg.before or {}).get("name") or chg.title
+                chg_name = (
+                    (chg.after or {}).get("name") or (chg.before or {}).get("name") or chg.title
+                )
                 if chg_name:
                     node_uid_to_name[_strip_node_ref(str(chg.uid_ref))] = str(chg_name)
 

@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.diff import (
+    Change,
+    classify_live_item_change,
+    extract_live_collection,
+)
 from keeper_manifest.core.domains.integrations.models_slack_gate import SlackApprovalGateManifestV1
 
 
@@ -16,12 +20,13 @@ def compute_slack_gate_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
 ) -> list[Change]:
-    """Emit CREATE rows for every declared Slack approval gate."""
-    if live:
-        raise NotImplementedError(
-            "slack-approval-gate.v1 live readback requires a Keeper-owned Slack "
-            "approval receipt API or supported bridge - pass live=None",
-        )
+    """Emit diff rows for every declared Slack approval gate."""
+    live_index = extract_live_collection(
+        live,
+        ("gates",),
+        "slack-approval-gate.v1 live readback requires a Keeper-owned Slack "
+        "approval receipt API or supported bridge - pass live=None",
+    )
 
     name = manifest_name or "slack-approval-gate"
     changes: list[Change] = []
@@ -31,14 +36,13 @@ def compute_slack_gate_diff(
         uid_ref = str(getattr(gate, "uid_ref", None) or f"{name}.gates.{idx}")
         title = str(getattr(gate, "name", None) or uid_ref)
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="slack_gate",
                 title=title,
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
             ),
         )
 

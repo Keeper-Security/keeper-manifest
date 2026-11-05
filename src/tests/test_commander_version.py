@@ -515,7 +515,11 @@ def test_commander_18_1_9_probes(monkeypatch: pytest.MonkeyPatch) -> None:
         def get_parser(self) -> Parser:
             return Parser(
                 [
-                    Action("allow_supply_user", ("--allow-supply-user", "-asu"), ("on", "off", "default")),
+                    Action(
+                        "allow_supply_user",
+                        ("--allow-supply-user", "-asu"),
+                        ("on", "off", "default"),
+                    ),
                     Action(
                         "clipboard_buffer_size",
                         ("--clipboard-buffer-size", "-cbs"),
@@ -618,4 +622,3 @@ def test_commander_18_1_9_probes(monkeypatch: pytest.MonkeyPatch) -> None:
         assert commander_version.supports_pam_project_extend_folders() is True
         assert commander_version.supports_uss_object_storage_bucket() is True
         assert commander_version.supports_saas_config_format_json() is True
-

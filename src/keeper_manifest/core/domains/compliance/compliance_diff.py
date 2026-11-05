@@ -6,7 +6,11 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.diff import (
+    Change,
+    classify_live_item_change,
+    extract_live_collection,
+)
 from keeper_manifest.core.domains.compliance.models_compliance import (
     ComplianceBundleManifestV1,
     ControlMapping,
@@ -24,12 +28,13 @@ def compute_compliance_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
 ) -> list[Change]:
-    """Emit CREATE rows for every declared compliance bundle resource."""
-    if live:
-        raise NotImplementedError(
-            "compliance-bundle.v1 live readback requires a Commander compliance-bundle "
-            "or attestation-record inventory API - pass live=None",
-        )
+    """Emit diff rows for every declared compliance bundle resource."""
+    live_index = extract_live_collection(
+        live,
+        ("controls", "attestation_records", "frameworks"),
+        "compliance-bundle.v1 live readback requires a Commander compliance-bundle "
+        "or attestation-record inventory API - pass live=None",
+    )
 
     name = manifest_name or manifest.name
     changes: list[Change] = []
@@ -41,15 +46,16 @@ def compute_compliance_diff(
         payload["output_dir"] = manifest.output_dir
         payload["output_path"] = _evidence_output_path(manifest.output_dir, control)
         payload["mode"] = "evidence-generation-only"
+        control_id = str(getattr(control, "control_id", "") or "")
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="compliance_evidence_export",
                 title=uid_ref,
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
+                match_keys=(control_id,) if control_id else (),
             ),
         )
 
@@ -58,28 +64,27 @@ def compute_compliance_diff(
         payload = record.model_dump(mode="python", exclude_none=True)
         payload["mode"] = "vault-reference-only"
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="compliance_attestation_record",
                 title=record.title,
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
             ),
         )
 
     for idx, framework in enumerate(manifest.frameworks):
         uid_ref = f"{name}.frameworks.{idx}"
+        title = str(framework)
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="compliance_framework",
-                title=str(framework),
-                before={},
-                after={"framework": str(framework)},
+                title=title,
+                payload={"framework": title},
                 manifest_name=name,
+                live_index=live_index,
             ),
         )
 

@@ -56,15 +56,10 @@ def _validate_eso_segment(value: object, *, label: str) -> str | None:
         return f"invalid {label}: exceeds maximum length of {_MAX_SEGMENT_LENGTH}"
     if value.startswith("-"):
         return f"invalid {label}: must not start with '-'"
-    if (
-        any(
-            ord(ch) < 32
-            or ord(ch) == 127
-            or ch in {"\u0085", "\u2028", "\u2029", "/", "\\"}
-            for ch in value
-        )
-        or value in {".", ".."}
-    ):
+    if any(
+        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029", "/", "\\"}
+        for ch in value
+    ) or value in {".", ".."}:
         return f"invalid {label}: contains forbidden characters"
     return None
 
@@ -248,7 +243,9 @@ class _EsoBridgeHandler(BaseHTTPRequestHandler):
         if len(raw_parts) not in (2, 3):
             self._respond(
                 400,
-                {"error": "invalid path: expected /secrets/<uid_ref> or /secrets/<uid_ref>/<field>"},
+                {
+                    "error": "invalid path: expected /secrets/<uid_ref> or /secrets/<uid_ref>/<field>"
+                },
             )
             return
 
@@ -296,7 +293,6 @@ class _EsoBridgeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
-
 
 
 def run_bridge(port: int = 8080, host: str | None = None) -> None:

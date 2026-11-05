@@ -215,4 +215,3 @@ def test_record_from_get_maps_allow_supply_user_and_clipboard_buffer_size() -> N
         conn = (rec.payload.get("pam_settings") or {}).get("connection") or {}
         assert conn.get("allow_supply_user") is True
         assert conn.get("clipboard_buffer_size") == label
-

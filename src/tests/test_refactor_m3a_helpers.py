@@ -129,15 +129,11 @@ def test_transport_failure_classification_helpers() -> None:
     )
 
     assert (
-        transport_helpers._share_command_action(
-            ["share-folder", "--action", "grant", "FOLDER_UID"]
-        )
+        transport_helpers._share_command_action(["share-folder", "--action", "grant", "FOLDER_UID"])
         == "grant"
     )
     assert (
-        transport_helpers._share_command_action(
-            ["share-record", "--action=revoke", "RECORD_UID"]
-        )
+        transport_helpers._share_command_action(["share-record", "--action=revoke", "RECORD_UID"])
         == "revoke"
     )
     assert transport_helpers._share_command_action(["ls"]) is None
@@ -208,10 +204,7 @@ def test_batch_escaping_and_argv_splitters() -> None:
 def test_privileged_access_exports_and_shim_identity() -> None:
     assert hasattr(_commander_handlers, "PrivilegedAccessHandler")
     assert hasattr(workflow_epm, "PrivilegedAccessHandler")
-    assert (
-        _commander_handlers.PrivilegedAccessHandler
-        is privileged_access.PrivilegedAccessHandler
-    )
+    assert _commander_handlers.PrivilegedAccessHandler is privileged_access.PrivilegedAccessHandler
     for symbol in [
         "PrivilegedAccessHandler",
         "discover_privileged_access",
@@ -467,9 +460,7 @@ def test_plan_context_helpers_optional_and_admin_bootstrap_discovery() -> None:
         def discover_Privileged(self, _manifest: Any) -> dict[str, Any]:
             return {"CFG1": []}
 
-        def discover_msp_target_admin_bootstrap(
-            self, _manifest: Any
-        ) -> list[dict[str, Any]]:
+        def discover_msp_target_admin_bootstrap(self, _manifest: Any) -> list[dict[str, Any]]:
             return [{"email": "admin@example.com", "status": "active"}]
 
     provider = FakeProvider()

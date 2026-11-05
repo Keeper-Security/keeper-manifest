@@ -576,9 +576,7 @@ def test_export_split_sealed_enforces_0600_on_seed_file(tmp_path: Path) -> None:
     )
     out_yaml = tmp_path / "safe.yaml"
     runner = CliRunner()
-    res = runner.invoke(
-        cli, ["export", str(src_json), "-o", str(out_yaml), "--split-sealed"]
-    )
+    res = runner.invoke(cli, ["export", str(src_json), "-o", str(out_yaml), "--split-sealed"])
     assert res.exit_code == 0, res.output
     seed_file = tmp_path / "safe-seed.yaml"
     assert seed_file.exists()
@@ -665,7 +663,9 @@ def test_mcp_paths_and_tools_reject_unsafe_inputs(monkeypatch: pytest.MonkeyPatc
     import sys
 
     for mod_name in [
-        name for name in list(sys.modules) if name == "keepercommander" or name.startswith("keepercommander.")
+        name
+        for name in list(sys.modules)
+        if name == "keepercommander" or name.startswith("keepercommander.")
     ]:
         monkeypatch.delitem(sys.modules, mod_name, raising=False)
 
@@ -730,4 +730,3 @@ def test_mcp_paths_and_tools_reject_unsafe_inputs(monkeypatch: pytest.MonkeyPatc
     ):
         assert "error" in bool_res
         assert bool_res.get("redacted") is True
-

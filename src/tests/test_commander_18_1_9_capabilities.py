@@ -340,9 +340,7 @@ def test_pam_core_apply_bundle_extend_appends_resources_and_users_folders(
     from keeper_manifest.providers._commander_mixins import pam_core as pam_core_mixin
 
     monkeypatch.setattr(pam_core_mixin, "_ensure_keepercommander_version_for_apply", lambda: None)
-    monkeypatch.setattr(
-        pam_core_mixin, "_detect_unsupported_capabilities", lambda *_a, **_kw: []
-    )
+    monkeypatch.setattr(pam_core_mixin, "_detect_unsupported_capabilities", lambda *_a, **_kw: [])
     monkeypatch.setattr(commander_version, "supports_pam_project_extend_folders", lambda: True)
 
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
@@ -406,7 +404,6 @@ def test_pam_core_apply_bundle_extend_appends_resources_and_users_folders(
     assert extend_calls[0][extend_calls[0].index("--resources-folder") + 1] == "SF_RES_UID"
     assert "--users-folder" in extend_calls[0]
     assert extend_calls[0][extend_calls[0].index("--users-folder") + 1] == "SF_USR_UID"
-
 
 
 # ── F7: USS --object-storage-bucket ──────────────────────────────────────────
@@ -522,9 +519,7 @@ def test_saas_list_kwargs_and_discover_stdout_json_capture(
     live = provider.discover_saas_rotation(
         {"rotations": [{"uid_ref": "okta", "gateway_uid": "GW-STDOUT-1"}]}
     )
-    assert calls == [
-        (params, {"gateway": "GW-STDOUT-1", "do_list": True, "format": "json"})
-    ]
+    assert calls == [(params, {"gateway": "GW-STDOUT-1", "do_list": True, "format": "json"})]
     assert "CFG_STDOUT_1" in live
     assert live["CFG_STDOUT_1"]["name"] == "Okta"
 

@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.diff import (
+    Change,
+    classify_live_item_change,
+    extract_live_collection,
+)
 from keeper_manifest.core.domains.integrations.models_mcp_allowlist import McpAllowlistManifest
 
 
@@ -16,12 +20,13 @@ def compute_mcp_allowlist_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
 ) -> list[Change]:
-    """Emit CREATE rows for MCP server allowlist entries (offline demo path)."""
-    if live:
-        raise NotImplementedError(
-            "mcp-server-allowlist.v1 live readback requires a Keeper MCP server "
-            "registry/allowlist governance API - pass live=None",
-        )
+    """Emit diff rows for MCP server allowlist entries."""
+    live_index = extract_live_collection(
+        live,
+        ("servers",),
+        "mcp-server-allowlist.v1 live readback requires a Keeper MCP server "
+        "registry/allowlist governance API - pass live=None",
+    )
 
     name = manifest_name or "mcp-server-allowlist"
     changes: list[Change] = []
@@ -31,14 +36,13 @@ def compute_mcp_allowlist_diff(
         uid_ref = str(server.uid_ref)
         title = str(server.name)
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="mcp_server_allowlist",
                 title=title,
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
             ),
         )
 

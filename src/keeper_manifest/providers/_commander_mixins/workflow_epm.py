@@ -356,6 +356,82 @@ class _WorkflowEpmMixin:
         """Apply ``spiffe-binding.v1`` workload bindings via KSM client registration."""
         return self._workflow_epm_handler().apply_spiffe_plan(plan, dry_run=dry_run)
 
+    def discover_ai_token(self, manifest_source: Any) -> dict[str, Any]:
+        """Read AI tokens from KSM/record_cache."""
+        return self._workflow_epm_handler().discover_ai_token(manifest_source)
+
+    def apply_ai_token_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``ai-token.v1`` via KSM client token registration."""
+        return self._workflow_epm_handler().apply_ai_token_plan(plan, dry_run=dry_run)
+
+    def discover_pqc(self, manifest_source: Any) -> dict[str, Any]:
+        """Read PQC policies from record_cache."""
+        return self._workflow_epm_handler().discover_pqc(manifest_source)
+
+    def apply_pqc_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``pqc-policy.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_pqc_plan(plan, dry_run=dry_run)
+
+    def discover_trust_chain(self, manifest_source: Any) -> dict[str, Any]:
+        """Read AI agent trust chains from record_cache."""
+        return self._workflow_epm_handler().discover_trust_chain(manifest_source)
+
+    def apply_trust_chain_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``ai-agent-trust-chain.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_trust_chain_plan(plan, dry_run=dry_run)
+
+    def discover_cspm(self, manifest_source: Any) -> dict[str, Any]:
+        """Read CSPM remediation policies from record_cache."""
+        return self._workflow_epm_handler().discover_cspm(manifest_source)
+
+    def apply_cspm_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``cspm-remediation.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_cspm_plan(plan, dry_run=dry_run)
+
+    def discover_secret_scanner(self, manifest_source: Any) -> dict[str, Any]:
+        """Read secret scanner bridges from record_cache."""
+        return self._workflow_epm_handler().discover_secret_scanner(manifest_source)
+
+    def apply_secret_scanner_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``secret-scanner-bridge.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_secret_scanner_plan(plan, dry_run=dry_run)
+
+    def discover_agent_kit_m(self, manifest_source: Any) -> dict[str, Any]:
+        """Read Keeper Agent Kit definitions from record_cache."""
+        return self._workflow_epm_handler().discover_agent_kit_m(manifest_source)
+
+    def apply_agent_kit_m_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``keeper-agent-kit.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_agent_kit_m_plan(plan, dry_run=dry_run)
+
+    def discover_agentic_skill_policy(self, manifest_source: Any) -> dict[str, Any]:
+        """Read agentic skill policies from record_cache."""
+        return self._workflow_epm_handler().discover_agentic_skill_policy(manifest_source)
+
+    def apply_agentic_skill_policy_plan(
+        self, plan: Plan, *, dry_run: bool = False
+    ) -> list[ApplyOutcome]:
+        """Apply ``agentic-skill-policy.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_agentic_skill_policy_plan(plan, dry_run=dry_run)
+
+    def discover_agent_memory_policy(self, manifest_source: Any) -> dict[str, Any]:
+        """Read agent memory policies from record_cache."""
+        return self._workflow_epm_handler().discover_agent_memory_policy(manifest_source)
+
+    def apply_agent_memory_policy_plan(
+        self, plan: Plan, *, dry_run: bool = False
+    ) -> list[ApplyOutcome]:
+        """Apply ``agent-memory-policy.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_agent_memory_policy_plan(plan, dry_run=dry_run)
+
+    def discover_mcp_allowlist(self, manifest_source: Any) -> dict[str, Any]:
+        """Read MCP server allowlists from record_cache."""
+        return self._workflow_epm_handler().discover_mcp_allowlist(manifest_source)
+
+    def apply_mcp_allowlist_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``mcp-server-allowlist.v1`` via Commander bridge."""
+        return self._workflow_epm_handler().apply_mcp_allowlist_plan(plan, dry_run=dry_run)
+
 
 __all__ = [
     "WorkflowEpmHandler",

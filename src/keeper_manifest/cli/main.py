@@ -190,7 +190,10 @@ def _sync_plan_context_provider_globals() -> None:
         if current_main_cls is not orig_cls:
             setattr(_plan_context, name, current_main_cls)
             _SYNCED_FROM_MAIN[name] = current_main_cls
-        elif name in _SYNCED_FROM_MAIN and getattr(_plan_context, name, None) is _SYNCED_FROM_MAIN[name]:
+        elif (
+            name in _SYNCED_FROM_MAIN
+            and getattr(_plan_context, name, None) is _SYNCED_FROM_MAIN[name]
+        ):
             setattr(_plan_context, name, orig_cls)
             del _SYNCED_FROM_MAIN[name]
 

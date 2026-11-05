@@ -782,3 +782,428 @@ def test_compliance_attestation_vault_record_and_evidence_webhook() -> None:
     ev_outcomes = handler.apply_evidence_stream_plan(ev_plan, dry_run=False)
     assert ev_outcomes[0].action == "create"
     assert cmd_calls[1][:2] == ["audit-alert", "add"]
+
+
+def test_live_diff_unblocked_for_all_19_previously_offline_families() -> None:
+    from keeper_manifest.core.domains.ai.agent_kit_diff import compute_agent_kit_diff
+    from keeper_manifest.core.domains.ai.agent_memory_policy_diff import (
+        compute_agent_memory_policy_diff,
+    )
+    from keeper_manifest.core.domains.ai.agentic_skill_policy_diff import (
+        compute_agentic_skill_policy_diff,
+    )
+    from keeper_manifest.core.domains.ai.ai_act_diff import compute_ai_act_diff
+    from keeper_manifest.core.domains.ai.ai_agent_diff import compute_ai_agent_diff
+    from keeper_manifest.core.domains.ai.nhi_diff import compute_nhi_diff
+    from keeper_manifest.core.domains.compliance.cspm_diff import compute_cspm_diff
+    from keeper_manifest.core.domains.compliance.pqc_diff import compute_pqc_diff
+    from keeper_manifest.core.domains.compliance.trust_chain_diff import compute_trust_chain_diff
+    from keeper_manifest.core.domains.integrations.itsm_gate_diff import compute_itsm_gate_diff
+    from keeper_manifest.core.domains.integrations.mcp_allowlist_diff import (
+        compute_mcp_allowlist_diff,
+    )
+    from keeper_manifest.core.domains.integrations.slack_gate_diff import compute_slack_gate_diff
+    from keeper_manifest.core.domains.jit.cloud_jit_diff import compute_cloud_jit_diff
+    from keeper_manifest.core.domains.pam.db_access_diff import compute_db_access_diff
+    from keeper_manifest.core.domains.pam.pipeline_env_diff import compute_pipeline_env_diff
+    from keeper_manifest.core.domains.pam.secret_scanner_diff import compute_secret_scanner_diff
+    from keeper_manifest.core.domains.spiffe.spiffe_diff import compute_spiffe_diff
+    from keeper_manifest.core.mcp_diff import compute_mcp_diff
+    from keeper_manifest.core.models_agent_kit import AgentKitManifestV1
+    from keeper_manifest.core.models_agent_memory_policy import AgentMemoryPolicyManifest
+    from keeper_manifest.core.models_agentic_skill_policy import AgenticSkillPolicyManifest
+    from keeper_manifest.core.models_ai_act import AiActProfileManifestV1
+    from keeper_manifest.core.models_ai_agent import AiAgentManifest
+    from keeper_manifest.core.models_cloud_jit import CloudJitManifestV1
+    from keeper_manifest.core.models_cspm import CspmRemediationManifestV1
+    from keeper_manifest.core.models_db_access import DbAccessPolicyManifestV1
+    from keeper_manifest.core.models_itsm_gate import ItsmApprovalGateManifestV1
+    from keeper_manifest.core.models_mcp import McpSecretsBindingManifestV1
+    from keeper_manifest.core.models_mcp_allowlist import McpAllowlistManifest
+    from keeper_manifest.core.models_nhi import NhiAgentManifest
+    from keeper_manifest.core.models_pipeline_env import PipelineEphemeralManifestV1
+    from keeper_manifest.core.models_pqc import PqcPolicyManifestV1
+    from keeper_manifest.core.models_secret_scanner import SecretScannerBridgeManifestV1
+    from keeper_manifest.core.models_slack_gate import SlackApprovalGateManifestV1
+    from keeper_manifest.core.models_spiffe import SpiffeBindingManifestV1
+    from keeper_manifest.core.models_trust_chain import TrustChainManifestV1
+
+    cases: list[tuple[Any, Any, str]] = [
+        (
+            compute_agent_memory_policy_diff,
+            AgentMemoryPolicyManifest.model_validate(
+                {
+                    "schema": "agent-memory-policy.v1",
+                    "name": "memory",
+                    "policies": [{"uid_ref": "mem.session", "name": "Session memory"}],
+                }
+            ),
+            "policies",
+        ),
+        (
+            compute_agentic_skill_policy_diff,
+            AgenticSkillPolicyManifest.model_validate(
+                {
+                    "schema": "agentic-skill-policy.v1",
+                    "name": "skills",
+                    "skills": [
+                        {
+                            "uid_ref": "skill.codex",
+                            "name": "Codex",
+                            "skill_id": "codex",
+                            "platform": "codex",
+                        }
+                    ],
+                }
+            ),
+            "skills",
+        ),
+        (
+            compute_ai_act_diff,
+            AiActProfileManifestV1.model_validate(
+                {
+                    "schema": "ai-act-profile.v1",
+                    "name": "act",
+                    "logging_requirements": [{"uid_ref": "ai.system", "retain_days": 90}],
+                }
+            ),
+            "logging_requirements",
+        ),
+        (
+            compute_db_access_diff,
+            DbAccessPolicyManifestV1.model_validate(
+                {
+                    "schema": "db-access-policy.v1",
+                    "name": "db",
+                    "rules": [{"uid_ref": "db.prod", "db_engine": "postgresql"}],
+                }
+            ),
+            "rules",
+        ),
+        (
+            compute_mcp_diff,
+            McpSecretsBindingManifestV1.model_validate(
+                {
+                    "schema": "mcp-secrets-binding.v1",
+                    "name": "mcp",
+                    "servers": [{"name": "github", "mcp_server_id": "github"}],
+                }
+            ),
+            "servers",
+        ),
+        (
+            compute_cloud_jit_diff,
+            CloudJitManifestV1.model_validate(
+                {
+                    "schema": "cloud-jit.v1",
+                    "name": "cloud",
+                    "policies": [
+                        {
+                            "name": "AWS break-glass",
+                            "provider": "aws",
+                            "keeper_pam_uid_ref": "pam.aws",
+                            "aws": {
+                                "account_id": "123456789012",
+                                "permission_set_arn": "arn:aws:sso:::permissionSet/ssoins/ps",
+                                "identity_store_id": "d-123",
+                            },
+                        }
+                    ],
+                }
+            ),
+            "policies",
+        ),
+        (
+            compute_cspm_diff,
+            CspmRemediationManifestV1.model_validate(
+                {
+                    "schema": "cspm-remediation.v1",
+                    "name": "cspm",
+                    "webhook": {
+                        "source": "wiz",
+                        "finding_rules": [
+                            {"finding_type": "EXPOSED_VM", "action": "add_pam_gateway"}
+                        ],
+                    },
+                }
+            ),
+            "webhook",
+        ),
+        (
+            compute_pipeline_env_diff,
+            PipelineEphemeralManifestV1.model_validate(
+                {
+                    "schema": "pipeline-ephemeral-environment.v1",
+                    "name": "pipeline",
+                    "environments": [
+                        {
+                            "name": "PR database",
+                            "resources": [{"uid_ref": "pam.db", "credential_scope": "write"}],
+                        }
+                    ],
+                }
+            ),
+            "environments",
+        ),
+        (
+            compute_pqc_diff,
+            PqcPolicyManifestV1.model_validate(
+                {
+                    "schema": "pqc-policy.v1",
+                    "name": "pqc",
+                    "requirements": [
+                        {"uid_ref": "vault.db-password", "required_algorithm": "kyber-768"}
+                    ],
+                }
+            ),
+            "requirements",
+        ),
+        (
+            compute_secret_scanner_diff,
+            SecretScannerBridgeManifestV1.model_validate(
+                {
+                    "schema": "secret-scanner-bridge.v1",
+                    "name": "scanner",
+                    "repos": ["acme/backend"],
+                }
+            ),
+            "repos",
+        ),
+        (
+            compute_agent_kit_diff,
+            AgentKitManifestV1.model_validate(
+                {
+                    "schema": "keeper-agent-kit.v1",
+                    "name": "sak",
+                    "policies": [{"uid_ref": "sak.codex", "enabled_agents": ["codex"]}],
+                }
+            ),
+            "policies",
+        ),
+        (
+            compute_ai_agent_diff,
+            AiAgentManifest.model_validate(
+                {
+                    "schema": "ai-agent.v1",
+                    "resources": [
+                        {"uid_ref": "agent.build", "name": "Build agent", "purpose": "CI"}
+                    ],
+                }
+            ),
+            "resources",
+        ),
+        (
+            compute_nhi_diff,
+            NhiAgentManifest.model_validate(
+                {
+                    "schema": "nhi-agent.v1",
+                    "resources": [
+                        {
+                            "uid_ref": "nhi.build",
+                            "name": "Build service",
+                            "type": "service_account",
+                        }
+                    ],
+                }
+            ),
+            "resources",
+        ),
+        (
+            compute_itsm_gate_diff,
+            ItsmApprovalGateManifestV1.model_validate(
+                {
+                    "schema": "itsm-approval-gate.v1",
+                    "name": "itsm",
+                    "gates": [{"name": "CAB approval"}],
+                }
+            ),
+            "gates",
+        ),
+        (
+            compute_mcp_allowlist_diff,
+            McpAllowlistManifest.model_validate(
+                {
+                    "schema": "mcp-server-allowlist.v1",
+                    "name": "mcp-allow",
+                    "servers": [
+                        {
+                            "uid_ref": "mcp.github",
+                            "name": "GitHub",
+                            "server_uri": "https://mcp.github.example",
+                            "transport": "http",
+                        }
+                    ],
+                }
+            ),
+            "servers",
+        ),
+        (
+            compute_slack_gate_diff,
+            SlackApprovalGateManifestV1.model_validate(
+                {
+                    "schema": "slack-approval-gate.v1",
+                    "name": "slack",
+                    "gates": [{"name": "Security approve", "channel": "C01234567"}],
+                }
+            ),
+            "gates",
+        ),
+        (
+            compute_spiffe_diff,
+            SpiffeBindingManifestV1.model_validate(
+                {
+                    "schema": "spiffe-binding.v1",
+                    "name": "spiffe",
+                    "trust_domain": "acme.test",
+                    "rules": [
+                        {
+                            "spiffe_id": "spiffe://acme.test/ns/prod/sa/api",
+                            "trust_domain": "acme.test",
+                        }
+                    ],
+                }
+            ),
+            "rules",
+        ),
+        (
+            compute_trust_chain_diff,
+            TrustChainManifestV1.model_validate(
+                {
+                    "schema": "ai-agent-trust-chain.v1",
+                    "name": "trust",
+                    "rules": [
+                        {
+                            "name": "orchestrator to worker",
+                            "orchestrator_uid_ref": "nhi.orchestrator",
+                        }
+                    ],
+                }
+            ),
+            "rules",
+        ),
+    ]
+
+    for compute, manifest, key in cases:
+        dumped = manifest.model_dump(mode="python", exclude_none=True, by_alias=True)
+        noops = compute(manifest, live={key: dumped[key]}, manifest_name="mcp-test")
+        assert noops[0].kind is ChangeKind.NOOP
+
+
+def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
+    from keeper_manifest.providers.ai_token_provider import AiTokenProvider
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    ksm_calls: list[tuple[str, Any]] = []
+
+    class FakeKSMCmd:
+        @staticmethod
+        def add_client(params: Any, **kwargs: Any) -> None:
+            ksm_calls.append(("add_client", kwargs))
+
+        @staticmethod
+        def add_app_share(params: Any, *args: Any, **kwargs: Any) -> None:
+            ksm_calls.append(("add_app_share", (args, kwargs)))
+
+    fake_ksm = ModuleType("keepercommander.commands.ksm")
+    fake_ksm.KSMCommand = FakeKSMCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.ksm", fake_ksm)
+
+    provider = CommanderCliProvider()
+    monkeypatch.setattr(
+        provider,
+        "_get_keeper_params",
+        lambda: SimpleNamespace(record_cache={"app-1": {}, "rec-1": {}}),
+    )
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
+
+    nhi_live = provider.discover_nhi(
+        {"resources": [{"uid_ref": "nhi.1", "name": "Bot", "ksm_app_uid": "app-1"}]}
+    )
+    assert len(nhi_live["resources"]) == 1
+
+    ai_live = provider.discover_ai_agent(
+        {"resources": [{"uid_ref": "ai.1", "name": "Agent", "ksm_app_uid": "app-1"}]}
+    )
+    assert len(ai_live["resources"]) == 1
+
+    nhi_outcomes = provider.apply_nhi_plan(
+        _plan(
+            [
+                _change(
+                    kind=ChangeKind.CREATE,
+                    uid_ref="nhi.1",
+                    resource_type="nhi_agent",
+                    after={"name": "Bot", "ksm_app_uid": "app-1", "scope": ["rec-1"]},
+                )
+            ]
+        ),
+        dry_run=False,
+    )
+    assert nhi_outcomes[0].action == "create"
+
+    ai_outcomes = provider.apply_ai_agent_plan(
+        _plan(
+            [
+                _change(
+                    kind=ChangeKind.CREATE,
+                    uid_ref="ai.1",
+                    resource_type="ai_agent",
+                    after={"name": "Agent", "ksm_app_uid": "app-1", "scope": ["rec-1"]},
+                )
+            ]
+        ),
+        dry_run=False,
+    )
+    assert ai_outcomes[0].action == "create"
+
+    for method_name in (
+        "apply_ai_token_plan",
+        "apply_pqc_plan",
+        "apply_trust_chain_plan",
+        "apply_cspm_plan",
+        "apply_secret_scanner_plan",
+        "apply_agent_kit_m_plan",
+        "apply_agentic_skill_policy_plan",
+        "apply_agent_memory_policy_plan",
+        "apply_mcp_allowlist_plan",
+    ):
+        method = getattr(provider, method_name)
+        res = method(
+            _plan(
+                [
+                    _change(
+                        kind=ChangeKind.CREATE,
+                        uid_ref="item.1",
+                        resource_type="bridge_item",
+                        after={"name": "Item", "ksm_app_uid": "app-1"},
+                    )
+                ]
+            ),
+            dry_run=False,
+        )
+        assert res[0].action == "create"
+
+    tok_provider = AiTokenProvider(
+        manifest_source={"tokens": [{"uid_ref": "t.1", "name": "Tok", "ksm_app_uid": "app-1"}]}
+    )
+    monkeypatch.setattr(
+        tok_provider,
+        "_get_keeper_params",
+        lambda: SimpleNamespace(record_cache={"app-1": {}}),
+    )
+    tok_live = tok_provider.discover_ai_token_configuration()
+    assert len(tok_live["tokens"]) == 1
+    tok_outcomes = tok_provider.apply_ai_token_plan(
+        _plan(
+            [
+                _change(
+                    kind=ChangeKind.CREATE,
+                    uid_ref="t.1",
+                    resource_type="ai_capability_token",
+                    after={"name": "Tok", "ksm_app_uid": "app-1", "ttl_seconds": 1800},
+                )
+            ]
+        ),
+        dry_run=False,
+    )
+    assert tok_outcomes[0].action == "create"

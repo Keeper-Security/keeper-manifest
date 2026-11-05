@@ -74,6 +74,12 @@ class _ComplianceMixin:
     def apply_dora_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         return self._compliance_handler().apply_dora_plan(plan, dry_run=dry_run)
 
+    def discover_ai_act(self, manifest_source: Any) -> dict[str, Any]:
+        return self._compliance_handler().discover_ai_act(manifest_source)
+
+    def apply_ai_act_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        return self._compliance_handler().apply_ai_act_plan(plan, dry_run=dry_run)
+
     def _apply_compliance_evidence_export(
         self,
         change: Change,

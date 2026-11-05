@@ -32,8 +32,7 @@ def resolve_safe_manifest_path(manifest_path: str | Path) -> Path:
     if not path_str or not path_str.strip():
         raise ValueError("invalid manifest path")
     if len(path_str) > 4096 or any(
-        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"}
-        for ch in path_str
+        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"} for ch in path_str
     ):
         raise ValueError("invalid manifest path")
     try:

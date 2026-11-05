@@ -121,7 +121,6 @@ def is_private_host(host: str) -> bool:
     )
 
 
-
 def validate_outbound_url(
     url: str,
     *,
@@ -329,4 +328,3 @@ __all__ = [
     "safe_urlopen",
     "validate_outbound_url",
 ]
-
