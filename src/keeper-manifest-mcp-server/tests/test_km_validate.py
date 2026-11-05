@@ -21,7 +21,7 @@ def test_km_validate_valid_manifest(tmp_path):
 
     from keeper_manifest_mcp_server.tools.km_validate import km_validate
 
-    examples = os.fspath(Path(__file__).resolve().parents[2] / "examples")
+    examples = os.fspath(Path(__file__).resolve().parents[3] / "examples")
     yamls = [f for f in os.listdir(examples) if f.endswith(".yaml")]
     if yamls:
         src = os.path.join(examples, yamls[0])

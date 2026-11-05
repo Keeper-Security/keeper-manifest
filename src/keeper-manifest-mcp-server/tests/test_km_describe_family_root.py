@@ -11,9 +11,9 @@ def _km_describe_module():
 
 
 def test_repo_root_contains_keeper_manifest_package() -> None:
-    """`_REPO_ROOT` must be the keeper-manifest repo root (has `keeper_manifest/`)."""
+    """`_REPO_ROOT` must be the keeper-manifest repo root (has `src/keeper_manifest/`)."""
     km_describe_mod = _km_describe_module()
-    assert (km_describe_mod._REPO_ROOT / "keeper_manifest").is_dir()
+    assert (km_describe_mod._REPO_ROOT / "src" / "keeper_manifest").is_dir()
 
 
 def test_km_describe_family_example_path_known_family() -> None:

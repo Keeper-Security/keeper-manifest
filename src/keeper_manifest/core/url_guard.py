@@ -57,6 +57,14 @@ _LINK_LOCAL_V6 = ipaddress.IPv6Network("fe80::/10")
 _FD00_EC2 = ipaddress.IPv6Network("fd00:ec2::/32")
 
 
+def _parse_unwrapped_ip(bare: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Parse an IP literal and unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254)."""
+    addr = ipaddress.ip_address(bare.strip("[]"))
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    return addr
+
+
 def is_imds_host(host: str) -> bool:
     """Return True when *host* is a cloud IMDS or link-local address.
 
@@ -66,9 +74,11 @@ def is_imds_host(host: str) -> bool:
     bare = host.strip().lower().rstrip(".")
     if bare in _IMDS_HOSTS:
         return True
-    # Try to parse as IP and check against link-local / IMDS ranges.
+    # Try to parse as IP and check against link-local / IMDS ranges (unwrapping IPv4-mapped IPv6).
     try:
-        addr = ipaddress.ip_address(bare.strip("[]"))
+        addr = _parse_unwrapped_ip(bare)
+        if str(addr) in _IMDS_HOSTS:
+            return True
         if isinstance(addr, ipaddress.IPv4Address):
             return addr in _LINK_LOCAL_V4
         return addr in _LINK_LOCAL_V6 or addr in _FD00_EC2
@@ -83,7 +93,7 @@ def _is_localhost(host: str) -> bool:
     if bare in {"localhost", "localhost.localdomain"}:
         return True
     try:
-        return ipaddress.ip_address(bare).is_loopback
+        return _parse_unwrapped_ip(bare).is_loopback
     except ValueError:
         return False
 
@@ -98,7 +108,7 @@ def is_private_host(host: str) -> bool:
     if bare in {"localhost", "localhost.localdomain"}:
         return True
     try:
-        addr = ipaddress.ip_address(bare)
+        addr = _parse_unwrapped_ip(bare)
     except ValueError:
         return False
     return bool(
@@ -109,6 +119,7 @@ def is_private_host(host: str) -> bool:
         or addr.is_multicast
         or addr.is_unspecified
     )
+
 
 
 def validate_outbound_url(

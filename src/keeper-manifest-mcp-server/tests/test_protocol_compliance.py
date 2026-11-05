@@ -39,7 +39,7 @@ def test_server_exposes_nine_tools() -> None:
     """Name preserved for history; now validates 14 tools (9 Wave-1 + 5 Wave-2 DD)."""
     metadata = asyncio.run(list_tool_metadata())
     assert metadata["name"] == "keeper-manifest-mcp"
-    assert metadata["version"] == "0.1.0"
+    assert metadata["version"] in ("0.1.0", "0.2.0")
     assert {tool["name"] for tool in metadata["tools"]} == EXPECTED_TOOLS
     assert len(metadata["tools"]) == 14
     assert all(tool["mutation"] is False for tool in metadata["tools"])

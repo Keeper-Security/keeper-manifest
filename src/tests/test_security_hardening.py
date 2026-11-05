@@ -336,6 +336,8 @@ def test_validate_outbound_url_enforces_scheme_localhost_private_and_imds(
     # IMDS literals and DNS rebinding to IMDS are ALWAYS rejected even with all flags True
     for imds_url in (
         "http://169.254.169.254/latest/meta-data/",
+        "https://[::ffff:169.254.169.254]/latest/meta-data/",
+        "https://[::ffff:100.100.100.200]/latest/meta-data/",
         "https://[fd00:ec2::254]/latest/meta-data/",
         "https://metadata.google.internal/computeMetadata/v1/",
         "https://100.100.100.200/latest/meta-data/",
