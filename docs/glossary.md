@@ -208,7 +208,7 @@ The terms below are maintainer-oriented backup definitions.
 - The untrusted read/propose tier inspects manifests and emits proposals; it must not mutate live Keeper state.
 - The trusted automation tier performs mutations only when explicitly configured.
 - `keeper-manifest-mcp-server` is the untrusted read/propose tier.
-- Main `keeper_manifest/mcp` can host trusted automation tools.
+- Main `src/keeper_manifest/mcp` can host trusted automation tools.
 - Tier placement depends on capability, not just repo name.
 - Read-only tools can live in the untrusted tier.
 - Mutating tools belong in trusted tier only.

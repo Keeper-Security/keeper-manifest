@@ -13,10 +13,10 @@ PUBLIC_REPO_ROOTS = [
     Path("README.md"),
     Path("src/keeper_manifest"),
     Path("src/keeper-manifest-mcp-server"),
-    Path("docs/keeper-alignment"),
+    Path("docs"),
     Path("examples"),
     Path("scripts"),
-    Path("tests"),
+    Path("src/tests"),
 ]
 PUBLIC_LEAK_PATTERNS = [
     "/Users/martin",
@@ -120,7 +120,7 @@ def test_public_docs_avoid_bold_around_single_code_tokens() -> None:
 
 
 def test_public_repo_does_not_ship_internal_review_notes() -> None:
-    internal_docs = []
+    internal_docs: list[Path] = []
     internal_dir = Path(".internal")
     if internal_dir.exists():
         internal_docs.extend(internal_dir.glob("RECAP*.md"))

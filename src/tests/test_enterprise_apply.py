@@ -411,3 +411,75 @@ def test_enterprise_commander_apply_team_update_dry_run() -> None:
     outcomes = prov.apply_enterprise_plan(plan, manifest, dry_run=True)
     assert [out.action for out in outcomes] == ["update"]
     assert outcomes[0].details == {"dry_run": True, "team_name": "AlphaRenamed"}
+
+
+def test_enterprise_commander_apply_user_create_resolves_symbolic_node_uid_ref(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #14 regression: User CREATE with symbolic ``node_uid_ref`` (prefixed
+    or bare) targeting a node created in the same manifest must resolve to the
+    target node's display ``name`` before invoking ``EnterpriseUserCommand``.
+    """
+    import sys as _sys
+
+    raw = {
+        "schema": "keeper-enterprise.v1",
+        "nodes": [
+            {"uid_ref": "node.root", "name": "Acme Root", "external": True},
+            {
+                "uid_ref": "node.example.team",
+                "name": "Example Team",
+                "parent_uid_ref": "keeper-enterprise:nodes:node.root",
+            },
+        ],
+        "users": [
+            {
+                "uid_ref": "user.alice",
+                "email": "alice@example.com",
+                "name": "Alice Example",
+                "node_uid_ref": "keeper-enterprise:nodes:node.example.team",
+            }
+        ],
+    }
+    manifest_obj = EnterpriseManifestV1.model_validate(raw)
+    build_enterprise_graph(manifest_obj)
+    changes = compute_enterprise_diff(manifest_obj, None, manifest_name="issue14")
+    order = enterprise_apply_order(manifest_obj)
+    plan = build_plan("issue14", changes, order)
+    src = manifest_obj.model_dump(mode="python", exclude_none=True, by_alias=True)
+    prov = CommanderCliProvider(folder_uid=None, manifest_source=src)
+
+    captured_node_kwargs: list[dict[str, Any]] = []
+    captured_user_kwargs: list[dict[str, Any]] = []
+
+    class _FakeNodeCommand:
+        def execute(self, _params: object, **kwargs: Any) -> None:
+            captured_node_kwargs.append(dict(kwargs))
+
+    class _FakeUserCommand:
+        def execute(self, _params: object, **kwargs: Any) -> None:
+            captured_user_kwargs.append(dict(kwargs))
+
+    fake_ent_module = type(
+        "FakeMod",
+        (),
+        {
+            "EnterpriseNodeCommand": _FakeNodeCommand,
+            "EnterpriseUserCommand": _FakeUserCommand,
+        },
+    )()
+    monkeypatch.setitem(_sys.modules, "keepercommander.commands.enterprise", fake_ent_module)
+    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
+
+    def _run_op(self: CommanderCliProvider, operation: object) -> None:
+        operation()
+
+    monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", _run_op)
+
+    outcomes = prov.apply_enterprise_plan(plan, manifest_obj, dry_run=False)
+    assert any(o.action == "create" and o.uid_ref == "node.example.team" for o in outcomes)
+    assert any(o.action == "create" and o.uid_ref == "user.alice" for o in outcomes)
+    assert captured_node_kwargs and captured_node_kwargs[0].get("parent") == "Acme Root"
+    assert captured_user_kwargs and captured_user_kwargs[0].get("node") == "Example Team"
+

@@ -37,7 +37,7 @@ Core actions:
 
 ## MCP server
 
-`keeper-manifest mcp serve` launches [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/README.md): fourteen FastMCP tools surfaced over stdio JSON-RPC to any MCP-compatible host.
+`keeper-manifest mcp serve` launches [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/README.md): fourteen FastMCP tools surfaced over stdio JSON-RPC to any MCP-compatible host.
 
 ```bash
 uv pip install -e "src/keeper-manifest-mcp-server[test]"

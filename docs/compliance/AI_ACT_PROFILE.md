@@ -21,4 +21,4 @@ The manifest declares how **Keeper Manifest governance families** line up with t
 
 Designed for **EU enterprises** deploying AI agents where **Keeper** governs credentials and access. Declaratively binding **Art. 12** logging expectations and **Art. 14** human gates to manifests is differentiated: few PAM vendors ship a declarative, versionable mapping from infrastructure intent to AI Act obligations.
 
-See `examples/ai-act/acme-ai-act-profile.yaml` and `tests/test_ai_act_profile.py`.
+See `examples/ai-act/acme-ai-act-profile.yaml` and `src/tests/test_ai_act_profile.py`.

@@ -50,7 +50,7 @@ routes:
 ## What's supported today
 
 - `keeper-manifest validate` honours schema semantics.
-- Offline diff helpers (`keeper_manifest/core/siem_diff.py`) produce deterministic audit-route plans.
+- Offline diff helpers (`src/keeper_manifest/core/siem_diff.py`) produce deterministic audit-route plans.
 - Commander apply creates/edits `alerts[]` audit-alert rules and webhook recipients via `AuditAlertAdd` / `AuditAlertEdit` / `AuditAlertRecipients`.
 - `sinks[]` and `routes[]` are retained in plan/apply output as declaration-only catalogue rows; no live Keeper sink/route lifecycle API is claimed.
 

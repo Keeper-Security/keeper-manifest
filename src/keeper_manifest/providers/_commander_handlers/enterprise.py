@@ -12,8 +12,8 @@ injected as callables so class- or instance-level monkeypatches on
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -67,6 +67,7 @@ class _EnterpriseApplyCtx:
     dry_run: bool
     external_role_uids: set[str]
     external_node_uids: set[str]
+    node_uid_to_name: dict[str, str] = field(default_factory=dict)
 
 
 def _build_enforcement_flags(
@@ -378,37 +379,52 @@ def _strip_node_ref(ref: str) -> str:
     return s[len(_ENTERPRISE_NODE_REF_PREFIX) :] if s.startswith(_ENTERPRISE_NODE_REF_PREFIX) else s
 
 
-def _resolve_node_ref_to_display_name(manifest: Any, ref: str) -> str:
+def _resolve_node_ref_to_display_name(
+    manifest: Any,
+    ref: str,
+    *,
+    node_map: Mapping[str, str] | None = None,
+) -> str:
     """Resolve a node cross-ref to the live node's display name.
 
-    Commander's ``EnterpriseNodeCommand`` / ``EnterpriseRoleCommand`` accept the
-    parent node by **name** (or numeric id) and reject unknown cross-ref slugs
-    with ``CommandError: Cannot resolve parent node "<value>"``. Manifests
-    declare canonical ``keeper-enterprise:nodes:<uid>`` cross-refs to keep the
-    graph closed-world consistent (`external: true` nodes are still NAMED in
-    the manifest so other rows can target them, per the schema docstring on
-    `external`). This helper converts the canonical form to the corresponding
-    declared node's ``name`` field so apply-time can speak Commander's
-    vocabulary without losing the structural integrity of the manifest.
+    Commander's ``EnterpriseNodeCommand`` / ``EnterpriseRoleCommand`` /
+    ``EnterpriseUserCommand`` accept the target/parent node by **name** (or
+    numeric id) and reject unknown cross-ref slugs with
+    ``CommandError: Cannot resolve parent node "<value>"`` or
+    ``Node "<value>" is not found``. Manifests declare canonical
+    ``keeper-enterprise:nodes:<uid>`` cross-refs (or symbolic ``<uid>`` refs)
+    to keep the graph closed-world consistent (`external: true` nodes are still
+    NAMED in the manifest so other rows can target them, per the schema
+    docstring on `external`). This helper converts the canonical or symbolic
+    form to the corresponding declared/created node's ``name`` field so
+    apply-time can speak Commander's vocabulary without losing the structural
+    integrity of the manifest.
 
     - empty input → empty output (no parent, root-of-enterprise sentinel).
-    - bare value with no prefix → returned verbatim (back-compat with callers
-      that already pass node names / numeric ids).
-    - canonical cross-ref → manifest's declared ``name`` for that uid; if no
-      such row is declared the helper falls back to the stripped uid_ref so
-      the error message at least mentions a meaningful identifier.
+    - canonical cross-ref or bare symbolic uid_ref matching a declared/created
+      node → that node's ``name`` field.
+    - if no such row is declared, falls back to the stripped uid_ref (or bare
+      value) so callers that already pass node names / numeric ids continue to
+      work verbatim.
 
     Accepts the typed ``EnterpriseManifestV1`` model (preferred - already in
     scope inside ``apply_enterprise_plan_inner``) or any object exposing a
     ``nodes`` iterable whose entries expose ``uid_ref`` + ``name`` attrs (or
-    a plain ``dict`` shape ``{"uid_ref": ..., "name": ...}``).
+    a plain ``dict`` shape ``{"uid_ref": ..., "name": ...}``), plus an optional
+    per-apply ``node_map`` mapping ``uid_ref`` → ``name``.
     """
     s = str(ref or "")
     if not s:
         return ""
-    if not s.startswith(_ENTERPRISE_NODE_REF_PREFIX):
-        return s
-    bare = s[len(_ENTERPRISE_NODE_REF_PREFIX) :]
+    bare = (
+        s[len(_ENTERPRISE_NODE_REF_PREFIX) :]
+        if s.startswith(_ENTERPRISE_NODE_REF_PREFIX)
+        else s
+    )
+    if node_map:
+        mapped = node_map.get(bare) or node_map.get(s)
+        if mapped:
+            return str(mapped)
     nodes_iter: Any = None
     if manifest is None:
         return bare
@@ -1237,7 +1253,16 @@ class EnterpriseHandler:
                 ),
             )
         display_name = payload_after.get("name")
-        node_hint = payload_after.get("node_uid_ref")
+        raw_node_hint = payload_after.get("node_uid_ref")
+        node_hint = (
+            _resolve_node_ref_to_display_name(
+                ctx.manifest,
+                str(raw_node_hint or ""),
+                node_map=ctx.node_uid_to_name,
+            )
+            if (ctx.manifest is not None or ctx.node_uid_to_name)
+            else str(raw_node_hint or "")
+        )
         job_title = payload_after.get("job_title")
         user_create_kwargs: dict[str, Any] = {
             "add": True,
@@ -1534,7 +1559,9 @@ class EnterpriseHandler:
             )
         role_name = str(payload_after.get("name") or change.title or change.uid_ref or "")
         node_ref = _resolve_node_ref_to_display_name(
-            ctx.manifest, str(payload_after.get("node_uid_ref") or "")
+            ctx.manifest,
+            str(payload_after.get("node_uid_ref") or ""),
+            node_map=ctx.node_uid_to_name,
         )
         if ctx.dry_run:
             return outcome(
@@ -1610,6 +1637,9 @@ class EnterpriseHandler:
         payload_after: dict[str, Any],
     ) -> ApplyOutcome:
         rt = change.resource_type
+        node_name = str(payload_after.get("name") or change.uid_ref or "")
+        if change.uid_ref and node_name:
+            ctx.node_uid_to_name[_strip_node_ref(str(change.uid_ref))] = node_name
         is_external_node = (
             bool(payload_after.get("external")) or (change.uid_ref or "") in ctx.external_node_uids
         )
@@ -1621,9 +1651,10 @@ class EnterpriseHandler:
                 "adopt",
                 {"dry_run": ctx.dry_run, "external": True, "resource_type": rt},
             )
-        node_name = str(payload_after.get("name") or change.uid_ref or "")
         parent_ref = _resolve_node_ref_to_display_name(
-            ctx.manifest, str(payload_after.get("parent_uid_ref") or "")
+            ctx.manifest,
+            str(payload_after.get("parent_uid_ref") or ""),
+            node_map=ctx.node_uid_to_name,
         )
         if ctx.dry_run:
             return outcome(
@@ -1676,7 +1707,13 @@ class EnterpriseHandler:
         ) -> Any:
             _params = ctx.active_params()
             _cmd = enterprise_node_command_cls()
-            return _cmd.execute(_params, **_node_kwargs)
+            res = _cmd.execute(_params, **_node_kwargs)
+            if isinstance(getattr(_params, "enterprise", None), dict):
+                try:
+                    keeper_api_module().query_enterprise(_params)
+                except Exception:  # noqa: BLE001 - best-effort snapshot refresh after node create
+                    pass
+            return res
 
         try:
             self._with_keeper_session_refresh(_run_node_op)
@@ -1893,6 +1930,23 @@ class EnterpriseHandler:
         """
         external_role_uids = _resolve_external_role_uid_refs(manifest)
         external_node_uids = _resolve_external_node_uid_refs(manifest)
+        node_uid_to_name: dict[str, str] = {}
+        if manifest is not None:
+            nodes_iter = (
+                getattr(manifest, "nodes", None)
+                if hasattr(manifest, "nodes")
+                else (manifest.get("nodes") if isinstance(manifest, dict) else None)
+            )
+            for node in nodes_iter or []:
+                n_uid = _row_field(node, "uid_ref")
+                n_name = _row_field(node, "name")
+                if n_uid and n_name:
+                    node_uid_to_name[_strip_node_ref(str(n_uid))] = str(n_name)
+        for chg in plan.changes:
+            if chg.resource_type == "enterprise_node" and chg.uid_ref:
+                chg_name = (chg.after or {}).get("name") or (chg.before or {}).get("name") or chg.title
+                if chg_name:
+                    node_uid_to_name[_strip_node_ref(str(chg.uid_ref))] = str(chg_name)
 
         def active_params() -> Any:
             return mc_params if mc_params is not None else self._get_keeper_params()
@@ -1903,6 +1957,7 @@ class EnterpriseHandler:
             dry_run=dry_run,
             external_role_uids=external_role_uids,
             external_node_uids=external_node_uids,
+            node_uid_to_name=node_uid_to_name,
         )
         handlers = self._enterprise_apply_handlers(ctx)
         outcomes: list[ApplyOutcome] = []

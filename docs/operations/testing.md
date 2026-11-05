@@ -14,7 +14,7 @@ Run coverage as a separate signal:
 uv run pytest --quiet --cov=keeper_manifest
 ```
 
-`tests/test_perf.py::test_lifecycle_under_budget_500_resources` checks both
+`src/tests/test_perf.py::test_lifecycle_under_budget_500_resources` checks both
 wall time and peak RSS for a 500-resource PAM lifecycle. Peak RSS is measured
 with `resource.getrusage(...).ru_maxrss`, which is a process-lifetime
 high-water mark. Coverage instrumentation and thousands of retained
@@ -33,7 +33,7 @@ uv run pytest tests/test_perf.py::test_lifecycle_under_budget_500_resources --qu
 ## Parser property tests
 
 Parser surfaces that accept legacy migration artifacts and vault YAML have Hypothesis
-coverage under `tests/properties/`:
+coverage under `src/tests/properties/`:
 
 ```bash
 uv run pytest tests/properties --quiet
@@ -45,7 +45,7 @@ examples small and bounded; the goal is edge discovery, not load testing.
 
 ## Integration e2e tests
 
-Synthetic legacy migration run-dir integration tests live under `tests/integration/`:
+Synthetic legacy migration run-dir integration tests live under `src/tests/integration/`:
 
 ```bash
 uv run pytest tests/integration --quiet
@@ -55,7 +55,7 @@ They derive from synthetic run-dir fixtures and create tmp-path variants for tam
 
 ## Throughput benchmarks
 
-The performance benchmark suite lives under `tests/perf/`:
+The performance benchmark suite lives under `src/tests/perf/`:
 
 ```bash
 uv run pytest tests/perf --benchmark-only

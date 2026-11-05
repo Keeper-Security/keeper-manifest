@@ -50,7 +50,7 @@ tools = get_keeper_manifest_tools()
 
 ## What's supported today
 
-- **MCP transports:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists the **supported** MCP stdio surfaces (lifecycle subsets, reporting, KSM bus) - consume [`docs/mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) for `keeper-manifest-mcp`, vs [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/) for the companion subprocess server that asserts `assert_no_apply` yet still shells out `keeper-manifest apply --dry-run` when wired.
+- **MCP transports:** [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists the **supported** MCP stdio surfaces (lifecycle subsets, reporting, KSM bus) - consume [`docs/mcp/MCP_SERVER.md`](../mcp/MCP_SERVER.md) for `keeper-manifest-mcp`, vs [`keeper-manifest-mcp-server`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/) for the companion subprocess server that asserts `assert_no_apply` yet still shells out `keeper-manifest apply --dry-run` when wired.
 - **KSM inter-agent bus primitives:** `supported` CAS helpers for offline/agent coordination workloads.
 - **LangChain-compatible tool getters** bridging manifest validators/planners inside Python agent loops (`keeper_manifest.integrations.langchain`).
 

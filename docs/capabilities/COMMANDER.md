@@ -20,7 +20,7 @@ the Python module declared in `pyproject.toml`** for the in-process code paths
 (`pam project import`/`extend`, `_write_marker`). `CommanderCliProvider.apply_plan()` reads
 `importlib.metadata.version("keepercommander")` and raises `CapabilityError`
 before mutating the tenant when the installed wheel is below the supported floor (see
-`tests/test_commander_cli.py::test_apply_rejects_keepercommander_below_minimum`).
+`src/tests/test_commander_cli.py::test_apply_rejects_keepercommander_below_minimum`).
 If `pip show keepercommander` reports an unsupported version, `apply` will fail with
 that gate even when the `keeper` binary itself is newer.
 

@@ -18,10 +18,10 @@ Before `1.x`, maintainers may change preview-gated or Tier 2 surfaces in a minor
 
 For versioning purposes, public API means:
 
-- Names exported by `keeper_manifest/__init__.py` through `__all__`.
+- Names exported by `src/keeper_manifest/__init__.py` through `__all__`.
 - Functions, classes, and invariants documented in [`LIBRARY_API.md`](./LIBRARY_API.md).
 - CLI commands and exit-code behavior documented in [`AGENTS.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/AGENTS.md), [`README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/README.md), and command `--help` output.
-- Manifest schemas available under `keeper_manifest/core/schemas/`.
+- Manifest schemas available under `src/keeper_manifest/core/schemas/`.
 
 Anything else is internal unless a document explicitly marks it public.
 

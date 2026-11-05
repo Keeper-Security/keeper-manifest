@@ -14,7 +14,7 @@ This repository adds `keeper-agent-kit.v1` as a declarative manifest family so t
 
 ## What the manifest models
 
-The typed model is `AgentKitManifestV1` in `keeper_manifest/core/models_agent_kit.py`. Each `SakPolicy` row can set:
+The typed model is `AgentKitManifestV1` in `src/keeper_manifest/core/models_agent_kit.py`. Each `SakPolicy` row can set:
 
 - `enabled_skills` - subset of `keeper-secrets`, `keeper-admin`, `keeper-setup`
 - `enabled_agents` - e.g. `desktop-assistant`, `automation-runner`, `github-copilot`, `vscode-copilot`, `generic`

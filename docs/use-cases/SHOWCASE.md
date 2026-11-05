@@ -232,7 +232,7 @@ profiles (recording, timeouts, redirection policy) declared once and reused.
 | `pam-connection-profile.v1` | **Partial** (live with caveats) |
 
 Pairs with `pam-environment.v1` (Commander-backed) for the gateways/configs/
-resources the profiles attach to - see `per-mc/fintech/pam-environment.yaml`.
+resources the profiles attach to - see `examples/showcase/per-mc/fintech/pam-environment.yaml`.
 
 **Auth context:** MC-admin (or the infra account that owns the gateway).
 
@@ -320,7 +320,7 @@ ok: vault (2 uid_refs)
 `shared_folder` is not reliable on Commander - records land in the personal
 vault and must be moved post-apply with `keeper mv`. The showcase therefore
 places records at the vault root and documents target folders in notes; use
-`keeper-vault-sharing.v1` (`per-mc/fintech/vault-sharing.yaml`) for folder
+`keeper-vault-sharing.v1` (`examples/showcase/per-mc/fintech/vault-sharing.yaml`) for folder
 grants. Host fields **must** be `{ hostName, port }` objects.
 
 **Live evidence - PLAN-VALIDATED; live apply pending per-MC MC-admin auth.**
@@ -440,7 +440,7 @@ requirements, terminate-on-geo-anomaly) declared for production PAM configs.
 | `keeper-ai-policy.v1` | **REST/env-only** |
 
 Pairs with `ai-token.v1` (also REST/env-only) for agent credential brokering -
-see `per-mc/saas/ai-token-broker.yaml`.
+see `examples/showcase/per-mc/saas/ai-token-broker.yaml`.
 
 **Auth context:** MC-admin / platform.
 

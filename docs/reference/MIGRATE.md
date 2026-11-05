@@ -370,4 +370,4 @@ When you run `keeper-manifest apply manifest.yaml` and the manifest contains any
 - [`docs/security/credential-handling.md`](../security/credential-handling.md) - three-tier model + the redaction allow-list.
 - [`docs/start/MIGRATION.md`](../start/MIGRATION.md) - end-to-end walkthrough.
 - [`docs/families/KSM_INTEGRATION.md`](../families/KSM_INTEGRATION.md) - referencing KSM records from any manifest family.
-- [`keeper_manifest/cli/cmd_migrate.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/cli/cmd_migrate.py) and [`keeper_manifest/cli/cmd_ksm_ref.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/cli/cmd_ksm_ref.py) - implementation.
+- [`src/keeper_manifest/cli/cmd_migrate.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/cli/cmd_migrate.py) and [`src/keeper_manifest/cli/cmd_ksm_ref.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/cli/cmd_ksm_ref.py) - implementation.

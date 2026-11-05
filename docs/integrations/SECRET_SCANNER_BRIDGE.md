@@ -48,8 +48,8 @@ webhook:
 
 ## What's supported today
 
-- JSON Schema validation + pydantic models (`keeper_manifest/core/models_secret_scanner.py`).
-- Helpers normalizing payloads + verifying `sha256=` prefixed HMAC bodies when `hmac_secret_env` resolves to a configured secret (**development mode allows missing secret only with explicit acknowledgement** [`keeper_manifest/integrations/secret_scanner_bridge.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/integrations/secret_scanner_bridge.py)).
+- JSON Schema validation + pydantic models (`src/keeper_manifest/core/models_secret_scanner.py`).
+- Helpers normalizing payloads + verifying `sha256=` prefixed HMAC bodies when `hmac_secret_env` resolves to a configured secret (**development mode allows missing secret only with explicit acknowledgement** [`src/keeper_manifest/integrations/secret_scanner_bridge.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/integrations/secret_scanner_bridge.py)).
 
 ## What's still upstream
 

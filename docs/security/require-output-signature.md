@@ -45,11 +45,11 @@ Strict mode never falls back to unsigned verification.
 
 ## Implementation Map
 
-- Minisign parser/verifier: `keeper_manifest/security/minisign.py`.
-- Import CLI wiring: `keeper_manifest/cli/cmd_adopt.py`.
-- Verify CLI wiring: `keeper_manifest/cli/cmd_verify.py`.
-- Unit tests: `tests/security/test_minisign_verify.py`.
-- CLI tests: `tests/security/test_require_output_signature_cli.py`.
+- Minisign parser/verifier: `src/keeper_manifest/security/minisign.py`.
+- Import CLI wiring: `src/keeper_manifest/cli/cmd_adopt.py`.
+- Verify CLI wiring: `src/keeper_manifest/cli/cmd_verify.py`.
+- Unit tests: `src/tests/security/test_minisign_verify.py`.
+- CLI tests: `src/tests/security/test_require_output_signature_cli.py`.
 
 The verifier implements current minisign `ED` prehashed signatures
 (`Ed25519(BLAKE2b-512(file bytes))`) and verifies the trusted-comment signature.

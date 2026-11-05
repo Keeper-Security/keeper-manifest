@@ -2,7 +2,7 @@
 
 This repository ships **many YAML manifests** under `examples/` so you can copy a shape that matches your goal, run `keeper-manifest validate`, then iterate.
 
-All files under `examples/**/*.yaml` are checked in CI: every one must pass **JSON Schema validation** (`tests/test_examples_validate.py`). Root-level `examples/*.yaml` are also run through **`keeper-manifest plan` with the mock provider** in CI so copy-paste samples stay compatible with the planner.
+All files under `examples/**/*.yaml` are checked in CI: every one must pass **JSON Schema validation** (`src/tests/test_examples_validate.py`). Root-level `examples/*.yaml` are also run through **`keeper-manifest plan` with the mock provider** in CI so copy-paste samples stay compatible with the planner.
 
 ---
 
@@ -62,4 +62,4 @@ Keeper Manifest is **not** the Terraform Provider for Commander. It complements 
 
 ## Automated testing
 
-Example YAML files are part of the regression suite (see `tests/test_examples_validate.py` and CI jobs `examples` / `examples-validate`). Feature-level behaviour is covered by thousands of **offline unit tests** under `tests/`; live tenant checks use the harness in `scripts/smoke/` when credentials are available ([`LIVE_TEST_RUNBOOK.md`](../operations/testing.md)).
+Example YAML files are part of the regression suite (see `src/tests/test_examples_validate.py` and CI jobs `examples` / `examples-validate`). Feature-level behaviour is covered by thousands of **offline unit tests** under `tests/`; live tenant checks use the harness in `scripts/smoke/` when credentials are available ([`LIVE_TEST_RUNBOOK.md`](../operations/testing.md)).

@@ -13,7 +13,7 @@
   ``reference_existing`` probe on vault paths. Offline ``plan`` / ``diff`` use the
   same ``compute_vault_diff`` rules: manifest ``login`` ``fields[]`` is compared
   to flattened Commander-style live payloads so benign shape drift does not look
-  like drift when values agree (see ``tests/test_vault_diff.py``). That compare is
+  like drift when values agree (see ``src/tests/test_vault_diff.py``). That compare is
   **best-effort for scalar logins** - duplicate labels, non-scalar typed fields, or
   Commander shape skew can still yield misleading "clean" output; see
 **Vault - operator caveats** in [VAULT_L1_DESIGN.md](../families/vault-sharing.md#design-notes) (semantic diff limits and concurrent-edit races).

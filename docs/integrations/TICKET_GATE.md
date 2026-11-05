@@ -33,7 +33,7 @@ bash scripts/gitops/sync.sh manifests/acme/ \
   --ticket-status=Approved
 ```
 
-Required environment variables mirror [`keeper_manifest/integrations/ticket_gate.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/integrations/ticket_gate.py):
+Required environment variables mirror [`src/keeper_manifest/integrations/ticket_gate.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/integrations/ticket_gate.py):
 
 - **Jira:** `JIRA_BASE_URL`, `JIRA_TOKEN`
 - **ServiceNow:** `SNOW_INSTANCE`, `SNOW_TOKEN`

@@ -26,9 +26,9 @@ Representative excerpt (consult repository for authoritative paths):
 | Pulumi skeleton (preview) | [`preview/pulumi/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/pulumi/) |
 | Crossplane manifests (preview) | [`preview/crossplane/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/preview/crossplane/) |
 | Kubernetes operator prototype | [`kubernetes/operator/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/kubernetes/operator/) |
-| ESO manifests + helpers | [`kubernetes/eso/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/kubernetes/eso/), [`keeper_manifest/integrations/k8s/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/integrations/k8s/) |
+| ESO manifests + helpers | [`kubernetes/eso/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/kubernetes/eso/), [`src/keeper_manifest/integrations/k8s/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/integrations/k8s/) |
 | Backstage plugins | Removed in the current release line - see [`CHANGELOG.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md). |
-| MCP companion | [`keeper-manifest-mcp-server/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/) |
+| MCP companion | [`src/keeper-manifest-mcp-server/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/) |
 | Drift helper daemon | [`keeper-manifest-drift-watch/`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-drift-watch/) |
 
 ## What's supported today

@@ -33,7 +33,7 @@ gateways:
 
 ## What's supported today
 
-[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists `keeper-manifest drift-watch` under **Supported** as a **preview daemon mode** gated on `KEEPER_MANIFEST_PREVIEW` containing `drift-watch`. Tests such as `tests/test_drift_watch_preview_gate.py` pin the gate.
+[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists `keeper-manifest drift-watch` under **Supported** as a **preview daemon mode** gated on `KEEPER_MANIFEST_PREVIEW` containing `drift-watch`. Tests such as `src/tests/test_drift_watch_preview_gate.py` pin the gate.
 
 Until the preview gate is lifted in status text, treat automation as experimental: enable explicitly, read stderr/next_action, and keep humans in the merge path.
 

@@ -23,7 +23,7 @@ Naming rules:
   Tier 2 best-effort API unless listed as preview, deprecated, or internal.
 - CLI command names, option names, and exit-code meanings are public even when
   their Python callback functions are internal.
-- Generated schemas under `keeper_manifest/core/schemas/` are public data contracts once
+- Generated schemas under `src/keeper_manifest/core/schemas/` are public data contracts once
   documented under `docs/`.
 
 ## Public API Counts

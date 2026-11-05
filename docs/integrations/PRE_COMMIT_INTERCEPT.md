@@ -62,4 +62,4 @@ keeper-manifest pre-commit scan --json
 
 ## Design notes
 
-Pattern tables live beside the CLI under `keeper_manifest/cli/_precommit/`. The hook shim is POSIX shell forwarding to `keeper-manifest`. `emit-manifest` performs offline YAML sanity checks - follow with `keeper-manifest validate` for full schema conformance. The prevention posture is summarized in [`audit-chain.md`](../architecture/audit-chain.md).
+Pattern tables live beside the CLI under `src/keeper_manifest/cli/_precommit/`. The hook shim is POSIX shell forwarding to `keeper-manifest`. `emit-manifest` performs offline YAML sanity checks - follow with `keeper-manifest validate` for full schema conformance. The prevention posture is summarized in [`audit-chain.md`](../architecture/audit-chain.md).

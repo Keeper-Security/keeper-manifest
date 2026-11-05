@@ -36,4 +36,11 @@ share_folders:
 
 * Users must already exist in the Keeper Enterprise before grants can be applied.
 * Records referenced here must be defined in a `keeper-vault.v1` manifest.
-* **Share expiration:** set `expires_at` (ISO-8601 UTC) on a `share_folders` grantee row to time-limit access. Omitting `expires_at` on an UPDATE clears expiration (`--expire-at never` on apply). See [`SHARE_EXPIRATION_PROPOSAL.md`](vault-sharing.md) for Commander semantics.
+* **Share expiration:** set `expires_at` (ISO-8601 UTC) on a `share_folders` grantee row to time-limit access. Omitting `expires_at` on an UPDATE clears expiration (`--expire-at never` on apply).
+
+## Design Notes
+
+* **One-hop sharing topology:** `keeper-vault-sharing.v1` models shared-folder and record grants as explicit edges between a declared folder/record (`shared_folder_uid_ref` / `record_uid_ref`) and a principal (`user_email`, `team_uid_ref`, or `team_name`).
+* **Deterministic convergence:** On `plan`, live ACLs returned by Commander (`tree --format json` when supported, or per-folder `share-folder` / `share-record` readback) are normalized against declared grantee rows; unmanaged principals are preserved unless `--allow-delete` is set.
+* **Batch execution:** Compatible `share-folder` and `share-record` mutations are coalesced into a bounded `keeper --batch-mode` stream with cooperative rate-limit pacing.
+

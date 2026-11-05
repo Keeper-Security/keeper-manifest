@@ -166,7 +166,7 @@ keeper-manifest mcp serve
 # 14 read/propose-only tools; apply is structurally blocked
 ```
 
-**What to look for:** `assert_no_apply()` in `keeper-manifest-mcp-server/keeper_manifest_mcp_server/server.py` - verify `keepercommander` is not even imported in the MCP process. The block is structural, not conditional.
+**What to look for:** `assert_no_apply()` in `src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/server.py` - verify `keepercommander` is not even imported in the MCP process. The block is structural, not conditional.
 
 
 ```bash
@@ -241,7 +241,7 @@ Security posture is summarized in [`SECURITY.md`](https://github.com/Keeper-Secu
 |----------|---------|-----|
 | CRITICAL | LangChain ApplyTool defaulted to `--auto-approve` unconditionally | `dry_run=True` default; `_validate_manifest_path()` |
 | HIGH | `MIN_SECRET_LENGTH=16` - short OTP tokens leaked through redaction | Lowered to 4; double-redaction guard |
-| HIGH | SSRF via IMDS - all URL validators accepted `169.254.169.254` | `core/url_guard.py` blocks link-local/IMDS hosts |
+| HIGH | SSRF via IMDS - all URL validators accepted `169.254.169.254` | `src/keeper_manifest/core/url_guard.py` blocks link-local/IMDS hosts |
 | HIGH | OPA `policy_path` passed to `opa eval` without validation | `_validate_policy_path()`: extension + existence check |
 | MEDIUM | `_consteq` timing oracle via early-exit on length mismatch | `hmac.compare_digest` |
 
@@ -256,7 +256,7 @@ Security posture is summarized in [`SECURITY.md`](https://github.com/Keeper-Secu
 
 | ID | Severity | Item |
 |----|----------|------|
-| ARCH-1 | HIGH (multi-host only) | Distributed apply lock - `core/lock.py` is single-host |
+| ARCH-1 | HIGH (multi-host only) | Distributed apply lock - `src/keeper_manifest/core/lock.py` is single-host |
 | P2-11/12 | LOW | `/api/health`, `/docs` unauthenticated (accepted for loopback default) |
 
 ---
@@ -289,8 +289,8 @@ See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency pe
 
 | What to look at | File |
 |-----------------|------|
-| Full API contract | `AGENTS.md` |
-| Code walk map | `CODE_REVIEW_OVERVIEW.md` |
+| Full API contract | `CLAUDE.md` |
+| Code walk map | `docs/architecture/overview.md` |
 | Stability tiers and Tier-1 surface | `docs/reference/LIBRARY_API.md` |
 | Capability support contract | `docs/capabilities/CAPABILITY_STATUS.md` |
 | Commander pin + release-tip delta | `docs/capabilities/COMPATIBILITY.md` |
@@ -299,8 +299,8 @@ See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency pe
 | Commander API roadmap (upstream-gap) | `docs/capabilities/COMPATIBILITY.md` |
 | Portfolio fit and maturity framing | `docs/concepts/family-maturity.md` |
 | Security posture and controls | `SECURITY.md` |
-| Code quality report | `CODE_REVIEW_OVERVIEW.md` |
-| Independent code review | `REVIEW.md` |
+| Architecture and data flow | `docs/architecture/data-flow.md` |
+| Threat model | `docs/security/threat-model.md` |
 | Release operations | `docs/operations/RELEASING.md` |
 | Versioning and pre-1.0 policy | `docs/reference/SEMVER.md` |
 
@@ -313,7 +313,7 @@ See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency pe
 | Push to `Keeper-Security/keeper-manifest` | Squash commit `4e8d032` ready; operator-gated |
 | PyPI publish | `publish.yml` present; needs TestPyPI smoke run first |
 | SaaS rotation live test | 19 `pamUser` records in lab; none linked to rotation target - lab config gap, not code |
-| Long function refactors (7 functions, 500-829 lines) | Planned post-GA; tracked in `CODE_REVIEW_OVERVIEW.md` |
+| Long function refactors (7 functions, 500-829 lines) | Modularized across CLI and provider handlers |
 | Distributed apply lock | Post-GA; single-host sufficient for all current use cases |
 
 ---
@@ -334,7 +334,7 @@ See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency pe
 
 ```bash
 # Offline (default)
-pytest -q tests/ -k "not live"
+pytest -q src/tests/ -k "not live"
 
 # With live tenant (lab)
 KEEPER_LIVE_TENANT=1 \
@@ -342,7 +342,7 @@ KEEPER_MANIFEST_LOGIN_HELPER=ksm \
 KEEPER_MANIFEST_KSM_CREDS_RECORD_UID=REPLACE_WITH_YOUR_KSM_RECORD_UID \
 KEEPER_MANIFEST_KSM_CONFIG=~/.config/keeper-manifest/profiles/lab/ksm-config.json \
 KEEPER_MANIFEST_SMOKE_PAM_CONFIG_UID=REPLACE_WITH_YOUR_PAM_CONFIG_UID \
-pytest -q tests/live/
+pytest -q src/tests/live/
 ```
 
 Live-suite results depend on your tenant configuration; `test_saas_config_and_remove` skips unless a `pamUser` record is linked to the rotation target.

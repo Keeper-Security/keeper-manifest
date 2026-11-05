@@ -48,7 +48,7 @@ gates:
 
 ## Current surface
 
-- JSON Schema manifests + pydantic models (`keeper_manifest/core/models_slack_gate.py`).
+- JSON Schema manifests + pydantic models (`src/keeper_manifest/core/models_slack_gate.py`).
 - Python integration posting messages / polling emoji reactions referencing Slack Web API primitives.
 
 [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) excludes a Supported paragraph; external guarantees follow Capability Status promotion.

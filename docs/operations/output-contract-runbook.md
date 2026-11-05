@@ -25,9 +25,9 @@ The accepted v1.2 contract shape is a detached minisign signature over
 ## References
 
 - `docs/security/require-output-signature.md`
-- `keeper_manifest/cli/cmd_adopt.py`
-- `tests/test_adopt.py`
-- `tests/test_red_team_run_dir.py`
+- `src/keeper_manifest/cli/cmd_adopt.py`
+- `src/tests/test_adopt.py`
+- `src/tests/test_red_team_run_dir.py`
 - `docs/start/onboarding.md`
 - Upstream migration tool's `OUTPUT_CONTRACT.md` after the v1.2 update lands.
 

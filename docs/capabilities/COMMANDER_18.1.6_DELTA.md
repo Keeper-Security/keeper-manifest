@@ -22,7 +22,7 @@ This file inventories Commander 18.1.1 through 18.1.6 release surfaces against K
 ### 1. HashiCorp PAM Configuration (`pamHashiCorpConfiguration`)
 - **Commander Surface:** Added in Commander 18.1.6 to support HashiCorp Vault as an external secrets backend for PAM. Commander adds `pam config new --environment hashicorp` and `pam config edit` taking `--hashicorp-id`, `--vault-base-url`, `--vault-token`, `--vault-namespace`, and `--vault-mount-path`.
 - **Keeper Manifest Mapping:**
-  - Added schema definition under `keeper_manifest/core/schemas/pam-environment/pam-environment.v1.schema.json` with strict property validation (`environment: const "hashicorp"`, `additionalProperties: false`).
+  - Added schema definition under `src/keeper_manifest/core/schemas/pam-environment/pam-environment.v1.schema.json` with strict property validation (`environment: const "hashicorp"`, `additionalProperties: false`).
   - Added CLI flag mappings in `PamCoreHandler._apply_pam_configuration`:
     ```python
     "hashicorp_id": "--hashicorp-id",

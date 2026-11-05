@@ -6,7 +6,7 @@ This note is the pragmatic **day-zero** playbook: capture what already exists in
 
 When you lack a live export, rehearse the CLI loop against [`examples/use-cases/pam-administrator/acme-pam-baseline.yaml`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/use-cases/pam-administrator/acme-pam-baseline.yaml) (and sibling persona folders under [`examples/use-cases/`](../use-cases/README.md)) so path handling and exit codes match this documentation before you point at production JSON.
 
-Export or synthesize `pam-project.json` from an authenticated Keeper Commander session connected to the right enterprise or managed-company scope. Keeper Manifest assumes the canonical shape consumed by [`keeper_manifest/core/normalize.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/core/normalize.py). If your Commander drop lacks `pam project export`, rely on synthesized inventory paths summarized in [`../capabilities/COMMANDER_COVERAGE.md`](../capabilities/COMMANDER_COVERAGE.md).
+Export or synthesize `pam-project.json` from an authenticated Keeper Commander session connected to the right enterprise or managed-company scope. Keeper Manifest assumes the canonical shape consumed by [`src/keeper_manifest/core/normalize.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/core/normalize.py). If your Commander drop lacks `pam project export`, rely on synthesized inventory paths summarized in [`../capabilities/COMMANDER_COVERAGE.md`](../capabilities/COMMANDER_COVERAGE.md).
 
 ## 2 - Produce declarative YAML
 

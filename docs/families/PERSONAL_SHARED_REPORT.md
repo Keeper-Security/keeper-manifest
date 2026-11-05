@@ -68,7 +68,7 @@ keeper-manifest report personal-shared-candidates --json --quiet
 
 ## Design notes
 
-Core scoring lives in `keeper_manifest/core/personal_shared_analyzer.py` (pure functions); CLI glue sits in `keeper_manifest/cli/_report/personal_shared.py`. Signals: `multi_user_access`, `shared_asset_name`, `personal_root`, `unprotected_rotation_target`, combined ≥ `--min-score` (default 2.0). CSV mode pipes `signals` with `|`.
+Core scoring lives in `src/keeper_manifest/core/personal_shared_analyzer.py` (pure functions); CLI glue sits in `src/keeper_manifest/cli/_report/personal_shared.py`. Signals: `multi_user_access`, `shared_asset_name`, `personal_root`, `unprotected_rotation_target`, combined ≥ `--min-score` (default 2.0). CSV mode pipes `signals` with `|`.
 
 Raising `--min-score` to `3.0` or `4.0` suppresses noisy rows when you only want multi-signal agreement; extending `--days` widens audit lookback at the cost of heavier Commander queries. The analyzer is unit-tested against synthetic dicts - when Commander JSON shape changes on upgrade, fix normalizers in the CLI wrapper instead of weakening the pure scorer.
 

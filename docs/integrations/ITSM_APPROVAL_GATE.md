@@ -42,7 +42,7 @@ gates:
 
 ## Current surface
 
-- JSON Schema-backed manifests + pydantic loaders (`keeper_manifest/core/models_itsm_gate`).
+- JSON Schema-backed manifests + pydantic loaders (`src/keeper_manifest/core/models_itsm_gate`).
 - Offline validation + scaffolding for hooking ticketing clients (matrix `warning` denotes Commander/live enforcement arrival path).
 
 ## Upstream surface

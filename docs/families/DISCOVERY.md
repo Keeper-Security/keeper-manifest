@@ -67,7 +67,7 @@ keeper-manifest import unmanaged-stubs.yaml --dry-run
 
 ## Design notes
 
-Implementation lives in `keeper_manifest/cli/discover.py`. Unmanaged detection strips `custom_fields`, lifts `pam_data.resources` / `pam_data.users` when top-level lists are absent, and skips rows whose live JSON carries a decoded marker with the SDK manager name. Resource limits: `KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES` and `KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH` bound oversized or absurdly nested paste attacks. Exit **5** (`_EXIT_CAPABILITY`) is used for the Commander provider misuse path; JSON/read failures exit **1**.
+Implementation lives in `src/keeper_manifest/cli/discover.py`. Unmanaged detection strips `custom_fields`, lifts `pam_data.resources` / `pam_data.users` when top-level lists are absent, and skips rows whose live JSON carries a decoded marker with the SDK manager name. Resource limits: `KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES` and `KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH` bound oversized or absurdly nested paste attacks. Exit **5** (`_EXIT_CAPABILITY`) is used for the Commander provider misuse path; JSON/read failures exit **1**.
 
 When the printed table shows `(none)` but operators expect drift, verify the input JSON actually includes the unmanaged rows - export tooling that filters `custom_fields` too aggressively can strip markers and make managed rows look unmanaged (or vice versa). Always regenerate JSON from the same Commander pin described in [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
 

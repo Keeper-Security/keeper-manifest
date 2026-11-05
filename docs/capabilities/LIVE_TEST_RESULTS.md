@@ -10,9 +10,9 @@
 | Surface | Command shape | Result | Level proven |
 |---|---|---|---|
 | Vault record types | `keeper-manifest --provider commander plan examples/vault-record-types.yaml` | RC 2; `+2 create` (`breakGlassAdmin`, `serviceAccount`) | Live plan/delta only |
-| Live pytest suite | `KEEPER_LIVE_TENANT=1 KEEPER_LIVE_KSM_CONFIG=<ksm-config.json> KEEPER_LIVE_KSM_RECORD_UID=<lab-admin-record> pytest tests/live/` | `7 passed, 2 skipped, 1 failed` before the enterprise test-isolation fix | Seven live test functions green under KSM helper auth |
-| Enterprise online validate | `KEEPER_CONFIG=<keeper-config.json> keeper-manifest --provider commander validate tests/fixtures/examples/enterprise-teams/environment.yaml --online` | RC 0; `online: 20 enterprise objects` | Online validation/read proof |
-| Workflow live smoke | `KEEPER_MANIFEST_SMOKE_PAM_CONFIG_UID=<pam-config-uid> pytest tests/live/test_workflow_live.py` | RC 0; `test_workflow_create_and_delete` passed in about 10.4s | Full create, readback, delete round-trip |
+| Live pytest suite | `KEEPER_LIVE_TENANT=1 KEEPER_LIVE_KSM_CONFIG=<ksm-config.json> KEEPER_LIVE_KSM_RECORD_UID=<lab-admin-record> pytest src/tests/live/` | `7 passed, 2 skipped, 1 failed` before the enterprise test-isolation fix | Seven live test functions green under KSM helper auth |
+| Enterprise online validate | `KEEPER_CONFIG=<keeper-config.json> keeper-manifest --provider commander validate src/tests/fixtures/examples/enterprise-teams/environment.yaml --online` | RC 0; `online: 20 enterprise objects` | Online validation/read proof |
+| Workflow live smoke | `KEEPER_MANIFEST_SMOKE_PAM_CONFIG_UID=<pam-config-uid> pytest src/tests/live/test_workflow_live.py` | RC 0; `test_workflow_create_and_delete` passed in about 10.4s | Full create, readback, delete round-trip |
 | MSP environment | `KEEPER_CONFIG=<msp-commander-config.json> keeper-manifest --provider commander plan examples/msp/02-with-modules.yaml` | RC 2; `+1 create` managed company `Example Partner` | MSP authenticated plan/delta only |
 | MSP target-admin bootstrap | `KEEPER_CONFIG=<msp-commander-config.json> keeper-manifest --provider commander plan examples/06-msp-target-admin-bootstrap/manifest.yaml` | RC 0; clean noop (`+0/~0/-0`) | MSP authenticated idempotent plan only |
 
@@ -34,7 +34,7 @@ config UID but no provisioned PAM user UID. The required focused-smoke shape is:
 ```bash
 KEEPER_MANIFEST_SMOKE_PAM_CONFIG_UID=<pam-config-uid> \
 KEEPER_MANIFEST_SMOKE_PAM_USER_UID=<pam-user-uid> \
-pytest tests/live/test_saas_rotation_live.py
+pytest src/tests/live/test_saas_rotation_live.py
 ```
 
 No SaaS rotation apply proof is claimed until that PAM user UID exists.
@@ -148,7 +148,7 @@ No SaaS rotation apply proof is claimed until that PAM user UID exists.
 
 ### rotation-policy.v1
 
-- User-requested showcase command `demo/showcase/05-jit-and-rotation.yaml` planned two `jit_access` CREATE rows and did not exercise `rotation-policy.v1`.
+- User-requested showcase command `examples/demo/showcase/05-jit-and-rotation.yaml` planned two `jit_access` CREATE rows and did not exercise `rotation-policy.v1`.
 - Dedicated plan: `examples/rotation/rotation-policy.yaml`
 - Plan result: `update rotation_policy res.prod-pam-web-01`, title `prod-linux-pam-daily`
 - Apply not run: no confirmed lab PAM user record UID in this pass.

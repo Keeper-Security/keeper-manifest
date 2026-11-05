@@ -155,7 +155,7 @@ records:
 | `apply` | At the last possible moment, `_resolve_credential_refs_to_tmpfile()` resolves each ref to its live value, writes a tmpfile manifest with values filled, applies, and shreds the tmpfile. Original on-disk manifest is never mutated. |
 | `export` / `diff` | Always emits ref keys (never their resolved values) so round-trip is commit-safe. |
 
-**The redaction allow-list** in both `keeper_manifest/core/redact.py` and `keeper-manifest-mcp-server/.../redact.py` whitelists every `*_ksm_ref` / `*_env_ref` key by glob - the notation strings are deliberately not masked because they are structurally non-secret. The redactor still masks the resolved values whenever they appear elsewhere in the document.
+**The redaction allow-list** in both `src/keeper_manifest/core/redact.py` and `src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/redact.py` whitelists every `*_ksm_ref` / `*_env_ref` key by glob - the notation strings are deliberately not masked because they are structurally non-secret. The redactor still masks the resolved values whenever they appear elsewhere in the document.
 
 ---
 
@@ -188,7 +188,7 @@ Full walkthrough: [`docs/start/MIGRATION.md`](../start/MIGRATION.md). Command re
 
 `keeper-manifest --provider commander apply` normally authenticates through Commander's persistent-login state (device token + `clone_code` in the OS keychain). That is unreachable from CI agents, sandboxed automation, and most non-TTY contexts.
 
-The `KsmLoginHelper` (`keeper_manifest/auth/helper.py`) reads three typed fields from a KSM record and performs a full `api.login` flow headlessly:
+The `KsmLoginHelper` (`src/keeper_manifest/auth/helper.py`) reads three typed fields from a KSM record and performs a full `api.login` flow headlessly:
 
 | KSM record typed field | Used as |
 |---|---|
@@ -219,7 +219,7 @@ before invoking the CLI. The flag uses `setdefault` semantics so an operator who
 
 **Field-name overrides:** if your stash record uses non-default field names, set `KEEPER_MANIFEST_KSM_LOGIN_FIELD`, `KEEPER_MANIFEST_KSM_PASSWORD_FIELD`, and `KEEPER_MANIFEST_KSM_TOTP_FIELD`.
 
-**Threat model:** the resolved credentials are passed only to the in-process Commander login flow and never logged. The retry envelope around the login is `_keeper_login_with_totp_retry` in `auth/helper.py` (single retry on TOTP rotation race; everything else propagates verbatim).
+**Threat model:** the resolved credentials are passed only to the in-process Commander login flow and never logged. The retry envelope around the login is `_keeper_login_with_totp_retry` in `src/keeper_manifest/auth/helper.py` (single retry on TOTP rotation race; everything else propagates verbatim).
 
 ---
 
@@ -272,6 +272,6 @@ The redaction layer covers: passwords, passphrases, private keys (PEM + OpenSSH)
 ## See Also
 
 - [`docs/security/threat-model.md`](threat-model.md) - full threat model
-- [`keeper_manifest/core/sealed.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/core/sealed.py) - detection and scanning logic
-- [`keeper_manifest/core/redact.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper_manifest/core/redact.py) - redaction engine
-- [`keeper-manifest-mcp-server/.../redact.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/keeper-manifest-mcp-server/keeper_manifest_mcp_server/redact.py) - MCP redaction
+- [`src/keeper_manifest/core/sealed.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/core/sealed.py) - detection and scanning logic
+- [`src/keeper_manifest/core/redact.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper_manifest/core/redact.py) - redaction engine
+- [`src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/redact.py`](https://github.com/Keeper-Security/keeper-manifest/blob/main/src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/redact.py) - MCP redaction
