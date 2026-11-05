@@ -7,16 +7,46 @@ from __future__ import annotations
 
 import contextlib
 import io
-import json
 import logging
 import os
 import subprocess
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.providers._commander.transport_helpers import (
+    _COMMAND_OUTPUT_MAX_BYTES,
+    _COMMAND_RETRY_ATTEMPTS,
+    _ENTERPRISE_INFO_TIMEOUT_SECONDS,
+    _IN_PROCESS_SHARE_FAILURE_MARKERS,
+    _IN_PROCESS_VAULT_COMMANDS,
+    _KEEPER_UID_LEN,
+    _MAX_SUBPROCESS_OUTPUT_BYTES,
+    _SILENT_FAIL_COMMANDS,
+    _SILENT_FAIL_MARKERS,
+    _STDERR_TAIL_BYTES,
+    _STDOUT_TAIL_BYTES,
+    _build_batch_stdin_payload,
+    _build_ls_in_process_argv,
+    _build_record_get_in_process_argv,
+    _format_batch_command_line,
+    _in_process_share_command_failed,
+    _is_silent_failure,
+    _make_legacy_command_instance,
+    _make_pam_gateway_command_instance,
+    _make_vault_command_instance,
+    _parse_secrets_manager_share_argv,
+    _prepare_share_or_vault_argv,
+    _share_command_action,
+    _split_flags_and_positionals,
+    _stderr_shows_rotation_set_record_rotation_http_500,
+    _validate_and_escape_batch_arg,
+    _write_command_result,
+)
+from keeper_manifest.providers._commander.transport_helpers import (
+    _bounded_subprocess_run as _helper_bounded_subprocess_run,
+)
 from keeper_manifest.providers._commander_cli_helpers import _parse_pam_project_args
 from keeper_manifest.providers._commander_mixins.transport_service_mode import (
     _ServiceModeTransportMixin,
@@ -26,10 +56,6 @@ from keeper_manifest.providers._commander_pace import (
     sync_down_coalesced,
 )
 from keeper_manifest.providers.commander_cli import (
-    _IN_PROCESS_SHARE_FAILURE_MARKERS,
-    _IN_PROCESS_VAULT_COMMANDS,
-    _SILENT_FAIL_COMMANDS,
-    _SILENT_FAIL_MARKERS,
     _is_retryable_keeper_session_error,
     _is_retryable_keeper_session_text,
 )
@@ -39,13 +65,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Named operational constants - avoid magic numbers scattered through the module.
-_ENTERPRISE_INFO_TIMEOUT_SECONDS = 60
-_COMMAND_RETRY_ATTEMPTS = 2
-_STDOUT_TAIL_BYTES = 6000
-_STDERR_TAIL_BYTES = 4000
-_COMMAND_OUTPUT_MAX_BYTES = 8 * 1024 * 1024
-
 
 def _bounded_subprocess_run(
     args: list[str],
@@ -53,55 +72,17 @@ def _bounded_subprocess_run(
     input_text: str | None = None,
     timeout: float,
     env: dict[str, str],
+    run_fn: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run Commander with file-backed output and an explicit output ceiling."""
-    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
-        result = subprocess.run(
-            args,
-            input=None if input_text is None else input_text.encode("utf-8"),
-            check=False,
-            stdout=stdout_file,
-            stderr=stderr_file,
-            stdin=subprocess.DEVNULL if input_text is None else None,
-            env=env,
-            timeout=timeout,
-        )
-
-        def read_output(handle: Any, label: str) -> str:
-            handle.flush()
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            if size > _COMMAND_OUTPUT_MAX_BYTES:
-                raise CapabilityError(
-                    reason=f"keeper {label} output exceeded {_COMMAND_OUTPUT_MAX_BYTES} bytes",
-                    next_action="reduce Commander output or configure a narrower command",
-                )
-            handle.seek(0)
-            return handle.read(_COMMAND_OUTPUT_MAX_BYTES + 1).decode("utf-8", errors="replace")
-
-        stdout = (
-            result.stdout if isinstance(result.stdout, str) else read_output(stdout_file, "stdout")
-        )
-        stderr = (
-            result.stderr if isinstance(result.stderr, str) else read_output(stderr_file, "stderr")
-        )
-        return subprocess.CompletedProcess(
-            args,
-            result.returncode,
-            stdout,
-            stderr,
-        )
-
-
-def _write_command_result(buffer: io.StringIO, result: Any) -> None:
-    """Write Commander return values into the capture buffer without process stdout."""
-
-    if isinstance(result, bytes):
-        buffer.write(result.decode("utf-8", errors="replace"))
-    elif isinstance(result, str):
-        buffer.write(result)
-    elif isinstance(result, (dict, list)):
-        buffer.write(json.dumps(result))
+    """Run Commander with file-backed output, forwarding module-level subprocess.run."""
+    return _helper_bounded_subprocess_run(
+        args,
+        input_text=input_text,
+        timeout=timeout,
+        env=env,
+        run_fn=subprocess.run if run_fn is None else run_fn,
+        max_output_bytes=_COMMAND_OUTPUT_MAX_BYTES,
+    )
 
 
 class _TransportMixin(_ServiceModeTransportMixin):
@@ -457,36 +438,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
         if not command_lines:
             return ""
 
-        # Reconstruct standard input stream from commands
-        lines_to_feed = []
-        for cmd in command_lines:
-            # Secure escape: wrap each argument using escaping, and prevent command injection.
-            # We must ensure we don't allow embedded newlines or carriage returns in any argument to prevent command splitting/injection in --batch-mode.
-            escaped_args = []
-            for arg in cmd:
-                # Commander normalizes the line with `re.sub(r'\s+', ' ', ...)` before
-                # `shlex.split` (keepercommander/cli.py). Python's `\s` covers Unicode
-                # separators (U+00A0, U+2028, U+2003, ...), all of which have codepoints
-                # >= 32 -- so an `ord(c) < 32` check alone let an invisible NBSP inside a
-                # manifest value become an argv boundary and inject extra Commander flags
-                # (e.g. `-s`/`-w` on share-record, silently widening granted rights).
-                # Reject every whitespace character other than a plain space.
-                if any(ord(c) < 32 or (c.isspace() and c != " ") for c in arg):
-                    raise CapabilityError(
-                        reason=(
-                            "Command injection vulnerability detected: control characters and "
-                            "non-space whitespace are not allowed in batch command arguments"
-                        ),
-                        next_action="Clean input parameters and retry",
-                    )
-                # Quote unconditionally. Conditional quoting cannot be correct against a
-                # whitespace-normalizing consumer, and it also made the empty string emit
-                # a zero-length bare token that vanished and shifted the remaining argv.
-                escaped_arg = arg.replace("\\", "\\\\").replace('"', '\\"')
-                escaped_args.append(f'"{escaped_arg}"')
-            lines_to_feed.append(" ".join(escaped_args))
-
-        stdin_payload = "\n".join(lines_to_feed) + "\n"
+        stdin_payload = _build_batch_stdin_payload(command_lines)
 
         base = [self._bin, "--batch-mode"]
         if self._config:
@@ -528,70 +480,20 @@ class _TransportMixin(_ServiceModeTransportMixin):
 
     @staticmethod
     def _is_silent_failure(args: list[str], *, stdout: str, stderr: str) -> bool:
-        if stdout.strip() or not stderr:
-            return False
-        if not any(args[: len(prefix)] == list(prefix) for prefix in _SILENT_FAIL_COMMANDS):
-            return False
-        return any(marker in stderr for marker in _SILENT_FAIL_MARKERS)
+        return _is_silent_failure(args, stdout=stdout, stderr=stderr)
 
     def _run_vault_command_in_process(self, args: list[str]) -> str:
         """Run vault/folder/share commands through the authenticated Commander API."""
         stdout = ""
         stderr = ""
 
-        def command_for_name(command_name: str) -> Any:
-            if command_name == "mkdir":
-                from keepercommander.commands.folder import FolderMakeCommand
-
-                return FolderMakeCommand()
-            if command_name == "mv":
-                from keepercommander.commands.folder import FolderMoveCommand
-
-                return FolderMoveCommand()
-            if command_name == "rmdir":
-                from keepercommander.commands.folder import FolderRemoveCommand
-
-                return FolderRemoveCommand()
-            if command_name == "rm":
-                from keepercommander.commands.record import RecordRemoveCommand
-
-                return RecordRemoveCommand()
-            if command_name == "share-folder":
-                from keepercommander.commands.register import ShareFolderCommand
-
-                return ShareFolderCommand()
-            if command_name == "share-record":
-                from keepercommander.commands.register import ShareRecordCommand
-
-                return ShareRecordCommand()
-            raise CapabilityError(
-                reason=f"unsupported in-process Commander command {command_name!r}",
-                next_action="fall back to a supported Commander CLI command",
-            )
-
         def run_once() -> str:
             nonlocal stdout, stderr
 
             params = self._get_keeper_params()
-            command = command_for_name(args[0])
+            command = _make_vault_command_instance(args[0])
             parser = command.get_parser()
-            # Keeper UIDs are 22-char base64url strings and may start with '-'.
-            # Argparse would treat any dash-prefixed token as an option flag,
-            # causing "required: uid" errors. Detect 22-char dash-prefixed tokens
-            # (UID pattern) and insert '--' end-of-options marker before them.
-            _KEEPER_UID_LEN = 22
-            _share_argv: list[str] = []
-            for _vi, _tok in enumerate(args[1:]):
-                if _tok == "--":
-                    _share_argv.extend(args[1 + _vi :])
-                    break
-                if _tok.startswith("-") and len(_tok) == _KEEPER_UID_LEN:
-                    _share_argv.append("--")
-                    _share_argv.extend(args[1 + _vi :])
-                    break
-                _share_argv.append(_tok)
-            else:
-                _share_argv = list(args[1:])
+            _share_argv = _prepare_share_or_vault_argv(args)
             parsed = vars(parser.parse_args(_share_argv))
             buf_out = io.StringIO()
             buf_err = io.StringIO()
@@ -638,20 +540,11 @@ class _TransportMixin(_ServiceModeTransportMixin):
 
     @staticmethod
     def _in_process_share_command_failed(args: list[str], *, stderr: str) -> bool:
-        if not stderr.strip() or not args or args[0] not in {"share-folder", "share-record"}:
-            return False
-        if _TransportMixin._share_command_action(args) != "grant":
-            return False
-        return any(marker in stderr for marker in _IN_PROCESS_SHARE_FAILURE_MARKERS)
+        return _in_process_share_command_failed(args, stderr=stderr)
 
     @staticmethod
     def _share_command_action(args: list[str]) -> str | None:
-        for index, token in enumerate(args):
-            if token in {"-a", "--action"} and index + 1 < len(args):
-                return args[index + 1]
-            if token.startswith("--action="):
-                return token.split("=", 1)[1]
-        return None
+        return _share_command_action(args)
 
     def _run_secrets_manager_share_in_process(self, args: list[str]) -> str:
         """Run ``secrets-manager share add/remove/update`` in-process.
@@ -667,36 +560,8 @@ class _TransportMixin(_ServiceModeTransportMixin):
           secrets-manager share remove --app <APP> --secret <UID>
           secrets-manager share update --app <APP> --secret <UID> [--editable]
         """
-        action = args[2]  # "add" | "remove" | "update"
         argv_str = " ".join(args)
-        app_uid: str | None = None
-        secret_uid: str | None = None
-        is_editable = False
-        i = 0
-        while i < len(args):
-            if args[i] == "--app" and i + 1 < len(args):
-                app_uid = args[i + 1]
-                i += 2
-            elif args[i].startswith("--app="):
-                app_uid = args[i][6:]
-                i += 1
-            elif args[i] == "--secret" and i + 1 < len(args):
-                secret_uid = args[i + 1]
-                i += 2
-            elif args[i].startswith("--secret="):
-                secret_uid = args[i][9:]
-                i += 1
-            elif args[i] == "--editable":
-                is_editable = True
-                i += 1
-            else:
-                i += 1
-
-        if not app_uid or not secret_uid:
-            raise CapabilityError(
-                reason=f"in-process {argv_str}: --app and --secret are required",
-                next_action="pass both --app <UID> and --secret <UID>",
-            )
+        action, app_uid, secret_uid, is_editable = _parse_secrets_manager_share_argv(args)
 
         stdout = ""
         stderr = ""
@@ -868,36 +733,12 @@ class _TransportMixin(_ServiceModeTransportMixin):
         stdout = ""
         stderr = ""
 
-        def command_for_subcmd() -> Any:
-            if subcmd == "new":
-                from keepercommander.commands.discoveryrotation import (
-                    PAMCreateGatewayCommand,
-                )
-
-                return PAMCreateGatewayCommand()
-            if subcmd == "edit":
-                from keepercommander.commands.discoveryrotation import (
-                    PAMEditGatewayCommand,
-                )
-
-                return PAMEditGatewayCommand()
-            if subcmd == "remove":
-                from keepercommander.commands.discoveryrotation import (
-                    PAMGatewayRemoveCommand,
-                )
-
-                return PAMGatewayRemoveCommand()
-            raise CapabilityError(
-                reason=f"unsupported PAM gateway subcommand {subcmd!r}",
-                next_action="use pam gateway new, edit, or remove",
-            )
-
         def run_once() -> str:
             nonlocal stdout, stderr
             from keepercommander import api
 
             params = self._get_keeper_params()
-            command = command_for_subcmd()
+            command = _make_pam_gateway_command_instance(subcmd)
             parsed = vars(command.get_parser().parse_args(args[3:]))
             buf_out = io.StringIO()
             buf_err = io.StringIO()
@@ -1197,7 +1038,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
     @staticmethod
     def _stderr_shows_rotation_set_record_rotation_http_500(stderr: str) -> bool:
         """Match Commander`s `pam rotation edit` KeeperApiError surfacing used as WARNING text."""
-        return bool(stderr) and "Set rotation error" in stderr and '"500"' in stderr
+        return _stderr_shows_rotation_set_record_rotation_http_500(stderr)
 
     def _run_ls_in_process(self, args: list[str]) -> str:
         """Run ``ls <pattern> --format json`` in-process so discover() shares apply auth.
@@ -1227,30 +1068,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
 
                 cmd = FolderListCommand()
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
-                    # UIDs passed to ls may start with '-' (e.g. -ZHjqRH…).
-                    # argparse would misread them as flags unless we insert '--'
-                    # before positionals. Separate recognised flags (--format etc.)
-                    # from everything else and reconstruct with '--' separator.
-                    _known_val_flags = {"--format"}
-                    _raw = list(args[1:])
-                    _flags: list[str] = []
-                    _pos: list[str] = []
-                    _i = 0
-                    while _i < len(_raw):
-                        _tok = _raw[_i]
-                        if _tok == "--":
-                            _pos.extend(_raw[_i + 1 :])
-                            break
-                        if _tok in _known_val_flags and _i + 1 < len(_raw):
-                            _flags += [_tok, _raw[_i + 1]]
-                            _i += 2
-                        elif _tok.startswith("--"):
-                            _flags.append(_tok)
-                            _i += 1
-                        else:
-                            _pos.append(_tok)
-                            _i += 1
-                    _ls_argv = _flags + (["--"] + _pos if _pos else [])
+                    _ls_argv = _build_ls_in_process_argv(args)
                     parsed = vars(cmd.get_parser().parse_args(_ls_argv))
                     api.sync_down(params)
                     buf_out.seek(0)
@@ -1296,29 +1114,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 )
 
                 cmd = RecordGetUidCommand()
-                # Separate flags from positionals so dash-prefixed Keeper UIDs
-                # (e.g. ``-abc123...``, 22 chars) are not misread as argparse
-                # options; same technique as ``_run_ls_in_process``.
-                _known_get_val_flags = {"--format", "--output"}
-                _raw_get = list(args[1:])
-                _get_flags: list[str] = []
-                _get_pos: list[str] = []
-                _gi = 0
-                while _gi < len(_raw_get):
-                    _gt = _raw_get[_gi]
-                    if _gt == "--":
-                        _get_pos.extend(_raw_get[_gi + 1 :])
-                        break
-                    if _gt in _known_get_val_flags and _gi + 1 < len(_raw_get):
-                        _get_flags += [_gt, _raw_get[_gi + 1]]
-                        _gi += 2
-                    elif _gt.startswith("--"):
-                        _get_flags.append(_gt)
-                        _gi += 1
-                    else:
-                        _get_pos.append(_gt)
-                        _gi += 1
-                _get_argv = _get_flags + (["--"] + _get_pos if _get_pos else [])
+                _get_argv = _build_record_get_in_process_argv(args)
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                     parsed = vars(cmd.get_parser().parse_args(_get_argv))
                     api.sync_down(params)
@@ -1487,3 +1283,36 @@ class _TransportMixin(_ServiceModeTransportMixin):
 
         self._keeper_params = params
         return params
+
+
+__all__ = [
+    "_COMMAND_OUTPUT_MAX_BYTES",
+    "_COMMAND_RETRY_ATTEMPTS",
+    "_ENTERPRISE_INFO_TIMEOUT_SECONDS",
+    "_IN_PROCESS_SHARE_FAILURE_MARKERS",
+    "_IN_PROCESS_VAULT_COMMANDS",
+    "_KEEPER_UID_LEN",
+    "_MAX_SUBPROCESS_OUTPUT_BYTES",
+    "_SILENT_FAIL_COMMANDS",
+    "_SILENT_FAIL_MARKERS",
+    "_STDERR_TAIL_BYTES",
+    "_STDOUT_TAIL_BYTES",
+    "_TransportMixin",
+    "_bounded_subprocess_run",
+    "_build_batch_stdin_payload",
+    "_build_ls_in_process_argv",
+    "_build_record_get_in_process_argv",
+    "_format_batch_command_line",
+    "_in_process_share_command_failed",
+    "_is_silent_failure",
+    "_make_legacy_command_instance",
+    "_make_pam_gateway_command_instance",
+    "_make_vault_command_instance",
+    "_parse_secrets_manager_share_argv",
+    "_prepare_share_or_vault_argv",
+    "_share_command_action",
+    "_split_flags_and_positionals",
+    "_stderr_shows_rotation_set_record_rotation_http_500",
+    "_validate_and_escape_batch_arg",
+    "_write_command_result",
+]

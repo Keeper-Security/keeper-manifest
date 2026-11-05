@@ -59,6 +59,21 @@ from keeper_manifest.providers._commander.workflow import (
     _workflow_record,
     _workflow_string_list,
 )
+from keeper_manifest.providers._commander_handlers.privileged_access import (
+    PrivilegedAccessHandler,
+)
+from keeper_manifest.providers._commander_handlers.privileged_access import (
+    apply_privileged_access_plan as _privileged_apply_access_plan,
+)
+from keeper_manifest.providers._commander_handlers.privileged_access import (
+    apply_privileged_group_membership as _privileged_apply_group_membership,
+)
+from keeper_manifest.providers._commander_handlers.privileged_access import (
+    apply_privileged_user as _privileged_apply_user,
+)
+from keeper_manifest.providers._commander_handlers.privileged_access import (
+    discover_privileged_access as _privileged_discover_access,
+)
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
 )
@@ -82,18 +97,6 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_jit import (
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_jit import (
     apply_jit_workflow_gate as _jit_apply_workflow_gate,
-)
-from keeper_manifest.providers._commander_mixins.workflow_epm_privileged import (
-    apply_privileged_access_plan as _privileged_apply_access_plan,
-)
-from keeper_manifest.providers._commander_mixins.workflow_epm_privileged import (
-    apply_privileged_group_membership as _privileged_apply_group_membership,
-)
-from keeper_manifest.providers._commander_mixins.workflow_epm_privileged import (
-    apply_privileged_user as _privileged_apply_user,
-)
-from keeper_manifest.providers._commander_mixins.workflow_epm_privileged import (
-    discover_privileged_access as _privileged_discover_access,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_saas import (
     apply_saas_rotation_plan as _saas_apply_rotation_plan,
@@ -517,6 +520,16 @@ class WorkflowEpmHandler:
         self._discover = discover
         self._apply_role_enforcements = apply_role_enforcements
         self._ensure_commander_version = ensure_commander_version
+        self._privileged_access_handler = PrivilegedAccessHandler(
+            get_keeper_params=get_keeper_params,
+            with_keeper_session_refresh=with_keeper_session_refresh,
+            ensure_commander_version=ensure_commander_version,
+        )
+
+    @property
+    def privileged_access_handler(self) -> PrivilegedAccessHandler:
+        """Delegate handler for keeper-privileged-access.v1 operations."""
+        return self._privileged_access_handler
 
     # ------------------------------------------------------------------ #
     # Satellite-compat accessors                                           #
@@ -1216,4 +1229,4 @@ class WorkflowEpmHandler:
         return data.get("schema") == "nhi-agent.v1"
 
 
-__all__ = ["WorkflowEpmHandler"]
+__all__ = ["PrivilegedAccessHandler", "WorkflowEpmHandler"]

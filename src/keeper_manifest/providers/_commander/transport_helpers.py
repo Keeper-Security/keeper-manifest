@@ -1,0 +1,367 @@
+"""Stateless transport helpers for CommanderCliProvider.
+
+Extracted from :mod:`keeper_manifest.providers._commander_mixins.transport` to
+keep the stateful transport mixin focused on session/subprocess orchestration
+while making pure argv, output-capture, batch-escaping, and command-factory
+helpers independently testable.
+
+Private implementation module. Not a public API.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+from collections.abc import Callable
+from typing import Any
+
+from keeper_manifest.core.errors import CapabilityError
+
+# Named operational constants - avoid magic numbers scattered through transport.
+_ENTERPRISE_INFO_TIMEOUT_SECONDS = 60
+_COMMAND_RETRY_ATTEMPTS = 2
+_STDOUT_TAIL_BYTES = 6000
+_STDERR_TAIL_BYTES = 4000
+_MAX_SUBPROCESS_OUTPUT_BYTES = 8 * 1024 * 1024
+_COMMAND_OUTPUT_MAX_BYTES = _MAX_SUBPROCESS_OUTPUT_BYTES
+_KEEPER_UID_LEN = 22
+
+_SILENT_FAIL_COMMANDS = {
+    ("pam", "project", "import"),
+    ("pam", "project", "extend"),
+    ("pam", "project", "export"),
+    ("pam", "connection", "edit"),
+    ("pam", "rbi", "edit"),
+    ("compliance", "report"),
+    ("ls",),
+    ("get",),
+    ("record-update",),
+    ("rm",),
+}
+
+_COMPLIANCE_EMPTY_CACHE_MARKERS = (
+    "Cache last update: NONE",
+    "compliance-report --rebuild",
+    "to build the cache",
+)
+
+_SILENT_FAIL_MARKERS = (
+    "Project name is required",
+    "No such folder or record",
+    "cannot be resolved",
+    *_COMPLIANCE_EMPTY_CACHE_MARKERS,
+)
+
+_IN_PROCESS_VAULT_COMMANDS = {
+    "mkdir",
+    "mv",
+    "rmdir",
+    "rm",
+    "share-folder",
+    "share-record",
+}
+
+_IN_PROCESS_SHARE_FAILURE_MARKERS = (
+    "Please repeat this command when invitation is accepted",
+    "not found",
+)
+
+
+def _bounded_subprocess_run(
+    args: list[str],
+    *,
+    input_text: str | None = None,
+    timeout: float,
+    env: dict[str, str],
+    run_fn: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
+    max_output_bytes: int = _MAX_SUBPROCESS_OUTPUT_BYTES,
+) -> subprocess.CompletedProcess[str]:
+    """Run Commander with file-backed output and an explicit output ceiling."""
+    runner = subprocess.run if run_fn is None else run_fn
+    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        result = runner(
+            args,
+            input=None if input_text is None else input_text.encode("utf-8"),
+            check=False,
+            stdout=stdout_file,
+            stderr=stderr_file,
+            stdin=subprocess.DEVNULL if input_text is None else None,
+            env=env,
+            timeout=timeout,
+        )
+
+        def read_output(handle: Any, label: str) -> str:
+            handle.flush()
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if size > max_output_bytes:
+                raise CapabilityError(
+                    reason=f"keeper {label} output exceeded {max_output_bytes} bytes",
+                    next_action="reduce Commander output or configure a narrower command",
+                )
+            handle.seek(0)
+            return handle.read(max_output_bytes + 1).decode("utf-8", errors="replace")
+
+        stdout = (
+            result.stdout if isinstance(result.stdout, str) else read_output(stdout_file, "stdout")
+        )
+        stderr = (
+            result.stderr if isinstance(result.stderr, str) else read_output(stderr_file, "stderr")
+        )
+        return subprocess.CompletedProcess(
+            args,
+            result.returncode,
+            stdout,
+            stderr,
+        )
+
+
+def _write_command_result(buffer: io.StringIO, result: Any) -> None:
+    """Write Commander return values into the capture buffer without process stdout."""
+    if isinstance(result, bytes):
+        buffer.write(result.decode("utf-8", errors="replace"))
+    elif isinstance(result, str):
+        buffer.write(result)
+    elif isinstance(result, (dict, list)):
+        buffer.write(json.dumps(result))
+
+
+def _is_silent_failure(args: list[str], *, stdout: str, stderr: str) -> bool:
+    """Return True when Commander exited 0 but printed a known error marker on stderr."""
+    if stdout.strip() or not stderr:
+        return False
+    if not any(args[: len(prefix)] == list(prefix) for prefix in _SILENT_FAIL_COMMANDS):
+        return False
+    return any(marker in stderr for marker in _SILENT_FAIL_MARKERS)
+
+
+def _share_command_action(args: list[str]) -> str | None:
+    """Extract the ``-a`` / ``--action`` flag value from a share command argv."""
+    for index, token in enumerate(args):
+        if token in {"-a", "--action"} and index + 1 < len(args):
+            return args[index + 1]
+        if token.startswith("--action="):
+            return token.split("=", 1)[1]
+    return None
+
+
+def _in_process_share_command_failed(args: list[str], *, stderr: str) -> bool:
+    """Return True when an in-process share grant reported an unresolved target on stderr."""
+    if not stderr.strip() or not args or args[0] not in {"share-folder", "share-record"}:
+        return False
+    if _share_command_action(args) != "grant":
+        return False
+    return any(marker in stderr for marker in _IN_PROCESS_SHARE_FAILURE_MARKERS)
+
+
+def _stderr_shows_rotation_set_record_rotation_http_500(stderr: str) -> bool:
+    """Match Commander's ``pam rotation edit`` KeeperApiError surfacing used as WARNING text."""
+    return bool(stderr) and "Set rotation error" in stderr and '"500"' in stderr
+
+
+def _validate_and_escape_batch_arg(arg: str) -> str:
+    """Validate and double-quote a single argument token for ``keeper --batch-mode`` stdin."""
+    if any(ord(c) < 32 or (c.isspace() and c != " ") for c in arg):
+        raise CapabilityError(
+            reason=(
+                "Command injection vulnerability detected: control characters and "
+                "non-space whitespace are not allowed in batch command arguments"
+            ),
+            next_action="Clean input parameters and retry",
+        )
+    escaped_arg = arg.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped_arg}"'
+
+
+def _format_batch_command_line(cmd: list[str]) -> str:
+    """Format a command argv list into a single escaped batch stdin line."""
+    return " ".join(_validate_and_escape_batch_arg(arg) for arg in cmd)
+
+
+def _build_batch_stdin_payload(command_lines: list[list[str]]) -> str:
+    """Build the newline-terminated stdin payload for ``keeper --batch-mode``."""
+    if not command_lines:
+        return ""
+    lines_to_feed = [_format_batch_command_line(cmd) for cmd in command_lines]
+    return "\n".join(lines_to_feed) + "\n"
+
+
+def _prepare_share_or_vault_argv(args: list[str]) -> list[str]:
+    """Insert ``--`` before 22-char dash-prefixed Keeper UIDs in vault/share argv."""
+    share_argv: list[str] = []
+    for index, token in enumerate(args[1:]):
+        if token == "--":
+            share_argv.extend(args[1 + index :])
+            break
+        if token.startswith("-") and len(token) == _KEEPER_UID_LEN:
+            share_argv.append("--")
+            share_argv.extend(args[1 + index :])
+            break
+        share_argv.append(token)
+    else:
+        share_argv = list(args[1:])
+    return share_argv
+
+
+def _parse_secrets_manager_share_argv(args: list[str]) -> tuple[str, str, str, bool]:
+    """Parse ``secrets-manager share <action> --app <APP> --secret <UID> [--editable]``."""
+    action = args[2] if len(args) > 2 else ""
+    argv_str = " ".join(args)
+    app_uid: str | None = None
+    secret_uid: str | None = None
+    is_editable = False
+    i = 0
+    while i < len(args):
+        if args[i] == "--app" and i + 1 < len(args):
+            app_uid = args[i + 1]
+            i += 2
+        elif args[i].startswith("--app="):
+            app_uid = args[i][6:]
+            i += 1
+        elif args[i] == "--secret" and i + 1 < len(args):
+            secret_uid = args[i + 1]
+            i += 2
+        elif args[i].startswith("--secret="):
+            secret_uid = args[i][9:]
+            i += 1
+        elif args[i] == "--editable":
+            is_editable = True
+            i += 1
+        else:
+            i += 1
+
+    if not app_uid or not secret_uid:
+        raise CapabilityError(
+            reason=f"in-process {argv_str}: --app and --secret are required",
+            next_action="pass both --app <UID> and --secret <UID>",
+        )
+    return action, app_uid, secret_uid, is_editable
+
+
+def _split_flags_and_positionals(
+    raw_args: list[str],
+    *,
+    known_value_flags: set[str] | frozenset[str],
+) -> list[str]:
+    """Separate known flags from positionals and insert ``--`` before positionals."""
+    flags: list[str] = []
+    positionals: list[str] = []
+    index = 0
+    while index < len(raw_args):
+        token = raw_args[index]
+        if token == "--":
+            positionals.extend(raw_args[index + 1 :])
+            break
+        if token in known_value_flags and index + 1 < len(raw_args):
+            flags += [token, raw_args[index + 1]]
+            index += 2
+        elif token.startswith("--"):
+            flags.append(token)
+            index += 1
+        else:
+            positionals.append(token)
+            index += 1
+    return flags + (["--"] + positionals if positionals else [])
+
+
+def _build_ls_in_process_argv(args: list[str]) -> list[str]:
+    """Build argparse-safe argv for in-process ``ls`` commands."""
+    return _split_flags_and_positionals(list(args[1:]), known_value_flags={"--format"})
+
+
+def _build_record_get_in_process_argv(args: list[str]) -> list[str]:
+    """Build argparse-safe argv for in-process ``get`` commands."""
+    return _split_flags_and_positionals(
+        list(args[1:]),
+        known_value_flags={"--format", "--output"},
+    )
+
+
+def _make_vault_command_instance(command_name: str) -> Any:
+    """Instantiate the Commander command class for an in-process vault/share verb."""
+    if command_name == "mkdir":
+        from keepercommander.commands.folder import FolderMakeCommand
+
+        return FolderMakeCommand()
+    if command_name == "mv":
+        from keepercommander.commands.folder import FolderMoveCommand
+
+        return FolderMoveCommand()
+    if command_name == "rmdir":
+        from keepercommander.commands.folder import FolderRemoveCommand
+
+        return FolderRemoveCommand()
+    if command_name == "rm":
+        from keepercommander.commands.record import RecordRemoveCommand
+
+        return RecordRemoveCommand()
+    if command_name == "share-folder":
+        from keepercommander.commands.register import ShareFolderCommand
+
+        return ShareFolderCommand()
+    if command_name == "share-record":
+        from keepercommander.commands.register import ShareRecordCommand
+
+        return ShareRecordCommand()
+    raise CapabilityError(
+        reason=f"unsupported in-process Commander command {command_name!r}",
+        next_action="fall back to a supported Commander CLI command",
+    )
+
+
+_make_legacy_command_instance = _make_vault_command_instance
+
+
+def _make_pam_gateway_command_instance(subcmd: str) -> Any:
+    """Instantiate the Commander command class for ``pam gateway <new|edit|remove>``."""
+    if subcmd == "new":
+        from keepercommander.commands.discoveryrotation import PAMCreateGatewayCommand
+
+        return PAMCreateGatewayCommand()
+    if subcmd == "edit":
+        from keepercommander.commands.discoveryrotation import PAMEditGatewayCommand
+
+        return PAMEditGatewayCommand()
+    if subcmd == "remove":
+        from keepercommander.commands.discoveryrotation import PAMGatewayRemoveCommand
+
+        return PAMGatewayRemoveCommand()
+    raise CapabilityError(
+        reason=f"unsupported PAM gateway subcommand {subcmd!r}",
+        next_action="use pam gateway new, edit, or remove",
+    )
+
+
+__all__ = [
+    "_COMMAND_OUTPUT_MAX_BYTES",
+    "_COMMAND_RETRY_ATTEMPTS",
+    "_ENTERPRISE_INFO_TIMEOUT_SECONDS",
+    "_IN_PROCESS_SHARE_FAILURE_MARKERS",
+    "_IN_PROCESS_VAULT_COMMANDS",
+    "_KEEPER_UID_LEN",
+    "_MAX_SUBPROCESS_OUTPUT_BYTES",
+    "_SILENT_FAIL_COMMANDS",
+    "_SILENT_FAIL_MARKERS",
+    "_STDERR_TAIL_BYTES",
+    "_STDOUT_TAIL_BYTES",
+    "_bounded_subprocess_run",
+    "_build_batch_stdin_payload",
+    "_build_ls_in_process_argv",
+    "_build_record_get_in_process_argv",
+    "_format_batch_command_line",
+    "_in_process_share_command_failed",
+    "_is_silent_failure",
+    "_make_legacy_command_instance",
+    "_make_pam_gateway_command_instance",
+    "_make_vault_command_instance",
+    "_parse_secrets_manager_share_argv",
+    "_prepare_share_or_vault_argv",
+    "_share_command_action",
+    "_split_flags_and_positionals",
+    "_stderr_shows_rotation_set_record_rotation_http_500",
+    "_validate_and_escape_batch_arg",
+    "_write_command_result",
+]
