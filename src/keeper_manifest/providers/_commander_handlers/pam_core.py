@@ -1793,6 +1793,11 @@ class PamCoreHandler:
             "github_id": "--github-id",
             "personal_access_token": "--personal-access-token",  # nosec B105
             "github_base_url": "--github-base-url",
+            "hashicorp_id": "--hashicorp-id",
+            "vault_base_url": "--vault-base-url",
+            "vault_token": "--vault-token",  # nosec B105
+            "vault_namespace": "--vault-namespace",
+            "vault_mount_path": "--vault-mount-path",
         }
         for key, flag in field_flags.items():
             value = config.get(key)

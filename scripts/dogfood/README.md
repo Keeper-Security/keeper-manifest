@@ -3,7 +3,7 @@
 `run_dogfood.sh` exercises:
 
 1. `validate` + `plan --provider mock` on bundled vault/sharing examples (`.venv-e2e`)
-2. Alignment unit probes for Commander **18.0.13** pin + `upstream/release` wiring
+2. Alignment unit probes for Commander **18.1.0** pin + `upstream/release` wiring
    (KC-1361 CONFLICT, tree JSON ACL parse, propertyFile schema, service 429,
    NSF fixtures)
 
@@ -33,5 +33,5 @@ Operator lab state is mirrored in:
 - smoke profile JSON for default, lab, and msplab (`repo_sha`)
 
 These should match the checkout SHA after each land. Published Commander pin remains
-`keepercommander==18.0.13`. Release-tip tree JSON ACL path is probe-gated
+`keepercommander==18.1.0`. Release-tip JSON/readback paths are probe-gated
 (`KEEPER_MANIFEST_PREVIEW_TREE_JSON=1` or `tree --help` detection on tip install).

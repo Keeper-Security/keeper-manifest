@@ -449,6 +449,44 @@
                   "additionalProperties": false,
                   "properties": {
                     "environment": {
+                      "const": "hashicorp"
+                    },
+                    "uid_ref": true,
+                    "title": true,
+                    "gateway_uid_ref": true,
+                    "options": true,
+                    "port_mapping": true,
+                    "default_rotation_schedule": true,
+                    "scripts": true,
+                    "attachments": true,
+                    "hashicorp_id": {
+                      "type": "string"
+                    },
+                    "vault_base_url": {
+                      "type": "string"
+                    },
+                    "vault_token": {
+                      "type": "string"
+                    },
+                    "vault_namespace": {
+                      "type": "string"
+                    },
+                    "vault_mount_path": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/pam_configuration_base"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "environment": {
                       "const": "aws"
                     },
                     "uid_ref": true,

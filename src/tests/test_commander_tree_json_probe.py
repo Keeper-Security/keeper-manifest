@@ -18,6 +18,6 @@ def test_tree_json_preview_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_tree_json_default_false_without_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("KEEPER_MANIFEST_PREVIEW_TREE_JSON", raising=False)
     cv.supports_tree_format_json_shares.cache_clear()
-    # On 18.0.13 pin without preview help, expect False (no live Commander required).
+    # Before the 18.0.14 tree JSON tag, expect False unless preview/help detection says otherwise.
     assert cv.supports_tree_format_json_shares() in {False, True}
     cv.supports_tree_format_json_shares.cache_clear()

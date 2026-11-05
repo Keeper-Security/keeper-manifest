@@ -24,7 +24,7 @@ from pydantic import (
 from keeper_manifest.core.normalize import normalize_rbi_repeatable_connection_list
 
 OnOff = Literal["on", "off"]
-Environment = Literal["local", "aws", "azure", "domain", "gcp", "github", "oci"]
+Environment = Literal["local", "aws", "azure", "domain", "gcp", "github", "hashicorp", "oci"]
 ResourceKind = Literal["pamMachine", "pamDatabase", "pamDirectory", "pamRemoteBrowser"]
 UserKind = Literal["pamUser", "login"]
 SharedFolderSection = Literal["users", "resources"]
@@ -399,6 +399,15 @@ class PamConfigurationGithub(_PamConfigBase):
     github_base_url: str | None = None
 
 
+class PamConfigurationHashicorp(_PamConfigBase):
+    environment: Literal["hashicorp"] = "hashicorp"
+    hashicorp_id: str | None = None
+    vault_base_url: str | None = None
+    vault_token: str | None = None
+    vault_namespace: str | None = None
+    vault_mount_path: str | None = None
+
+
 class PamConfigurationOci(_PamConfigBase):
     environment: Literal["oci"] = "oci"
     oci_id: str | None = None
@@ -442,6 +451,7 @@ PamConfiguration = Annotated[
     | Annotated[PamConfigurationDomain, Tag("domain")]
     | Annotated[PamConfigurationGcp, Tag("gcp")]
     | Annotated[PamConfigurationGithub, Tag("github")]
+    | Annotated[PamConfigurationHashicorp, Tag("hashicorp")]
     | Annotated[PamConfigurationOci, Tag("oci")],
     Discriminator(_pam_config_discriminator),
 ]

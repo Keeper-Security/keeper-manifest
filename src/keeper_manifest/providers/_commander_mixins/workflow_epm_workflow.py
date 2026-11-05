@@ -41,6 +41,7 @@ _CONNECTION_PROFILE_LIVE_RESOURCE_TYPES = {
     "pamAwsConfiguration",
     "pamAzureConfiguration",
     "pamGitHubConfiguration",
+    "pamHashiCorpConfiguration",
 }
 _WORKFLOW_COMMAND_MODULE = "keepercommander.commands.workflow.config_commands"
 _CONNECTION_COMMAND_MODULE = "keepercommander.commands.tunnel_and_connections"

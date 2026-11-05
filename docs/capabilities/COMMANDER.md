@@ -11,8 +11,7 @@ have on disk, and the subset of Commander capabilities the SDK relies on.
 ## Target version
 
 | artefact | source | reference |
-|----------|---------|-----------|
-| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records the upstream source SHA; `keeper-manifest doctor` reports the installed package version |
+| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records upstream source SHA `a2c9ef649cbf18566069990a693a2ab259ac02b7` (`v18.1.6`); `keeper-manifest doctor` reports installed package version |
 | Bundled macOS `keeper` binary at `/Applications/Keeper Commander.app/Contents/Resources/app.asar/node_modules/.../keeper` | local workstation install | some operator workstations still have an older binary installed via the signed DMG |
 | Upstream repo | [`Keeper-Security/Commander`](https://github.com/Keeper-Security/Commander) | branch `release` is the canonical source-of-truth for this pin |
 
@@ -28,7 +27,7 @@ that gate even when the `keeper` binary itself is newer.
 ## Lockstep policy
 
 Keeper Manifest releases track the **Keeper Commander Python module minor line** declared in
-`pyproject.toml`. Each tagged Keeper Manifest release
+`pyproject.toml` (`keepercommander==18.1.6`). Each tagged Keeper Manifest release
 expects that Commander patch; mismatched installs risk silent argv drift on PAM
 verbs (`pam rotation edit`, `pam workflow create`, project import/extend flags).
 Bump procedure: upgrade Commander in a clean venv, run the verification gate plus smoke,
@@ -71,6 +70,13 @@ JIT writers used by Keeper Manifest.
 collections import, Slack approval/sync helpers, and `import --no-shortcuts`.
 Keeper Manifest wires the GitHub PAM config shape and native KSM usage report
 now; the other surfaces remain inventoried until schema/readback design is complete.
+
+18.1.0 (2026-08-13 recheck): tags the prior tree JSON shares, owner-share,
+NSF, Azure optional-secret, and service JSON 429 surfaces; `enterprise-info
+--users -v --format json` now emits verbose node/team/role objects. Keeper
+Manifest pins 18.1.0, keeps support counts unchanged, and accepts both verbose
+JSON shapes in enterprise discover. See
+[`COMMANDER_18.1.0_DELTA.md`](./COMMANDER_18.1.0_DELTA.md).
 
 ## Commander Service Mode
 
@@ -267,7 +273,7 @@ Status vocabulary:
 keeper --version  # verify the installed binary; `keeper-manifest doctor` reports runtime versions
 
 # 2. The Python module must match (install with pipx so CLI still works)
-python3 -m keepercommander --version  # verify the runtime version with `keeper-manifest doctor`
+python3 -m keepercommander --version  # expect 18.1.6 for this repo pin (verify with `keeper-manifest doctor`)
 
 # 3. JSON output must be wired for PAM listings
 keeper pam gateway list --format json | jq .gateways | head

@@ -162,6 +162,56 @@ def test_from_pam_import_json_lifts_github_config_type_to_environment() -> None:
     assert validate_manifest(lifted) == "pam-environment.v1"
 
 
+def test_hashicorp_pam_configuration_schema_and_round_trip() -> None:
+    """Commander 18.1.6 adds ``pamHashiCorpConfiguration`` / ``environment=hashicorp``."""
+    document = {
+        "version": "1",
+        "name": "hashicorp-config",
+        "pam_configurations": [
+            {
+                "uid_ref": "pc.hashicorp",
+                "title": "HashiCorp Vault PAM",
+                "environment": "hashicorp",
+                "hashicorp_id": "vault-cluster-primary",
+                "vault_base_url": "https://vault.company.com:8200",
+                "vault_token": "s.exampletoken12345",
+                "vault_namespace": "production/us-east",
+                "vault_mount_path": "secret",
+            }
+        ],
+    }
+
+    assert validate_manifest(document) == "pam-environment.v1"
+    manifest = load_manifest_string(json.dumps(document), suffix=".json")
+    assert manifest.pam_configurations[0].environment == "hashicorp"
+
+    reprojected = to_pam_import_json(document)
+    assert reprojected["pam_configuration"]["environment"] == "hashicorp"
+    assert reprojected["pam_configuration"]["hashicorp_id"] == "vault-cluster-primary"
+
+
+def test_from_pam_import_json_lifts_hashicorp_config_type_to_environment() -> None:
+    """Commander discovery/export may expose ``config_type`` instead of ``environment``."""
+    lifted = from_pam_import_json(
+        {
+            "project": "hashicorp-discovery",
+            "pam_configuration": {
+                "title": "HashiCorp Vault PAM",
+                "config_type": "pamHashiCorpConfiguration",
+                "hashicorp_id": "vault-cluster-primary",
+                "vault_base_url": "https://vault.company.com:8200",
+                "vault_token": "s.exampletoken12345",
+            },
+        }
+    )
+
+    cfg = lifted["pam_configurations"][0]
+    assert cfg["environment"] == "hashicorp"
+    assert "config_type" not in cfg
+    assert validate_manifest(lifted) == "pam-environment.v1"
+
+
+
 # ---------------------------------------------------------------------------
 # load_manifest_string
 

@@ -384,3 +384,111 @@ def test_commander_18_0_13_surface_probes_detect_parser_options(
         assert commander_version.supports_pam_cnapp_commands() is True
         assert commander_version.supports_nested_share_folder_commands() is True
         assert commander_version.supports_secrets_manager_usage_report() is True
+
+
+def test_commander_18_1_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate Commander 18.1.x capability probes against version gates and mock parsers."""
+    class Action:
+        def __init__(
+            self,
+            dest: str,
+            option_strings: tuple[str, ...],
+            choices: tuple[str, ...] = (),
+        ):
+            self.dest = dest
+            self.option_strings = option_strings
+            self.choices = choices or None
+
+    class Parser:
+        def __init__(self, actions: list[Action]):
+            self._actions = actions
+
+    class HashiCorpConfigCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("config_type", ("--environment",), ("local", "hashicorp")),
+                    Action("hashicorp_id", ("--hashicorp-id",)),
+                    Action("vault_base_url", ("--vault-base-url",)),
+                ]
+            )
+
+    class NsfMoveCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("src", ("--src",)),
+                    Action("dst", ("--dst",)),
+                ]
+            )
+
+    class ExportCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("format", ("--format",)),
+                    Action("owned_only", ("--owned-only",)),
+                ]
+            )
+
+    class TunnelEditCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("record", ()),
+                    Action("keeper_proxy", ("--keeper-proxy",)),
+                ]
+            )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.discoveryrotation",
+        types.SimpleNamespace(
+            PAMConfigurationNewCommand=HashiCorpConfigCommand,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.nested_share_folder.folder_commands",
+        types.SimpleNamespace(
+            NestedSharedMoveCommander=NsfMoveCommand,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.importer.commands",
+        types.SimpleNamespace(
+            RecordExportCommand=ExportCommand,
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.tunnel_and_connections",
+        types.SimpleNamespace(
+            PAMTunnelEditCommand=TunnelEditCommand,
+        ),
+    )
+
+    with patch("importlib.metadata.version", return_value="18.1.0"):
+        commander_version.get_commander_version.cache_clear()
+        assert commander_version.supports_pam_config_hashicorp() is False
+        assert commander_version.supports_nsf_move() is False
+        assert commander_version.supports_export_owned_only() is False
+        assert commander_version.supports_tunnel_keeper_proxy() is False
+
+    with patch("importlib.metadata.version", return_value="18.1.2"):
+        commander_version.get_commander_version.cache_clear()
+        assert commander_version.supports_export_owned_only() is True
+        assert commander_version.supports_nsf_move() is False
+
+    with patch("importlib.metadata.version", return_value="18.1.5"):
+        commander_version.get_commander_version.cache_clear()
+        assert commander_version.supports_nsf_move() is True
+        assert commander_version.supports_pam_config_hashicorp() is False
+
+    with patch("importlib.metadata.version", return_value="18.1.6"):
+        commander_version.get_commander_version.cache_clear()
+        assert commander_version.supports_pam_config_hashicorp() is True
+        assert commander_version.supports_tunnel_keeper_proxy() is True
+
+
