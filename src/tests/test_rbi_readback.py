@@ -175,3 +175,44 @@ def test_compute_diff_pam_remote_browser_partial_pam_settings() -> None:
     rbi_changes = [c for c in changes if c.resource_type == "pamRemoteBrowser"]
     assert len(rbi_changes) == 1
     assert rbi_changes[0].kind is ChangeKind.NOOP
+
+
+def test_record_from_get_maps_allow_supply_user_and_clipboard_buffer_size() -> None:
+    expected_map = {
+        262144: "256kb",
+        1048576: "1mb",
+        10485760: "10mb",
+        52428800: "50mb",
+    }
+    for byte_val, label in expected_map.items():
+        item = {
+            "record_uid": "abc22abc22abc22abc22",
+            "title": "rbi-18-1-9",
+            "type": "pamRemoteBrowser",
+            "fields": [
+                {
+                    "type": "pamRemoteBrowserSettings",
+                    "value": [
+                        {
+                            "connection": {
+                                "protocol": "http",
+                                "allowSupplyUser": True,
+                                "clipboardBufferSize": byte_val,
+                            }
+                        }
+                    ],
+                }
+            ],
+            "custom": [],
+        }
+        listing = {
+            "type": "record",
+            "uid": "abc22abc22abc22abc22",
+            "folder_uid": "folduid22folduid22folduid22",
+        }
+        rec = _record_from_get(item, listing_entry=listing)
+        assert rec is not None
+        conn = (rec.payload.get("pam_settings") or {}).get("connection") or {}
+        assert conn.get("allow_supply_user") is True
+        assert conn.get("clipboard_buffer_size") == label
+

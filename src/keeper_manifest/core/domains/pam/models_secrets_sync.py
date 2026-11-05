@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal, TypeAlias
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -46,6 +47,7 @@ class SecretsSyncConfig(_SecretsSyncModel):
     folders: list[NonEmptyString] = Field(default_factory=lambda: list())
     sync_identity_uid: NonEmptyString | None = None
     vault_name: NonEmptyString | None = None
+    object_storage_bucket: NonEmptyString | None = None
     run_after_apply: bool = False
 
     @model_validator(mode="after")
@@ -65,7 +67,11 @@ class SecretsSyncManifestV1(_SecretsSyncModel):
         default=SECRETS_SYNC_FAMILY,
         alias="schema",
     )
-    sync_configs: list[SecretsSyncConfig] = Field(default_factory=lambda: list())
+    name: NonEmptyString | None = None
+    sync_configs: list[SecretsSyncConfig] = Field(
+        default_factory=lambda: list(),
+        validation_alias=AliasChoices("sync_configs", "configs"),
+    )
 
     @model_validator(mode="after")
     def _refs_are_unique(self) -> SecretsSyncManifestV1:

@@ -733,6 +733,8 @@ _RBI_TUNING_CONNECTION_KEYS = frozenset(
         "allow_file_uploads",
         "allow_file_downloads",
         "session_persistence",
+        "allow_supply_user",
+        "clipboard_buffer_size",
         "recording_include_keys",
         "disable_copy",
         "disable_paste",
@@ -1038,6 +1040,8 @@ def _build_pam_rbi_edit_argv(
         _on_off(connection.get("allow_file_downloads")),
     )
     _append_option(argv, "--session-persistence", connection.get("session_persistence"))
+    _append_option(argv, "--allow-supply-user", _on_off(connection.get("allow_supply_user")))
+    _append_option(argv, "--clipboard-buffer-size", connection.get("clipboard_buffer_size"))
     _append_option(argv, "--key-events", _on_off(connection.get("recording_include_keys")))
     _append_option(argv, "--allow-copy", _inverse_on_off(connection.get("disable_copy")))
     _append_option(argv, "--allow-paste", _inverse_on_off(connection.get("disable_paste")))

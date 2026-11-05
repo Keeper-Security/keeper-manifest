@@ -10,7 +10,7 @@ Pick a review path below, run the mock loop first (no vault login, no Keeper Com
 
 ## What this is
 
-Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families - **58** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through the pinned Keeper Commander release (see `pyproject.toml`, pinned to **18.1.6**) - with every change starting as a human-readable plan. Post-tag `upstream/release` surfaces (tree JSON share ACLs, etc.) are probe-gated; see `docs/capabilities/COMPATIBILITY.md` and `docs/capabilities/COMMANDER_18.1.6_DELTA.md`.
+Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families - **58** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through the pinned Keeper Commander release (see `pyproject.toml`, pinned to **18.1.9**) - with every change starting as a human-readable plan. Post-tag `upstream/release` surfaces (tree JSON share ACLs, etc.) are probe-gated; see `docs/capabilities/COMPATIBILITY.md` and `docs/capabilities/COMMANDER_18.1.9_DELTA.md`.
 
 ```
 YAML manifest  →  validate  →  plan (diff)  →  apply (via Commander)
@@ -74,7 +74,7 @@ Captured from the `chore/initial-drop` release snapshot. Run `git log` for exact
 | Tests | **4,441 non-live tests passing** |
 | Live tests | Opt-in lab PAM smoke: **7/7** scenarios (create/verify/NOOP re-plan/destroy) |
 | Manifest families | **58** registered (see matrix) - 21 Commander-backed, 17 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap |
-| Commander pin | `keepercommander==18.1.6` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
+| Commander pin | `keepercommander==18.1.9` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
 | Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes + WebUI migrate ack) |
 | CLI commands | **28** |
 | New capabilities | **24** (W17-W21 - none require Keeper platform changes) |

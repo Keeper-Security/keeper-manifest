@@ -476,9 +476,44 @@ def _pam_remote_browser_settings_equivalent(live_ps: Any, desired_ps: Any) -> bo
                         return False
                 elif live_val != want:
                     return False
+            elif k == "allow_supply_user":
+                if str(want).strip().lower() == "default" and live_val is None:
+                    continue
+                if live_val is None:
+                    return False
+                if _normalize_rotation_enabled(live_val) != _normalize_rotation_enabled(want):
+                    return False
+            elif k == "clipboard_buffer_size":
+                if str(want).strip().lower() == "default" and live_val is None:
+                    continue
+                if live_val is None:
+                    return False
+                if _normalize_rbi_clipboard_buffer_size(
+                    live_val
+                ) != _normalize_rbi_clipboard_buffer_size(want):
+                    return False
             elif live_val != want:
                 return False
     return True
+
+
+_RBI_CLIPBOARD_BYTES_MAP: dict[int, str] = {
+    262144: "256kb",
+    1048576: "1mb",
+    10485760: "10mb",
+    52428800: "50mb",
+}
+
+
+def _normalize_rbi_clipboard_buffer_size(val: Any) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, int) and not isinstance(val, bool):
+        return _RBI_CLIPBOARD_BYTES_MAP.get(val, str(val))
+    s = str(val).strip().lower()
+    if s.isdigit() and int(s) in _RBI_CLIPBOARD_BYTES_MAP:
+        return _RBI_CLIPBOARD_BYTES_MAP[int(s)]
+    return s
 
 
 _RRS_ENABLED_DIFF = frozenset({"rrs_online", "rrs_success"})

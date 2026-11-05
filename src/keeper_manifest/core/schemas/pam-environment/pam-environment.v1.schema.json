@@ -955,6 +955,14 @@
         "enable_wallpaper": {
           "type": "boolean"
         },
+        "drive_redirection_path": {
+          "type": "string",
+          "enum": [
+            "none",
+            "user",
+            "resource"
+          ]
+        },
         "audio_channels": {
           "type": "integer",
           "minimum": 1,
@@ -1534,6 +1542,31 @@
                     "none",
                     "user",
                     "resource"
+                  ]
+                },
+                "allow_supply_user": {
+                  "oneOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "string",
+                      "enum": [
+                        "on",
+                        "off",
+                        "default"
+                      ]
+                    }
+                  ]
+                },
+                "clipboard_buffer_size": {
+                  "type": "string",
+                  "enum": [
+                    "256kb",
+                    "1mb",
+                    "10mb",
+                    "50mb",
+                    "default"
                   ]
                 },
                 "recording_include_keys": {

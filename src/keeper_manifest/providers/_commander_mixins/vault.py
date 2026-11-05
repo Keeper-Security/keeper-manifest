@@ -306,6 +306,26 @@ class _VaultMixin:
             source=source, destination=destination, is_shared=is_shared
         )
 
+    def _convert_records_to_v3(
+        self,
+        record_uids: list[str],
+        *,
+        folder_uid: str | None = None,
+    ) -> str:
+        return self._vault_handler().convert_records_to_v3(
+            record_uids, folder_uid=folder_uid
+        )
+
+    def _nsf_convert(
+        self,
+        record_uids: list[str],
+        *,
+        folder_uid: str | None = None,
+    ) -> str:
+        return self._vault_handler().nsf_convert(
+            record_uids, folder_uid=folder_uid
+        )
+
     def _delete_folder(self, *, path_or_uid: str) -> None:
         return self._vault_handler().delete_folder(path_or_uid=path_or_uid)
 

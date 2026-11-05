@@ -58,13 +58,16 @@ def serialize_marker(marker: dict[str, Any]) -> str:
     return json.dumps(marker, separators=(",", ":"), sort_keys=True)
 
 
-def decode_marker(raw: str | None) -> dict[str, Any] | None:
+def decode_marker(raw: str | dict[str, Any] | None) -> dict[str, Any] | None:
     if not raw:
         return None
-    try:
-        data = json.loads(raw)
-    except (TypeError, ValueError):
-        return None
+    if isinstance(raw, dict):
+        data: Any = dict(raw)
+    else:
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
     if not isinstance(data, dict):
         return None
     if data.get("manager") != MANAGER_NAME:

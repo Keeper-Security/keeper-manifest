@@ -222,21 +222,36 @@ def discover_saas_rotation(provider: Any, manifest_source: Any) -> dict[str, Any
         if gw_uid not in (None, ""):
             gateway_values.append(str(gw_uid))
 
+    import contextlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
+
+    from keeper_manifest.providers._commander.saas import _saas_list_kwargs  # noqa: PLC0415
+
     for gw_uid in dict.fromkeys(gateway_values):
         if not gw_uid:
             continue
         try:
-            raw = cmd.execute(params, gateway=gw_uid, do_list=True)
+            list_kwargs = _saas_list_kwargs(gw_uid)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                raw = cmd.execute(params, **list_kwargs)
+            if raw is None:
+                stdout_text = buf.getvalue().strip()
+                if stdout_text:
+                    raw = stdout_text
             if isinstance(raw, str):
-                data = json.loads(raw)
-            elif isinstance(raw, dict):
+                data: Any = json.loads(raw)
+            elif isinstance(raw, (dict, list)):
                 data = raw
             else:
                 continue
-            for cfg in data.get("configs") or []:
-                uid = cfg.get("config_uid")
+            rows = data.get("configs") or [] if isinstance(data, dict) else data
+            for cfg in rows:
+                if not isinstance(cfg, dict):
+                    continue
+                uid = cfg.get("config_uid") or cfg.get("record_uid") or cfg.get("name")
                 if uid:
-                    result[uid] = cfg
+                    result[str(uid)] = cfg
         except Exception as exc:
             raise CapabilityError(
                 reason=(

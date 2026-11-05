@@ -1371,6 +1371,41 @@ class PamCoreHandler:
                 cmd += ["--name", plan.manifest_name]
             else:
                 cmd.append(str(temp_path))
+                from keeper_manifest.providers.commander_version import (  # noqa: PLC0415
+                    supports_pam_project_extend_folders,
+                )
+
+                if supports_pam_project_extend_folders():
+                    src = self._get_manifest_source()
+                    shared_folders = src.get("shared_folders") if isinstance(src, Mapping) else None
+                    res_sf = (
+                        shared_folders.get("resources")
+                        if isinstance(shared_folders, Mapping)
+                        else None
+                    )
+                    usr_sf = (
+                        shared_folders.get("users")
+                        if isinstance(shared_folders, Mapping)
+                        else None
+                    )
+                    ext_res_folder = (
+                        src.get("resources_folder") if isinstance(src, Mapping) else None
+                    ) or (
+                        (res_sf.get("keeper_uid") or res_sf.get("folder_uid"))
+                        if isinstance(res_sf, Mapping)
+                        else None
+                    )
+                    ext_usr_folder = (
+                        src.get("users_folder") if isinstance(src, Mapping) else None
+                    ) or (
+                        (usr_sf.get("keeper_uid") or usr_sf.get("folder_uid"))
+                        if isinstance(usr_sf, Mapping)
+                        else None
+                    )
+                    if ext_res_folder:
+                        cmd += ["--resources-folder", str(ext_res_folder)]
+                    if ext_usr_folder:
+                        cmd += ["--users-folder", str(ext_usr_folder)]
             if dry_run:
                 cmd.append("--dry-run")
             self._run_cmd(cmd)

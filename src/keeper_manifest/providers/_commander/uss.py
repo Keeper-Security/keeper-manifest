@@ -42,6 +42,8 @@ def _uss_add_kwargs(change: Change) -> dict[str, Any]:
         kwargs["sync_identity"] = str(after["sync_identity_uid"])
     if after.get("vault_name"):
         kwargs["vault_name"] = str(after["vault_name"])
+    if after.get("object_storage_bucket"):
+        kwargs["object_storage_bucket"] = str(after["object_storage_bucket"])
     return kwargs
 
 

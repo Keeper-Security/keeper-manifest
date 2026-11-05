@@ -210,6 +210,8 @@ class _CommanderSdkAdapter:
         has_existing: bool,
         project_subcommand: str | None = None,
         command_kwargs: Mapping[str, Any] | None = None,
+        resources_folder: str | None = None,
+        users_folder: str | None = None,
     ) -> Mapping[str, Any]:
         params = self._params_or_login()
         subcommand = project_subcommand or ("extend" if has_existing else "import")
@@ -228,11 +230,21 @@ class _CommanderSdkAdapter:
                     temp_path = Path(handle.name)
                 os.chmod(temp_path, 0o600)
                 if subcommand == "extend":
+                    extend_kwargs: dict[str, Any] = {
+                        "config": _first_pam_config_name(payload),
+                        "file_name": str(temp_path),
+                        "dry_run": dry_run,
+                    }
+                    extra = dict(command_kwargs or {})
+                    res_folder = resources_folder or extra.get("resources_folder")
+                    usr_folder = users_folder or extra.get("users_folder")
+                    if res_folder:
+                        extend_kwargs["resources_folder"] = str(res_folder)
+                    if usr_folder:
+                        extend_kwargs["users_folder"] = str(usr_folder)
                     result = pam_project_extend_command_class()().execute(
                         params,
-                        config=_first_pam_config_name(payload),
-                        file_name=str(temp_path),
-                        dry_run=dry_run,
+                        **extend_kwargs,
                     )
                 else:
                     result = pam_project_import_command_class()().execute(

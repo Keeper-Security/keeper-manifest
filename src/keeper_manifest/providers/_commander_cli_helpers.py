@@ -50,7 +50,8 @@ def _service_mode_filedata_max_depth() -> int:
 def _parse_pam_project_args(tail: list[str]) -> dict[str, Any]:
     """Lightweight parser for the argv tail after 'pam project <import|extend>'.
 
-    Recognises: --name/-n, --file/--filename/-f, --config/-c, --dry-run/-d.
+    Recognises: --name/-n, --file/--filename/-f, --config/-c, --dry-run/-d,
+    --resources-folder, --users-folder.
     Long forms accept both `--flag value` and `--flag=value`.
     """
     parsed: dict[str, Any] = {"dry_run": False}
@@ -74,6 +75,10 @@ def _parse_pam_project_args(tail: list[str]) -> dict[str, Any]:
             parsed["file"] = value
         elif key in ("--config", "-c"):
             parsed["config"] = value
+        elif key == "--resources-folder":
+            parsed["resources_folder"] = value
+        elif key == "--users-folder":
+            parsed["users_folder"] = value
     return parsed
 
 
@@ -333,6 +338,14 @@ def _coalesce_pam_remote_browser_url(payload: dict[str, Any]) -> None:
         payload["url"] = alt[0].strip()
 
 
+_RBI_CLIPBOARD_BUFFER_BYTES_TO_LABEL: dict[int, str] = {
+    262144: "256kb",
+    1048576: "1mb",
+    10485760: "10mb",
+    52428800: "50mb",
+}
+
+
 def _merge_pam_remote_browser_from_get_payload(payload: dict[str, Any]) -> None:
     """Lift Commander typed ``pamRemoteBrowserSettings`` into manifest ``pam_settings`` shape."""
     rbs = payload.pop("pamRemoteBrowserSettings", None)
@@ -347,6 +360,7 @@ def _merge_pam_remote_browser_from_get_payload(payload: dict[str, Any]) -> None:
         ("autofillTargets", "autofill_targets"),
         ("protocol", "protocol"),
         ("allowUrlManipulation", "allow_url_manipulation"),
+        ("allowSupplyUser", "allow_supply_user"),
         ("ignoreInitialSslCert", "ignore_server_cert"),
         ("allowedUrlPatterns", "allowed_url_patterns"),
         ("allowedResourceUrlPatterns", "allowed_resource_url_patterns"),
@@ -361,6 +375,18 @@ def _merge_pam_remote_browser_from_get_payload(payload: dict[str, Any]) -> None:
         if val is None or val == "":
             continue
         out[dst] = val
+    if "clipboardBufferSize" in conn:
+        cbs_raw = conn["clipboardBufferSize"]
+        if isinstance(cbs_raw, int) and not isinstance(cbs_raw, bool):
+            mapped_cbs = _RBI_CLIPBOARD_BUFFER_BYTES_TO_LABEL.get(cbs_raw)
+            if mapped_cbs is not None:
+                out["clipboard_buffer_size"] = mapped_cbs
+        elif isinstance(cbs_raw, str) and cbs_raw.strip():
+            s = cbs_raw.strip().lower()
+            if s.isdigit() and int(s) in _RBI_CLIPBOARD_BUFFER_BYTES_TO_LABEL:
+                out["clipboard_buffer_size"] = _RBI_CLIPBOARD_BUFFER_BYTES_TO_LABEL[int(s)]
+            elif s in ("256kb", "1mb", "10mb", "50mb", "default"):
+                out["clipboard_buffer_size"] = s
     if out:
         normalize_rbi_connection_dict_inplace(out)
         pam = payload.setdefault("pam_settings", {})
@@ -537,8 +563,8 @@ def _kind_from_collection(collection: str) -> str | None:
     }.get(collection)
 
 
-def _extract_marker_field(item: dict[str, Any]) -> str | None:
-    for key in ("custom_fields", "custom"):
+def _extract_marker_field(item: dict[str, Any]) -> str | dict[str, Any] | None:
+    for key in ("custom_fields", "custom", "fields"):
         block = item.get(key)
         if isinstance(block, dict):
             for field_key, value in block.items():

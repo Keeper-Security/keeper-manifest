@@ -401,6 +401,137 @@ def supports_tunnel_keeper_proxy() -> bool:
     return _parser_has_option(parser, "--keeper-proxy")
 
 
+def supports_nsf_convert() -> bool:
+    """Probe the imported package for ``nsf-convert`` support (18.1.7+)."""
+    if get_commander_version() < (18, 1, 7):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.nested_share_folder.conversion_commands",
+        "NestedShareConvertCommand",
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--folder") and _parser_has_option(parser, "--force")
+
+
+def supports_rbi_allow_supply_user() -> bool:
+    """Probe the imported package for ``pam rbi edit --allow-supply-user`` support (18.1.9+)."""
+    if get_commander_version() < (18, 1, 9):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.tunnel_and_connections", "PAMRbiEditCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--allow-supply-user")
+
+
+def supports_rbi_clipboard_buffer_size() -> bool:
+    """Probe the imported package for ``pam rbi edit --clipboard-buffer-size`` support (18.1.9+)."""
+    if get_commander_version() < (18, 1, 9):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.tunnel_and_connections", "PAMRbiEditCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--clipboard-buffer-size")
+
+
+def supports_rdp_drive_redirection_path() -> bool:
+    """Probe the imported package for RDP ``drive_redirection_path`` support (18.1.9+)."""
+    if get_commander_version() < (18, 1, 9):
+        return False
+    model_cls = _command_class("keepercommander.commands.pam_import.base", "ConnectionSettingsRDP")
+    if model_cls is None:
+        return False
+    for attr in ("model_fields", "__fields__", "__annotations__"):
+        fields = getattr(model_cls, attr, None)
+        if isinstance(fields, dict) and (
+            "drive_redirection_path" in fields or "driveRedirectionPath" in fields
+        ):
+            return True
+    try:
+        sig = inspect.signature(model_cls.__init__)
+        if (
+            "driveRedirectionPath" in sig.parameters
+            or "drive_redirection_path" in sig.parameters
+        ):
+            return True
+    except (TypeError, ValueError):
+        pass
+    try:
+        instance = model_cls()
+        return hasattr(instance, "driveRedirectionPath") or hasattr(
+            instance, "drive_redirection_path"
+        )
+    except Exception:  # noqa: BLE001 - defensive fallback for optional Commander class init
+        return False
+
+
+def supports_pam_project_extend_folders() -> bool:
+    """Probe the imported package for ``pam project extend --resources-folder/--users-folder`` (18.1.9+)."""
+    if get_commander_version() < (18, 1, 9):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.pam_import.extend", "PAMProjectExtendCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--resources-folder") and _parser_has_option(
+        parser, "--users-folder"
+    )
+
+
+def supports_uss_object_storage_bucket() -> bool:
+    """Probe the imported package for ``pam action uss config add --object-storage-bucket`` (18.1.9+)."""
+    if get_commander_version() < (18, 1, 9):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.universalsecretsync", "PAMUniversalSyncConfigAddCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--object-storage-bucket")
+
+
+def supports_saas_config_format_json() -> bool:
+    """Probe the imported package for ``pam action saas config --format json`` (18.1.9+)."""
+    if get_commander_version() < (18, 1, 9):
+        return False
+    command_cls = _command_class(
+        "keepercommander.commands.pam_saas.config", "PAMActionSaasConfigCommand"
+    )
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        if (
+            getattr(command_cls, "get_parser", None) is None
+            and getattr(command_cls, "parser", None) is None
+        ):
+            return get_commander_version() >= (18, 1, 9)
+        return False
+    return _parser_has_option(parser, "--format") and _parser_choice_contains(
+        parser, "format", "json"
+    )
+
+
 def supports_secrets_manager_token_add() -> bool:
     """Probe the imported package for ``secrets-manager token add <app_uid>``.
 
