@@ -216,43 +216,52 @@ def run_vault_health_report(
     }
 
 
-def _parse_list_records(raw: str) -> list[dict[str, Any]]:
+def _parse_commander_json_rows(
+    raw: str,
+    *,
+    command: str,
+    dict_keys: tuple[str, ...],
+    missing_keys_label: str,
+) -> list[dict[str, Any]]:
     text = keeper_runner.extract_json_array_stdout(raw)
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
         raise CapabilityError(
-            reason=f"{_COMMAND} returned non-JSON stdout: {exc}",
+            reason=f"{command} returned non-JSON stdout: {exc}",
             context={"head": (raw or "")[:400]},
-            next_action="run `keeper list-records --format json` manually and inspect output",
+            next_action=f"run `keeper {command} --format json` manually and inspect output",
         ) from exc
 
     rows: list[Any]
     if isinstance(parsed, list):
         rows = parsed
     elif isinstance(parsed, dict):
-        maybe_rows = _first_list_value(parsed, ("records", "items", "rows", "data"))
+        maybe_rows = _first_list_value(parsed, dict_keys)
         if maybe_rows is None:
             raise CapabilityError(
-                reason=f"{_COMMAND} JSON object did not contain records/items/rows/data",
+                reason=f"{command} JSON object did not contain {missing_keys_label}",
                 context={"keys": sorted(str(k) for k in parsed.keys())[:20]},
-                next_action="upgrade Keeper Commander or inspect `keeper list-records --format json`",
+                next_action=f"upgrade Keeper Commander or inspect `keeper {command} --format json`",
             )
         rows = maybe_rows
     else:
         raise CapabilityError(
-            reason=f"{_COMMAND} JSON was not an array or object",
+            reason=f"{command} JSON was not an array or object",
             context={"sample": str(parsed)[:200]},
             next_action="upgrade Keeper Commander to a compatible version",
         )
 
-    out: list[dict[str, Any]] = []
-    for item in rows:
-        if isinstance(item, dict):
-            out.append(dict(item))
-        else:
-            out.append({"value": item})
-    return out
+    return [dict(item) if isinstance(item, dict) else {"value": item} for item in rows]
+
+
+def _parse_list_records(raw: str) -> list[dict[str, Any]]:
+    return _parse_commander_json_rows(
+        raw,
+        command=_COMMAND,
+        dict_keys=("records", "items", "rows", "data"),
+        missing_keys_label="records/items/rows/data",
+    )
 
 
 def _first_list_value(data: Mapping[str, Any], keys: Iterable[str]) -> list[Any] | None:
@@ -264,45 +273,12 @@ def _first_list_value(data: Mapping[str, Any], keys: Iterable[str]) -> list[Any]
 
 
 def _parse_shared_folder_list(raw: str) -> list[dict[str, Any]]:
-    text = keeper_runner.extract_json_array_stdout(raw)
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise CapabilityError(
-            reason=f"{_SF_COMMAND} returned non-JSON stdout: {exc}",
-            context={"head": (raw or "")[:400]},
-            next_action=f"run `keeper {_SF_COMMAND} --format json` manually and inspect output",
-        ) from exc
-
-    rows: list[Any]
-    if isinstance(parsed, list):
-        rows = parsed
-    elif isinstance(parsed, dict):
-        maybe_rows = _first_list_value(
-            parsed, ("shared_folders", "folders", "items", "rows", "data", "records")
-        )
-        if maybe_rows is None:
-            raise CapabilityError(
-                reason=f"{_SF_COMMAND} JSON object did not contain shared_folders/items/rows",
-                context={"keys": sorted(str(k) for k in parsed.keys())[:20]},
-                next_action="upgrade Keeper Commander or inspect "
-                f"`keeper {_SF_COMMAND} --format json`",
-            )
-        rows = maybe_rows
-    else:
-        raise CapabilityError(
-            reason=f"{_SF_COMMAND} JSON was not an array or object",
-            context={"sample": str(parsed)[:200]},
-            next_action="upgrade Keeper Commander to a compatible version",
-        )
-
-    out: list[dict[str, Any]] = []
-    for item in rows:
-        if isinstance(item, dict):
-            out.append(dict(item))
-        else:
-            out.append({"value": item})
-    return out
+    return _parse_commander_json_rows(
+        raw,
+        command=_SF_COMMAND,
+        dict_keys=("shared_folders", "folders", "items", "rows", "data", "records"),
+        missing_keys_label="shared_folders/items/rows",
+    )
 
 
 def _extract_password_plaintext(row: Mapping[str, Any]) -> str | None:
@@ -465,22 +441,21 @@ def _build_summary(
     record_count_by_type: Mapping[str, int],
     shared_folder_count: int,
 ) -> dict[str, int | dict[str, int]]:
+    issue_counts: dict[str, int] = {issue: 0 for issue in _ISSUES}
+    for record in records:
+        for issue in record.get("issues", []):
+            if issue in issue_counts:
+                issue_counts[issue] += 1
     summary: dict[str, int | dict[str, int]] = {
         "total_records": total_records,
         "flagged_records": len(records),
+        **issue_counts,
+        "record_count_by_type": dict(record_count_by_type),
+        "shared_folder_count": shared_folder_count,
+        "orphan_record_count": issue_counts["orphan"],
+        "weak_password_records": issue_counts["weak_password"],
+        "reused_password_records": issue_counts["reused_password"],
     }
-    summary.update({issue: 0 for issue in _ISSUES})
-    for record in records:
-        for issue in record.get("issues", []):
-            if issue in summary:
-                cur = summary[issue]
-                if isinstance(cur, int):
-                    summary[issue] = cur + 1
-    summary["record_count_by_type"] = dict(record_count_by_type)
-    summary["shared_folder_count"] = shared_folder_count
-    summary["orphan_record_count"] = int(summary["orphan"])  # type: ignore[arg-type]
-    summary["weak_password_records"] = int(summary["weak_password"])  # type: ignore[arg-type]
-    summary["reused_password_records"] = int(summary["reused_password"])  # type: ignore[arg-type]
     return summary
 
 
@@ -622,7 +597,7 @@ def _value_indicates_weak(value: Any, *, numeric_score: bool) -> bool:
         return lower in _WEAK_STRINGS or lower.startswith("weak")
     if isinstance(value, int | float):
         if numeric_score:
-            return 0 <= value <= 2 or 0 < value <= 40
+            return 0 <= value <= 40
         return value != 0
     if isinstance(value, list | tuple | set):
         return any(_value_indicates_weak(item, numeric_score=numeric_score) for item in value)
