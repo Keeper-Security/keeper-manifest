@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the `keeper-manifest-webui` distribution ahead of the public release.
 
 ### Added
+- Commander 18.1.9 upgrade and delta inventory in `docs/capabilities/COMMANDER_18.1.9_DELTA.md` bumping pin from `18.1.6` to `18.1.9` (`ba6c3a944ba359bbd3d8b3b261a30839f926f8ea`).
+- Remote Browser Isolation (RBI) credential prompt and clipboard buffer tuning (KC-1517): added `allow_supply_user` (`--allow-supply-user`) and `clipboard_buffer_size` (`--clipboard-buffer-size`, `256kb`/`1mb`/`10mb`/`50mb`/`default`) with byte-to-label readback in `_merge_pam_remote_browser_from_get_payload` and runtime probes `supports_rbi_allow_supply_user()` / `supports_rbi_clipboard_buffer_size()`.
+- RDP drive redirection path (KC-1524): added `drive_redirection_path` (`"none"` | `"user"` | `"resource"`) on `ConnectionBase` and `RdpConnectionOptions` with runtime probe `supports_rdp_drive_redirection_path()`.
+- PAM project extend target folder overrides (KC-1491 / KC-1525): wired `--resources-folder` and `--users-folder` across `_parse_pam_project_args`, `PamCoreHandler.apply_pam_bundle`, `CommanderLibraryProvider._apply_pam_project`, and `_run_pam_project_in_process`, gated by `supports_pam_project_extend_folders()`.
+- Universal Secrets Sync (USS) object storage overflow bucket: wired `object_storage_bucket` (`--object-storage-bucket`) across `keeper-secrets-sync.v1`, `SecretsSyncConfig`, `secrets_sync_diff`, and `_uss_add_kwargs`, gated by `supports_uss_object_storage_bucket()`.
+- SaaS rotation plugin discovery JSON format (KC-1489): wired `pam action saas config --format json` with stdout capture fallback in `discover_saas_rotation` and `supports_saas_config_format_json()` probe.
+- Nested Shared Folder record v2-to-v3 conversion (KC-1442): wired `nsf-convert --force` (`convert_records_to_v3` / `nsf_convert`) in `VaultHandler` and `KeeperDriveHandler`, gated by `supports_nsf_convert()`.
 - Commander 18.1.6 upgrade and delta inventory in `docs/capabilities/COMMANDER_18.1.6_DELTA.md` bumping pin from `18.1.0` to `18.1.6` (`a2c9ef649cbf18566069990a693a2ab259ac02b7`).
 - HashiCorp PAM Configuration (`pamHashiCorpConfiguration` / `environment: "hashicorp"`): added schema support, CLI flag mapping (`--hashicorp-id`, `--vault-base-url`, `--vault-token`, `--vault-namespace`, `--vault-mount-path`), `supports_pam_config_hashicorp()` probe, and normalization lifting.
 - Nested Shared Folders (NSF) move & CyberArk import: added `supports_nsf_move()` probe for `nsf-move` command (`NestedSharedMoveCommander`) and CyberArk import `--folder-mode` for preserving nested folder hierarchies.
@@ -41,9 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounded subprocess/input handling, MFA bootstrap fail-closed behavior, and CI/example
   supply-chain pins. Source-store migration bridges now require explicit plaintext-output
   opt-in and write approved artifacts with owner-only permissions.
-- Commander pin update: `keepercommander==18.1.6` is the published pin across `pyproject.toml`, `examples/deploy/requirements-pinned.txt`, and `.commander-pin`.
+- Commander pin update: `keepercommander==18.1.9` is the published pin across `pyproject.toml`, `examples/deploy/requirements-pinned.txt`, and `.commander-pin`.
 - Enterprise discover accepts both Commander 18.0.13 verbose strings and Commander 18.1.0 verbose node/team/role objects.
-- Commander claim hygiene: 18.1.6 is the published pin (PyPI + GitHub Latest); obsolete "pin 18.0.8" / "not on PyPI" guidance removed from review + CMP.
+- Commander claim hygiene: 18.1.9 is the published pin (PyPI + GitHub Latest); obsolete "pin 18.0.8" / "not on PyPI" guidance removed from review + CMP.
 - Service-mode HTTP 429 `next_action` prefers JSON `error` / `result_code` (Commander #2226).
 - **WebUI P2 platform pack:** family×capability dashboard
   (`/api/capability-dashboard`), Vault Spec browse/inspect/pull

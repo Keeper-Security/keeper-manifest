@@ -491,3 +491,131 @@ def test_commander_18_1_probes(monkeypatch: pytest.MonkeyPatch) -> None:
         commander_version.get_commander_version.cache_clear()
         assert commander_version.supports_pam_config_hashicorp() is True
         assert commander_version.supports_tunnel_keeper_proxy() is True
+
+
+def test_commander_18_1_9_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate Commander 18.1.7-18.1.9 capability probes against version gates and mock parsers."""
+
+    class Action:
+        def __init__(
+            self,
+            dest: str,
+            option_strings: tuple[str, ...],
+            choices: tuple[str, ...] = (),
+        ):
+            self.dest = dest
+            self.option_strings = option_strings
+            self.choices = choices or None
+
+    class Parser:
+        def __init__(self, actions: list[Action]):
+            self._actions = actions
+
+    class RbiEditCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("allow_supply_user", ("--allow-supply-user", "-asu"), ("on", "off", "default")),
+                    Action(
+                        "clipboard_buffer_size",
+                        ("--clipboard-buffer-size", "-cbs"),
+                        ("default", "256kb", "1mb", "10mb", "50mb"),
+                    ),
+                ]
+            )
+
+    class RdpSettings:
+        def __init__(self, driveRedirectionPath: str | None = None) -> None:
+            self.driveRedirectionPath = driveRedirectionPath
+
+    class ProjectExtendCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("resources_folder", ("--resources-folder",)),
+                    Action("users_folder", ("--users-folder",)),
+                ]
+            )
+
+    class UssAddCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("object_storage_bucket", ("--object-storage-bucket", "-osb")),
+                ]
+            )
+
+    class SaasConfigCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("format", ("--format", "-f"), ("text", "json")),
+                ]
+            )
+
+    class NsfConvertCommand:
+        def get_parser(self) -> Parser:
+            return Parser(
+                [
+                    Action("records", ()),
+                    Action("folder_uid", ("--folder",)),
+                    Action("force", ("-f", "--force")),
+                ]
+            )
+
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.tunnel_and_connections",
+        types.SimpleNamespace(PAMRbiEditCommand=RbiEditCommand),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.pam_import.base",
+        types.SimpleNamespace(ConnectionSettingsRDP=RdpSettings),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.pam_import.extend",
+        types.SimpleNamespace(PAMProjectExtendCommand=ProjectExtendCommand),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.universalsecretsync",
+        types.SimpleNamespace(PAMUniversalSyncConfigAddCommand=UssAddCommand),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.pam_saas.config",
+        types.SimpleNamespace(PAMActionSaasConfigCommand=SaasConfigCommand),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.nested_share_folder.conversion_commands",
+        types.SimpleNamespace(NestedShareConvertCommand=NsfConvertCommand),
+    )
+
+    with patch("importlib.metadata.version", return_value="18.1.6"):
+        commander_version.get_commander_version.cache_clear()
+        assert commander_version.supports_nsf_convert() is False
+        assert commander_version.supports_rbi_allow_supply_user() is False
+        assert commander_version.supports_rbi_clipboard_buffer_size() is False
+        assert commander_version.supports_rdp_drive_redirection_path() is False
+        assert commander_version.supports_pam_project_extend_folders() is False
+        assert commander_version.supports_uss_object_storage_bucket() is False
+        assert commander_version.supports_saas_config_format_json() is False
+
+    with patch("importlib.metadata.version", return_value="18.1.7"):
+        commander_version.get_commander_version.cache_clear()
+        assert commander_version.supports_nsf_convert() is True
+        assert commander_version.supports_rbi_allow_supply_user() is False
+
+    with patch("importlib.metadata.version", return_value="18.1.9"):
+        commander_version.get_commander_version.cache_clear()
+        assert commander_version.supports_nsf_convert() is True
+        assert commander_version.supports_rbi_allow_supply_user() is True
+        assert commander_version.supports_rbi_clipboard_buffer_size() is True
+        assert commander_version.supports_rdp_drive_redirection_path() is True
+        assert commander_version.supports_pam_project_extend_folders() is True
+        assert commander_version.supports_uss_object_storage_bucket() is True
+        assert commander_version.supports_saas_config_format_json() is True
+

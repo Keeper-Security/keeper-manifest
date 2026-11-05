@@ -46,6 +46,7 @@ class SecretsSyncConfig(_SecretsSyncModel):
     folders: list[NonEmptyString] = Field(default_factory=lambda: list())
     sync_identity_uid: NonEmptyString | None = None
     vault_name: NonEmptyString | None = None
+    object_storage_bucket: NonEmptyString | None = None
     run_after_apply: bool = False
 
     @model_validator(mode="after")

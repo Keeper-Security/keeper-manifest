@@ -57,6 +57,21 @@ def _saas_config_kwargs(change: Change) -> dict[str, Any]:
     shared_folder_uid = after.get("shared_folder_uid")
     if shared_folder_uid not in (None, ""):
         kwargs["shared_folder_uid"] = str(shared_folder_uid)
+    fmt = after.get("format")
+    if fmt not in (None, ""):
+        kwargs["format"] = str(fmt)
+    return kwargs
+
+
+def _saas_list_kwargs(gateway: str, *, format_json: bool | None = None) -> dict[str, Any]:
+    from keeper_manifest.providers.commander_version import (  # noqa: PLC0415
+        supports_saas_config_format_json,
+    )
+
+    kwargs: dict[str, Any] = {"gateway": str(gateway), "do_list": True}
+    use_json = supports_saas_config_format_json() if format_json is None else format_json
+    if use_json:
+        kwargs["format"] = "json"
     return kwargs
 
 

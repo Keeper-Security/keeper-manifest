@@ -17,6 +17,7 @@ _COMPARED_FIELDS: tuple[str, ...] = (
     "dry_run",
     "sync_identity_uid",
     "vault_name",
+    "object_storage_bucket",
 )
 
 
@@ -49,6 +50,9 @@ def _normalize_live(row: Mapping[str, Any]) -> dict[str, Any]:
     vault_name = row.get("vault_name")
     if vault_name not in (None, "", "N/A"):
         out["vault_name"] = str(vault_name)
+    bucket = row.get("object_storage_bucket")
+    if bucket not in (None, "", "N/A"):
+        out["object_storage_bucket"] = str(bucket)
     return out
 
 

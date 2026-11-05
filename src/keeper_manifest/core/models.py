@@ -235,6 +235,7 @@ class ConnectionBase(_Model):
     recording_include_keys: bool | None = None
     disable_copy: bool | None = None
     disable_paste: bool | None = None
+    drive_redirection_path: Literal["none", "user", "resource"] | None = None
     sftp: SftpBlock | None = None
 
 
@@ -248,6 +249,8 @@ class RbiConnection(_Model):
     allow_file_uploads: bool | OnOff | None = None
     allow_file_downloads: bool | OnOff | None = None
     session_persistence: Literal["none", "user", "resource"] | None = None
+    allow_supply_user: bool | OnOff | Literal["default"] | None = None
+    clipboard_buffer_size: Literal["256kb", "1mb", "10mb", "50mb", "default"] | None = None
     recording_include_keys: bool | None = None
     disable_copy: bool | None = None
     disable_paste: bool | None = None

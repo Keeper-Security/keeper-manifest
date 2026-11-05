@@ -290,8 +290,60 @@ class KeeperDriveHandler:
         self,
         *,
         get_keeper_params: GetKeeperParams,
+        run_cmd: Callable[[list[str]], str] | None = None,
     ) -> None:
         self._get_keeper_params = get_keeper_params
+        self._run_cmd = run_cmd
+
+    def convert_records_to_v3(
+        self,
+        record_uids: list[str],
+        *,
+        folder_uid: str | None = None,
+    ) -> Any:
+        """Convert Classic records to Nested Share Records via ``nsf-convert`` (18.1.7+)."""
+        from keeper_manifest.providers.commander_version import (  # noqa: PLC0415
+            supports_nsf_convert,
+        )
+
+        if not supports_nsf_convert():
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert",
+                reason="nsf-convert requires keepercommander 18.1.7+ with NestedShareConvertCommand",
+                next_action="upgrade keepercommander to 18.1.9+ before running nsf-convert",
+            )
+        uids = [str(uid) for uid in record_uids if uid]
+        if not uids:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert",
+                reason="nsf-convert requires at least one record UID",
+                next_action="supply one or more Classic record UIDs to convert",
+            )
+        if self._run_cmd is not None:
+            cmd = ["nsf-convert", "--force"]
+            if folder_uid:
+                cmd += ["--folder", str(folder_uid)]
+            cmd += uids
+            return self._run_cmd(cmd)
+        from keepercommander.commands.nested_share_folder.conversion_commands import (  # noqa: PLC0415
+            NestedShareConvertCommand,
+        )
+
+        params = self._get_keeper_params()
+        kwargs: dict[str, Any] = {"records": uids, "force": True}
+        if folder_uid:
+            kwargs["folder_uid"] = str(folder_uid)
+        return NestedShareConvertCommand().execute(params, **kwargs)
+
+    def nsf_convert(
+        self,
+        record_uids: list[str],
+        *,
+        folder_uid: str | None = None,
+    ) -> Any:
+        return self.convert_records_to_v3(record_uids, folder_uid=folder_uid)
 
     def apply_keeper_drive_m_plan(
         self,

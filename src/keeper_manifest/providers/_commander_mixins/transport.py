@@ -1070,12 +1070,16 @@ class _TransportMixin(_ServiceModeTransportMixin):
 
                         assert parsed is not None
                         cmd = PAMProjectExtendCommand()
-                        cmd.execute(
-                            params,
-                            config=parsed.get("config"),
-                            file_name=parsed.get("file"),
-                            dry_run=parsed.get("dry_run", False),
-                        )
+                        extend_kwargs: dict[str, Any] = {
+                            "config": parsed.get("config"),
+                            "file_name": parsed.get("file"),
+                            "dry_run": parsed.get("dry_run", False),
+                        }
+                        if parsed.get("resources_folder"):
+                            extend_kwargs["resources_folder"] = parsed["resources_folder"]
+                        if parsed.get("users_folder"):
+                            extend_kwargs["users_folder"] = parsed["users_folder"]
+                        cmd.execute(params, **extend_kwargs)
                     else:
                         from keeper_manifest.providers.commander_version import (
                             supports_pam_project_kcm_commands,

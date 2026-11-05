@@ -1,6 +1,6 @@
 {
-  "commander_branch": "detached",
-  "commander_sha": "040221b0",
+  "commander_branch": "upstream",
+  "commander_sha": "ba6c3a94",
   "commands": [
     {
       "class": "GetEnterpriseDataCommand",
@@ -285,7 +285,7 @@
         {
           "aliases": [],
           "dest": "new_user",
-          "help": "assign this role to new users. 'add' only",
+          "help": "set as default for node and subnodes",
           "name": "--new-user",
           "required": false,
           "type": "str"
@@ -777,6 +777,22 @@
         },
         {
           "aliases": [],
+          "dest": "show_denied",
+          "help": "include denied-access permission entries for Nested Share Records (hidden by default)",
+          "name": "--show-denied",
+          "required": false,
+          "type": "flag"
+        },
+        {
+          "aliases": [],
+          "dest": "show_inherited",
+          "help": "include inherited (folder-level) permission entries for Nested Share Records (hidden by default)",
+          "name": "--show-inherited",
+          "required": false,
+          "type": "flag"
+        },
+        {
+          "aliases": [],
           "dest": "unmask",
           "help": "display hidden field content",
           "name": "--unmask",
@@ -1118,6 +1134,22 @@
           "name": "--filename",
           "required": true,
           "type": "str"
+        },
+        {
+          "aliases": [],
+          "dest": "resources_folder",
+          "help": "Existing folder (UID or folder path) for new resources. Overrides folder_path of resources in the JSON.",
+          "name": "--resources-folder",
+          "required": false,
+          "type": "str"
+        },
+        {
+          "aliases": [],
+          "dest": "users_folder",
+          "help": "Existing folder (UID or folder path) for new users. Overrides folder_path of users in the JSON.",
+          "name": "--users-folder",
+          "required": false,
+          "type": "str"
         }
       ],
       "group_command": "pam project extend",
@@ -1243,6 +1275,16 @@
         },
         {
           "aliases": [
+            "-asu"
+          ],
+          "dest": "allow_supply_user",
+          "help": "Allow the user to supply credentials at launch (on/off/default)",
+          "name": "--allow-supply-user",
+          "required": false,
+          "type": "str"
+        },
+        {
+          "aliases": [
             "-nav"
           ],
           "dest": "allow_url_navigation",
@@ -1320,6 +1362,16 @@
           "name": "--autofill-targets",
           "required": false,
           "type": "append[str]"
+        },
+        {
+          "aliases": [
+            "-cbs"
+          ],
+          "dest": "clipboard_buffer_size",
+          "help": "Clipboard data size limit (256kb/1mb/10mb/50mb; default = unset)",
+          "name": "--clipboard-buffer-size",
+          "required": false,
+          "type": "lower"
         },
         {
           "aliases": [
@@ -1535,7 +1587,7 @@
           "dest": "fields",
           "help": "load record type data from strings with dot notation",
           "name": "<fields>",
-          "required": true,
+          "required": false,
           "type": "str"
         }
       ],
@@ -1608,7 +1660,7 @@
           "dest": "fields",
           "help": "load record type data from strings with dot notation",
           "name": "<fields>",
-          "required": true,
+          "required": false,
           "type": "str"
         }
       ],
@@ -1667,7 +1719,7 @@
           "dest": "pattern",
           "help": "search terms (space-separated, order independent)",
           "name": "<pattern>",
-          "required": true,
+          "required": false,
           "type": "str"
         }
       ],
@@ -1713,7 +1765,7 @@
       "type": "BOOLEAN"
     }
   ],
-  "generated_at": "2026-08-13T23:55:36+00:00",
+  "generated_at": "2026-11-05T18:03:57+00:00",
   "groups": [
     {
       "class": "AutomatorCommand",
@@ -1987,6 +2039,7 @@
           "disable_copy",
           "disable_dynamic_resizing",
           "disable_paste",
+          "drive_redirection_path",
           "enable_full_window_drag",
           "enable_wallpaper",
           "font_size",

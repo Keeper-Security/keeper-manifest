@@ -1519,6 +1519,45 @@ class VaultHandler:
             folder_flag = "--shared-folder" if is_shared else "--user-folder"
             self._run_cmd(["mv", folder_flag, source, destination])
 
+    def convert_records_to_v3(
+        self,
+        record_uids: list[str],
+        *,
+        folder_uid: str | None = None,
+    ) -> str:
+        from keeper_manifest.providers.commander_version import (  # noqa: PLC0415
+            supports_nsf_convert,
+        )
+
+        if not supports_nsf_convert():
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert",
+                reason="nsf-convert requires keepercommander 18.1.7+ with NestedShareConvertCommand",
+                next_action="upgrade keepercommander to 18.1.9+ before running nsf-convert",
+            )
+        uids = [str(uid) for uid in record_uids if uid]
+        if not uids:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert",
+                reason="nsf-convert requires at least one record UID",
+                next_action="supply one or more Classic record UIDs to convert",
+            )
+        cmd = ["nsf-convert", "--force"]
+        if folder_uid:
+            cmd += ["--folder", str(folder_uid)]
+        cmd += uids
+        return self._run_cmd(cmd)
+
+    def nsf_convert(
+        self,
+        record_uids: list[str],
+        *,
+        folder_uid: str | None = None,
+    ) -> str:
+        return self.convert_records_to_v3(record_uids, folder_uid=folder_uid)
+
     def delete_folder(self, *, path_or_uid: str) -> None:
         self._run_cmd(["rmdir", "-f", path_or_uid])
 

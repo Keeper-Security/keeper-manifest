@@ -9,6 +9,7 @@ Source: Commander 17.2.11 (April 2026) + KSM SDK 17.1.3 (January 2026) connectio
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -59,6 +60,10 @@ class RdpConnectionOptions(BaseModel):
     height: int = Field(1080)
     disable_audio: bool = Field(False)
     enable_drive_redirection: bool = Field(False)
+    drive_redirection_path: Literal["none", "user", "resource"] | None = Field(
+        None,
+        description="RDP drive redirection path: none, user, or resource (Commander 18.1.9+)",
+    )
 
 
 class DatabaseConnectionOptions(BaseModel):
