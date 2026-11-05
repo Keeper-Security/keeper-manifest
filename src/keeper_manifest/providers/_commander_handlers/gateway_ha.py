@@ -71,11 +71,48 @@ class GatewayHaHandler:
         """Return live gateway HA configuration from PAM module."""
         _ = manifest_source
         try:
+            params = self._get_keeper_params()
+        except Exception:  # noqa: BLE001
+            return {}
+
+        # Prefer direct protobuf readback via gateway_helper.get_all_gateways(params)
+        # which exposes PAMController.maxInstanceCount (set by PAMSetMaxInstancesCommand).
+        try:
+            import base64  # noqa: PLC0415
+
+            from keepercommander.commands.pam import gateway_helper  # noqa: PLC0415
+
+            controllers = gateway_helper.get_all_gateways(params) or []
+            discovered: dict[str, Any] = {}
+            for idx, ctrl in enumerate(controllers):
+                raw_uid = getattr(ctrl, "controllerUid", b"")
+                if isinstance(raw_uid, (bytes, bytearray)) and raw_uid:
+                    uid = base64.urlsafe_b64encode(bytes(raw_uid)).decode("ascii").rstrip("=")
+                else:
+                    uid = str(raw_uid or "")
+                name = str(getattr(ctrl, "controllerName", "") or "")
+                max_inst_raw = getattr(ctrl, "maxInstanceCount", None)
+                max_inst = (
+                    int(max_inst_raw) if max_inst_raw is not None and max_inst_raw != 0 else 1
+                )
+                key = uid or name or str(idx)
+                row: dict[str, Any] = {
+                    "uid": uid,
+                    "gateway_uid": uid,
+                    "name": name,
+                    "max_instances": max_inst,
+                }
+                discovered[key] = row
+            if discovered:
+                return discovered
+        except Exception:  # noqa: BLE001
+            pass
+
+        try:
             from keepercommander.commands.pam.pam_cmd import (  # noqa: PLC0415
                 PAMGatewayListCommand,
             )
 
-            params = self._get_keeper_params()
             cmd = PAMGatewayListCommand()
             result = cmd.execute(params, output="json") or {}
             gateways = result.get("gateways", []) if isinstance(result, dict) else []

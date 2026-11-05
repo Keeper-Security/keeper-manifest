@@ -300,6 +300,33 @@ def _enterprise_aliases_from_params(
     return out
 
 
+def _enterprise_role_enforcements_from_params(
+    params: Any,
+) -> dict[str, dict[str, Any]]:
+    """Extract ``params.enterprise['role_enforcements']`` keyed by role_id and uid_ref."""
+    enterprise = getattr(params, "enterprise", None)
+    if not isinstance(enterprise, Mapping):
+        return {}
+    raw_enfs = enterprise.get("role_enforcements") or []
+    if not isinstance(raw_enfs, list) or not raw_enfs:
+        return {}
+    by_role: dict[str, dict[str, Any]] = {}
+    for row in raw_enfs:
+        if not isinstance(row, Mapping):
+            continue
+        role_id = row.get("role_id")
+        enfs = row.get("enforcements")
+        if role_id is None or not isinstance(enfs, Mapping) or not enfs:
+            continue
+        cleaned_enfs = {str(k): v for k, v in enfs.items() if k is not None}
+        if not cleaned_enfs:
+            continue
+        role_id_str = str(role_id)
+        by_role[role_id_str] = cleaned_enfs
+        by_role[_enterprise_uid_ref("role", role_id_str)] = cleaned_enfs
+    return by_role
+
+
 def _enterprise_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value

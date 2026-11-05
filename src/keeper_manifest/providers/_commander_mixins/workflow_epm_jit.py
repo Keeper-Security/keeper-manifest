@@ -279,6 +279,7 @@ def apply_jit_access_plan(
         if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
             apply_jit_workflow_gate(provider, change, dry_run, command_classes, outcomes)
             apply_jit_user_provision(provider, change, dry_run, command_classes, outcomes)
+            apply_jit_dag_settings(provider, change, dry_run, outcomes)
             if _jit_rotation_requested(change):
                 outcomes.append(
                     _outcome(
@@ -302,6 +303,7 @@ def apply_jit_access_plan(
         if change.kind is ChangeKind.DELETE:
             apply_jit_user_deprovision(provider, change, dry_run, command_classes, outcomes)
             apply_jit_release_rotation(provider, change, dry_run, command_classes, outcomes)
+            remove_jit_dag_settings(provider, change, dry_run, outcomes)
             continue
 
         outcomes.append(
@@ -591,3 +593,195 @@ def apply_jit_release_rotation(
             keeper_uid=str(kwargs.get("record_uid") or ""),
         )
     )
+
+
+def _jit_config_uid(payload: Mapping[str, Any]) -> str | None:
+    raw = _nonempty(
+        payload.get("_pam_config_uid"),
+        payload.get("pam_config_uid"),
+        payload.get("pam_config_uid_ref"),
+        payload.get("pam_configuration_uid_ref"),
+        payload.get("configuration_uid"),
+    )
+    if raw in (None, ""):
+        return None
+    return _ref_leaf(str(raw), "pam-environment:pam_configurations:")
+
+
+def apply_jit_dag_settings(
+    provider: Any,
+    change: Change,
+    dry_run: bool,
+    outcomes: list[ApplyOutcome],
+) -> None:
+    """Persist ``jit_settings`` onto the PAM DAG DATA edge via ``keeper_ai_settings``."""
+    payload = _jit_payload(change)
+    jit_settings = payload.get("jit_settings") or payload.get("dag_jit_settings")
+    if not isinstance(jit_settings, Mapping) or not jit_settings:
+        return
+    record = _jit_target_record(change)
+    config_uid = _jit_config_uid(payload)
+    if not record or not config_uid:
+        return
+    settings_dict = dict(jit_settings)
+    if dry_run:
+        outcomes.append(
+            _outcome(
+                change,
+                "would_apply",
+                {
+                    "dry_run": True,
+                    "would": "jit_dag_settings_set",
+                    "native": "keeper_ai_settings.set_resource_jit_settings",
+                    "kwargs": {
+                        "resource_uid": record,
+                        "config_uid": config_uid,
+                        "jit_settings": settings_dict,
+                    },
+                },
+                keeper_uid=record,
+            )
+        )
+        return
+    try:
+        import importlib  # noqa: PLC0415
+
+        keeper_ai_settings = importlib.import_module(
+            "keepercommander.commands.pam_import.keeper_ai_settings"
+        )
+
+        params = provider._get_keeper_params()
+        provider._with_keeper_session_refresh(
+            lambda: keeper_ai_settings.set_resource_jit_settings(
+                params, record, config_uid, settings_dict
+            )
+        )
+        outcomes.append(
+            _outcome(
+                change,
+                change.kind.value,
+                {
+                    "dry_run": False,
+                    "native": "keeper_ai_settings.set_resource_jit_settings",
+                    "kwargs": {
+                        "resource_uid": record,
+                        "config_uid": config_uid,
+                        "jit_settings": settings_dict,
+                    },
+                },
+                keeper_uid=record,
+            )
+        )
+    except Exception:  # noqa: BLE001
+        return
+
+
+def remove_jit_dag_settings(
+    provider: Any,
+    change: Change,
+    dry_run: bool,
+    outcomes: list[ApplyOutcome],
+) -> None:
+    """Remove ``jit_settings`` from the PAM DAG DATA edge via ``keeper_ai_settings``."""
+    payload = _jit_payload(change)
+    jit_settings = payload.get("jit_settings") or payload.get("dag_jit_settings")
+    if not jit_settings and not payload.get("remove_jit_settings"):
+        return
+    record = _jit_target_record(change)
+    config_uid = _jit_config_uid(payload)
+    if not record or not config_uid:
+        return
+    if dry_run:
+        outcomes.append(
+            _outcome(
+                change,
+                "would_apply",
+                {
+                    "dry_run": True,
+                    "would": "jit_dag_settings_remove",
+                    "native": "keeper_ai_settings.remove_resource_jit_settings",
+                    "kwargs": {"resource_uid": record, "config_uid": config_uid},
+                },
+                keeper_uid=record,
+            )
+        )
+        return
+    try:
+        import importlib  # noqa: PLC0415
+
+        keeper_ai_settings = importlib.import_module(
+            "keepercommander.commands.pam_import.keeper_ai_settings"
+        )
+
+        params = provider._get_keeper_params()
+        provider._with_keeper_session_refresh(
+            lambda: keeper_ai_settings.remove_resource_jit_settings(params, record, config_uid)
+        )
+        outcomes.append(
+            _outcome(
+                change,
+                "delete",
+                {
+                    "dry_run": False,
+                    "native": "keeper_ai_settings.remove_resource_jit_settings",
+                    "kwargs": {"resource_uid": record, "config_uid": config_uid},
+                },
+                keeper_uid=record,
+            )
+        )
+    except Exception:  # noqa: BLE001
+        return
+
+
+def discover_jit_dag_settings(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
+    """Read PAM DAG ``jit_settings`` for resources declared in ``jit-access.v1``."""
+    if manifest_source is None:
+        return None
+    if hasattr(manifest_source, "model_dump"):
+        data = manifest_source.model_dump(mode="python", exclude_none=True, by_alias=True)
+    elif isinstance(manifest_source, Mapping):
+        data = dict(manifest_source)
+    else:
+        return None
+
+    policies = data.get("policies") or []
+    if not isinstance(policies, list) or not policies:
+        return None
+
+    targets: list[tuple[str, str]] = []
+    for pol in policies:
+        if not isinstance(pol, Mapping):
+            continue
+        cfg = _jit_config_uid(pol)
+        if not cfg:
+            continue
+        for res in pol.get("resources") or []:
+            if not isinstance(res, Mapping):
+                continue
+            uid = res.get("uid_ref") or res.get("record_uid") or res.get("resource_uid")
+            if uid not in (None, ""):
+                res_uid = _ref_leaf(str(uid), "keeper-vault:records:")
+                targets.append((res_uid, cfg))
+
+    if not targets:
+        return None
+
+    try:
+        import importlib  # noqa: PLC0415
+
+        keeper_ai_settings = importlib.import_module(
+            "keepercommander.commands.pam_import.keeper_ai_settings"
+        )
+    except ImportError:
+        return None
+
+    params = provider._get_keeper_params()
+    out: dict[str, Any] = {}
+    for res_uid, cfg_uid in targets:
+        try:
+            settings = keeper_ai_settings.get_resource_jit_settings(params, res_uid, cfg_uid)
+            if settings is not None:
+                out[res_uid] = dict(settings) if isinstance(settings, Mapping) else settings
+        except Exception:  # noqa: BLE001
+            continue
+    return out

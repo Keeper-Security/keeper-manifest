@@ -24,6 +24,7 @@ from keeper_manifest.providers._commander.pam_extended import (
     _pam_extended_change_name,
     _pam_extended_command_spec,
     _pam_extended_plan_changes,
+    _pam_extended_schedule_record_uid,
 )
 from keeper_manifest.providers._commander.rotation import (
     _rotation_change_record_uid,
@@ -316,6 +317,7 @@ class RotationHandler:
             for c in changes
             if c.resource_type == _PAM_EXTENDED_ROTATION_SCHEDULE
             and c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE)
+            and not _pam_extended_schedule_record_uid(c)
         ]
         if rotation_changes:
             first = rotation_changes[0]

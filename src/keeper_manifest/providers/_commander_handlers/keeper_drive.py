@@ -108,30 +108,58 @@ def _namespaced_ref(kind: str, uid_ref: str) -> str:
 
 
 def _resolve_keeper_drive_record_uid(kd_module: Any, params: Any, *identifiers: str) -> str | None:
+    candidates = _identifier_candidates(*identifiers)
     resolver = getattr(kd_module, "resolve_nested_share_record_uid", None)
     if not callable(resolver):
         resolver = getattr(kd_module, "resolve_kd_record_uid", None)
-    if not callable(resolver):
-        return None
-    for identifier in _identifier_candidates(*identifiers):
-        uid = resolver(params, identifier)
-        if uid:
-            return str(uid)
+    if callable(resolver):
+        for identifier in candidates:
+            uid = resolver(params, identifier)
+            if uid:
+                return str(uid)
+    # Direct fallback to Commander's in-memory nested_share_records / nested_share_record_data caches
+    for cache_attr in ("nested_share_record_data", "nested_share_records"):
+        cache = getattr(params, cache_attr, None)
+        if not isinstance(cache, Mapping):
+            continue
+        for identifier in candidates:
+            if identifier in cache:
+                return str(identifier)
+            target = identifier.casefold()
+            for r_uid, r_data in cache.items():
+                if not isinstance(r_data, Mapping):
+                    continue
+                r_title = str(r_data.get("title") or r_data.get("name") or "").strip()
+                if r_title and r_title.casefold() == target:
+                    return str(r_uid)
     return None
 
 
 def _resolve_keeper_drive_folder_uid(kd_module: Any, params: Any, *identifiers: str) -> str | None:
+    candidates = _identifier_candidates(*identifiers)
     resolver = getattr(kd_module, "resolve_nested_share_folder_uid", None)
     if not callable(resolver):
         resolver = getattr(kd_module, "resolve_kd_folder_uid", None)
     if not callable(resolver):
         resolver = getattr(kd_module, "resolve_folder_identifier", None)
-    if not callable(resolver):
-        return None
-    for identifier in _identifier_candidates(*identifiers):
-        uid = resolver(params, identifier)
-        if uid:
-            return str(uid)
+    if callable(resolver):
+        for identifier in candidates:
+            uid = resolver(params, identifier)
+            if uid:
+                return str(uid)
+    # Direct fallback to Commander's in-memory nested_share_folders cache
+    folders_cache = getattr(params, "nested_share_folders", None)
+    if isinstance(folders_cache, Mapping):
+        for identifier in candidates:
+            if identifier in folders_cache:
+                return str(identifier)
+            target = identifier.casefold()
+            for f_uid, f_data in folders_cache.items():
+                if not isinstance(f_data, Mapping):
+                    continue
+                f_name = str(f_data.get("name") or f_data.get("title") or "").strip()
+                if f_name and f_name.casefold() == target:
+                    return str(f_uid)
     return None
 
 

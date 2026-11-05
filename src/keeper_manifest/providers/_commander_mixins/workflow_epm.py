@@ -292,6 +292,70 @@ class _WorkflowEpmMixin:
         """Return live Universal Secrets Sync configs keyed by network record UID."""
         return self._workflow_epm_handler().discover_secrets_sync(manifest_source)
 
+    def discover_ai_policy(self, manifest_source: Any) -> dict[str, Any]:
+        """Read PAM DAG ``ai_settings`` for resources declared in ``keeper-ai-policy.v1``."""
+        return self._workflow_epm_handler().discover_ai_policy(manifest_source)
+
+    def apply_ai_policy_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``keeper-ai-policy.v1`` rows to PAM DAG via ``keeper_ai_settings``."""
+        return self._workflow_epm_handler().apply_ai_policy_plan(plan, dry_run=dry_run)
+
+    def discover_cloud_jit(self, manifest_source: Any) -> dict[str, Any]:
+        """Read cloud JIT state via Commander privileged access / workflow discovery."""
+        return self._workflow_epm_handler().discover_cloud_jit(manifest_source)
+
+    def apply_cloud_jit_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``cloud-jit.v1`` policies via PAM privileged access + workflow gates."""
+        return self._workflow_epm_handler().apply_cloud_jit_plan(plan, dry_run=dry_run)
+
+    def discover_itsm_gate(self, manifest_source: Any) -> dict[str, Any]:
+        """Read ITSM-gated PAM workflows."""
+        return self._workflow_epm_handler().discover_itsm_gate(manifest_source)
+
+    def apply_itsm_gate_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``itsm-approval-gate.v1`` via Commander ``pam workflow`` with ``require_ticket``."""
+        return self._workflow_epm_handler().apply_itsm_gate_plan(plan, dry_run=dry_run)
+
+    def discover_slack_gate(self, manifest_source: Any) -> dict[str, Any]:
+        """Read Slack-gated PAM workflows."""
+        return self._workflow_epm_handler().discover_slack_gate(manifest_source)
+
+    def apply_slack_gate_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``slack-approval-gate.v1`` via Commander ``pam workflow`` + ``AuditAlertAddCommand``."""
+        return self._workflow_epm_handler().apply_slack_gate_plan(plan, dry_run=dry_run)
+
+    def discover_db_access(self, manifest_source: Any) -> dict[str, Any]:
+        """Read DB access policies from target database records."""
+        return self._workflow_epm_handler().discover_db_access(manifest_source)
+
+    def apply_db_access_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``db-access-policy.v1`` via ``PAMConnectionEditCommand`` and ``pam workflow``."""
+        return self._workflow_epm_handler().apply_db_access_plan(plan, dry_run=dry_run)
+
+    def discover_pipeline_env(self, manifest_source: Any) -> dict[str, Any]:
+        """Read pipeline ephemeral environments."""
+        return self._workflow_epm_handler().discover_pipeline_env(manifest_source)
+
+    def apply_pipeline_env_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``pipeline-ephemeral-environment.v1`` via KSM client token + PAM workflow."""
+        return self._workflow_epm_handler().apply_pipeline_env_plan(plan, dry_run=dry_run)
+
+    def discover_mcp_binding(self, manifest_source: Any) -> dict[str, Any]:
+        """Read MCP secrets bindings via KSM state."""
+        return self._workflow_epm_handler().discover_mcp_binding(manifest_source)
+
+    def apply_mcp_binding_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``mcp-secrets-binding.v1`` via ``KSMCommand.add_app_share`` / ``remove_share``."""
+        return self._workflow_epm_handler().apply_mcp_binding_plan(plan, dry_run=dry_run)
+
+    def discover_spiffe(self, manifest_source: Any) -> dict[str, Any]:
+        """Read SPIFFE workload bindings."""
+        return self._workflow_epm_handler().discover_spiffe(manifest_source)
+
+    def apply_spiffe_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``spiffe-binding.v1`` workload bindings via KSM client registration."""
+        return self._workflow_epm_handler().apply_spiffe_plan(plan, dry_run=dry_run)
+
 
 __all__ = [
     "WorkflowEpmHandler",

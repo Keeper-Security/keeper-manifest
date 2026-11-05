@@ -81,6 +81,54 @@ from keeper_manifest.providers._commander_handlers.privileged_access import (
 from keeper_manifest.providers._commander_handlers.privileged_access import (
     discover_privileged_access as _privileged_discover_access,
 )
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_ai_policy_plan as _bridge_apply_ai_policy_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_cloud_jit_plan as _bridge_apply_cloud_jit_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_db_access_plan as _bridge_apply_db_access_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_itsm_gate_plan as _bridge_apply_itsm_gate_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_mcp_binding_plan as _bridge_apply_mcp_binding_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_pipeline_env_plan as _bridge_apply_pipeline_env_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_slack_gate_plan as _bridge_apply_slack_gate_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_spiffe_plan as _bridge_apply_spiffe_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_ai_policy as _bridge_discover_ai_policy,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_cloud_jit as _bridge_discover_cloud_jit,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_db_access as _bridge_discover_db_access,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_itsm_gate as _bridge_discover_itsm_gate,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_mcp_binding as _bridge_discover_mcp_binding,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_pipeline_env as _bridge_discover_pipeline_env,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_slack_gate as _bridge_discover_slack_gate,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_spiffe as _bridge_discover_spiffe,
+)
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
 )
@@ -104,6 +152,9 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_jit import (
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_jit import (
     apply_jit_workflow_gate as _jit_apply_workflow_gate,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_jit import (
+    discover_jit_dag_settings as _jit_discover_dag_settings,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_saas import (
     apply_saas_rotation_plan as _saas_apply_rotation_plan,
@@ -672,8 +723,11 @@ class WorkflowEpmHandler:
         """Return live Universal Secrets Sync configs keyed by network record UID."""
         return _uss_discover_secrets_sync(self, manifest_source)
 
-    def discover_jit(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
-        """Discover live PAM JIT sessions once Commander exposes the upstream API."""
+    def discover_jit(self, manifest_source: Any) -> dict[str, Any]:
+        """Discover live PAM JIT settings from PAM DAG when manifest_source has targets."""
+        dag_settings = _jit_discover_dag_settings(self, manifest_source)
+        if dag_settings is not None:
+            return dag_settings
         raise CapabilityError(
             reason=(
                 "jit-access discover requires Vendor PAM v0.2.0 JIT session list support "
@@ -684,8 +738,11 @@ class WorkflowEpmHandler:
             next_action=("upgrade Commander/Vendor PAM once `pam action jit --list` is available"),
         )
 
-    def discover_jit_access(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
-        """Discover live PAM JIT access policy sets once Commander exposes the API."""
+    def discover_jit_access(self, manifest_source: Any) -> dict[str, Any]:
+        """Discover live PAM JIT access policy sets from PAM DAG when manifest_source has targets."""
+        dag_settings = _jit_discover_dag_settings(self, manifest_source)
+        if dag_settings is not None:
+            return dag_settings
         raise CapabilityError(
             reason=(
                 "jit-access policy discover requires Vendor PAM v0.2.0 access-policy "
@@ -723,6 +780,38 @@ class WorkflowEpmHandler:
     def discover_connection_profile_m(self, manifest_source: Any) -> dict[str, Any]:
         """Read manifest-scoped PAM connection settings from target resource records."""
         return _connection_discover_profile(self, manifest_source)
+
+    def discover_ai_policy(self, manifest_source: Any) -> dict[str, Any]:
+        """Read PAM DAG ``ai_settings`` for resources declared in ``keeper-ai-policy.v1``."""
+        return _bridge_discover_ai_policy(self, manifest_source)
+
+    def discover_cloud_jit(self, manifest_source: Any) -> dict[str, Any]:
+        """Read cloud JIT state via Commander privileged access / workflow discovery."""
+        return _bridge_discover_cloud_jit(self, manifest_source)
+
+    def discover_itsm_gate(self, manifest_source: Any) -> dict[str, Any]:
+        """Read ITSM-gated PAM workflows."""
+        return _bridge_discover_itsm_gate(self, manifest_source)
+
+    def discover_slack_gate(self, manifest_source: Any) -> dict[str, Any]:
+        """Read Slack-gated PAM workflows."""
+        return _bridge_discover_slack_gate(self, manifest_source)
+
+    def discover_db_access(self, manifest_source: Any) -> dict[str, Any]:
+        """Read DB access policies from target database records."""
+        return _bridge_discover_db_access(self, manifest_source)
+
+    def discover_pipeline_env(self, manifest_source: Any) -> dict[str, Any]:
+        """Read pipeline ephemeral environments."""
+        return _bridge_discover_pipeline_env(self, manifest_source)
+
+    def discover_mcp_binding(self, manifest_source: Any) -> dict[str, Any]:
+        """Read MCP secrets bindings via KSM state."""
+        return _bridge_discover_mcp_binding(self, manifest_source)
+
+    def discover_spiffe(self, manifest_source: Any) -> dict[str, Any]:
+        """Read SPIFFE workload bindings."""
+        return _bridge_discover_spiffe(self, manifest_source)
 
     # ------------------------------------------------------------------ #
     # Apply helpers                                                        #
@@ -1128,6 +1217,38 @@ class WorkflowEpmHandler:
     ) -> list[ApplyOutcome]:
         """Apply keeper-privileged-access.v1 rows via Commander pam access verbs."""
         return _privileged_apply_access_plan(self, plan, dry_run=dry_run)
+
+    def apply_ai_policy_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``keeper-ai-policy.v1`` rows to PAM DAG via ``keeper_ai_settings``."""
+        return _bridge_apply_ai_policy_plan(self, plan, dry_run=dry_run)
+
+    def apply_cloud_jit_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``cloud-jit.v1`` policies via PAM privileged access + workflow gates."""
+        return _bridge_apply_cloud_jit_plan(self, plan, dry_run=dry_run)
+
+    def apply_itsm_gate_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``itsm-approval-gate.v1`` via Commander ``pam workflow`` with ``require_ticket``."""
+        return _bridge_apply_itsm_gate_plan(self, plan, dry_run=dry_run)
+
+    def apply_slack_gate_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``slack-approval-gate.v1`` via Commander ``pam workflow`` + ``AuditAlertAddCommand``."""
+        return _bridge_apply_slack_gate_plan(self, plan, dry_run=dry_run)
+
+    def apply_db_access_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``db-access-policy.v1`` via ``PAMConnectionEditCommand`` and ``pam workflow``."""
+        return _bridge_apply_db_access_plan(self, plan, dry_run=dry_run)
+
+    def apply_pipeline_env_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``pipeline-ephemeral-environment.v1`` via KSM client token + PAM workflow."""
+        return _bridge_apply_pipeline_env_plan(self, plan, dry_run=dry_run)
+
+    def apply_mcp_binding_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``mcp-secrets-binding.v1`` via ``KSMCommand.add_app_share`` / ``remove_share``."""
+        return _bridge_apply_mcp_binding_plan(self, plan, dry_run=dry_run)
+
+    def apply_spiffe_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``spiffe-binding.v1`` workload bindings via KSM client registration."""
+        return _bridge_apply_spiffe_plan(self, plan, dry_run=dry_run)
 
     def apply_ai_agent_plan(self, _plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Raise until the NHI / AI identity Commander surface GA (no declarative hooks yet)."""
