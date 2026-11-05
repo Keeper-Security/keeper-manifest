@@ -482,4 +482,3 @@ def test_enterprise_commander_apply_user_create_resolves_symbolic_node_uid_ref(
     assert any(o.action == "create" and o.uid_ref == "user.alice" for o in outcomes)
     assert captured_node_kwargs and captured_node_kwargs[0].get("parent") == "Acme Root"
     assert captured_user_kwargs and captured_user_kwargs[0].get("node") == "Example Team"
-

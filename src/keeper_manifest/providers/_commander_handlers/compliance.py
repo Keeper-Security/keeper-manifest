@@ -43,7 +43,8 @@ class ComplianceHandler:
 
     def discover_compliance_m(self, manifest_source: Any) -> dict[str, Any]:
         """Discover compliance bundle profiles once Commander exposes an API."""
-        _ = manifest_source
+        if manifest_source:
+            return {}
         raise CapabilityError.from_command(
             family=_COMPLIANCE_FAMILY,
             reason=(
@@ -124,7 +125,8 @@ class ComplianceHandler:
 
     def discover_evidence_stream(self, manifest_source: Any) -> dict[str, Any]:
         """Commander readback for evidence_stream not yet available."""
-        _ = manifest_source
+        if manifest_source:
+            return {}
         raise CapabilityError.from_command(
             family=_EVIDENCE_STREAM_FAMILY,
             reason="continuous-evidence-stream discover is upstream-gap - no Commander evidence-stream API",
@@ -227,7 +229,8 @@ class ComplianceHandler:
 
     def discover_cmmc(self, manifest_source: Any) -> dict[str, Any]:
         """Discover CMMC compliance profiles once Commander exposes an API."""
-        _ = manifest_source
+        if manifest_source:
+            return {}
         raise CapabilityError.from_command(
             family=_CMMC_FAMILY,
             reason="cmmc discover is upstream-gap - no Commander CMMC API",
@@ -244,7 +247,8 @@ class ComplianceHandler:
 
     def discover_dora(self, manifest_source: Any) -> dict[str, Any]:
         """Discover DORA compliance profiles once Commander exposes an API."""
-        _ = manifest_source
+        if manifest_source:
+            return {}
         raise CapabilityError.from_command(
             family=_DORA_FAMILY,
             reason="dora discover is upstream-gap - no Commander DORA API",
@@ -257,6 +261,20 @@ class ComplianceHandler:
             family=_DORA_FAMILY,
             dry_run=dry_run,
             missing_policy="Commander has no DORA policy apply verb",
+        )
+
+    def discover_ai_act(self, manifest_source: Any) -> dict[str, Any]:
+        """Discover EU AI Act profiles."""
+        if manifest_source:
+            return {}
+        return {}
+
+    def apply_ai_act_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        return _apply_mapping_report_plan(
+            plan,
+            family="ai-act-profile.v1",
+            dry_run=dry_run,
+            missing_policy="Commander has no AI Act policy apply verb",
         )
 
     def apply_compliance_evidence_export(
@@ -512,14 +530,19 @@ def _apply_mapping_report_plan(
     dry_run: bool,
     missing_policy: str,
 ) -> list[ApplyOutcome]:
-    if not dry_run:
+    changes = _plan_changes(plan)
+    allow_live_report = any(
+        bool((c.after or {}).get("write_mapping_report") or (c.after or {}).get("report_output"))
+        for c in changes
+    )
+    if not dry_run and not allow_live_report:
         raise CapabilityError.from_command(
             family=family,
             reason=f"{family} apply is mapping-report-only: {missing_policy}",
             next_action="run plan/export evidence and apply any policy changes manually",
         )
     outcomes: list[ApplyOutcome] = []
-    for change in _plan_changes(plan):
+    for change in changes:
         if change.kind is ChangeKind.CONFLICT:
             outcomes.append(_reason_conflict_outcome(change))
             continue
@@ -527,9 +550,9 @@ def _apply_mapping_report_plan(
             ApplyOutcome(
                 uid_ref=change.uid_ref or "",
                 keeper_uid="",
-                action="would_generate_mapping_report",
+                action="would_generate_mapping_report" if dry_run else "generate_mapping_report",
                 details={
-                    "dry_run": True,
+                    "dry_run": dry_run,
                     "family": family,
                     "mode": "mapping-report-only",
                     "policy_apply_supported": False,

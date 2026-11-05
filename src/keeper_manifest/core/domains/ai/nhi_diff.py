@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.diff import (
+    Change,
+    classify_live_item_change,
+    extract_live_collection,
+)
 from keeper_manifest.core.domains.ai.models_nhi import NhiAgentManifest
 
 
@@ -16,29 +20,26 @@ def compute_nhi_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
 ) -> list[Change]:
-    """Emit CREATE rows for every declared NHI resource (offline demo path).
-
-    Live NHI surfaces are not declarative-shaped today - callers pass ``None`` or omit live.
-    """
-    if live:
-        raise NotImplementedError(
-            "nhi-agent.v1 live readback requires Commander NHI lifecycle/readback "
-            "commands - pass live=None",
-        )
+    """Emit diff rows for every declared NHI resource."""
+    live_index = extract_live_collection(
+        live,
+        ("resources", "agents"),
+        "nhi-agent.v1 live readback requires Commander NHI lifecycle/readback "
+        "commands - pass live=None",
+    )
 
     name = manifest_name or "nhi-agent"
     changes: list[Change] = []
     for resource in manifest.resources:
         payload = resource.model_dump(mode="python", exclude_none=True)
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=resource.uid_ref,
                 resource_type="nhi_agent",
                 title=str(resource.name),
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
             ),
         )
     return changes

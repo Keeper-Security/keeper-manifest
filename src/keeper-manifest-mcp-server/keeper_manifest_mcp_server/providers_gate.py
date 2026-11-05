@@ -69,10 +69,7 @@ def validate_mcp_string(
         raise ValueError(f"invalid {field}: must be a non-empty string")
     if len(value) > max_len:
         raise ValueError(f"invalid {field}: exceeds maximum length ({max_len})")
-    if any(
-        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"}
-        for ch in value
-    ):
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"} for ch in value):
         raise ValueError(f"invalid {field}: contains control characters")
     return value
 
@@ -110,9 +107,7 @@ def _provider_error(provider: Any) -> dict[str, Any] | None:
     if normalized in _allowed_providers():
         return None
     return {
-        "error": (
-            f"provider '{normalized}' not allowed; set {_LIVE_PROVIDER_OPT_IN}=1 to enable live providers"
-        ),
+        "error": (f"provider '{normalized}' not allowed; set {_LIVE_PROVIDER_OPT_IN}=1 to enable live providers"),
         "redacted": True,
     }
 

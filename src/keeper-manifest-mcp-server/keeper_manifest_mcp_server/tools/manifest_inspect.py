@@ -25,9 +25,7 @@ def list_records(
         checked_offset = validate_mcp_int(offset, field="offset")
         clamped_limit = max(1, min(checked_limit, 500))
         clamped_offset = max(0, checked_offset)
-        all_records = MockProvider.from_path(manifest_path).list_records(
-            scope=checked_scope, kind=checked_kind
-        )
+        all_records = MockProvider.from_path(manifest_path).list_records(scope=checked_scope, kind=checked_kind)
         sliced = all_records[clamped_offset : clamped_offset + clamped_limit]
         return {
             "records": sliced,

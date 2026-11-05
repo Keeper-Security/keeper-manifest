@@ -462,10 +462,7 @@ def supports_rdp_drive_redirection_path() -> bool:
             return True
     try:
         sig = inspect.signature(model_cls.__init__)
-        if (
-            "driveRedirectionPath" in sig.parameters
-            or "drive_redirection_path" in sig.parameters
-        ):
+        if "driveRedirectionPath" in sig.parameters or "drive_redirection_path" in sig.parameters:
             return True
     except (TypeError, ValueError):
         pass

@@ -93,9 +93,7 @@ def test_extract_live_marker_from_mapping_variants() -> None:
 
     # When include_custom_fields=False, custom_fields is ignored
     assert (
-        vault_diff_helpers._extract_live_marker(
-            row_with_custom_list, include_custom_fields=False
-        )
+        vault_diff_helpers._extract_live_marker(row_with_custom_list, include_custom_fields=False)
         is None
     )
 
@@ -149,9 +147,7 @@ def test_live_keeper_uid_and_unwrap_row_payload() -> None:
         "title": "Top Title",
         "payload": {"login": "bob"},
     }
-    assert (
-        vault_diff_helpers._live_keeper_uid(row_wrapped, ("record_uid",)) == "UID-REC"
-    )
+    assert vault_diff_helpers._live_keeper_uid(row_wrapped, ("record_uid",)) == "UID-REC"
     assert vault_diff_helpers._unwrap_row_payload(row_wrapped, ("title",)) == {
         "login": "bob",
         "title": "Top Title",
@@ -233,14 +229,8 @@ def test_pam_stage4_gateway_check_variants() -> None:
             marker=None,
         )
     ]
-    assert (
-        _validate_stages._pam_stage4_gateway_check(manifest, live_ok, as_json=True)
-        is False
-    )
-    assert (
-        _validate_stages._pam_stage4_gateway_check(manifest, [], as_json=True)
-        is True
-    )
+    assert _validate_stages._pam_stage4_gateway_check(manifest, live_ok, as_json=True) is False
+    assert _validate_stages._pam_stage4_gateway_check(manifest, [], as_json=True) is True
 
 
 def test_validate_stages_resolves_monkeypatched_cmd_validate_symbols(
@@ -289,9 +279,7 @@ def test_parse_commander_json_rows_shared_helper() -> None:
     ]
 
     raw_wrapped_sf = json.dumps({"shared_folders": [{"shared_folder_uid": "SF1"}]})
-    assert vault_health._parse_shared_folder_list(raw_wrapped_sf) == [
-        {"shared_folder_uid": "SF1"}
-    ]
+    assert vault_health._parse_shared_folder_list(raw_wrapped_sf) == [{"shared_folder_uid": "SF1"}]
 
     with pytest.raises(CapabilityError, match="list-records returned non-JSON stdout"):
         vault_health._parse_list_records("{not-valid-json")

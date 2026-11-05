@@ -1443,4 +1443,128 @@ def _field_diff(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     return sorted(changed)
 
 
-__all__ = ["Change", "ChangeKind", "CollisionError", "ConflictError", "compute_diff"]
+def extract_live_collection(
+    live: Mapping[str, Any] | None,
+    allowed_keys: tuple[str, ...],
+    error_message: str,
+) -> dict[str, dict[str, Any]]:
+    """Index a live snapshot collection by uid_ref/name/id, raising NotImplementedError on unknown keys."""
+    if not live:
+        return {}
+    if not isinstance(live, Mapping) or not any(k in live for k in allowed_keys):
+        raise NotImplementedError(error_message)
+    indexed: dict[str, dict[str, Any]] = {}
+    for key in allowed_keys:
+        raw = live.get(key)
+        if isinstance(raw, Mapping):
+            # Support both dict-of-dicts and single-object blocks (e.g. webhook)
+            if any(isinstance(v, Mapping) for v in raw.values()) and not any(
+                k in raw for k in ("uid_ref", "name", "source", "finding_rules")
+            ):
+                for k, v in raw.items():
+                    if isinstance(v, Mapping):
+                        indexed[str(k)] = dict(v)
+            else:
+                indexed[key] = dict(raw)
+                for id_key in ("uid_ref", "name", "source"):
+                    val = raw.get(id_key)
+                    if val not in (None, ""):
+                        indexed[str(val)] = dict(raw)
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, Mapping):
+                    row = dict(item)
+                    for id_key in (
+                        "uid_ref",
+                        "name",
+                        "server_name",
+                        "mcp_server_id",
+                        "spiffe_id",
+                        "practice_id",
+                        "article",
+                        "control_id",
+                        "repo",
+                        "framework",
+                        "uid",
+                        "record_uid",
+                    ):
+                        val = row.get(id_key)
+                        if val not in (None, ""):
+                            indexed[str(val)] = row
+                elif isinstance(item, str) and item:
+                    indexed[item] = {"value": item, "repo": item, "framework": item}
+    return indexed
+
+
+def classify_live_item_change(
+    *,
+    uid_ref: str,
+    resource_type: str,
+    title: str,
+    payload: dict[str, Any],
+    manifest_name: str,
+    live_index: Mapping[str, dict[str, Any]],
+    match_keys: tuple[str, ...] = (),
+) -> Change:
+    """Return CREATE, NOOP, or UPDATE Change against ``live_index``."""
+    live_row: dict[str, Any] | None = live_index.get(uid_ref)
+    if live_row is None:
+        for mk in (*match_keys, title):
+            if mk and mk in live_index:
+                live_row = live_index[mk]
+                break
+    if live_row is None:
+        return Change(
+            kind=ChangeKind.CREATE,
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            title=title,
+            before={},
+            after=payload,
+            manifest_name=manifest_name,
+        )
+    keeper_uid = (
+        str(
+            live_row.get("keeper_uid")
+            or live_row.get("record_uid")
+            or live_row.get("app_uid")
+            or live_row.get("uid")
+            or ""
+        )
+        or None
+    )
+    compared = [k for k in payload if k not in ("uid_ref", "mode")]
+    matches = not compared or all(live_row.get(k) == payload[k] for k in compared)
+    if matches:
+        return Change(
+            kind=ChangeKind.NOOP,
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            title=title,
+            keeper_uid=keeper_uid,
+            before=dict(live_row),
+            after=payload,
+            reason="no drift",
+            manifest_name=manifest_name,
+        )
+    return Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        title=title,
+        keeper_uid=keeper_uid,
+        before=dict(live_row),
+        after=payload,
+        manifest_name=manifest_name,
+    )
+
+
+__all__ = [
+    "Change",
+    "ChangeKind",
+    "CollisionError",
+    "ConflictError",
+    "classify_live_item_change",
+    "compute_diff",
+    "extract_live_collection",
+]

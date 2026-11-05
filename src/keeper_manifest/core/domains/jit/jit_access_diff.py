@@ -19,7 +19,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.diff import (
+    Change,
+    ChangeKind,
+    classify_live_item_change,
+    extract_live_collection,
+)
 from keeper_manifest.core.domains.jit.models_jit import JitManifestV1
 from keeper_manifest.core.preview import preview_is_enabled
 
@@ -41,24 +46,13 @@ def compute_jit_access_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,  # noqa: ARG001 - reserved for future live-readback
 ) -> list[Change]:
-    """Compute the plan diff for a ``jit-access.v1`` manifest.
-
-    Returns a list of :class:`~keeper_manifest.core.diff.Change` rows.  Each declared policy
-    produces a CREATE row (one per resource uid_ref within the policy).  When a
-    policy sets ``rotation_on_release`` and the preview gate is not bypassed, an
-    additional CONFLICT row is emitted for that policy.
-
-    Args:
-        manifest: Typed ``JitManifestV1`` instance.
-        live: Reserved; pass ``None``.  Live JIT read-back is not implemented.
-        manifest_name: Override for the manifest name used in Change rows.
-        allow_delete: Reserved; has no effect in the current offline-only path.
-    """
-    if live is not None:
-        raise NotImplementedError(
-            "jit-access.v1 live readback requires Vendor PAM JIT policy lifecycle "
-            "and request/approve/revoke readback APIs - pass live=None",
-        )
+    """Compute the plan diff for a ``jit-access.v1`` manifest."""
+    live_index = extract_live_collection(
+        live,
+        ("policies", "jit_policies", "resources"),
+        "jit-access.v1 live readback requires Vendor PAM JIT policy lifecycle "
+        "and request/approve/revoke readback APIs - pass live=None",
+    )
 
     name = manifest_name or manifest.name
     changes: list[Change] = []
@@ -88,13 +82,13 @@ def compute_jit_access_diff(
 
             owners[uid_ref] = policy.name
             changes.append(
-                Change(
-                    kind=ChangeKind.CREATE,
+                classify_live_item_change(
                     uid_ref=uid_ref,
                     resource_type="jit_access",
                     title=policy.name,
-                    after=policy_payload,
+                    payload=policy_payload,
                     manifest_name=name,
+                    live_index=live_index,
                 )
             )
 

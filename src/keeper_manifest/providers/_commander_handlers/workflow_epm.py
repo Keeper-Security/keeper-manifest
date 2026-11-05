@@ -82,10 +82,28 @@ from keeper_manifest.providers._commander_handlers.privileged_access import (
     discover_privileged_access as _privileged_discover_access,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_agent_kit_m_plan as _bridge_apply_agent_kit_m_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_agent_memory_policy_plan as _bridge_apply_agent_memory_policy_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_agentic_skill_policy_plan as _bridge_apply_agentic_skill_policy_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_ai_agent_plan as _bridge_apply_ai_agent_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_ai_policy_plan as _bridge_apply_ai_policy_plan,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_ai_token_plan as _bridge_apply_ai_token_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_cloud_jit_plan as _bridge_apply_cloud_jit_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_cspm_plan as _bridge_apply_cspm_plan,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_db_access_plan as _bridge_apply_db_access_plan,
@@ -94,10 +112,22 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_itsm_gate_plan as _bridge_apply_itsm_gate_plan,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_mcp_allowlist_plan as _bridge_apply_mcp_allowlist_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_mcp_binding_plan as _bridge_apply_mcp_binding_plan,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_nhi_plan as _bridge_apply_nhi_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_pipeline_env_plan as _bridge_apply_pipeline_env_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_pqc_plan as _bridge_apply_pqc_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_secret_scanner_plan as _bridge_apply_secret_scanner_plan,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_slack_gate_plan as _bridge_apply_slack_gate_plan,
@@ -106,10 +136,31 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_spiffe_plan as _bridge_apply_spiffe_plan,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    apply_trust_chain_plan as _bridge_apply_trust_chain_plan,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_agent_kit_m as _bridge_discover_agent_kit_m,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_agent_memory_policy as _bridge_discover_agent_memory_policy,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_agentic_skill_policy as _bridge_discover_agentic_skill_policy,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_ai_agent as _bridge_discover_ai_agent,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_ai_policy as _bridge_discover_ai_policy,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_ai_token as _bridge_discover_ai_token,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_cloud_jit as _bridge_discover_cloud_jit,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_cspm as _bridge_discover_cspm,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_db_access as _bridge_discover_db_access,
@@ -118,16 +169,31 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_itsm_gate as _bridge_discover_itsm_gate,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_mcp_allowlist as _bridge_discover_mcp_allowlist,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_mcp_binding as _bridge_discover_mcp_binding,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_nhi as _bridge_discover_nhi,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_pipeline_env as _bridge_discover_pipeline_env,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_pqc as _bridge_discover_pqc,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_secret_scanner as _bridge_discover_secret_scanner,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_slack_gate as _bridge_discover_slack_gate,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     discover_spiffe as _bridge_discover_spiffe,
+)
+from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+    discover_trust_chain as _bridge_discover_trust_chain,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
@@ -753,8 +819,11 @@ class WorkflowEpmHandler:
             next_action=("upgrade Commander/Vendor PAM once `pam action jit-access` is available"),
         )
 
-    def discover_ai_agent(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
-        """Discover AI agent configurations once Commander exposes the AI Agent API."""
+    def discover_ai_agent(self, manifest_source: Any) -> dict[str, Any]:
+        """Discover AI agent configurations from KSM/record_cache or raise when None."""
+        discovered = _bridge_discover_ai_agent(self, manifest_source)
+        if discovered is not None:
+            return discovered
         raise CapabilityError(
             reason=(
                 "ai-agent discover requires a Keeper AI Agent lifecycle API. "
@@ -765,8 +834,11 @@ class WorkflowEpmHandler:
             next_action="track Keeper NHI / AI governance roadmap and recheck when the lifecycle writer ships",
         )
 
-    def discover_nhi(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
-        """Discover NHI agent configurations once Commander exposes the NHI API."""
+    def discover_nhi(self, manifest_source: Any) -> dict[str, Any]:
+        """Discover NHI agent configurations from KSM/record_cache or raise when None."""
+        discovered = _bridge_discover_nhi(self, manifest_source)
+        if discovered is not None:
+            return discovered
         raise CapabilityError(
             reason=(
                 "nhi-agent discover requires a Keeper NHI PAM identity lifecycle API. "
@@ -812,6 +884,42 @@ class WorkflowEpmHandler:
     def discover_spiffe(self, manifest_source: Any) -> dict[str, Any]:
         """Read SPIFFE workload bindings."""
         return _bridge_discover_spiffe(self, manifest_source)
+
+    def discover_ai_token(self, manifest_source: Any) -> dict[str, Any]:
+        """Read AI tokens from KSM/record_cache."""
+        return _bridge_discover_ai_token(self, manifest_source)
+
+    def discover_pqc(self, manifest_source: Any) -> dict[str, Any]:
+        """Read PQC policies from record_cache."""
+        return _bridge_discover_pqc(self, manifest_source)
+
+    def discover_trust_chain(self, manifest_source: Any) -> dict[str, Any]:
+        """Read AI agent trust chains from record_cache."""
+        return _bridge_discover_trust_chain(self, manifest_source)
+
+    def discover_cspm(self, manifest_source: Any) -> dict[str, Any]:
+        """Read CSPM remediation policies from record_cache."""
+        return _bridge_discover_cspm(self, manifest_source)
+
+    def discover_secret_scanner(self, manifest_source: Any) -> dict[str, Any]:
+        """Read secret scanner bridges from record_cache."""
+        return _bridge_discover_secret_scanner(self, manifest_source)
+
+    def discover_agent_kit_m(self, manifest_source: Any) -> dict[str, Any]:
+        """Read Keeper Agent Kit definitions from record_cache."""
+        return _bridge_discover_agent_kit_m(self, manifest_source)
+
+    def discover_agentic_skill_policy(self, manifest_source: Any) -> dict[str, Any]:
+        """Read agentic skill policies from record_cache."""
+        return _bridge_discover_agentic_skill_policy(self, manifest_source)
+
+    def discover_agent_memory_policy(self, manifest_source: Any) -> dict[str, Any]:
+        """Read agent memory policies from record_cache."""
+        return _bridge_discover_agent_memory_policy(self, manifest_source)
+
+    def discover_mcp_allowlist(self, manifest_source: Any) -> dict[str, Any]:
+        """Read MCP server allowlists from record_cache."""
+        return _bridge_discover_mcp_allowlist(self, manifest_source)
 
     # ------------------------------------------------------------------ #
     # Apply helpers                                                        #
@@ -1250,9 +1358,51 @@ class WorkflowEpmHandler:
         """Apply ``spiffe-binding.v1`` workload bindings via KSM client registration."""
         return _bridge_apply_spiffe_plan(self, plan, dry_run=dry_run)
 
+    def apply_ai_token_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``ai-token.v1`` via KSM client token registration."""
+        return _bridge_apply_ai_token_plan(self, plan, dry_run=dry_run)
+
+    def apply_pqc_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``pqc-policy.v1`` via Commander bridge."""
+        return _bridge_apply_pqc_plan(self, plan, dry_run=dry_run)
+
+    def apply_trust_chain_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``ai-agent-trust-chain.v1`` via Commander bridge."""
+        return _bridge_apply_trust_chain_plan(self, plan, dry_run=dry_run)
+
+    def apply_cspm_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``cspm-remediation.v1`` via Commander bridge."""
+        return _bridge_apply_cspm_plan(self, plan, dry_run=dry_run)
+
+    def apply_secret_scanner_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``secret-scanner-bridge.v1`` via Commander bridge."""
+        return _bridge_apply_secret_scanner_plan(self, plan, dry_run=dry_run)
+
+    def apply_agent_kit_m_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``keeper-agent-kit.v1`` via Commander bridge."""
+        return _bridge_apply_agent_kit_m_plan(self, plan, dry_run=dry_run)
+
+    def apply_agentic_skill_policy_plan(
+        self, plan: Plan, *, dry_run: bool = False
+    ) -> list[ApplyOutcome]:
+        """Apply ``agentic-skill-policy.v1`` via Commander bridge."""
+        return _bridge_apply_agentic_skill_policy_plan(self, plan, dry_run=dry_run)
+
+    def apply_agent_memory_policy_plan(
+        self, plan: Plan, *, dry_run: bool = False
+    ) -> list[ApplyOutcome]:
+        """Apply ``agent-memory-policy.v1`` via Commander bridge."""
+        return _bridge_apply_agent_memory_policy_plan(self, plan, dry_run=dry_run)
+
+    def apply_mcp_allowlist_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
+        """Apply ``mcp-server-allowlist.v1`` via Commander bridge."""
+        return _bridge_apply_mcp_allowlist_plan(self, plan, dry_run=dry_run)
+
     def apply_ai_agent_plan(self, _plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
-        """Raise until the NHI / AI identity Commander surface GA (no declarative hooks yet)."""
-        _ = dry_run
+        """Apply ``ai-agent.v1`` via KSM client + scope share bridge when target fields exist."""
+        outcomes = _bridge_apply_ai_agent_plan(self, _plan, dry_run=dry_run)
+        if outcomes is not None:
+            return outcomes
         raise CapabilityError(
             reason=(
                 "ai-agent.v1 declarative apply is unavailable: the schema aligns with "
@@ -1262,8 +1412,10 @@ class WorkflowEpmHandler:
         )
 
     def apply_nhi_plan(self, _plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
-        """Raise until NHI declarative Commander hooks GA (upstream product dependency)."""
-        _ = dry_run
+        """Apply ``nhi-agent.v1`` via KSM client + scope share bridge when target fields exist."""
+        outcomes = _bridge_apply_nhi_plan(self, _plan, dry_run=dry_run)
+        if outcomes is not None:
+            return outcomes
         raise CapabilityError(
             reason=(
                 "nhi-agent.v1 declarative apply is unavailable: the schema aligns with "

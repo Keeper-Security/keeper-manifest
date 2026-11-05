@@ -49,6 +49,7 @@ _SSO_CLOUD_SP_MODULE = "keepercommander.commands.sso_cloud.sp_commands"
 _SSO_CLOUD_CONFIG_MODULE = "keepercommander.commands.sso_cloud.config_commands"
 _SSO_CLOUD_METADATA_MODULE = "keepercommander.commands.sso_cloud.metadata_commands"
 _SSO_CLOUD_MIXIN_MODULE = "keepercommander.commands.sso_cloud.mixin"
+_EMAIL_CONFIG_MODULE = "keepercommander.commands.email_commands"
 
 # ---------------------------------------------------------------------------
 # Type aliases for injected callables
@@ -301,6 +302,9 @@ class IntegrationsHandler:
                 continue
             if change.resource_type == "identity_sso_provider":
                 outcomes.append(self._apply_identity_sso_provider(change, dry_run=dry_run))
+                continue
+            if change.resource_type == "identity_outbound_email":
+                outcomes.append(self._apply_identity_outbound_email(change, dry_run=dry_run))
                 continue
             outcomes.append(
                 _noop(change, dry_run=dry_run, reason="identity object is declaration-only")
@@ -736,6 +740,61 @@ class IntegrationsHandler:
         if metadata_url:
             self._upload_sso_metadata(change, target=target, metadata_url=metadata_url)
         return _applied(change, "update", target, {"target": target, "settings": list(settings)})
+
+    def _apply_identity_outbound_email(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+        payload = _payload_for(change)
+        target_name = str(
+            payload.get("name")
+            or payload.get("from_address")
+            or change.uid_ref
+            or change.title
+            or "outbound_email"
+        )
+        kwargs: dict[str, Any] = {
+            "name": target_name,
+            "provider": str(payload.get("provider") or "smtp"),
+            "sender_email": str(payload.get("from_address") or ""),
+        }
+        if payload.get("reply_to"):
+            kwargs["sender_name"] = str(payload["reply_to"])
+        if payload.get("smtp_host"):
+            kwargs["smtp_host"] = str(payload["smtp_host"])
+        if payload.get("smtp_port"):
+            kwargs["smtp_port"] = int(payload["smtp_port"])
+        if change.kind is ChangeKind.DELETE:
+            del_kwargs = {"config": target_name, "force": True}
+            if dry_run:
+                return _would(change, "email_config_delete", del_kwargs)
+            self._run_command(
+                module_name=_EMAIL_CONFIG_MODULE,
+                command_name="EmailConfigDeleteCommand",
+                kwargs=del_kwargs,
+                change=change,
+                failure_label="keeper-integrations-identity.v1 email-config delete",
+                next_action="upgrade keepercommander to 18.0.0+ with email-config commands",
+            )
+            return _applied(change, "delete", target_name, del_kwargs)
+        cmd_name = (
+            "EmailConfigCreateCommand"
+            if change.kind is ChangeKind.CREATE
+            else "EmailConfigUpdateCommand"
+        )
+        would_name = (
+            "email_config_create" if change.kind is ChangeKind.CREATE else "email_config_update"
+        )
+        if cmd_name == "EmailConfigUpdateCommand":
+            kwargs["config"] = target_name
+        if dry_run:
+            return _would(change, would_name, kwargs)
+        self._run_command(
+            module_name=_EMAIL_CONFIG_MODULE,
+            command_name=cmd_name,
+            kwargs=kwargs,
+            change=change,
+            failure_label=f"keeper-integrations-identity.v1 email-config {change.kind.value}",
+            next_action="upgrade keepercommander to 18.0.0+ with email-config commands",
+        )
+        return _applied(change, change.kind.value, target_name, kwargs)
 
     def _apply_integration_api_key(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         api_change = _api_key_change(change)

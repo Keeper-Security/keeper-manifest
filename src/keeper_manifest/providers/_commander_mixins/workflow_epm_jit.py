@@ -281,23 +281,27 @@ def apply_jit_access_plan(
             apply_jit_user_provision(provider, change, dry_run, command_classes, outcomes)
             apply_jit_dag_settings(provider, change, dry_run, outcomes)
             if _jit_rotation_requested(change):
-                outcomes.append(
-                    _outcome(
-                        change,
-                        "noop",
-                        {
-                            "dry_run": dry_run,
-                            "workaround": _JIT_WORKAROUND,
-                            "native": "pam action rotate",
-                            "reason": (
-                                "rotation_on_release is documented for the workaround; "
-                                "automatic release-time trigger requires Commander 18.x "
-                                "Vendor PAM lifecycle support"
-                            ),
-                            "commander_18x_gap": _JIT_COMMANDER_18X_GAP,
-                        },
+                payload = _jit_payload(change)
+                if payload.get("rotation_record_uid") or payload.get("pam_user_record_uid"):
+                    apply_jit_release_rotation(provider, change, dry_run, command_classes, outcomes)
+                else:
+                    outcomes.append(
+                        _outcome(
+                            change,
+                            "noop",
+                            {
+                                "dry_run": dry_run,
+                                "workaround": _JIT_WORKAROUND,
+                                "native": "pam action rotate",
+                                "reason": (
+                                    "rotation_on_release is documented for the workaround; "
+                                    "automatic release-time trigger requires Commander 18.x "
+                                    "Vendor PAM lifecycle support"
+                                ),
+                                "commander_18x_gap": _JIT_COMMANDER_18X_GAP,
+                            },
+                        )
                     )
-                )
             continue
 
         if change.kind is ChangeKind.DELETE:
@@ -617,6 +621,12 @@ def apply_jit_dag_settings(
     """Persist ``jit_settings`` onto the PAM DAG DATA edge via ``keeper_ai_settings``."""
     payload = _jit_payload(change)
     jit_settings = payload.get("jit_settings") or payload.get("dag_jit_settings")
+    if (
+        (not isinstance(jit_settings, Mapping) or not jit_settings)
+        and not dry_run
+        and isinstance(payload.get("rotation_on_release"), Mapping)
+    ):
+        jit_settings = {"rotation_on_release": dict(payload["rotation_on_release"])}
     if not isinstance(jit_settings, Mapping) or not jit_settings:
         return
     record = _jit_target_record(change)
@@ -764,7 +774,7 @@ def discover_jit_dag_settings(provider: Any, manifest_source: Any) -> dict[str, 
                 targets.append((res_uid, cfg))
 
     if not targets:
-        return None
+        return {}
 
     try:
         import importlib  # noqa: PLC0415

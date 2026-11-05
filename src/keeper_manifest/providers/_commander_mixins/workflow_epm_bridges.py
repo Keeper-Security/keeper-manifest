@@ -216,6 +216,33 @@ def apply_ai_policy_plan(
     return outcomes
 
 
+def _discover_from_record_cache(
+    provider: Any,
+    manifest_source: Any,
+    collection_key: str,
+    uid_keys: tuple[str, ...],
+) -> dict[str, Any]:
+    """Match declared manifest items against ``params.record_cache`` when available."""
+    data = _source_dict(manifest_source)
+    items = data.get(collection_key) or []
+    params = provider._get_keeper_params()
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(items, list) or not isinstance(record_cache, Mapping) or not record_cache:
+        return {}
+    matched: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        for key in uid_keys:
+            candidate = _clean_ref(item.get(key))
+            if candidate and candidate in record_cache:
+                row = dict(item)
+                row["record_uid"] = candidate
+                matched.append(row)
+                break
+    return {collection_key: matched} if matched else {}
+
+
 # ---------------------------------------------------------------------------
 # 2. cloud-jit.v1 -> PAMAccessUserProvisionCommand + WorkflowCreateCommand
 # ---------------------------------------------------------------------------
@@ -223,10 +250,12 @@ def apply_ai_policy_plan(
 
 def discover_cloud_jit(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read cloud JIT state via Commander privileged access / workflow discovery."""
-    _ = manifest_source
-    params = provider._get_keeper_params()
-    _ = params
-    return {}
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "policies",
+        ("keeper_pam_uid_ref", "record_uid_ref", "resource_uid_ref", "record_uid", "uid_ref"),
+    )
 
 
 def apply_cloud_jit_plan(
@@ -344,10 +373,12 @@ def apply_cloud_jit_plan(
 
 def discover_itsm_gate(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read ITSM-gated PAM workflows."""
-    _ = manifest_source
-    params = provider._get_keeper_params()
-    _ = params
-    return {}
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "gates",
+        ("record_uid_ref", "resource_uid_ref", "record_uid", "uid_ref"),
+    )
 
 
 def apply_itsm_gate_plan(
@@ -436,10 +467,12 @@ def apply_itsm_gate_plan(
 
 def discover_slack_gate(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read Slack-gated PAM workflows."""
-    _ = manifest_source
-    params = provider._get_keeper_params()
-    _ = params
-    return {}
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "gates",
+        ("record_uid_ref", "resource_uid_ref", "record_uid", "uid_ref"),
+    )
 
 
 def apply_slack_gate_plan(
@@ -546,10 +579,12 @@ def apply_slack_gate_plan(
 
 def discover_db_access(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read DB access policies from target database records."""
-    _ = manifest_source
-    params = provider._get_keeper_params()
-    _ = params
-    return {}
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "rules",
+        ("database_record_uid_ref", "record_uid_ref", "resource_uid_ref", "record_uid", "uid_ref"),
+    )
 
 
 def apply_db_access_plan(
@@ -654,10 +689,12 @@ def apply_db_access_plan(
 
 def discover_pipeline_env(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read pipeline ephemeral environments."""
-    _ = manifest_source
-    params = provider._get_keeper_params()
-    _ = params
-    return {}
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "environments",
+        ("ksm_app_uid", "ksm_app_uid_ref", "app_uid", "uid_ref"),
+    )
 
 
 def apply_pipeline_env_plan(
@@ -737,10 +774,12 @@ def apply_pipeline_env_plan(
 
 def discover_mcp_binding(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read MCP secrets bindings via KSM state."""
-    _ = manifest_source
-    params = provider._get_keeper_params()
-    _ = params
-    return {}
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "servers",
+        ("ksm_app_uid", "ksm_app_uid_ref", "app_uid", "uid_ref"),
+    )
 
 
 def apply_mcp_binding_plan(
@@ -836,10 +875,12 @@ def apply_mcp_binding_plan(
 
 def discover_spiffe(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read SPIFFE bindings."""
-    _ = manifest_source
-    params = provider._get_keeper_params()
-    _ = params
-    return {}
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "rules",
+        ("ksm_app_uid", "ksm_app_uid_ref", "app_uid", "uid_ref"),
+    )
 
 
 def apply_spiffe_plan(
@@ -909,3 +950,438 @@ def apply_spiffe_plan(
             )
         )
     return outcomes
+
+
+# ---------------------------------------------------------------------------
+# 9. nhi-agent.v1 & ai-agent.v1 -> KSMCommand client + share bridge
+# ---------------------------------------------------------------------------
+
+
+def discover_nhi(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
+    """Read NHI identity resources from KSM/record_cache when manifest_source is provided."""
+    if manifest_source is None:
+        return None
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "resources",
+        ("credential_ref", "ksm_app_uid", "app_uid", "record_uid", "uid_ref"),
+    )
+
+
+def discover_ai_agent(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
+    """Read AI agent identity resources from KSM/record_cache when manifest_source is provided."""
+    if manifest_source is None:
+        return None
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "resources",
+        ("credential_ref", "ksm_app_uid", "app_uid", "record_uid", "uid_ref"),
+    )
+
+
+def _apply_agent_identity_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    family: str,
+    prefix: str,
+    dry_run: bool = False,
+) -> list[ApplyOutcome] | None:
+    changes = _plan_changes(plan)
+    has_real_target = any(
+        any(
+            k in _payload(c)
+            for k in (
+                "name",
+                "type",
+                "purpose",
+                "credential_ref",
+                "ksm_app_uid",
+                "app_uid",
+                "record_uid",
+            )
+        )
+        for c in changes
+    )
+    if not dry_run and not has_real_target:
+        return None
+    outcomes: list[ApplyOutcome] = []
+    for change in changes:
+        if change.kind is ChangeKind.CONFLICT:
+            outcomes.append(_outcome(change, "conflict", {"reason": change.reason or "blocked"}))
+            continue
+        if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+            outcomes.append(_outcome(change, "noop", {"dry_run": dry_run}))
+            continue
+        payload = _payload(change)
+        agent_name = str(payload.get("name") or change.title or change.uid_ref or prefix)
+        app_uid = _clean_ref(
+            payload.get("credential_ref")
+            or payload.get("ksm_app_uid")
+            or payload.get("app_uid")
+            or payload.get("record_uid")
+        )
+        scope_refs = [_clean_ref(s) for s in (payload.get("scope") or []) if _clean_ref(s)]
+        if dry_run:
+            outcomes.append(
+                _outcome(
+                    change,
+                    "would_apply",
+                    {
+                        "dry_run": True,
+                        "family": family,
+                        "would": change.kind.value,
+                        "agent_name": agent_name,
+                        "credential_uid": app_uid,
+                        "scope_uids": scope_refs,
+                    },
+                    keeper_uid=app_uid or agent_name,
+                )
+            )
+            continue
+        if app_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
+            params = provider._get_keeper_params()
+            provider._with_keeper_session_refresh(
+                lambda params=params, app_uid=app_uid, agent_name=agent_name: (
+                    ksm_mod.KSMCommand.add_client(
+                        params,
+                        app_name_or_uid=app_uid,
+                        client_name=f"{prefix}:{agent_name}",
+                        unlock_ip=False,
+                        first_access_expire_on=60,
+                        access_expire_in_min=None,
+                        count=1,
+                    )
+                )
+            )
+            if scope_refs:
+                provider._with_keeper_session_refresh(
+                    lambda params=params, app_uid=app_uid, scope_refs=scope_refs: (
+                        ksm_mod.KSMCommand.add_app_share(
+                            params,
+                            scope_refs,
+                            app_name_or_uid=app_uid,
+                            is_editable=False,
+                        )
+                    )
+                )
+        outcomes.append(
+            _outcome(
+                change,
+                change.kind.value,
+                {
+                    "dry_run": False,
+                    "family": family,
+                    "agent_name": agent_name,
+                    "credential_uid": app_uid,
+                    "scope_uids": scope_refs,
+                },
+                keeper_uid=app_uid or agent_name,
+            )
+        )
+    return outcomes
+
+
+def apply_nhi_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome] | None:
+    """Apply ``nhi-agent.v1`` via KSM client + scope share bridge when target fields are present."""
+    return _apply_agent_identity_plan(
+        provider, plan, family="nhi-agent.v1", prefix="nhi", dry_run=dry_run
+    )
+
+
+def apply_ai_agent_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome] | None:
+    """Apply ``ai-agent.v1`` via KSM client + scope share bridge when target fields are present."""
+    return _apply_agent_identity_plan(
+        provider, plan, family="ai-agent.v1", prefix="ai-agent", dry_run=dry_run
+    )
+
+
+# ---------------------------------------------------------------------------
+# 10. Remaining governance/remediation bridges for live Commander execution
+# ---------------------------------------------------------------------------
+
+
+def _apply_generic_bridge_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    family: str,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    outcomes: list[ApplyOutcome] = []
+    cache: dict[str, Any] = {}
+    for change in _plan_changes(plan):
+        if change.kind is ChangeKind.CONFLICT:
+            outcomes.append(_outcome(change, "conflict", {"reason": change.reason or "blocked"}))
+            continue
+        if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+            outcomes.append(_outcome(change, "noop", {"dry_run": dry_run}))
+            continue
+        payload = _payload(change)
+        rec_uid = _target_record(change, payload)
+        cfg_uid = _config_uid(payload)
+        app_uid = _clean_ref(
+            payload.get("ksm_app_uid")
+            or payload.get("ksm_app_uid_ref")
+            or payload.get("app_uid")
+            or payload.get("credential_ref")
+        )
+        webhook_url = str(payload.get("webhook_url") or payload.get("webhook") or "").strip()
+        if dry_run:
+            outcomes.append(
+                _outcome(
+                    change,
+                    "would_apply",
+                    {
+                        "dry_run": True,
+                        "family": family,
+                        "would": change.kind.value,
+                        "record_uid": rec_uid,
+                        "ksm_app_uid": app_uid,
+                    },
+                    keeper_uid=rec_uid or app_uid or (change.uid_ref or ""),
+                )
+            )
+            continue
+        if webhook_url and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            _run_commander_verb(
+                provider._with_keeper_session_refresh,
+                provider._get_keeper_params,
+                command_module=_AUDIT_ALERT_MOD,
+                command_name="AuditAlertAddCommand",
+                kwargs={
+                    "name": str(payload.get("name") or change.title or family),
+                    "webhook": webhook_url,
+                },
+                change=change,
+                cache=cache,
+                cache_key="AuditAlertAddCommand",
+                failure_label=f"{family} webhook",
+                next_action=_UPGRADE_MSG,
+            )
+        if app_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
+            params = provider._get_keeper_params()
+            client_name = str(payload.get("name") or change.title or change.uid_ref or family)
+            ttl_min = max(1, int(payload.get("ttl_seconds", 3600)) // 60)
+            provider._with_keeper_session_refresh(
+                lambda params=params, app_uid=app_uid, client_name=client_name, ttl_min=ttl_min: (
+                    ksm_mod.KSMCommand.add_client(
+                        params,
+                        app_name_or_uid=app_uid,
+                        client_name=client_name,
+                        unlock_ip=False,
+                        first_access_expire_on=ttl_min,
+                        access_expire_in_min=ttl_min,
+                        count=1,
+                    )
+                )
+            )
+        if rec_uid and cfg_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            try:
+                ai_mod = importlib.import_module(
+                    "keepercommander.commands.pam_import.keeper_ai_settings"
+                )
+                params = provider._get_keeper_params()
+                provider._with_keeper_session_refresh(
+                    lambda ai_mod=ai_mod, params=params, rec_uid=rec_uid, cfg_uid=cfg_uid, payload=payload: (
+                        ai_mod.set_resource_keeper_ai_settings(
+                            params, rec_uid, cfg_uid, dict(payload)
+                        )
+                    )
+                )
+            except ImportError:
+                pass
+        outcomes.append(
+            _outcome(
+                change,
+                change.kind.value,
+                {
+                    "dry_run": False,
+                    "family": family,
+                    "record_uid": rec_uid,
+                    "ksm_app_uid": app_uid,
+                },
+                keeper_uid=rec_uid or app_uid or (change.uid_ref or ""),
+            )
+        )
+    return outcomes
+
+
+def discover_ai_token(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read AI tokens from KSM/record_cache."""
+    return _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "tokens",
+        ("ksm_app_uid", "ksm_app_uid_ref", "app_uid", "record_uid", "uid_ref"),
+    )
+
+
+def apply_ai_token_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``ai-token.v1`` via KSM client token registration."""
+    return _apply_generic_bridge_plan(provider, plan, family="ai-token.v1", dry_run=dry_run)
+
+
+def discover_pqc(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read PQC policy state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "policies", ("record_uid", "uid_ref")
+    )
+
+
+def apply_pqc_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``pqc-policy.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(provider, plan, family="pqc-policy.v1", dry_run=dry_run)
+
+
+def discover_trust_chain(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read AI agent trust chain state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "chains", ("record_uid", "ksm_app_uid", "uid_ref")
+    )
+
+
+def apply_trust_chain_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``ai-agent-trust-chain.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(
+        provider, plan, family="ai-agent-trust-chain.v1", dry_run=dry_run
+    )
+
+
+def discover_cspm(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read CSPM remediation state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "policies", ("record_uid", "uid_ref")
+    )
+
+
+def apply_cspm_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``cspm-remediation.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(provider, plan, family="cspm-remediation.v1", dry_run=dry_run)
+
+
+def discover_secret_scanner(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read secret scanner bridge state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "scanners", ("record_uid", "uid_ref")
+    )
+
+
+def apply_secret_scanner_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``secret-scanner-bridge.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(
+        provider, plan, family="secret-scanner-bridge.v1", dry_run=dry_run
+    )
+
+
+def discover_agent_kit_m(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read Keeper Agent Kit state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "agents", ("ksm_app_uid", "record_uid", "uid_ref")
+    )
+
+
+def apply_agent_kit_m_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``keeper-agent-kit.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(provider, plan, family="keeper-agent-kit.v1", dry_run=dry_run)
+
+
+def discover_agentic_skill_policy(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read agentic skill policy state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "policies", ("record_uid", "uid_ref")
+    )
+
+
+def apply_agentic_skill_policy_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``agentic-skill-policy.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(
+        provider, plan, family="agentic-skill-policy.v1", dry_run=dry_run
+    )
+
+
+def discover_agent_memory_policy(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read agent memory policy state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "policies", ("record_uid", "uid_ref")
+    )
+
+
+def apply_agent_memory_policy_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``agent-memory-policy.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(
+        provider, plan, family="agent-memory-policy.v1", dry_run=dry_run
+    )
+
+
+def discover_mcp_allowlist(provider: Any, manifest_source: Any) -> dict[str, Any]:
+    """Read MCP server allowlist state from record_cache."""
+    return _discover_from_record_cache(
+        provider, manifest_source, "servers", ("record_uid", "ksm_app_uid", "uid_ref")
+    )
+
+
+def apply_mcp_allowlist_plan(
+    provider: Any,
+    plan: Plan,
+    *,
+    dry_run: bool = False,
+) -> list[ApplyOutcome]:
+    """Apply ``mcp-server-allowlist.v1`` via Commander bridge."""
+    return _apply_generic_bridge_plan(
+        provider, plan, family="mcp-server-allowlist.v1", dry_run=dry_run
+    )

@@ -178,10 +178,7 @@ def _pam_stage4_gateway_check(
                     discovered_records.append(row)
                 elif isinstance(row, dict):
                     uid = str(
-                        row.get("keeper_uid")
-                        or row.get("gateway_uid")
-                        or row.get("uid")
-                        or ""
+                        row.get("keeper_uid") or row.get("gateway_uid") or row.get("uid") or ""
                     )
                     name = str(row.get("title") or row.get("name") or "")
                     discovered_records.append(

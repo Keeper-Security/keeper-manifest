@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.diff import (
+    Change,
+    classify_live_item_change,
+    extract_live_collection,
+)
 from keeper_manifest.core.models_mcp import McpSecretsBindingManifestV1
 
 
@@ -16,12 +20,13 @@ def compute_mcp_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
 ) -> list[Change]:
-    """Emit CREATE rows for every declared MCP server binding."""
-    if live:
-        raise NotImplementedError(
-            "mcp-secrets-binding.v1 live readback requires Keeper MCP credential-binding "
-            "policy APIs - pass live=None",
-        )
+    """Emit diff rows for every declared MCP server binding."""
+    live_index = extract_live_collection(
+        live,
+        ("servers",),
+        "mcp-secrets-binding.v1 live readback requires Keeper MCP credential-binding "
+        "policy APIs - pass live=None",
+    )
 
     name = manifest_name or "mcp-secrets-binding"
     changes: list[Change] = []
@@ -32,15 +37,16 @@ def compute_mcp_diff(
         title = str(
             getattr(server, "server_name", None) or getattr(server, "name", None) or uid_ref,
         )
+        server_id = str(getattr(server, "mcp_server_id", "") or "")
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="mcp_server_binding",
                 title=title,
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
+                match_keys=(server_id,) if server_id else (),
             ),
         )
 

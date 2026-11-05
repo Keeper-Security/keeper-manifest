@@ -174,11 +174,9 @@ def test_t1_f4_kc1517_rbi_allow_supply_user_and_clipboard_buffer_size() -> None:
         / "pam-environment.v1.schema.json"
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    rbi_conn_props = (
-        schema["$defs"]["pam_remote_browser"]["properties"]["pam_settings"]["properties"][
-            "connection"
-        ]["properties"]
-    )
+    rbi_conn_props = schema["$defs"]["pam_remote_browser"]["properties"]["pam_settings"][
+        "properties"
+    ]["connection"]["properties"]
     assert "allow_supply_user" in rbi_conn_props
     assert "clipboard_buffer_size" in rbi_conn_props
 
@@ -760,9 +758,7 @@ def test_t1_f16_plan_context_helpers_modularization_and_globals() -> None:
 
 def test_t1_f17_domain_diff_helpers_and_shim_completeness() -> None:
     """F17: Verify core/domains/vault/_diff_helpers.py, core/_diff_helpers.py, and shim PRIVATE_NAMES."""
-    vault_diff_helpers = importlib.import_module(
-        "keeper_manifest.core.domains.vault._diff_helpers"
-    )
+    vault_diff_helpers = importlib.import_module("keeper_manifest.core.domains.vault._diff_helpers")
     core_diff_helpers = importlib.import_module("keeper_manifest.core._diff_helpers")
     sharing_shim = importlib.import_module("keeper_manifest.core.sharing_diff")
     vault_shim = importlib.import_module("keeper_manifest.core.vault_diff")
@@ -778,7 +774,9 @@ def test_t1_f17_domain_diff_helpers_and_shim_completeness() -> None:
         "_with_encoded_marker",
         "_marker_value",
     ):
-        assert hasattr(vault_diff_helpers, helper_name), f"vault._diff_helpers missing {helper_name}"
+        assert hasattr(vault_diff_helpers, helper_name), (
+            f"vault._diff_helpers missing {helper_name}"
+        )
         assert hasattr(core_diff_helpers, helper_name), f"core._diff_helpers missing {helper_name}"
 
     marker = encode_marker(
@@ -881,7 +879,17 @@ def test_t1_f19_report_cli_and_vault_health_cleanup() -> None:
     runner = CliRunner()
     res = runner.invoke(
         cli,
-        ["--provider", "mock", "report", "external-roles", "--target-mc", "AcmeMC", "--format", "table", "--dry-run"],
+        [
+            "--provider",
+            "mock",
+            "report",
+            "external-roles",
+            "--target-mc",
+            "AcmeMC",
+            "--format",
+            "table",
+            "--dry-run",
+        ],
     )
     assert res.exit_code == 0, res.output
     # In table mode, output should not be raw multi-line JSON starting with '{'
@@ -1138,17 +1146,19 @@ def test_t2_f11_eso_flag_injection_and_scanner_invalid_uid_ref(
         handler.wfile = BytesIO()
         statuses: list[int] = []
 
-        def _record_status(
-            code: int, message: str | None = None, _s: list[int] = statuses
-        ) -> None:
+        def _record_status(code: int, message: str | None = None, _s: list[int] = statuses) -> None:
             _s.append(code)
 
         handler.send_response = _record_status  # type: ignore[method-assign]
         handler.send_header = _noop_header  # type: ignore[method-assign]
         handler.end_headers = lambda: None  # type: ignore[method-assign]
         handler.do_GET()
-        assert statuses and statuses[0] in (400, 404), f"Expected 400/404 for {path}, got {statuses}"
-        assert resolve_called is False, f"_resolve_uid_ref must not be called for unsafe path {path}"
+        assert statuses and statuses[0] in (400, 404), (
+            f"Expected 400/404 for {path}, got {statuses}"
+        )
+        assert resolve_called is False, (
+            f"_resolve_uid_ref must not be called for unsafe path {path}"
+        )
 
     # ESO bridge non-loopback bind without ESO_BRIDGE_ALLOW_NONLOOPBACK=1 must raise RuntimeError
     monkeypatch.setenv("ESO_BRIDGE_TOKEN", "valid-secret-token-32-characters-long")
@@ -1283,9 +1293,10 @@ def test_t2_f14_transport_helpers_silent_failure_and_batch_validation() -> None:
     assert not transport_helpers._stderr_shows_rotation_set_record_rotation_http_500(
         "normal stderr output"
     )
-    assert transport_helpers._share_command_action(
-        ["share-record", "--action", "revoke", "UID1"]
-    ) == "revoke"
+    assert (
+        transport_helpers._share_command_action(["share-record", "--action", "revoke", "UID1"])
+        == "revoke"
+    )
 
 
 def test_t2_f15_privileged_access_normalization_edge_cases() -> None:
@@ -1312,9 +1323,7 @@ def test_t2_f16_plan_context_provider_monkeypatch_and_unknown_family() -> None:
 
 def test_t2_f17_diff_helpers_unsupported_marker_version_and_unwrapping() -> None:
     """Tier 2 (F17): Verify _diff_helpers raises OwnershipError on unsupported marker version and strips wrapper keys."""
-    vault_diff_helpers = importlib.import_module(
-        "keeper_manifest.core.domains.vault._diff_helpers"
-    )
+    vault_diff_helpers = importlib.import_module("keeper_manifest.core.domains.vault._diff_helpers")
     bad_marker = {"manager": MANAGER_NAME, "version": "999", "uid_ref": "rec.1"}
     with pytest.raises(OwnershipError):
         vault_diff_helpers._check_marker_supported(bad_marker, uid_ref="rec.1")
@@ -1334,7 +1343,9 @@ def test_t2_f18_validate_stages_online_failure_exit_codes() -> None:
     """Tier 2 (F18): Verify _exit_if_online_binding_stages_failed exits with EXIT_CAPABILITY (5)."""
     validate_stages = importlib.import_module("keeper_manifest.cli._validate_stages")
     with pytest.raises(SystemExit) as exc:
-        validate_stages._exit_if_online_binding_stages_failed(stage4_failed=True, stage5_failed=False)
+        validate_stages._exit_if_online_binding_stages_failed(
+            stage4_failed=True, stage5_failed=False
+        )
     assert exc.value.code == 5
 
 
@@ -1366,7 +1377,7 @@ def test_t2_f20_docs_backtick_paths_and_anchor_integrity() -> None:
     assert (
         "## Design Notes" in vault_sharing_doc
         or "## Design notes" in vault_sharing_doc
-        or "id=\"design-notes\"" in vault_sharing_doc
+        or 'id="design-notes"' in vault_sharing_doc
         or "{#design-notes}" in vault_sharing_doc
     ), "docs/families/vault-sharing.md must contain #design-notes anchor"
 
@@ -1696,9 +1707,7 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
 
 def test_t3_f12_f17_split_sealed_export_and_vault_sharing_diff(tmp_path: Path) -> None:
     """Tier 3 (F12+F17): Export PAM JSON with --split-sealed (0o600 seed) and exercise _diff_helpers marker ownership."""
-    vault_diff_helpers = importlib.import_module(
-        "keeper_manifest.core.domains.vault._diff_helpers"
-    )
+    vault_diff_helpers = importlib.import_module("keeper_manifest.core.domains.vault._diff_helpers")
     payload = vault_diff_helpers._with_encoded_marker(
         {"uid_ref": "folder.sec", "path": "/SecOps"},
         uid_ref="folder.sec",
@@ -2055,13 +2064,19 @@ def test_t4_scenario_zero_trust_bridges_and_mcp_inspection_workflow(
 def test_t4_scenario_release_readiness_and_repo_hygiene_pipeline() -> None:
     """Tier 4 Scenario 4: Verify capability audit, docs hygiene tests, and mkdocs strict build readiness."""
     audit_res = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "coverage" / "capability_audit.py"), "--fail-on-drift"],
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "coverage" / "capability_audit.py"),
+            "--fail-on-drift",
+        ],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
         check=False,
     )
-    assert audit_res.returncode == 0, f"capability_audit.py failed:\n{audit_res.stdout}\n{audit_res.stderr}"
+    assert audit_res.returncode == 0, (
+        f"capability_audit.py failed:\n{audit_res.stdout}\n{audit_res.stderr}"
+    )
 
     import tests.test_docs_hygiene as docs_hygiene
 
@@ -2182,12 +2197,9 @@ def test_t5_wb5_enterprise_issue_14_symbolic_node_uid_ref_resolution(
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise", fake_ent)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
-    monkeypatch.setattr(
-        CommanderCliProvider, "_with_keeper_session_refresh", lambda self, op: op()
-    )
+    monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", lambda self, op: op())
 
     outcomes = prov.apply_enterprise_plan(plan, manifest_obj, dry_run=False)
     assert any(o.uid_ref == "user.seclead" and o.action == "create" for o in outcomes)
     assert len(user_calls) == 1
     assert user_calls[0].get("node") == "SecOps Division"
-

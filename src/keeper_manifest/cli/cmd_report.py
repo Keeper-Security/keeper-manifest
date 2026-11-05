@@ -598,9 +598,7 @@ def _render_external_roles_table(target_mc: str, roles: list[Any]) -> str:
     for role in roles:
         if not isinstance(role, dict):
             continue
-        role_id = str(
-            role.get("role_id") or role.get("enterprise_role_id") or role.get("id") or ""
-        )
+        role_id = str(role.get("role_id") or role.get("enterprise_role_id") or role.get("id") or "")
         name = str(role.get("name") or role.get("displayname") or "")
         node_id = str(role.get("node_id") or "")
         lines.append(f"{role_id:<20} {name:<32} {node_id:<20}")

@@ -215,4 +215,3 @@ def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
         click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc.reason}", err=True)
     except Exception as exc:  # noqa: BLE001 - webhook warning path
         click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc}", err=True)
-

@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.diff import (
+    Change,
+    classify_live_item_change,
+    extract_live_collection,
+)
 from keeper_manifest.core.domains.ai.models_agentic_skill_policy import AgenticSkillPolicyManifest
 
 
@@ -16,12 +20,13 @@ def compute_agentic_skill_policy_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,  # noqa: ARG004 - reserved when live snapshots exist
 ) -> list[Change]:
-    """Emit CREATE rows for skills and role policies (offline demo path)."""
-    if live:
-        raise NotImplementedError(
-            "agentic-skill-policy.v1 live readback requires a Keeper skill-governance "
-            "allowlist API - pass live=None",
-        )
+    """Emit diff rows for skills and role policies."""
+    live_index = extract_live_collection(
+        live,
+        ("skills", "role_policies"),
+        "agentic-skill-policy.v1 live readback requires a Keeper skill-governance "
+        "allowlist API - pass live=None",
+    )
 
     name = manifest_name or "agentic-skill-policy"
     changes: list[Change] = []
@@ -31,14 +36,13 @@ def compute_agentic_skill_policy_diff(
         uid_ref = str(skill.uid_ref)
         title = str(skill.name)
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="agentic_skill",
                 title=title,
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
             ),
         )
 
@@ -47,14 +51,13 @@ def compute_agentic_skill_policy_diff(
         uid_ref = str(role.uid_ref)
         title = str(role.role_name)
         changes.append(
-            Change(
-                kind=ChangeKind.CREATE,
+            classify_live_item_change(
                 uid_ref=uid_ref,
                 resource_type="agentic_skill_role_policy",
                 title=title,
-                before={},
-                after=payload,
+                payload=payload,
                 manifest_name=name,
+                live_index=live_index,
             ),
         )
 

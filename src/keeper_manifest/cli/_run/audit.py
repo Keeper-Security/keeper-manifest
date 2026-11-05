@@ -160,4 +160,3 @@ def _http_post(url: str, body: str) -> None:
             _ = resp.read()
     except urllib.error.URLError as exc:
         raise RuntimeError(f"audit HTTP POST to {url} failed: {exc}") from exc
-
