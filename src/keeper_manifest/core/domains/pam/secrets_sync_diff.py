@@ -67,8 +67,19 @@ def compute_secrets_sync_diff(
     name = manifest_name or "keeper-secrets-sync"
     changes: list[Change] = []
 
+    source_live: Mapping[str, Any] | None = live
+    if isinstance(live, Mapping):
+        if isinstance(live.get("configs"), Mapping) and not any(
+            k in live for k in ("network_uid", "record_uid", "enabled")
+        ):
+            source_live = live["configs"]
+        elif isinstance(live.get("sync_configs"), Mapping) and not any(
+            k in live for k in ("network_uid", "record_uid", "enabled")
+        ):
+            source_live = live["sync_configs"]
+
     by_network: dict[str, dict[str, Any]] = {}
-    for key, row in _live_rows(live):
+    for key, row in _live_rows(source_live):
         by_network.setdefault(_row_network_uid(key, row), dict(row))
 
     for config in manifest.sync_configs:
