@@ -472,4 +472,4 @@ def test_index_keeper_fill_settings_non_dict_skipped() -> None:
 
     settings = ["string", None, {"domain": "x.com"}]
     result = _index_keeper_fill_settings(settings, side="live")
-    assert "x.com" in result
+    assert result.get("x.com") is not None
