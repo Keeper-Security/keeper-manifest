@@ -219,11 +219,14 @@ class _CommanderSdkAdapter:
             if subcommand in {"import", "extend"}:
                 payload = to_pam_import_json(manifest_source)
                 secure_dir = tempfile.mkdtemp(prefix=".km-pam-")
+                os.chmod(secure_dir, 0o700)
                 with tempfile.NamedTemporaryFile(
                     mode="w", suffix=".json", delete=False, dir=secure_dir
                 ) as handle:
+                    os.chmod(handle.name, 0o600)
                     json.dump(payload, handle, indent=2)
                     temp_path = Path(handle.name)
+                os.chmod(temp_path, 0o600)
                 if subcommand == "extend":
                     result = pam_project_extend_command_class()().execute(
                         params,

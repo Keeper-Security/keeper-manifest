@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def km_describe_family(family_id: str) -> dict[str, Any]:
@@ -23,17 +23,31 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
     """
     from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
 
-    if family_id not in SCHEMA_RESOURCE_BY_FAMILY:
+    from keeper_manifest_mcp_server.providers_gate import validate_mcp_string
+
+    try:
+        checked_family = validate_mcp_string(family_id, field="family_id")
+    except ValueError as exc:
         return {
-            "family_id": family_id,
+            "family_id": "[invalid]",
+            "found": False,
+            "error": str(exc),
+            "redacted": True,
+        }
+    assert checked_family is not None
+
+    if checked_family not in SCHEMA_RESOURCE_BY_FAMILY:
+        return {
+            "family_id": checked_family,
             "found": False,
             "error": (
-                f"Family '{family_id}' not found in schema registry. "
+                f"Family '{checked_family}' not found in schema registry. "
                 f"Use km_list_families() to see all {len(SCHEMA_RESOURCE_BY_FAMILY)} families."
             ),
+            "redacted": True,
         }
 
-    schema_resource = SCHEMA_RESOURCE_BY_FAMILY[family_id]
+    schema_resource = SCHEMA_RESOURCE_BY_FAMILY[checked_family]
 
     # example_path is best-effort; empty when installed as a wheel without examples/
     example_path: str | None = None
@@ -42,20 +56,21 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
         for yaml_file in examples_dir.rglob("*.yaml"):
             try:
                 content = yaml_file.read_text(encoding="utf-8")[:65536]
-                if family_id in content:
+                if checked_family in content:
                     example_path = str(yaml_file.relative_to(_REPO_ROOT))
                     break
             except OSError:
                 continue
 
     return {
-        "family_id": family_id,
+        "family_id": checked_family,
         "found": True,
         "schema_resource": str(schema_resource),
         "example_path": example_path,
         "description": (
-            f"Manifest family '{family_id}'. Schema resource: {schema_resource}. "
+            f"Manifest family '{checked_family}'. Schema resource: {schema_resource}. "
             f"Use keeper-manifest validate/plan/apply with a YAML file declaring "
-            f"'schema: {family_id}'."
+            f"'schema: {checked_family}'."
         ),
+        "redacted": True,
     }

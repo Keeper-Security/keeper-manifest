@@ -16,7 +16,10 @@ from keeper_manifest.core import CapabilityError, Change, ChangeKind, redact
 from keeper_manifest.core.plan_explainer import explain as explain_plan_change
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.uid_continuity import plan_recreate_warnings
-from keeper_manifest.core.url_guard import require_safe_url as _require_safe_url
+from keeper_manifest.core.url_guard import (
+    safe_urlopen,
+    validate_outbound_url,
+)
 
 _LOG = get_logger(__name__)
 
@@ -164,7 +167,13 @@ def _markdown_escape(value: str) -> str:
 def _validate_notify_webhook_url(url: str) -> None:
     """Raise CapabilityError when *url* is not a safe http/https URL."""
     try:
-        _require_safe_url(url, context="--notify-webhook URL")
+        validate_outbound_url(
+            url,
+            allow_http=True,
+            allow_localhost=True,
+            allow_private_targets=False,
+            context="--notify-webhook URL",
+        )
     except ValueError as exc:
         raise CapabilityError(
             reason=str(exc),
@@ -199,10 +208,11 @@ def _maybe_notify_webhook(plan_dict: dict[str, Any], url: str) -> None:
     )
     try:
         # URL is validated by _validate_notify_webhook_url before request construction.
-        with urllib.request.urlopen(req, timeout=10):  # nosec B310
+        with safe_urlopen(req, timeout=10, allow_localhost=True):
             pass
         log_event(_LOG, "drift_webhook.sent", url=url)
     except urllib.error.URLError as exc:
         click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc.reason}", err=True)
     except Exception as exc:  # noqa: BLE001 - webhook warning path
         click.echo(f"WARNING: drift webhook POST to {url!r} failed: {exc}", err=True)
+

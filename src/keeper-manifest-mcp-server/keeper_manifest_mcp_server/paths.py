@@ -26,6 +26,16 @@ def manifest_max_bytes() -> int:
 
 def resolve_safe_manifest_path(manifest_path: str | Path) -> Path:
     """Resolve a manifest path under suffix, size, and optional workspace fences."""
+    if not isinstance(manifest_path, (str, Path)):
+        raise ValueError("invalid manifest path")
+    path_str = str(manifest_path)
+    if not path_str or not path_str.strip():
+        raise ValueError("invalid manifest path")
+    if len(path_str) > 4096 or any(
+        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"}
+        for ch in path_str
+    ):
+        raise ValueError("invalid manifest path")
     try:
         raw_path = Path(manifest_path)
     except TypeError as exc:
@@ -33,7 +43,7 @@ def resolve_safe_manifest_path(manifest_path: str | Path) -> Path:
 
     try:
         resolved = Path(os.path.realpath(raw_path))
-    except (OSError, RuntimeError, TypeError) as exc:
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
         raise ValueError("invalid manifest path") from exc
 
     if resolved.suffix.lower() not in _ALLOWED_MANIFEST_SUFFIXES:

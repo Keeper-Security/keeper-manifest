@@ -45,10 +45,30 @@ def _replay_window_seconds() -> int:
 
 DEFAULT_WEBHOOK_PAYLOAD_BYTES = 1_048_576
 DEFAULT_WEBHOOK_JSON_DEPTH = 32
+_MAX_UID_REF_LENGTH = 256
+_ROTATION_TIMEOUT_SECONDS = 60
 
 
 class ScannerBridgeError(Exception):
     pass
+
+
+def _validate_uid_ref(uid_ref: object) -> str:
+    """Validate that *uid_ref* is a safe Keeper Manifest identifier."""
+    if not isinstance(uid_ref, str) or not uid_ref.strip():
+        raise ScannerBridgeError("invalid uid_ref: must be a non-empty string")
+    if len(uid_ref) > _MAX_UID_REF_LENGTH:
+        raise ScannerBridgeError(
+            f"invalid uid_ref: exceeds maximum length of {_MAX_UID_REF_LENGTH}"
+        )
+    if uid_ref.startswith("-"):
+        raise ScannerBridgeError("invalid uid_ref: must not start with '-'")
+    if any(
+        ord(ch) < 32 or ord(ch) == 127 or ch in {"\u0085", "\u2028", "\u2029"}
+        for ch in uid_ref
+    ):
+        raise ScannerBridgeError("invalid uid_ref: contains control characters")
+    return uid_ref
 
 
 def _max_webhook_payload_bytes() -> int:
@@ -93,6 +113,7 @@ def find_mapping(secret_type: str, mappings: list[dict[str, Any]]) -> dict[str, 
 
 def _scoped_rotation_manifest(uid_ref: str, manifest_path: str) -> tuple[str, Path | None]:
     """Create a one-resource rotation manifest for the webhook-triggered apply."""
+    _validate_uid_ref(uid_ref)
     source = Path(manifest_path)
     if not source.exists():
         # Preserve the unit-test seam; the real CLI path is always a file.
@@ -128,8 +149,13 @@ def _scoped_rotation_manifest(uid_ref: str, manifest_path: str) -> tuple[str, Pa
     handle = tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", prefix="keeper-rotation-", suffix=".yaml", delete=False
     )
-    with handle:
-        yaml.safe_dump(scoped, handle, sort_keys=False)
+    try:
+        os.chmod(handle.name, 0o600)
+        with handle:
+            yaml.safe_dump(scoped, handle, sort_keys=False)
+    except Exception:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
     return handle.name, Path(handle.name)
 
 
@@ -145,6 +171,12 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
         Mapping with keys ``triggered`` (bool), ``uid_ref`` (str), and
         ``exit_code`` (int or None).
     """
+    try:
+        _validate_uid_ref(uid_ref)
+    except ScannerBridgeError as exc:
+        log.warning("trigger_rotation: rejecting invalid uid_ref: %s", exc)
+        return {"triggered": False, "uid_ref": str(uid_ref), "exit_code": None, "error": str(exc)}
+
     if manifest_path is None:
         log.warning(
             "trigger_rotation: no manifest_path provided for uid_ref=%r - skipping",
@@ -169,7 +201,25 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
     ]
     log.info("Triggering rotation for uid_ref=%r", uid_ref)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_ROTATION_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        log.warning(
+            "trigger_rotation: apply timed out after %ds for uid_ref=%r",
+            _ROTATION_TIMEOUT_SECONDS,
+            uid_ref,
+        )
+        return {
+            "triggered": False,
+            "uid_ref": uid_ref,
+            "exit_code": None,
+            "error": f"rotation apply timed out after {_ROTATION_TIMEOUT_SECONDS}s: {exc}",
+        }
     finally:
         if temporary_manifest is not None:
             temporary_manifest.unlink(missing_ok=True)
@@ -181,6 +231,9 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
             result.stderr[:500],
         )
     return {"triggered": True, "uid_ref": uid_ref, "exit_code": result.returncode}
+
+
+_trigger_rotation = trigger_rotation
 
 
 def _replay_key(raw_payload: bytes, delivery_id: str | None) -> str:
@@ -278,22 +331,24 @@ def handle_alert(
             "secret_type": str(alert.get("secret_type", "unknown")),
         }
 
+    uid_ref = _validate_uid_ref(mapping.get("keeper_uid_ref"))
     result = {
         "action": "rotate" if mapping.get("auto_rotate", False) else "ticket",
-        "uid_ref": mapping["keeper_uid_ref"],
+        "uid_ref": uid_ref,
         "severity": mapping.get("severity", "critical"),
         "dry_run": dry_run,
         "repo": alert["repo"],
         "alert_url": alert["url"],
     }
     if dry_run:
-        log.info("[DRY-RUN] Would rotate %s - %r", mapping["keeper_uid_ref"], result)
+        log.info("[DRY-RUN] Would rotate %s - %r", uid_ref, result)
     elif result["action"] == "rotate":
         log.warning(
             "ROTATION TRIGGERED: uid_ref=%s",
-            mapping["keeper_uid_ref"],
+            uid_ref,
         )
-        rotation_result = trigger_rotation(mapping["keeper_uid_ref"], manifest_path)
+        rotation_result = trigger_rotation(uid_ref, manifest_path)
         result["rotation"] = rotation_result
 
     return result
+
