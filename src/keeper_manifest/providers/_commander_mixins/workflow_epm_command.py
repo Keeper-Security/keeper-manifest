@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from keeper_manifest.core.diff import Change
@@ -9,6 +10,27 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
 )
+
+_DEFAULT_ENSURE_VERSION = _ensure_keepercommander_version_for_apply
+
+
+def _invoke_ensure_commander_version() -> None:
+    if _ensure_keepercommander_version_for_apply is not _DEFAULT_ENSURE_VERSION:
+        _ensure_keepercommander_version_for_apply()
+        return
+    for mod_name in (
+        "keeper_manifest.providers._commander_mixins.workflow_epm",
+        "keeper_manifest.providers._commander_mixins.workflow_epm_privileged",
+        "keeper_manifest.providers._commander_handlers.privileged_access",
+        "keeper_manifest.providers._commander_handlers.workflow_epm",
+    ):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            fn = getattr(mod, "_ensure_keepercommander_version_for_apply", None)
+            if callable(fn) and fn is not _DEFAULT_ENSURE_VERSION:
+                fn()
+                return
+    _ensure_keepercommander_version_for_apply()
 
 
 def _workflow_error_matches(exc: BaseException, hints: tuple[str, ...]) -> bool:
@@ -35,7 +57,7 @@ def _run_commander_verb(
     """Lazy-import a Commander command, execute it, and normalize provider errors."""
     import importlib  # noqa: PLC0415
 
-    _ensure_keepercommander_version_for_apply()
+    _invoke_ensure_commander_version()
     if cache_key not in cache:
         try:
             cls = getattr(importlib.import_module(command_module), command_name)

@@ -174,11 +174,25 @@ _epm_policy_live_rules_from_snapshot = _plan_context._epm_policy_live_rules_from
 _vault_live_inputs = _plan_context._vault_live_inputs
 
 
+_ORIG_MAIN_PROVIDERS: dict[str, Any] = {
+    "MockProvider": MockProvider,
+    "KsmMockProvider": KsmMockProvider,
+    "CommanderCliProvider": CommanderCliProvider,
+    "CommanderServiceProvider": CommanderServiceProvider,
+}
+_SYNCED_FROM_MAIN: dict[str, Any] = {}
+
+
 def _sync_plan_context_provider_globals() -> None:
-    setattr(_plan_context, "MockProvider", MockProvider)
-    setattr(_plan_context, "KsmMockProvider", KsmMockProvider)
-    setattr(_plan_context, "CommanderCliProvider", CommanderCliProvider)
-    setattr(_plan_context, "CommanderServiceProvider", CommanderServiceProvider)
+    main_mod = sys.modules[__name__]
+    for name, orig_cls in _ORIG_MAIN_PROVIDERS.items():
+        current_main_cls = getattr(main_mod, name)
+        if current_main_cls is not orig_cls:
+            setattr(_plan_context, name, current_main_cls)
+            _SYNCED_FROM_MAIN[name] = current_main_cls
+        elif name in _SYNCED_FROM_MAIN and getattr(_plan_context, name, None) is _SYNCED_FROM_MAIN[name]:
+            setattr(_plan_context, name, orig_cls)
+            del _SYNCED_FROM_MAIN[name]
 
 
 def _make_provider(*args: Any, **kwargs: Any) -> Any:

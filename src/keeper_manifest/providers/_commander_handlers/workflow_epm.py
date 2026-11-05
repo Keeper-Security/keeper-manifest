@@ -61,6 +61,13 @@ from keeper_manifest.providers._commander.workflow import (
 )
 from keeper_manifest.providers._commander_handlers.privileged_access import (
     PrivilegedAccessHandler,
+    _collect_privileged_rows,
+    _merge_privileged_row,
+    _normalize_privileged_resource_type,
+    _privileged_bool,
+    _privileged_dict,
+    _privileged_int,
+    _privileged_str_list,
 )
 from keeper_manifest.providers._commander_handlers.privileged_access import (
     apply_privileged_access_plan as _privileged_apply_access_plan,
@@ -1229,4 +1236,14 @@ class WorkflowEpmHandler:
         return data.get("schema") == "nhi-agent.v1"
 
 
-__all__ = ["PrivilegedAccessHandler", "WorkflowEpmHandler"]
+__all__ = [
+    "PrivilegedAccessHandler",
+    "WorkflowEpmHandler",
+    "_collect_privileged_rows",
+    "_merge_privileged_row",
+    "_normalize_privileged_resource_type",
+    "_privileged_bool",
+    "_privileged_dict",
+    "_privileged_int",
+    "_privileged_str_list",
+]

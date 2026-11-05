@@ -13,12 +13,17 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable
 from typing import Any
 
 from keeper_manifest.core.errors import CapabilityError
+
+_BATCH_CONTROL_CHAR_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]"
+)
 
 # Named operational constants - avoid magic numbers scattered through transport.
 _ENTERPRISE_INFO_TIMEOUT_SECONDS = 60
@@ -74,13 +79,17 @@ def _bounded_subprocess_run(
     args: list[str],
     *,
     input_text: str | None = None,
-    timeout: float,
-    env: dict[str, str],
+    timeout: float | None = None,
+    timeout_seconds: float = 30.0,
+    env: dict[str, str] | None = None,
     run_fn: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
+    run_callable: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
     max_output_bytes: int = _MAX_SUBPROCESS_OUTPUT_BYTES,
 ) -> subprocess.CompletedProcess[str]:
     """Run Commander with file-backed output and an explicit output ceiling."""
-    runner = subprocess.run if run_fn is None else run_fn
+    effective_timeout = timeout if timeout is not None else timeout_seconds
+    effective_env = os.environ.copy() if env is None else env
+    runner = run_fn or run_callable or subprocess.run
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
         result = runner(
             args,
@@ -89,8 +98,8 @@ def _bounded_subprocess_run(
             stdout=stdout_file,
             stderr=stderr_file,
             stdin=subprocess.DEVNULL if input_text is None else None,
-            env=env,
-            timeout=timeout,
+            env=effective_env,
+            timeout=effective_timeout,
         )
 
         def read_output(handle: Any, label: str) -> str:
@@ -129,7 +138,7 @@ def _write_command_result(buffer: io.StringIO, result: Any) -> None:
         buffer.write(json.dumps(result))
 
 
-def _is_silent_failure(args: list[str], *, stdout: str, stderr: str) -> bool:
+def _is_silent_failure(args: list[str], stdout: str = "", stderr: str = "") -> bool:
     """Return True when Commander exited 0 but printed a known error marker on stderr."""
     if stdout.strip() or not stderr:
         return False
@@ -148,7 +157,7 @@ def _share_command_action(args: list[str]) -> str | None:
     return None
 
 
-def _in_process_share_command_failed(args: list[str], *, stderr: str) -> bool:
+def _in_process_share_command_failed(args: list[str], stderr: str = "") -> bool:
     """Return True when an in-process share grant reported an unresolved target on stderr."""
     if not stderr.strip() or not args or args[0] not in {"share-folder", "share-record"}:
         return False
@@ -159,12 +168,18 @@ def _in_process_share_command_failed(args: list[str], *, stderr: str) -> bool:
 
 def _stderr_shows_rotation_set_record_rotation_http_500(stderr: str) -> bool:
     """Match Commander's ``pam rotation edit`` KeeperApiError surfacing used as WARNING text."""
-    return bool(stderr) and "Set rotation error" in stderr and '"500"' in stderr
+    if not stderr:
+        return False
+    return ("Set rotation error" in stderr and '"500"' in stderr) or (
+        "set_record_rotation" in stderr.lower() and "500" in stderr
+    )
 
 
 def _validate_and_escape_batch_arg(arg: str) -> str:
     """Validate and double-quote a single argument token for ``keeper --batch-mode`` stdin."""
-    if any(ord(c) < 32 or (c.isspace() and c != " ") for c in arg):
+    if _BATCH_CONTROL_CHAR_RE.search(arg) or any(
+        ord(c) < 32 or 0x7F <= ord(c) <= 0x9F or (c.isspace() and c != " ") for c in arg
+    ):
         raise CapabilityError(
             reason=(
                 "Command injection vulnerability detected: control characters and "

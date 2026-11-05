@@ -70,17 +70,20 @@ def _bounded_subprocess_run(
     args: list[str],
     *,
     input_text: str | None = None,
-    timeout: float,
-    env: dict[str, str],
+    timeout: float | None = None,
+    timeout_seconds: float = 30.0,
+    env: dict[str, str] | None = None,
     run_fn: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
+    run_callable: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run Commander with file-backed output, forwarding module-level subprocess.run."""
     return _helper_bounded_subprocess_run(
         args,
         input_text=input_text,
         timeout=timeout,
+        timeout_seconds=timeout_seconds,
         env=env,
-        run_fn=subprocess.run if run_fn is None else run_fn,
+        run_fn=run_fn or run_callable or subprocess.run,
         max_output_bytes=_COMMAND_OUTPUT_MAX_BYTES,
     )
 

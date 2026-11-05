@@ -490,12 +490,38 @@ def _load_plan_typed_manifest_unsupported_fallback(
     sys.exit(EXIT_CAPABILITY)
 
 
-def _resolve_plan_manifest_name(slots: _PlanManifestSlots, manifest_path: Path) -> str:
+def _resolve_plan_manifest_name(
+    first: _PlanManifestSlots | str,
+    second: Path | _PlanManifestSlots,
+    raw: Mapping[str, Any] | None = None,
+    manifest_path: Path | None = None,
+) -> str:
+    if isinstance(first, str) and isinstance(second, _PlanManifestSlots):
+        family = first
+        slots = second
+        path_obj = manifest_path or Path(family)
+        for attr, resolver in _PLAN_MANIFEST_NAME_RESOLVERS:
+            value = getattr(slots, attr)
+            if value is not None:
+                return resolver(value, path_obj)
+        if isinstance(raw, Mapping):
+            raw_name = raw.get("name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                return raw_name.strip()
+            meta = raw.get("metadata")
+            if isinstance(meta, Mapping):
+                meta_name = meta.get("name")
+                if isinstance(meta_name, str) and meta_name.strip():
+                    return meta_name.strip()
+        return family
+
+    slots_obj = cast(_PlanManifestSlots, first)
+    path_arg = second if isinstance(second, Path) else Path(str(second))
     for attr, resolver in _PLAN_MANIFEST_NAME_RESOLVERS:
-        value = getattr(slots, attr)
+        value = getattr(slots_obj, attr)
         if value is not None:
-            return resolver(value, manifest_path)
-    return manifest_path.stem
+            return resolver(value, path_arg)
+    return path_arg.stem
 
 
 def _manifest_name_from_stem(_manifest: Any, manifest_path: Path) -> str:

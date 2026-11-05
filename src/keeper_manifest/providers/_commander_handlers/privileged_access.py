@@ -105,6 +105,97 @@ def _privileged_access_idp_user_id(row: Mapping[str, Any]) -> str | None:
     return None if value in (None, "") else str(value)
 
 
+def _privileged_str_list(val: Any) -> list[str]:
+    """Normalize string or sequence of strings into a stripped, deduplicated list."""
+    if val is None:
+        return []
+    if isinstance(val, str):
+        items = val.split(",") if "," in val else [val]
+    elif isinstance(val, (list, tuple, set)):
+        items = [str(item) for item in val if item is not None]
+    else:
+        return []
+    out: list[str] = []
+    for item in items:
+        cleaned = str(item).strip()
+        if cleaned and cleaned not in out:
+            out.append(cleaned)
+    return out
+
+
+def _privileged_bool(val: Any, default: bool = False) -> bool:
+    """Coerce boolean or common boolean strings into a bool."""
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        norm = val.strip().casefold()
+        if norm in {"true", "1", "yes", "on", "y"}:
+            return True
+        if norm in {"false", "0", "no", "off", "n"}:
+            return False
+    return default
+
+
+def _privileged_int(val: Any, default: int | None = None) -> int | None:
+    """Coerce int or numeric string to int, returning default on bool or invalid input."""
+    if val is None or isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped:
+            return default
+        try:
+            return int(stripped)
+        except ValueError:
+            return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _privileged_dict(val: Any) -> dict[str, Any]:
+    """Return a shallow dict copy for Mapping inputs or {} otherwise."""
+    if isinstance(val, Mapping):
+        return dict(val)
+    return {}
+
+
+_PRIVILEGED_RESOURCE_TYPE_MAP: dict[str, str] = {
+    "pam_directory": "directory",
+    "pamdirectory": "directory",
+    "directory": "directory",
+    "dir": "directory",
+    "pam_machine": "machine",
+    "pammachine": "machine",
+    "machine": "machine",
+    "pam_database": "database",
+    "pamdatabase": "database",
+    "database": "database",
+    "db": "database",
+    "pam_user": "user",
+    "pamuser": "user",
+    "user": "user",
+    "privileged_user": "privileged_user",
+    "privileged_group": "privileged_group",
+    "privileged_group_membership": "privileged_group_membership",
+}
+
+
+def _normalize_privileged_resource_type(val: Any) -> str:
+    """Normalize privileged-access resource type aliases or raise ValueError."""
+    norm = str(val or "").strip().casefold()
+    if norm in _PRIVILEGED_RESOURCE_TYPE_MAP:
+        return _PRIVILEGED_RESOURCE_TYPE_MAP[norm]
+    raise ValueError(f"Unsupported privileged resource type: {val!r}")
+
+
 def _privileged_access_rows_from_value(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, Mapping):
         for key in ("users", "groups", "rows", "result", "data"):
@@ -795,6 +886,7 @@ __all__ = [
     "_collect_privileged_rows",
     "_ensure_keepercommander_version_for_apply",
     "_merge_privileged_row",
+    "_normalize_privileged_resource_type",
     "_privileged_access_command_rows",
     "_privileged_access_config_uid",
     "_privileged_access_config_uids",
@@ -815,6 +907,10 @@ __all__ = [
     "_privileged_access_user_list_unimplemented",
     "_privileged_access_user_name",
     "_privileged_access_user_ref",
+    "_privileged_bool",
+    "_privileged_dict",
+    "_privileged_int",
+    "_privileged_str_list",
     "apply_privileged_access_plan",
     "apply_privileged_group_membership",
     "apply_privileged_user",
