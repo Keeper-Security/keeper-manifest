@@ -256,7 +256,7 @@ def safe_urlopen(
     original_host = parsed.hostname or ""
 
     if urllib.request.urlopen is not _STDLIB_URLOPEN:
-        return urllib.request.urlopen(req, timeout=timeout)
+        return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 - scheme validated by validate_outbound_url above; test monkeypatch hook
 
     # Resolve to IP to prevent DNS rebinding TOCTOU
     try:

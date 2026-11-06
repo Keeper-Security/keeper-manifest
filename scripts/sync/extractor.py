@@ -252,12 +252,15 @@ def extract_argparse_flags(cls: type) -> list[dict[str, Any]]:
         if isinstance(action, argparse._HelpAction):
             continue
         name = action.option_strings[0] if action.option_strings else f"<{action.dest}>"
+        required = bool(action.required) and (
+            bool(action.option_strings) or action.nargs not in ("?", "*")
+        )
         flags.append(
             {
                 "name": name,
                 "aliases": sorted(action.option_strings[1:]) if action.option_strings else [],
                 "dest": action.dest,
-                "required": bool(action.required),
+                "required": required,
                 "type": _action_type_label(action),
                 "help": (action.help or "").strip(),
             }

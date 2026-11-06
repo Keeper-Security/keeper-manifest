@@ -208,7 +208,7 @@ def _prepare_share_or_vault_argv(args: list[str]) -> list[str]:
     """Insert ``--`` before 22-char dash-prefixed Keeper UIDs in vault/share argv."""
     share_argv: list[str] = []
     for index, token in enumerate(args[1:]):
-        if token == "--":
+        if token == "--":  # nosec B105 - POSIX option terminator, not a password
             share_argv.extend(args[1 + index :])
             break
         if token.startswith("-") and len(token) == _KEEPER_UID_LEN:
@@ -267,7 +267,7 @@ def _split_flags_and_positionals(
     index = 0
     while index < len(raw_args):
         token = raw_args[index]
-        if token == "--":
+        if token == "--":  # nosec B105 - POSIX option terminator, not a password
             positionals.extend(raw_args[index + 1 :])
             break
         if token in known_value_flags and index + 1 < len(raw_args):
