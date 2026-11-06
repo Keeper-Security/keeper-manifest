@@ -117,6 +117,15 @@ keeper-manifest = { workspace = true }
 keeper-manifest-mcp-server = { workspace = true }
 keeper-manifest-drift-watch = { workspace = true }
 
+[tool.uv]
+constraint-dependencies = [
+    "certifi>=2026.7.22",
+    "jinja2>=3.1.6",
+    "requests>=2.34.2",
+    "urllib3>=2.7.0",
+    "werkzeug>=3.1.8",
+]
+
 [tool.setuptools]
 include-package-data = true
 package-dir = { "" = "src" }

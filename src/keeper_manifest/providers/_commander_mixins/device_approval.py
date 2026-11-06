@@ -539,7 +539,95 @@ def _import_cryptography() -> dict[str, Any]:
     }
 
 
+def discover_notification_center_approvals(
+    params: Any,
+    *,
+    notification_type: str | None = None,
+) -> list[dict[str, Any]]:
+    """Read pending approval notifications via Commander 18.1.9 ``NotificationListCommand`` (KA-7597)."""
+    import contextlib as _contextlib  # noqa: PLC0415
+    import importlib as _importlib  # noqa: PLC0415
+    import io as _io  # noqa: PLC0415
+    import json as _json  # noqa: PLC0415
+
+    notif_mod = _importlib.import_module("keepercommander.commands.notification")
+    list_cls = getattr(notif_mod, "NotificationListCommand", None)
+    if list_cls is None:
+        return []
+    buf = _io.StringIO()
+    with _contextlib.redirect_stdout(buf):
+        ret = list_cls().execute(params, format="json", pending=True)
+    raw = str(ret or "").strip() or buf.getvalue().strip()
+    if not raw:
+        return []
+    parsed = _json.loads(raw)
+    if not isinstance(parsed, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for row in parsed:
+        if not isinstance(row, Mapping):
+            continue
+        if notification_type and str(row.get("type") or "").lower() != notification_type.lower():
+            continue
+        out.append(dict(row))
+    return out
+
+
+def approve_or_deny_notification(
+    params: Any,
+    notification_uid: str,
+    *,
+    action: str = "approve",
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Approve or deny a Notification Center approval request via Commander 18.1.9 (KA-7597)."""
+    import importlib as _importlib  # noqa: PLC0415
+
+    uid = str(notification_uid or "").strip()
+    if not uid:
+        raise CapabilityError(
+            reason="notification_uid is required for Notification Center approval/denial",
+            resource_type=_RESOURCE_TYPE,
+            next_action="provide a valid Notification Center UID from `notification list --pending`",
+        )
+    try:
+        notif_mod = _importlib.import_module("keepercommander.commands.notification")
+    except ImportError as exc:
+        raise CapabilityError(
+            reason=f"keepercommander.commands.notification unavailable: {exc}",
+            resource_type=_RESOURCE_TYPE,
+            next_action="upgrade keepercommander to 18.1.9+ for Notification Center approvals",
+        ) from exc
+
+    normalized_action = str(action or "approve").strip().lower()
+    if normalized_action in ("deny", "denied", "reject"):
+        cmd_cls = getattr(notif_mod, "NotificationDenyCommand", None)
+        if cmd_cls is None:
+            raise CapabilityError(
+                reason="NotificationDenyCommand is unavailable in keepercommander",
+                resource_type=_RESOURCE_TYPE,
+                next_action="upgrade keepercommander to 18.1.9+",
+            )
+        kwargs: dict[str, Any] = {"uid": uid, "yes": True}
+        if reason:
+            kwargs["reason"] = reason
+        cmd_cls().execute(params, **kwargs)
+        return {"notification_uid": uid, "decision": "denied", "reason": reason}
+
+    cmd_cls = getattr(notif_mod, "NotificationApproveCommand", None)
+    if cmd_cls is None:
+        raise CapabilityError(
+            reason="NotificationApproveCommand is unavailable in keepercommander",
+            resource_type=_RESOURCE_TYPE,
+            next_action="upgrade keepercommander to 18.1.9+",
+        )
+    cmd_cls().execute(params, uid=uid, yes=True)
+    return {"notification_uid": uid, "decision": "approved"}
+
+
 __all__ = [
     "LOGGER",
+    "approve_or_deny_notification",
     "approve_user_devices",
+    "discover_notification_center_approvals",
 ]

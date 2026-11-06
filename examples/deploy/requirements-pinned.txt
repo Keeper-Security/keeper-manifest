@@ -7,7 +7,7 @@ bcrypt==5.0.0
 blinker==1.9.0
 build==1.4.4
 cbor2==5.9.0
-certifi==2026.4.22
+certifi==2026.7.22
 cffi==2.0.0
 charset-normalizer==3.4.7
 click==8.3.3
@@ -67,7 +67,7 @@ pillow==12.3.0
 platformdirs==4.9.6
 pluggy==1.6.0
 prompt_toolkit==3.0.52
-protobuf==7.34.1
+protobuf==5.29.6
 psutil==7.2.2
 pycparser==3.0
 pycryptodomex==3.23.0
@@ -91,12 +91,12 @@ PyYAML==6.0.3
 pyyaml_env_tag==1.1
 readme_renderer==44.0
 referencing==0.37.0
-requests==2.33.1
+requests==2.34.2
 requests-toolbelt==1.0.0
 rfc3986==2.0.0
 rich==15.0.0
 rpds-py==0.30.0
-ruff==0.15.12
+ruff==0.15.10
 six==1.17.0
 tabulate==0.10.0
 textual==8.2.4

@@ -958,15 +958,68 @@ def apply_spiffe_plan(
 
 
 def discover_nhi(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
-    """Read NHI identity resources from KSM/record_cache when manifest_source is provided."""
+    """Read NHI identity resources from KSM/record_cache + Commander 18.1.9 ``NhiReportCommand``."""
     if manifest_source is None:
         return None
-    return _discover_from_record_cache(
+    discovered = _discover_from_record_cache(
         provider,
         manifest_source,
         "resources",
         ("credential_ref", "ksm_app_uid", "app_uid", "record_uid", "uid_ref"),
     )
+    try:
+        nhi_mod: Any = importlib.import_module("keepercommander.commands.nhi_report")
+        cmd_cls = getattr(nhi_mod, "NhiReportCommand", None)
+        if cmd_cls is not None:
+            params = provider._get_keeper_params()
+            raw = provider._with_keeper_session_refresh(
+                lambda cmd_cls=cmd_cls, params=params: cmd_cls().execute(
+                    params, created="year_to_date", format="json"
+                )
+            )
+            if isinstance(raw, str) and raw.strip():
+                import json as _json  # noqa: PLC0415
+
+                parsed = _json.loads(raw)
+            elif isinstance(raw, Mapping):
+                parsed = dict(raw)
+            else:
+                parsed = {}
+            if isinstance(parsed, Mapping):
+                discovered["nhi_report"] = dict(parsed)
+                by_id: dict[str, dict[str, Any]] = {}
+                for entry in parsed.get("all") or []:
+                    if isinstance(entry, Mapping) and entry.get("identifier"):
+                        ident = str(entry["identifier"])
+                        by_id[ident] = dict(entry)
+                if by_id:
+                    existing_ids = {
+                        str(r.get("record_uid") or r.get("uid_ref") or "")
+                        for r in (discovered.get("resources") or [])
+                        if isinstance(r, Mapping)
+                    }
+                    src = _source_dict(manifest_source)
+                    for row in src.get("resources") or []:
+                        if not isinstance(row, Mapping):
+                            continue
+                        for key in ("credential_ref", "record_uid", "gateway_uid_ref", "uid_ref"):
+                            cand = _clean_ref(row.get(key))
+                            if cand and cand in by_id and cand not in existing_ids:
+                                item = by_id[cand]
+                                discovered.setdefault("resources", []).append(
+                                    {
+                                        "uid_ref": str(row.get("uid_ref") or cand),
+                                        "record_uid": cand,
+                                        "nhi_type": str(item.get("type") or "")
+                                        .lower()
+                                        .replace(" ", "_"),
+                                        "inventory_source": "nhi_report",
+                                    }
+                                )
+                                existing_ids.add(cand)
+    except Exception:  # noqa: BLE001
+        pass
+    return discovered
 
 
 def discover_ai_agent(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
@@ -1277,11 +1330,147 @@ def apply_trust_chain_plan(
     )
 
 
+_CNAPP_MOD = "keepercommander.commands.pam.cnapp_commands"
+
+
 def discover_cspm(provider: Any, manifest_source: Any) -> dict[str, Any]:
-    """Read CSPM remediation state from record_cache."""
-    return _discover_from_record_cache(
-        provider, manifest_source, "policies", ("record_uid", "uid_ref")
+    """Read CSPM/CNAPP configuration and queue state via Commander 18.1.9 ``pam cnapp``."""
+    discovered = _discover_from_record_cache(
+        provider,
+        manifest_source,
+        "policies",
+        ("record_uid", "uid_ref", "cnapp_config_record_uid", "network_uid"),
     )
+    src = _source_dict(manifest_source)
+    cnapp_block = src.get("cnapp") if isinstance(src, Mapping) else None
+    network_uid = ""
+    provider_name = "wiz"
+    if isinstance(cnapp_block, Mapping):
+        network_uid = _clean_ref(
+            cnapp_block.get("network_uid") or cnapp_block.get("network_uid_ref")
+        )
+        provider_name = str(cnapp_block.get("provider") or "wiz").lower()
+    if not network_uid:
+        return discovered
+
+    try:
+        import contextlib as _contextlib  # noqa: PLC0415
+        import io as _io  # noqa: PLC0415
+        import json as _json  # noqa: PLC0415
+
+        cnapp_cmds: Any = importlib.import_module(_CNAPP_MOD)
+        read_cls = getattr(cnapp_cmds, "PAMCnappConfigReadCommand", None)
+        queue_list_cls = getattr(cnapp_cmds, "PAMCnappQueueListCommand", None)
+        params = provider._get_keeper_params()
+        if read_cls is not None:
+            buf = _io.StringIO()
+            with _contextlib.redirect_stdout(buf):
+                provider._with_keeper_session_refresh(
+                    lambda read_cls=read_cls, params=params, network_uid=network_uid, provider_name=provider_name: (
+                        read_cls().execute(
+                            params,
+                            network_uid=network_uid,
+                            provider=provider_name,
+                            format="json",
+                        )
+                    )
+                )
+            raw_cfg = buf.getvalue().strip()
+            if raw_cfg:
+                parsed_cfg = _json.loads(raw_cfg)
+                if isinstance(parsed_cfg, Mapping):
+                    cfg_entry = dict(parsed_cfg)
+                    cfg_entry["network_uid"] = cfg_entry.get("networkUid") or network_uid
+                    cfg_entry["provider"] = str(cfg_entry.get("provider") or provider_name).lower()
+                    if cfg_entry.get("cnappConfigRecordUid"):
+                        cfg_entry["cnapp_config_record_uid"] = cfg_entry["cnappConfigRecordUid"]
+                    discovered["cnapp"] = [cfg_entry]
+        if queue_list_cls is not None:
+            buf_q = _io.StringIO()
+            with _contextlib.redirect_stdout(buf_q):
+                provider._with_keeper_session_refresh(
+                    lambda queue_list_cls=queue_list_cls, params=params, network_uid=network_uid, provider_name=provider_name: (
+                        queue_list_cls().execute(
+                            params,
+                            network_uid=network_uid,
+                            provider=provider_name,
+                            no_decrypt=True,
+                            format="json",
+                        )
+                    )
+                )
+            raw_q = buf_q.getvalue().strip()
+            if raw_q:
+                parsed_q = _json.loads(raw_q)
+                if isinstance(parsed_q, Mapping):
+                    discovered["cnapp_queue"] = list(parsed_q.get("items") or [])
+    except Exception:  # noqa: BLE001
+        pass
+    return discovered
+
+
+def _apply_cnapp_queue_item(
+    provider: Any,
+    change: Change,
+    item_payload: Mapping[str, Any],
+    *,
+    default_provider: str,
+    default_config_record_uid: str,
+    cache: dict[str, Any],
+) -> int | None:
+    queue_id_raw = item_payload.get("queue_id") or item_payload.get("cnapp_queue_id")
+    if queue_id_raw is None or queue_id_raw == "":
+        return None
+    queue_id = int(str(queue_id_raw))
+    assoc_record_uid = _clean_ref(
+        item_payload.get("record_uid_ref") or item_payload.get("record_uid")
+    )
+    if assoc_record_uid:
+        _run_commander_verb(
+            provider._with_keeper_session_refresh,
+            provider._get_keeper_params,
+            command_module=_CNAPP_MOD,
+            command_name="PAMCnappQueueAssociateCommand",
+            kwargs={
+                "cnapp_queue_id": queue_id,
+                "record_uid": assoc_record_uid,
+            },
+            change=change,
+            cache=cache,
+            cache_key="PAMCnappQueueAssociateCommand",
+            failure_label="cspm-remediation.v1 pam cnapp queue associate",
+            next_action=_UPGRADE_MSG,
+        )
+    action_type = str(
+        item_payload.get("action") or item_payload.get("action_type") or "rotate_credentials"
+    )
+    rem_kwargs: dict[str, Any] = {
+        "cnapp_queue_id": queue_id,
+        "action_type": action_type,
+    }
+    prov_kw = str(item_payload.get("provider") or default_provider or "").strip()
+    if prov_kw and prov_kw != "generic":
+        rem_kwargs["provider"] = prov_kw
+    cfg_rec = _clean_ref(item_payload.get("cnapp_config_record_uid") or default_config_record_uid)
+    if cfg_rec:
+        rem_kwargs["cnapp_config_record_uid"] = cfg_rec
+    for opt_key in ("resource_ref", "pwd_complexity", "controller_uid", "group_name"):
+        val = item_payload.get(opt_key)
+        if val not in (None, ""):
+            rem_kwargs[opt_key] = str(val)
+    _run_commander_verb(
+        provider._with_keeper_session_refresh,
+        provider._get_keeper_params,
+        command_module=_CNAPP_MOD,
+        command_name="PAMCnappQueueRemediateCommand",
+        kwargs=rem_kwargs,
+        change=change,
+        cache=cache,
+        cache_key="PAMCnappQueueRemediateCommand",
+        failure_label="cspm-remediation.v1 pam cnapp queue remediate",
+        next_action=_UPGRADE_MSG,
+    )
+    return queue_id
 
 
 def apply_cspm_plan(
@@ -1290,8 +1479,160 @@ def apply_cspm_plan(
     *,
     dry_run: bool = False,
 ) -> list[ApplyOutcome]:
-    """Apply ``cspm-remediation.v1`` via Commander bridge."""
-    return _apply_generic_bridge_plan(provider, plan, family="cspm-remediation.v1", dry_run=dry_run)
+    """Apply ``cspm-remediation.v1`` via Commander 18.1.9 ``pam cnapp`` (KC-1290)."""
+    changes = _plan_changes(plan)
+    has_cnapp_changes = any(
+        c.resource_type in ("cspm_cnapp_config", "cspm_cnapp_queue_item")
+        or bool(
+            _payload(c).get("network_uid")
+            or _payload(c).get("queue_id")
+            or _payload(c).get("cnapp_queue_id")
+        )
+        for c in changes
+    )
+    if not has_cnapp_changes:
+        return _apply_generic_bridge_plan(
+            provider, plan, family="cspm-remediation.v1", dry_run=dry_run
+        )
+
+    import os as _os  # noqa: PLC0415
+
+    outcomes: list[ApplyOutcome] = []
+    cache: dict[str, Any] = {}
+    for change in changes:
+        if change.kind is ChangeKind.CONFLICT:
+            outcomes.append(_outcome(change, "conflict", {"reason": change.reason or "blocked"}))
+            continue
+        if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+            outcomes.append(_outcome(change, "noop", {"dry_run": dry_run}))
+            continue
+        payload = _payload(change)
+        network_uid = _clean_ref(payload.get("network_uid") or payload.get("network_uid_ref"))
+        provider_name = str(payload.get("provider") or "wiz").lower()
+        cfg_record_uid = _clean_ref(
+            payload.get("cnapp_config_record_uid") or payload.get("encrypter_record_uid_ref")
+        )
+        queue_id_raw = payload.get("queue_id") or payload.get("cnapp_queue_id")
+        if dry_run:
+            outcomes.append(
+                _outcome(
+                    change,
+                    "would_apply",
+                    {
+                        "dry_run": True,
+                        "family": "cspm-remediation.v1",
+                        "would": change.kind.value,
+                        "network_uid": network_uid,
+                        "provider": provider_name,
+                        "cnapp_config_record_uid": cfg_record_uid,
+                        "queue_id": int(queue_id_raw) if queue_id_raw is not None else None,
+                    },
+                    keeper_uid=network_uid or cfg_record_uid or (change.uid_ref or ""),
+                )
+            )
+            continue
+
+        remediated_queue_ids: list[int] = []
+        if change.resource_type == "cspm_cnapp_queue_item" or (
+            queue_id_raw is not None and change.resource_type != "cspm_cnapp_config"
+        ):
+            if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                q_id = _apply_cnapp_queue_item(
+                    provider,
+                    change,
+                    payload,
+                    default_provider=provider_name,
+                    default_config_record_uid=cfg_record_uid,
+                    cache=cache,
+                )
+                if q_id is not None:
+                    remediated_queue_ids.append(q_id)
+            elif change.kind is ChangeKind.DELETE and queue_id_raw is not None:
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_CNAPP_MOD,
+                    command_name="PAMCnappQueueDeleteCommand",
+                    kwargs={"cnapp_queue_id": int(queue_id_raw)},
+                    change=change,
+                    cache=cache,
+                    cache_key="PAMCnappQueueDeleteCommand",
+                    failure_label="cspm-remediation.v1 pam cnapp queue delete",
+                    next_action=_UPGRADE_MSG,
+                )
+        elif network_uid:
+            if change.kind is ChangeKind.DELETE:
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_CNAPP_MOD,
+                    command_name="PAMCnappConfigDeleteCommand",
+                    kwargs={"network_uid": network_uid},
+                    change=change,
+                    cache=cache,
+                    cache_key="PAMCnappConfigDeleteCommand",
+                    failure_label="cspm-remediation.v1 pam cnapp config delete",
+                    next_action=_UPGRADE_MSG,
+                )
+            else:
+                client_secret = str(payload.get("client_secret") or "").strip()
+                if not client_secret:
+                    env_name = str(payload.get("client_secret_env") or "KEEPER_CNAPP_CLIENT_SECRET")
+                    client_secret = _os.environ.get(env_name, "")
+                set_kwargs: dict[str, Any] = {
+                    "network_uid": network_uid,
+                    "provider": provider_name,
+                    "client_id": str(payload.get("client_id") or ""),
+                    "client_secret": client_secret,
+                    "api_endpoint_url": str(payload.get("api_endpoint_url") or ""),
+                }
+                if payload.get("auth_endpoint_url"):
+                    set_kwargs["auth_endpoint_url"] = str(payload["auth_endpoint_url"])
+                if cfg_record_uid:
+                    set_kwargs["config_record_uid"] = cfg_record_uid
+                if payload.get("encrypter_url"):
+                    set_kwargs["encrypter_url"] = str(payload["encrypter_url"])
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_CNAPP_MOD,
+                    command_name="PAMCnappConfigSetCommand",
+                    kwargs=set_kwargs,
+                    change=change,
+                    cache=cache,
+                    cache_key="PAMCnappConfigSetCommand",
+                    failure_label="cspm-remediation.v1 pam cnapp config set",
+                    next_action=_UPGRADE_MSG,
+                )
+                for q_item in payload.get("queue_items") or []:
+                    if isinstance(q_item, Mapping):
+                        q_id = _apply_cnapp_queue_item(
+                            provider,
+                            change,
+                            q_item,
+                            default_provider=provider_name,
+                            default_config_record_uid=cfg_record_uid,
+                            cache=cache,
+                        )
+                        if q_id is not None:
+                            remediated_queue_ids.append(q_id)
+
+        outcomes.append(
+            _outcome(
+                change,
+                change.kind.value,
+                {
+                    "dry_run": False,
+                    "family": "cspm-remediation.v1",
+                    "network_uid": network_uid,
+                    "provider": provider_name,
+                    "cnapp_config_record_uid": cfg_record_uid,
+                    "remediated_queue_ids": remediated_queue_ids,
+                },
+                keeper_uid=network_uid or cfg_record_uid or (change.uid_ref or ""),
+            )
+        )
+    return outcomes
 
 
 def discover_secret_scanner(provider: Any, manifest_source: Any) -> dict[str, Any]:

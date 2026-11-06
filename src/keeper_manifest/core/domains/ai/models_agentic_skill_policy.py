@@ -29,12 +29,17 @@ UidRef: TypeAlias = Annotated[
 NonEmptyString: TypeAlias = Annotated[str, StringConstraints(min_length=1)]
 
 
+SkillPermissionTier: TypeAlias = Literal["read_only", "modifies", "high_risk"]
+KepmEnforcementMode: TypeAlias = Literal["disabled", "audit", "prompt", "enforce"]
+ApprovalChannel: TypeAlias = Literal["desktop_prompt", "notification_center", "slack", "itsm"]
+
+
 class _AgenticSkillPolicyModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", str_strip_whitespace=True)
 
 
 class SkillEntry(_AgenticSkillPolicyModel):
-    """One approved agent skill or plugin entry."""
+    """One approved agent skill or plugin entry (AI-388 & KPAM-1668 aligned)."""
 
     uid_ref: UidRef
     name: NonEmptyString
@@ -45,6 +50,10 @@ class SkillEntry(_AgenticSkillPolicyModel):
     approved_by: str | None = None
     approved_at: str | None = None
     risk_level: Literal["low", "medium", "high", "critical"] = "medium"
+    permission_tier: SkillPermissionTier = "read_only"
+    tool_tiers: dict[str, SkillPermissionTier] = Field(default_factory=lambda: dict())
+    kepm_enforcement_mode: KepmEnforcementMode | None = None
+    approval_channel: ApprovalChannel | None = None
     allowed_operations: list[str] = Field(default_factory=lambda: list())
     denied_operations: list[str] = Field(default_factory=lambda: list())
     requires_human_approval: bool = False
@@ -61,6 +70,8 @@ class AgentRolePolicy(_AgenticSkillPolicyModel):
     deny_unlisted: bool = True
     max_concurrent_skills: int | None = None
     session_timeout_minutes: int | None = None
+    max_permission_tier: SkillPermissionTier | None = None
+    kepm_policy_ref: str | None = None
 
 
 class AgenticSkillPolicyManifest(_AgenticSkillPolicyModel):

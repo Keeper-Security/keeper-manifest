@@ -48,7 +48,13 @@
             "enum": [
               "service_account",
               "ai_agent",
-              "automation"
+              "automation",
+              "pam_user",
+              "pam_resource",
+              "gateway",
+              "ksm_device",
+              "oauth_app",
+              "ci_cd_workload"
             ]
           },
           "purpose": {
@@ -113,6 +119,56 @@
           "caep_enabled": {
             "type": "boolean",
             "default": false
+          },
+          "nhi_type": {
+            "type": ["string", "null"],
+            "enum": [
+              "service_account",
+              "ai_agent",
+              "automation",
+              "pam_user",
+              "pam_resource",
+              "gateway",
+              "ksm_device",
+              "oauth_app",
+              "ci_cd_workload",
+              null
+            ]
+          },
+          "source_provider": {
+            "type": ["string", "null"]
+          },
+          "owner_email": {
+            "type": ["string", "null"]
+          },
+          "secret_age_days": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "last_used_at": {
+            "type": ["string", "null"]
+          },
+          "rotation_status": {
+            "type": ["string", "null"],
+            "enum": [
+              "compliant",
+              "expiring_soon",
+              "overdue",
+              "unmanaged",
+              "never_rotated",
+              null
+            ]
+          },
+          "risk_level": {
+            "type": ["string", "null"],
+            "enum": ["low", "medium", "high", "critical", null]
+          },
+          "inventory_source": {
+            "type": ["string", "null"],
+            "enum": ["nhi_report", "pam_dag", "ksm", "manual", null]
+          },
+          "gateway_uid_ref": {
+            "type": ["string", "null"]
           }
         }
       }

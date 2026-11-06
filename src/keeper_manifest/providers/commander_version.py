@@ -335,6 +335,36 @@ def supports_pam_cnapp_commands() -> bool:
     )
 
 
+def supports_notification_center_commands() -> bool:
+    """Probe the imported package for Commander 18.1.9 Notification Center commands (KA-7597)."""
+    root_cls = _command_class("keepercommander.commands.notification", "NotificationCommand")
+    list_cls = _command_class("keepercommander.commands.notification", "NotificationListCommand")
+    approve_cls = _command_class(
+        "keepercommander.commands.notification", "NotificationApproveCommand"
+    )
+    deny_cls = _command_class("keepercommander.commands.notification", "NotificationDenyCommand")
+    if root_cls is None or list_cls is None or approve_cls is None or deny_cls is None:
+        return False
+    try:
+        subcommands = _subcommand_names(root_cls())
+    except Exception:  # noqa: BLE001
+        return False
+    return {"list", "approve", "deny"} <= subcommands
+
+
+def supports_nhi_report_command() -> bool:
+    """Probe the imported package for ``nhi-report`` command support (KPAM-1776)."""
+    cmd_cls = _command_class("keepercommander.commands.nhi_report", "NhiReportCommand")
+    if cmd_cls is None:
+        return False
+    parser = _command_parser(cmd_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--format") and _parser_choice_contains(
+        parser, "format", "json"
+    )
+
+
 def supports_nested_share_folder_commands() -> bool:
     """Probe the imported package for nested shared-folder command support."""
     if get_commander_version() < (18, 0, 12):

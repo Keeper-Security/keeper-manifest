@@ -30,12 +30,17 @@ UidRef: TypeAlias = Annotated[
 NonEmptyString: TypeAlias = Annotated[str, StringConstraints(min_length=1)]
 
 
+McpPermissionTier: TypeAlias = Literal["read_only", "modifies", "high_risk"]
+KepmEnforcementMode: TypeAlias = Literal["disabled", "audit", "prompt", "enforce"]
+ApprovalChannel: TypeAlias = Literal["desktop_prompt", "notification_center", "slack", "itsm"]
+
+
 class _McpAllowlistModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", str_strip_whitespace=True)
 
 
 class McpServerEntry(_McpAllowlistModel):
-    """One approved MCP server entry."""
+    """One approved MCP server entry (Desktop 18.7 AI-388 & KEPM KPAM-1668 aligned)."""
 
     uid_ref: UidRef
     name: NonEmptyString
@@ -49,6 +54,12 @@ class McpServerEntry(_McpAllowlistModel):
     allowed_tools: list[str] = Field(default_factory=lambda: list())
     credential_ref: str | None = None
     risk_level: Literal["low", "medium", "high", "critical"] = "medium"
+    # Desktop 18.7 MCP (AI-388) permission tiers & KEPM v2.0-2.2 (KPAM-1668) fields
+    permission_tier: McpPermissionTier = "read_only"
+    tool_tiers: dict[str, McpPermissionTier] = Field(default_factory=lambda: dict())
+    requires_per_call_approval: bool = False
+    kepm_enforcement_mode: KepmEnforcementMode | None = None
+    approval_channel: ApprovalChannel | None = None
     tags: dict[str, str] = Field(default_factory=lambda: dict())
 
 

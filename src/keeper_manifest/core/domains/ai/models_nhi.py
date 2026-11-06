@@ -131,7 +131,29 @@ UidRef: TypeAlias = Annotated[
 ]
 NonEmptyString: TypeAlias = Annotated[str, StringConstraints(min_length=1)]
 
-NhiAgentType = Literal["service_account", "ai_agent", "automation"]
+NhiAgentType = Literal[
+    "service_account",
+    "ai_agent",
+    "automation",
+    "pam_user",
+    "pam_resource",
+    "gateway",
+    "ksm_device",
+    "oauth_app",
+    "ci_cd_workload",
+]
+
+NhiRotationStatus = Literal[
+    "compliant",
+    "expiring_soon",
+    "overdue",
+    "unmanaged",
+    "never_rotated",
+]
+
+NhiRiskLevel = Literal["low", "medium", "high", "critical"]
+
+NhiInventorySource = Literal["nhi_report", "pam_dag", "ksm", "manual"]
 
 
 class _NhiSchemaModel(BaseModel):
@@ -139,7 +161,7 @@ class _NhiSchemaModel(BaseModel):
 
 
 class NhiAgentResource(_NhiSchemaModel):
-    """One NHI agent / service-account resource (schema-aligned)."""
+    """One NHI agent / service-account resource (Admin Console 17.8.4/17.9.0 NHI Inventory MRD aligned)."""
 
     uid_ref: UidRef
     name: NonEmptyString
@@ -158,6 +180,16 @@ class NhiAgentResource(_NhiSchemaModel):
     max_scope_count: int | None = None  # alert if scope list exceeds N entries (None = no limit)
     privilege_review_required: bool = False  # flag requiring periodic human review
     caep_enabled: bool = False  # Continuous Access Evaluation Protocol session interruption
+    # Admin Console 17.8.4/17.9.0 NHI Inventory MRD (Confluence 4808736815, KPAM-1776) fields
+    nhi_type: NhiAgentType | None = None
+    source_provider: str | None = None
+    owner_email: str | None = None
+    secret_age_days: int | None = Field(default=None, ge=0)
+    last_used_at: str | None = None
+    rotation_status: NhiRotationStatus | None = None
+    risk_level: NhiRiskLevel | None = None
+    inventory_source: NhiInventorySource | None = None
+    gateway_uid_ref: str | None = None
 
     @model_validator(mode="after")
     def _expiration_required_when_flagged(self) -> NhiAgentResource:

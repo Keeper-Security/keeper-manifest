@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/cspm-remediation/cspm-remediation.v1.schema.json",
   "title": "cspm-remediation.v1",
-  "description": "CSPM remediation bridge - declare cloud security posture management remediation policies. Receives Wiz / Orca / Lacework webhook findings and maps them to Keeper Manifest remediation actions. Keeper-side apply is bridge-only (webhook receiver); offline plan/validate is fully wired.",
+  "description": "CSPM remediation bridge - declare cloud security posture management remediation policies wired to Commander 18.1.9 `pam cnapp` (KC-1290) and Keeper Encrypter.",
   "x-keeper-live-proof": {
     "status": "partial",
-    "evidence": "memo:cspm-remediation.v1-bridge-wired",
+    "evidence": "memo:cspm-remediation.v1-cnapp-wired",
     "since_pin": "0000000000000000000000000000000000000000",
-    "notes": "cspm_bridge.py: Wiz/Orca/Lacework webhook normalization, HMAC verification, and remediation stub generation are fully wired. Plan/validate works offline. Live Commander apply awaits upstream CSPM API GA; bridge routing and manifest stub generation work today."
+    "notes": "Wired to Commander 18.1.9 PAMCnappConfigCommand (`pam cnapp config set/read/delete`) and PAMCnappQueueCommand (`pam cnapp queue list/associate/remediate`) via cnapp_helper + official Keeper Encrypter."
   },
   "type": "object",
   "required": ["schema", "name"],
@@ -33,9 +33,106 @@
       "default": "keeper_manifest",
       "description": "Tool managing this manifest"
     },
+    "cnapp": {
+      "type": ["object", "null"],
+      "description": "Native Commander 18.1.9 `pam cnapp` + Keeper Encrypter configuration (KC-1290)",
+      "additionalProperties": false,
+      "required": ["network_uid"],
+      "properties": {
+        "uid_ref": {
+          "type": ["string", "null"],
+          "description": "Optional stable manifest uid_ref for this CNAPP configuration"
+        },
+        "network_uid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "PAM Network configuration record UID (base64url) for `pam cnapp`"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["wiz", "orca", "lacework", "generic"],
+          "default": "wiz",
+          "description": "CNAPP provider keyword (Commander 18.1.9 supports 'wiz')"
+        },
+        "client_id": {
+          "type": ["string", "null"],
+          "description": "Provider OAuth client ID"
+        },
+        "client_secret": {
+          "type": ["string", "null"],
+          "description": "Provider OAuth client secret or keeper:// reference"
+        },
+        "client_secret_env": {
+          "type": ["string", "null"],
+          "default": "KEEPER_CNAPP_CLIENT_SECRET",
+          "description": "Environment variable holding the provider OAuth client secret"
+        },
+        "api_endpoint_url": {
+          "type": ["string", "null"],
+          "description": "Provider GraphQL / API endpoint URL"
+        },
+        "auth_endpoint_url": {
+          "type": ["string", "null"],
+          "description": "Optional custom OAuth token endpoint URL"
+        },
+        "cnapp_config_record_uid": {
+          "type": ["string", "null"],
+          "description": "Vault record UID holding the Keeper Encrypter AES-256 key (field label 'Encryption Key')"
+        },
+        "encrypter_url": {
+          "type": ["string", "null"],
+          "description": "Keeper Encrypter base URL (`--encrypter-url`) to auto-generate and upload the AES-256 key"
+        },
+        "queue_items": {
+          "type": "array",
+          "default": [],
+          "description": "Optional queue items to associate and remediate via `pam cnapp queue`",
+          "items": {
+            "type": "object",
+            "required": ["queue_id"],
+            "additionalProperties": false,
+            "properties": {
+              "queue_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "CNAPP queue item ID from `pam cnapp queue list`"
+              },
+              "record_uid_ref": {
+                "type": ["string", "null"],
+                "description": "Vault record UID or uid_ref to associate (`pam cnapp queue associate`)"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "rotate_credentials",
+                  "manage_access",
+                  "jit_access",
+                  "remove_standing_privilege"
+                ],
+                "default": "rotate_credentials",
+                "description": "Remediation action dispatched to the PAM gateway"
+              },
+              "resource_ref": {
+                "type": ["string", "null"]
+              },
+              "pwd_complexity": {
+                "type": ["string", "null"]
+              },
+              "controller_uid": {
+                "type": ["string", "null"]
+              },
+              "group_name": {
+                "type": ["string", "null"]
+              }
+            }
+          }
+        }
+      }
+    },
     "webhook": {
       "type": "object",
-      "description": "CSPM webhook receiver configuration",
+      "deprecated": true,
+      "description": "Deprecated: bespoke CSPM webhook receiver configuration (use `cnapp` + Keeper Encrypter instead)",
       "additionalProperties": false,
       "properties": {
         "source": {
@@ -54,7 +151,7 @@
         "secret_env_var": {
           "type": "string",
           "default": "CSPM_WEBHOOK_SECRET",
-          "description": "Env var name containing the HMAC-SHA256 webhook secret"
+          "description": "Deprecated: use `cnapp.cnapp_config_record_uid` (Keeper Encrypter) instead"
         },
         "finding_rules": {
           "type": "array",
@@ -81,7 +178,11 @@
                   "enforce_rotation",
                   "add_to_manifest",
                   "create_jit_policy",
-                  "alert_only"
+                  "alert_only",
+                  "rotate_credentials",
+                  "manage_access",
+                  "jit_access",
+                  "remove_standing_privilege"
                 ],
                 "default": "alert_only",
                 "description": "Remediation action to take when finding matches"

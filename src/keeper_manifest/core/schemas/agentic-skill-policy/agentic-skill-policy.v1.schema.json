@@ -19,6 +19,67 @@
       "type": "string",
       "const": "agentic-skill-policy.v1",
       "description": "Must be 'agentic-skill-policy.v1'"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "skills": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "properties": {
+          "uid_ref": { "type": "string" },
+          "name": { "type": "string" },
+          "skill_id": { "type": "string" },
+          "platform": {
+            "type": "string",
+            "enum": ["cursor", "claude", "codex", "copilot", "vscode", "gemini", "any"]
+          },
+          "permission_tier": {
+            "type": "string",
+            "enum": ["read_only", "modifies", "high_risk"],
+            "default": "read_only",
+            "description": "Desktop 18.7 MCP (AI-388) permission tier: Read Only, Modifies, or High-Risk"
+          },
+          "tool_tiers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "enum": ["read_only", "modifies", "high_risk"]
+            },
+            "default": {}
+          },
+          "kepm_enforcement_mode": {
+            "type": ["string", "null"],
+            "enum": ["disabled", "audit", "prompt", "enforce", null],
+            "description": "KEPM v2.0-2.2 (KPAM-1668) endpoint privilege enforcement mode"
+          },
+          "approval_channel": {
+            "type": ["string", "null"],
+            "enum": ["desktop_prompt", "notification_center", "slack", "itsm", null]
+          }
+        }
+      }
+    },
+    "role_policies": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "properties": {
+          "uid_ref": { "type": "string" },
+          "role_name": { "type": "string" },
+          "max_permission_tier": {
+            "type": ["string", "null"],
+            "enum": ["read_only", "modifies", "high_risk", null]
+          },
+          "kepm_policy_ref": {
+            "type": ["string", "null"]
+          }
+        }
+      }
     }
   }
 }

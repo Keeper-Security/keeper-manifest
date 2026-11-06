@@ -1,0 +1,487 @@
+"""Keeper Secrets Scanner (``ss`` / ``keeper-ss``) bridge for ``keeper-manifest migrate``.
+
+Ingests SARIF 2.1.0 (``ss scan --output sarif``) or JSON (``ss scan --output json``)
+findings produced by Keeper Secrets Scanner, preserves liveness and AI triage metadata,
+hydrates :class:`~keeper_manifest.migrate.scanner.CredentialCandidate` entries for
+per-file ``keeper://`` / env-var config rewriting, and emits both ``keeper-vault.v1``
+and ``secret-scanner-bridge.v1`` declarative manifests.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import click
+import yaml
+
+from keeper_manifest.migrate.output import write_private_text
+from keeper_manifest.migrate.plan import build_plan, save_plan
+from keeper_manifest.migrate.scanner import CredentialCandidate, detect_file_type
+
+_ASSIGNMENT_KEY_RE = re.compile(
+    r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.\-]{1,63})\s*(?:=|:)\s*(.+?)\s*$"
+)
+_MSG_KEY_RE = re.compile(
+    r"(?:credential detected:\s*|key[=:\s]+|variable\s+)([A-Za-z_][A-Za-z0-9_.\-]{1,63})",
+    re.IGNORECASE,
+)
+
+
+def _sarif_level_to_severity(level: str, rule_id: str = "") -> str:
+    lvl = level.strip().lower()
+    rid = rule_id.strip().upper()
+    if rid == "KM001" or lvl in ("error", "critical"):
+        return "CRITICAL"
+    if rid == "KM002" or lvl in ("warning", "high"):
+        return "HIGH"
+    if rid == "KM003" or lvl == "medium":
+        return "MEDIUM"
+    return "LOW"
+
+
+def _extract_source_line_key(
+    file_path: Path, line_number: int
+) -> tuple[str | None, str | None, int]:
+    """Read *line_number* (1-indexed) from *file_path* if present and extract key + redacted context."""
+    if not file_path.is_file() or line_number < 1:
+        return None, None, 0
+    try:
+        lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return None, None, 0
+    if line_number > len(lines):
+        return None, None, 0
+    raw_line = lines[line_number - 1]
+    match = _ASSIGNMENT_KEY_RE.match(raw_line)
+    if match:
+        key_name = match.group(1).strip()
+        col = raw_line.find(key_name)
+        redacted = re.sub(r"([=:]\s*['\"]?)([^'\"\s#]+)", r"\1***REDACTED***", raw_line, count=1)
+        return key_name, redacted, max(0, col)
+    return None, raw_line[:120], 0
+
+
+def _sanitize_key_name(raw_key: str, rule_id: str, line_number: int) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", raw_key.strip()).strip("_")
+    if cleaned:
+        return cleaned.upper()
+    rule_clean = re.sub(r"[^A-Za-z0-9_]+", "_", rule_id.strip()).strip("_")
+    if rule_clean:
+        return f"{rule_clean.upper()}_L{line_number}"
+    return f"SECRET_L{line_number}"
+
+
+def _parse_sarif_runs(
+    payload: Mapping[str, Any],
+    *,
+    source_root: Path,
+    require_liveness_verified: bool,
+    min_confidence: float,
+) -> tuple[list[CredentialCandidate], list[dict[str, Any]]]:
+    candidates: list[CredentialCandidate] = []
+    bridge_meta: list[dict[str, Any]] = []
+    runs = payload.get("runs")
+    if not isinstance(runs, list):
+        return candidates, bridge_meta
+
+    for run in runs:
+        if not isinstance(run, Mapping):
+            continue
+        results = run.get("results")
+        if not isinstance(results, list):
+            continue
+        for res in results:
+            if not isinstance(res, Mapping):
+                continue
+            raw_props = res.get("properties")
+            props: Mapping[str, Any] = raw_props if isinstance(raw_props, Mapping) else {}
+            liveness = props.get("liveness_verified")
+            if liveness is None and "liveness" in props:
+                liveness = str(props.get("liveness")).lower() in (
+                    "true",
+                    "live",
+                    "active",
+                    "verified",
+                )
+            if liveness is None and "verified" in props:
+                liveness = bool(props.get("verified"))
+            if require_liveness_verified and not liveness:
+                continue
+
+            verdict = str(
+                props.get("ai_triage_verdict")
+                or props.get("ai_triage")
+                or props.get("verdict")
+                or ""
+            ).strip()
+            if verdict.lower() in ("false_positive", "benign"):
+                continue
+
+            conf_raw = props.get("confidence", props.get("ai_confidence", 0.9))
+            try:
+                confidence = float(conf_raw if conf_raw is not None else 0.9)
+            except (TypeError, ValueError):
+                confidence = 0.9
+            if confidence < min_confidence:
+                continue
+
+            rule_id = str(res.get("ruleId") or props.get("secret_type") or "keeper_ss_secret")
+            level = str(res.get("level") or "warning")
+            severity = _sarif_level_to_severity(level, rule_id)
+            msg_obj = res.get("message")
+            msg_text = (
+                str(msg_obj.get("text") or "")
+                if isinstance(msg_obj, Mapping)
+                else str(msg_obj or "")
+            )
+
+            locs = res.get("locations")
+            uri = "unknown"
+            line_number = 1
+            col = 0
+            if isinstance(locs, list) and locs:
+                phys = locs[0].get("physicalLocation") if isinstance(locs[0], Mapping) else None
+                if isinstance(phys, Mapping):
+                    art = phys.get("artifactLocation")
+                    if isinstance(art, Mapping) and art.get("uri"):
+                        uri = str(art["uri"])
+                    reg = phys.get("region")
+                    if isinstance(reg, Mapping):
+                        line_number = int(reg.get("startLine") or 1)
+                        start_col = int(reg.get("startColumn") or 1)
+                        col = max(0, start_col - 1)
+
+            uri_clean = uri.removeprefix("file://")
+            candidate_path = Path(uri_clean)
+            if not candidate_path.is_absolute():
+                resolved_path = (source_root / candidate_path).resolve()
+            else:
+                resolved_path = candidate_path
+
+            src_key, src_context, src_col = _extract_source_line_key(resolved_path, line_number)
+            raw_key = str(props.get("key_name") or props.get("variable") or src_key or "")
+            if not raw_key and msg_text:
+                m = _MSG_KEY_RE.search(msg_text)
+                if m:
+                    raw_key = m.group(1)
+            key_name = _sanitize_key_name(raw_key, rule_id, line_number)
+            pattern_type = str(props.get("secret_type") or props.get("pattern_type") or rule_id)
+            file_type = detect_file_type(resolved_path)
+            if file_type == "unknown" and resolved_path.suffix == "":
+                file_type = "dotenv"
+
+            cand = CredentialCandidate(
+                file=resolved_path,
+                line_number=line_number,
+                key_name=key_name,
+                value_preview=str(props.get("preview") or "ss**"),
+                confidence=confidence,
+                pattern_type=pattern_type,
+                file_type=file_type,
+                context=src_context or msg_text or f"{key_name}=***",
+                severity=severity,
+                col=src_col if src_key else col,
+            )
+            candidates.append(cand)
+            bridge_meta.append(
+                {
+                    "secret_type": pattern_type,
+                    "keeper_uid_ref": cand.suggested_uid_ref,
+                    "severity": severity.lower(),
+                    "auto_rotate": True,
+                    "liveness_verified": bool(liveness) if liveness is not None else None,
+                    "ai_triage_verdict": verdict or None,
+                }
+            )
+
+    return candidates, bridge_meta
+
+
+def _parse_json_findings(
+    payload: Any,
+    *,
+    source_root: Path,
+    require_liveness_verified: bool,
+    min_confidence: float,
+) -> tuple[list[CredentialCandidate], list[dict[str, Any]]]:
+    rows: list[Any] = []
+    if isinstance(payload, list):
+        rows = payload
+    elif isinstance(payload, Mapping):
+        for key in ("findings", "results", "secrets", "items"):
+            val = payload.get(key)
+            if isinstance(val, list):
+                rows = val
+                break
+
+    candidates: list[CredentialCandidate] = []
+    bridge_meta: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        liveness = row.get("liveness_verified")
+        if liveness is None and "liveness" in row:
+            liveness = str(row.get("liveness")).lower() in ("true", "live", "active", "verified")
+        if liveness is None and "verified" in row:
+            liveness = bool(row.get("verified"))
+        if require_liveness_verified and not liveness:
+            continue
+
+        verdict = str(
+            row.get("ai_triage_verdict") or row.get("ai_triage") or row.get("verdict") or ""
+        ).strip()
+        if verdict.lower() in ("false_positive", "benign"):
+            continue
+
+        try:
+            confidence = float(row.get("confidence", 0.9))
+        except (TypeError, ValueError):
+            confidence = 0.9
+        if confidence < min_confidence:
+            continue
+
+        raw_file = str(row.get("file") or row.get("path") or row.get("uri") or "unknown")
+        line_number = int(row.get("line") or row.get("line_number") or 1)
+        col = int(row.get("col") or row.get("column") or 0)
+        rule_id = str(
+            row.get("secret_type") or row.get("pattern") or row.get("rule_id") or "keeper_ss_secret"
+        )
+        sev_raw = str(row.get("severity") or "HIGH").upper()
+        severity = sev_raw if sev_raw in ("CRITICAL", "HIGH", "MEDIUM", "LOW") else "HIGH"
+
+        candidate_path = Path(raw_file)
+        resolved_path = (
+            (source_root / candidate_path).resolve()
+            if not candidate_path.is_absolute()
+            else candidate_path
+        )
+        src_key, src_context, src_col = _extract_source_line_key(resolved_path, line_number)
+        raw_key = str(row.get("key") or row.get("key_name") or src_key or "")
+        key_name = _sanitize_key_name(raw_key, rule_id, line_number)
+        file_type = str(row.get("file_type") or detect_file_type(resolved_path))
+        if file_type == "unknown" and resolved_path.suffix == "":
+            file_type = "dotenv"
+
+        cand = CredentialCandidate(
+            file=resolved_path,
+            line_number=line_number,
+            key_name=key_name,
+            value_preview=str(row.get("preview") or "ss**"),
+            confidence=confidence,
+            pattern_type=rule_id,
+            file_type=file_type,
+            context=src_context or f"{key_name}=***",
+            severity=severity,
+            col=src_col if src_key else col,
+            suggested_uid_ref=str(row.get("suggested_uid_ref") or ""),
+            suggested_env_var=str(row.get("suggested_env_var") or ""),
+        )
+        candidates.append(cand)
+        bridge_meta.append(
+            {
+                "secret_type": rule_id,
+                "keeper_uid_ref": cand.suggested_uid_ref,
+                "severity": severity.lower(),
+                "auto_rotate": True,
+                "liveness_verified": bool(liveness) if liveness is not None else None,
+                "ai_triage_verdict": verdict or None,
+            }
+        )
+    return candidates, bridge_meta
+
+
+def load_keeper_ss_findings(
+    findings_path: Path,
+    *,
+    source_root: Path | None = None,
+    require_liveness_verified: bool = False,
+    min_confidence: float = 0.0,
+) -> tuple[list[CredentialCandidate], list[dict[str, Any]]]:
+    """Load Keeper Secrets Scanner (``ss``) SARIF 2.1.0 or JSON findings."""
+    root = (source_root or Path(".")).resolve()
+    raw_text = Path(findings_path).read_text(encoding="utf-8")
+    payload = json.loads(raw_text)
+    if isinstance(payload, Mapping) and isinstance(payload.get("runs"), list):
+        return _parse_sarif_runs(
+            payload,
+            source_root=root,
+            require_liveness_verified=require_liveness_verified,
+            min_confidence=min_confidence,
+        )
+    return _parse_json_findings(
+        payload,
+        source_root=root,
+        require_liveness_verified=require_liveness_verified,
+        min_confidence=min_confidence,
+    )
+
+
+def load_keeper_ss_candidates(
+    findings_path: Path,
+    *,
+    source_root: Path | None = None,
+    require_liveness_verified: bool = False,
+    min_confidence: float = 0.0,
+) -> list[CredentialCandidate]:
+    """Return :class:`CredentialCandidate` list from a Keeper Secrets Scanner artifact."""
+    candidates, _ = load_keeper_ss_findings(
+        findings_path,
+        source_root=source_root,
+        require_liveness_verified=require_liveness_verified,
+        min_confidence=min_confidence,
+    )
+    return candidates
+
+
+def build_secret_scanner_bridge_manifest(
+    bridge_mappings: list[dict[str, Any]],
+    *,
+    name: str = "keeper-ss-bridge",
+    findings_file: str | None = None,
+    require_liveness_verified: bool = False,
+) -> dict[str, Any]:
+    """Build a valid ``secret-scanner-bridge.v1`` manifest from Keeper Secrets Scanner findings."""
+    seen: set[tuple[str, str]] = set()
+    deduped: list[dict[str, Any]] = []
+    for item in bridge_mappings:
+        key = (str(item.get("secret_type") or ""), str(item.get("keeper_uid_ref") or ""))
+        if key in seen or not key[0] or not key[1]:
+            continue
+        seen.add(key)
+        entry: dict[str, Any] = {
+            "secret_type": key[0],
+            "keeper_uid_ref": key[1],
+            "severity": str(item.get("severity") or "critical"),
+            "auto_rotate": bool(item.get("auto_rotate", True)),
+        }
+        if item.get("liveness_verified") is not None:
+            entry["liveness_verified"] = bool(item["liveness_verified"])
+        if item.get("ai_triage_verdict"):
+            entry["ai_triage_verdict"] = str(item["ai_triage_verdict"])
+        deduped.append(entry)
+
+    manifest: dict[str, Any] = {
+        "schema": "secret-scanner-bridge.v1",
+        "name": name,
+        "version": "1",
+        "manager": "keeper_manifest",
+        "source": "keeper_ss",
+        "require_liveness_verified": require_liveness_verified,
+        "mappings": deduped,
+    }
+    if findings_file:
+        manifest["findings_file"] = findings_file
+    return manifest
+
+
+@click.command("from-keeper-ss")
+@click.argument("findings_file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--source-root",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=Path("."),
+    show_default=True,
+    help="Project root containing source files referenced by the SARIF/JSON report.",
+)
+@click.option(
+    "--output",
+    "-o",
+    "output_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=Path("./ksm-migration"),
+    show_default=True,
+    help="Directory to write migration artifacts + secret-scanner-bridge.yaml.",
+)
+@click.option("--app-name", default="my-app", show_default=True)
+@click.option("--vault-folder", default="ksm-migrated", show_default=True)
+@click.option(
+    "--require-liveness-verified",
+    is_flag=True,
+    default=False,
+    help="Only migrate findings verified live by Keeper Secrets Scanner (`ss`).",
+)
+@click.option(
+    "--min-confidence",
+    type=float,
+    default=0.0,
+    show_default=True,
+    help="Minimum AI triage / scanner confidence score (0.0-1.0).",
+)
+@click.option("--json", "emit_json", is_flag=True, default=False)
+def from_keeper_ss_cmd(
+    findings_file: Path,
+    source_root: Path,
+    output_dir: Path,
+    app_name: str,
+    vault_folder: str,
+    require_liveness_verified: bool,
+    min_confidence: float,
+    emit_json: bool,
+) -> None:
+    """Ingest Keeper Secrets Scanner (``ss``) SARIF/JSON findings into a migration plan."""
+    candidates, bridge_meta = load_keeper_ss_findings(
+        findings_file,
+        source_root=source_root,
+        require_liveness_verified=require_liveness_verified,
+        min_confidence=min_confidence,
+    )
+    bridge_manifest = build_secret_scanner_bridge_manifest(
+        bridge_meta,
+        name=f"{app_name}-keeper-ss-bridge",
+        findings_file=str(findings_file),
+        require_liveness_verified=require_liveness_verified,
+    )
+    if not candidates:
+        if emit_json:
+            click.echo(
+                json.dumps(
+                    {
+                        "total_credentials": 0,
+                        "bridge_manifest": bridge_manifest,
+                    },
+                    indent=2,
+                )
+            )
+            return
+        click.echo("No actionable findings in Keeper Secrets Scanner report.")
+        return
+
+    plan = build_plan(
+        candidates,
+        source_root.resolve(),
+        app_name=app_name,
+        vault_folder=vault_folder,
+    )
+    out = output_dir.resolve()
+    save_plan(plan, out)
+    bridge_path = out / "secret-scanner-bridge.yaml"
+    write_private_text(bridge_path, yaml.safe_dump(bridge_manifest, sort_keys=False))
+
+    if emit_json:
+        click.echo(
+            json.dumps(
+                {
+                    "total_credentials": plan.total_credentials,
+                    "unique_keys": plan.unique_keys,
+                    "vault_manifest": plan.vault_manifest,
+                    "bridge_manifest": bridge_manifest,
+                    "uid_map": plan.uid_map,
+                },
+                indent=2,
+            )
+        )
+        return
+
+    click.echo(f"Imported {plan.total_credentials} Keeper Secrets Scanner finding(s) -> {out}")
+
+
+__all__ = [
+    "build_secret_scanner_bridge_manifest",
+    "from_keeper_ss_cmd",
+    "load_keeper_ss_candidates",
+    "load_keeper_ss_findings",
+]

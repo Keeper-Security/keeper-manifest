@@ -322,6 +322,48 @@ def apply_workflow_gate_plan(
             continue
 
         command_change = _workflow_gate_command_change(change)
+        after_payload = change.after if isinstance(change.after, Mapping) else {}
+        notif_uid = str(after_payload.get("notification_uid") or "").strip()
+        notif_decision = str(after_payload.get("approval_decision") or "").strip().lower()
+        if notif_uid and notif_decision in ("approve", "approved", "deny", "denied", "reject"):
+            if dry_run:
+                outcomes.append(
+                    ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=notif_uid,
+                        action=change.kind.value,
+                        details={
+                            "dry_run": True,
+                            "notification_uid": notif_uid,
+                            "approval_decision": notif_decision,
+                        },
+                    )
+                )
+                continue
+            from keeper_manifest.providers._commander_mixins.device_approval import (
+                approve_or_deny_notification,
+            )
+
+            params = provider._get_keeper_params()
+            nc_res = provider._with_keeper_session_refresh(
+                lambda params=params, notif_uid=notif_uid, notif_decision=notif_decision, after_payload=after_payload: (
+                    approve_or_deny_notification(
+                        params,
+                        notif_uid,
+                        action=notif_decision,
+                        reason=str(after_payload.get("approval_reason") or "") or None,
+                    )
+                )
+            )
+            outcomes.append(
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=notif_uid,
+                    action=change.kind.value,
+                    details={"dry_run": False, **nc_res},
+                )
+            )
+            continue
 
         if change.kind is ChangeKind.CREATE:
             kwargs = _workflow_command_kwargs(

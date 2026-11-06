@@ -1,7 +1,11 @@
-"""CSPM remediation bridge - HTTP webhook receiver for CSPM finding payloads.
+"""CSPM remediation bridge - deprecated HTTP webhook receiver for CSPM finding payloads.
 
-Ingests Wiz / Orca / Lacework webhooks, matches findings to remediation rules,
-and generates Keeper Manifest manifest stubs or GitHub PRs for remediation.
+.. deprecated::
+   Bespoke webhook reception in ``cspm_bridge.py`` is deprecated in favor of
+   official **Keeper Encrypter** + Commander 18.1.9 ``pam cnapp``
+   (``PAMCnappConfigCommand`` / ``PAMCnappQueueCommand``, KC-1290) wired via the
+   ``cnapp`` block in ``cspm-remediation.v1``. Retained for offline normalization
+   and backward compatibility.
 """
 
 from __future__ import annotations

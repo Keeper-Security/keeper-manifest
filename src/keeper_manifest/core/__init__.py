@@ -43,6 +43,7 @@ Stable public surface:
     - to_pam_import_json, from_pam_import_json (core.normalize)
 """
 
+from keeper_manifest.core.apply_state import KNOWN_REF_PREFIXES, ApplyStateRegistry
 from keeper_manifest.core.diff import Change, ChangeKind, compute_diff
 from keeper_manifest.core.errors import (
     CapabilityError,
@@ -392,6 +393,7 @@ from keeper_manifest.core.schema import (
     packaged_schema_families,
     resolve_manifest_family,
     validate_manifest,
+    warmup_schema_validators,
 )
 from keeper_manifest.core.sharing_diff import compute_sharing_diff
 from keeper_manifest.core.sharing_graph import build_sharing_graph, sharing_apply_order
@@ -427,6 +429,7 @@ __all__ = [
     "EMAIL_FAMILY",
     "IDENTITY_FAMILY",
     "K8S_ESO_FAMILY",
+    "KNOWN_REF_PREFIXES",
     "MARKER_FIELD_LABEL",
     "MSP_FAMILY",
     "PAM_EXTENDED_FAMILY",
@@ -445,6 +448,7 @@ __all__ = [
     "AalBinding",
     "Addon",
     "ApplyEnvelopeManifestV1",
+    "ApplyStateRegistry",
     "CapabilityError",
     "Change",
     "ChangeKind",
@@ -598,4 +602,5 @@ __all__ = [
     "to_pam_import_json",
     "validate_manifest",
     "vault_record_apply_order",
+    "warmup_schema_validators",
 ]

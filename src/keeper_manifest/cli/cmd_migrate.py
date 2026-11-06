@@ -258,6 +258,22 @@ def migrate_scan(
     default=False,
     help="Allow scanning the filesystem root or home directory.",
 )
+@click.option(
+    "--from-keeper-ss",
+    "from_keeper_ss_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "Ingest findings from Keeper Secrets Scanner (`ss scan --output sarif|json`) "
+        "instead of running the built-in scanner."
+    ),
+)
+@click.option(
+    "--require-liveness-verified",
+    is_flag=True,
+    default=False,
+    help="When using --from-keeper-ss, only include findings verified live by `ss`.",
+)
 @click.option("--json", "emit_json", is_flag=True, default=False)
 def migrate_plan(
     path: str,
@@ -267,9 +283,11 @@ def migrate_plan(
     min_confidence: float,
     ignore_extra: tuple[str, ...],
     allow_wide_scan: bool,
+    from_keeper_ss_path: Path | None,
+    require_liveness_verified: bool,
     emit_json: bool,
 ) -> None:
-    """Generate a complete migration plan from a codebase scan.
+    """Generate a complete migration plan from a codebase scan or Keeper Secrets Scanner (`ss`).
 
     Writes to OUTPUT_DIR:
       vault-import.yaml - apply this to create KSM records
@@ -282,18 +300,42 @@ def migrate_plan(
     \b
     Example:
         keeper-manifest migrate plan ./myproject/ --output ./ksm-migration/ --app-name acme
+        keeper-manifest migrate plan ./myproject/ --from-keeper-ss findings.sarif --output ./ksm-migration/
     """
+    import yaml as _yaml  # noqa: PLC0415
+
+    from keeper_manifest.migrate.output import write_private_text  # noqa: PLC0415
     from keeper_manifest.migrate.plan import build_plan, save_plan  # noqa: PLC0415
     from keeper_manifest.migrate.scanner import DEFAULT_IGNORE_PATTERNS, scan_path  # noqa: PLC0415
 
-    ignore = DEFAULT_IGNORE_PATTERNS + tuple(ignore_extra)
     source_root = Path(path).resolve()
-    candidates = scan_path(
-        source_root,
-        ignore_patterns=ignore,
-        min_confidence=min_confidence,
-        allow_wide_scan=allow_wide_scan,
-    )
+    bridge_manifest: dict[str, object] | None = None
+    if from_keeper_ss_path is not None:
+        from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
+            build_secret_scanner_bridge_manifest,
+            load_keeper_ss_findings,
+        )
+
+        candidates, bridge_meta = load_keeper_ss_findings(
+            from_keeper_ss_path,
+            source_root=source_root,
+            require_liveness_verified=require_liveness_verified,
+            min_confidence=min_confidence if min_confidence != 0.6 else 0.0,
+        )
+        bridge_manifest = build_secret_scanner_bridge_manifest(
+            bridge_meta,
+            name=f"{app_name}-keeper-ss-bridge",
+            findings_file=str(from_keeper_ss_path),
+            require_liveness_verified=require_liveness_verified,
+        )
+    else:
+        ignore = DEFAULT_IGNORE_PATTERNS + tuple(ignore_extra)
+        candidates = scan_path(
+            source_root,
+            ignore_patterns=ignore,
+            min_confidence=min_confidence,
+            allow_wide_scan=allow_wide_scan,
+        )
 
     if not candidates:
         _console.print("[green]✓ No credentials found - nothing to migrate.[/green]")
@@ -304,7 +346,7 @@ def migrate_plan(
     out = Path(output_dir).resolve()
 
     if emit_json:
-        data = {
+        data: dict[str, object] = {
             "total_credentials": plan.total_credentials,
             "unique_keys": plan.unique_keys,
             "critical_count": plan.critical_count,
@@ -312,10 +354,17 @@ def migrate_plan(
             "vault_manifest": plan.vault_manifest,
             "uid_map": plan.uid_map,
         }
+        if bridge_manifest is not None:
+            data["bridge_manifest"] = bridge_manifest
         print(json.dumps(data, indent=2))  # noqa: T201
         sys.exit(EXIT_OK)
 
     save_plan(plan, out)
+    if bridge_manifest is not None:
+        write_private_text(
+            out / "secret-scanner-bridge.yaml",
+            _yaml.safe_dump(bridge_manifest, sort_keys=False),
+        )
 
     _console.print(f"\n[bold green]✓ Migration plan written to:[/bold green] [cyan]{out}[/cyan]\n")
     _console.print(
@@ -600,8 +649,10 @@ def migrate_inject_sdk(
 from keeper_manifest.migrate.from_1password import from_1password_cmd  # noqa: E402
 from keeper_manifest.migrate.from_aws import from_aws_cmd  # noqa: E402
 from keeper_manifest.migrate.from_azure import from_azure_cmd  # noqa: E402
+from keeper_manifest.migrate.from_cyberark import from_cyberark_cmd  # noqa: E402
 from keeper_manifest.migrate.from_env import from_env_cmd  # noqa: E402
 from keeper_manifest.migrate.from_gcp import from_gcp_cmd  # noqa: E402
+from keeper_manifest.migrate.from_keeper_ss import from_keeper_ss_cmd  # noqa: E402
 from keeper_manifest.migrate.from_kubernetes import from_kubernetes_cmd  # noqa: E402
 from keeper_manifest.migrate.from_vault import from_vault_cmd  # noqa: E402
 
@@ -612,3 +663,5 @@ migrate_group.add_command(from_azure_cmd, name="from-azure")
 migrate_group.add_command(from_gcp_cmd, name="from-gcp")
 migrate_group.add_command(from_kubernetes_cmd, name="from-kubernetes")
 migrate_group.add_command(from_env_cmd, name="from-env")
+migrate_group.add_command(from_keeper_ss_cmd, name="from-keeper-ss")
+migrate_group.add_command(from_cyberark_cmd, name="from-cyberark")
