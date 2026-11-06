@@ -15,6 +15,8 @@ class SecretScannerSource(StrEnum):
     github = "github"  # GitHub Advanced Security
     gitlab = "gitlab"  # GitLab Ultimate secret detection
     gitleaks = "gitleaks"  # open-source scanner
+    keeper_ss = "keeper_ss"  # Official Keeper Secrets Scanner (ss / keeper-ss)
+    keeper_ss_hyphen = "keeper-ss"  # CLI alias for Keeper Secrets Scanner
 
 
 class RotationSeverity(StrEnum):
@@ -42,6 +44,14 @@ class AlertPatternMapping(BaseModel):
         True, description="Trigger rotation automatically on alert (vs. create ticket only)"
     )
     notify_slack_channel: str | None = None
+    liveness_verified: bool | None = Field(
+        default=None,
+        description="Whether Keeper Secrets Scanner (`ss`) verified the secret is live/active",
+    )
+    ai_triage_verdict: str | None = Field(
+        default=None,
+        description="AI triage classification from Keeper Secrets Scanner (`true_positive`, `test_fixture`, etc.)",
+    )
 
 
 class WebhookConfig(BaseModel):
@@ -63,6 +73,20 @@ class SecretScannerBridgeManifestV1(BaseModel):
     version: str = "1"
     manager: str = "keeper_manifest"
     source: SecretScannerSource = SecretScannerSource.github
+    findings_file: str | None = Field(
+        default=None,
+        description="Optional SARIF or JSON findings artifact from `ss scan --output sarif`",
+    )
+    require_liveness_verified: bool = Field(
+        default=False,
+        description="Only rotate/remediate findings verified live by Keeper Secrets Scanner (`ss`)",
+    )
+    ai_triage_min_confidence: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Minimum AI triage confidence score (0.0-1.0) from Keeper Secrets Scanner",
+    )
     repos: list[str] = Field(
         default_factory=list, description="GitHub org/repo slugs to watch, e.g. ['acme/backend']"
     )

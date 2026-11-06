@@ -427,9 +427,18 @@ def _load_plan_typed_manifest(
     merged_document: dict[str, Any] | None,
 ) -> Any:
     try:
+        state_registry = ctx.obj.get("_apply_state_registry") if isinstance(ctx.obj, dict) else None
         if use_merged_document:
             assert merged_document is not None
-            return load_declarative_manifest_document(merged_document)
+            doc = (
+                state_registry.resolve_manifest_refs(merged_document)
+                if state_registry is not None and len(state_registry) > 0
+                else merged_document
+            )
+            return load_declarative_manifest_document(doc)
+        if state_registry is not None and len(state_registry) > 0:
+            doc = read_manifest_document(manifest_path)
+            return load_declarative_manifest_document(state_registry.resolve_manifest_refs(doc))
         return load_declarative_manifest(manifest_path)
     except SchemaError as exc:
         click.echo(f"validation failed: {exc}", err=True)

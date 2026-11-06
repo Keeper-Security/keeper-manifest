@@ -936,9 +936,13 @@ class WorkflowEpmHandler:
         def _synced_get_params() -> Any:
             from keepercommander import api as _km_api  # noqa: PLC0415
 
+            from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+                _coalesced_sync_down,
+            )
+
             params = self._get_keeper_params()
             try:
-                _km_api.sync_down(params)
+                _coalesced_sync_down(params, api_mod=_km_api)
             except Exception:  # noqa: BLE001 - intentional broad catch: test/mocked Commander warmup fallback
                 pass  # Mock params in unit tests won't support sync_down; non-fatal
             return params

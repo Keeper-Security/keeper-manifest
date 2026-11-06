@@ -583,3 +583,18 @@ def _validate_with_pydantic(document: dict[str, Any]) -> None:
 def packaged_schema_families() -> tuple[str, ...]:
     """Stable list of family keys shipped in ``keeper_manifest.core.schemas``."""
     return tuple(sorted(SCHEMA_RESOURCE_BY_FAMILY.keys()))
+
+
+def warmup_schema_validators() -> int:
+    """Pre-compile and cache Draft202012Validator instances for all packaged schemas.
+
+    Returns the number of validators warmed up (or 0 if ``jsonschema`` is unavailable).
+    """
+    try:
+        import jsonschema  # noqa: F401, PLC0415
+    except ImportError:
+        return 0
+    families = packaged_schema_families()
+    for family in families:
+        _get_cached_validator(family)
+    return len(families)

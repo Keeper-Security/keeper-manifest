@@ -81,6 +81,34 @@
           "enum": ["low", "medium", "high", "critical"],
           "default": "medium"
         },
+        "permission_tier": {
+          "type": "string",
+          "enum": ["read_only", "modifies", "high_risk"],
+          "default": "read_only",
+          "description": "Desktop 18.7 MCP (AI-388) permission tier: Read Only, Modifies, or High-Risk"
+        },
+        "tool_tiers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "enum": ["read_only", "modifies", "high_risk"]
+          },
+          "default": {},
+          "description": "Per-tool Desktop 18.7 MCP (AI-388) permission tier overrides"
+        },
+        "requires_per_call_approval": {
+          "type": "boolean",
+          "default": false
+        },
+        "kepm_enforcement_mode": {
+          "type": ["string", "null"],
+          "enum": ["disabled", "audit", "prompt", "enforce", null],
+          "description": "KEPM v2.0-2.2 (KPAM-1668) endpoint privilege enforcement mode"
+        },
+        "approval_channel": {
+          "type": ["string", "null"],
+          "enum": ["desktop_prompt", "notification_center", "slack", "itsm", null]
+        },
         "tags": {
           "type": "object",
           "additionalProperties": { "type": "string" },
