@@ -355,6 +355,32 @@ def apply_cloud_jit_plan(
                 failure_label="cloud-jit.v1 workflow gate",
                 next_action=_UPGRADE_MSG,
             )
+            if payload.get("generate_temporary_credentials") or payload.get(
+                "grant_temporary_access_token"
+            ):
+                cred_kwargs: dict[str, Any] = {
+                    "record": rec_uid,
+                    "duration_seconds": int(max_dur) * 60,
+                    "save_record": bool(payload.get("save_record", True)),
+                }
+                if cfg_uid:
+                    cred_kwargs["config"] = cfg_uid
+                if payload.get("gateway_uid") or payload.get("gateway"):
+                    cred_kwargs["gateway"] = str(
+                        payload.get("gateway_uid") or payload.get("gateway")
+                    )
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module="keepercommander.commands.pam_cloud.pam_cloud_credentials",
+                    command_name="PAMCloudGenerateCredentialsCommand",
+                    kwargs=cred_kwargs,
+                    change=change,
+                    cache=cache,
+                    cache_key="PAMCloudGenerateCredentialsCommand",
+                    failure_label="cloud-jit.v1 pam cloud generate-credentials",
+                    next_action=_UPGRADE_MSG,
+                )
         outcomes.append(
             _outcome(
                 change,

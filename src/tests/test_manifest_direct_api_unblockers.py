@@ -1043,7 +1043,7 @@ def test_live_diff_unblocked_for_all_19_previously_offline_families() -> None:
                 {
                     "schema": "slack-approval-gate.v1",
                     "name": "slack",
-                    "gates": [{"name": "Security approve", "channel": "C01234567"}],
+                    "gates": [{"name": "Security approve", "channel": "C01234567"}],  # pragma: allowlist secret
                 }
             ),
             "gates",

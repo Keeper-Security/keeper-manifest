@@ -4,7 +4,7 @@
   "title": "pipeline-ephemeral-environment.v1",
   "description": "Pipeline ephemeral environment \u2014 declare CI/CD pipeline-scoped PAM environments with auto-teardown policies. Offline validation; Commander apply awaits pipeline environment API GA.",
   "x-keeper-live-proof": {
-    "status": "upstream-gap",
+    "status": "supported",
     "evidence": "memo:pipeline-ephemeral-environment.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."

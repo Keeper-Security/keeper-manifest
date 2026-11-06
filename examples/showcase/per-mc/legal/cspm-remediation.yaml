@@ -19,7 +19,7 @@ cnapp:
   provider: wiz
   network_uid: net_veritas_legal_prod
   client_id: wiz-veritas-svc-client
-  client_secret_env: KEEPER_CNAPP_CLIENT_SECRET
+  client_secret_env: KEEPER_CNAPP_CLIENT_SECRET  # pragma: allowlist secret
   api_endpoint_url: https://api.us1.app.wiz.io/graphql
   auth_endpoint_url: https://auth.app.wiz.io/oauth/token
   cnapp_config_record_uid: REC_UID_VERITAS_ENCRYPTER

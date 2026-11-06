@@ -268,3 +268,20 @@ def test_updated_showcase_manifests_validate() -> None:
         doc = read_manifest_document(p)
         fam = validate_manifest(doc)
         assert fam == doc["schema"]
+
+
+def test_import_from_cloud_secrets_dry_run() -> None:
+    """Verify `keeper-manifest import` supports `--from-aws`, `--from-azure`, `--from-gcp`."""
+    runner = CliRunner()
+    for flag, expected_cmd, extra in [
+        ("--from-aws", "aws-secrets-import", ["--cloud-region", "us-east-1", "--filter-prefix", "prod/"]),
+        ("--from-azure", "azure-secrets-import", ["--azure-vault", "kv-acme-prod"]),
+        ("--from-gcp", "gcp-secrets-import", ["--gcp-project", "acme-sec-prod"]),
+    ]:
+        res = runner.invoke(cli, ["import", flag, *extra, "--dry-run"])
+        assert res.exit_code == 0, res.output
+        payload = json.loads(res.output)
+        assert payload["kwargs"]["dry_run"] is True
+        assert payload["delegated_command"] == expected_cmd
+
+

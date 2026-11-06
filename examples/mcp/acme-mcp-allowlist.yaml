@@ -19,8 +19,8 @@ servers:
       - list_secrets
     permission_tier: read_only
     tool_tiers:
-      get_secret: read_only
-      list_secrets: read_only
+      get_secret: read_only  # pragma: allowlist secret
+      list_secrets: read_only  # pragma: allowlist secret
     kepm_enforcement_mode: audit
     approval_channel: notification_center
     risk_level: low

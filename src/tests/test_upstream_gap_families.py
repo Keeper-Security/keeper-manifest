@@ -39,16 +39,7 @@ EXAMPLES_ROOT = REPO_ROOT / "examples"
 
 _UPSTREAM_GAP_EXAMPLES: list[tuple[str, str]] = [
     ("ai-agent.v1", "examples/ai-agent/smoke-minimal.yaml"),
-    ("cloud-jit.v1", "examples/cloud-jit/acme-cloud-jit.yaml"),
     ("pqc-policy.v1", "examples/pqc/acme-pqc-policy.yaml"),
-    ("mcp-secrets-binding.v1", "examples/mcp/acme-mcp-secrets.yaml"),
-    ("spiffe-binding.v1", "examples/spiffe/acme-spiffe-binding.yaml"),
-    ("itsm-approval-gate.v1", "examples/itsm-gate/acme-itsm-approval.yaml"),
-    ("slack-approval-gate.v1", "examples/slack-gate/acme-slack-approval.yaml"),
-    ("db-access-policy.v1", "examples/db-access/acme-db-access-policy.yaml"),
-    # cspm-remediation.v1 is now status="wired"; secret-scanner-bridge.v1, nhi-agent.v1,
-    # mcp-server-allowlist.v1, and agentic-skill-policy.v1 are now status="partial"
-    ("pipeline-ephemeral-environment.v1", "examples/pipeline-envs/acme-pipeline-envs.yaml"),
     ("ai-act-profile.v1", "examples/ai-act/acme-ai-act-profile.yaml"),
     ("ai-agent-trust-chain.v1", "examples/trust-chain/acme-trust-chain.yaml"),
     ("keeper-agent-kit.v1", "examples/agent-kit/acme-agent-kit.yaml"),

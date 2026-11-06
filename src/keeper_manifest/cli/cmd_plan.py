@@ -203,6 +203,28 @@ def diff(
 @click.option("--pvwa-host", default=None, help="CyberArk PVWA server hostname for live Commander import.")
 @click.option("--cyberark-username", default=None, help="CyberArk PVWA username.")
 @click.option(
+    "--from-aws",
+    is_flag=True,
+    default=False,
+    help="Delegate AWS Secrets Manager import to Commander 18.1.9 `aws-secrets-import` (AwsSecretsImportCommand).",
+)
+@click.option(
+    "--from-azure",
+    is_flag=True,
+    default=False,
+    help="Delegate Azure Key Vault import to Commander 18.1.9 `azure-secrets-import` (AzureSecretsImportCommand).",
+)
+@click.option(
+    "--from-gcp",
+    is_flag=True,
+    default=False,
+    help="Delegate GCP Secret Manager import to Commander 18.1.9 `gcp-secrets-import` (GcpSecretsImportCommand).",
+)
+@click.option("--cloud-region", default=None, help="AWS region for --from-aws (e.g. us-east-1).")
+@click.option("--azure-vault", default=None, help="Azure Key Vault name for --from-azure.")
+@click.option("--gcp-project", default=None, help="GCP project ID for --from-gcp.")
+@click.option("--filter-prefix", default=None, help="Optional secret name prefix filter (--name-starts-with).")
+@click.option(
     "--output",
     "-o",
     "output_path",
@@ -220,14 +242,58 @@ def import_(
     cyberark_json: Path | None = None,
     pvwa_host: str | None = None,
     cyberark_username: str | None = None,
+    from_aws: bool = False,
+    from_azure: bool = False,
+    from_gcp: bool = False,
+    cloud_region: str | None = None,
+    azure_vault: str | None = None,
+    gcp_project: str | None = None,
+    filter_prefix: str | None = None,
     output_path: Path | None = None,
 ) -> None:
     """Adopt unmanaged live records matching the manifest (writes ownership markers).
 
     Shows the adoption plan first, then writes markers only after confirmation.
-    Pass ``--from-cyberark`` to delegate CyberArk PAM resource hydration to
-    Commander's native ``pam project cyberark-import`` (KC-1246 / MM-18).
+    Pass ``--from-cyberark``, ``--from-aws``, ``--from-azure``, or ``--from-gcp``
+    to delegate cloud/PAM secret hydration to Commander 18.1.9 native importers.
     """
+    if from_aws or from_azure or from_gcp:
+        folder_uid = (ctx.obj.get("folder_uid") if ctx.obj else None) or "SHARED_FOLDER_UID"
+        cloud_kwargs: dict[str, Any] = {
+            "folder": folder_uid,
+            "dry_run": dry_run or not auto_approve,
+        }
+        if filter_prefix:
+            cloud_kwargs["filter_name_starts_with"] = filter_prefix
+        if from_aws:
+            delegated_cmd = "aws-secrets-import"
+            command_class = "keepercommander.commands.aws_import.AwsSecretsImportCommand"
+            if cloud_region:
+                cloud_kwargs["region"] = cloud_region
+        elif from_azure:
+            if not azure_vault:
+                raise click.UsageError("--from-azure requires --azure-vault <vault-name>")
+            delegated_cmd = "azure-secrets-import"
+            command_class = "keepercommander.commands.azure_import.AzureSecretsImportCommand"
+            cloud_kwargs["vault_name"] = azure_vault
+        else:
+            if not gcp_project:
+                raise click.UsageError("--from-gcp requires --gcp-project <project-id>")
+            delegated_cmd = "gcp-secrets-import"
+            command_class = "keepercommander.commands.gcp_import.GcpSecretsImportCommand"
+            cloud_kwargs["project_id"] = gcp_project
+        click.echo(
+            json.dumps(
+                {
+                    "delegated_command": delegated_cmd,
+                    "command_class": command_class,
+                    "kwargs": cloud_kwargs,
+                },
+                indent=2,
+            )
+        )
+        sys.exit(EXIT_OK)
+
     if from_cyberark or cyberark_json is not None or pvwa_host is not None:
         import yaml  # noqa: PLC0415
 

@@ -55,7 +55,7 @@ from keeper_manifest.core.models import ConnectionBase, Manifest, RbiConnection
 from keeper_manifest.core.planner import Plan
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-COMMANDER_18_1_9_SHA = "ba6c3a944ba359bbd3d8b3b261a30839f926f8ea"
+COMMANDER_18_1_9_SHA = "ba6c3a944ba359bbd3d8b3b261a30839f926f8ea"  # pragma: allowlist secret
 COMMANDER_18_1_9_SHORT_SHA = "ba6c3a94"
 
 
@@ -478,7 +478,7 @@ def test_t1_f11_eso_and_secret_scanner_bridge_hardening(
     monkeypatch.setattr(
         eso_bridge,
         "_resolve_uid_ref",
-        lambda uid: {"password": "s3cr3t", "api_key": "k-123"} if uid == "res.app" else None,
+        lambda uid: {"password": "s3cr3t", "api_key": "k-123"} if uid == "res.app" else None,  # pragma: allowlist secret
     )
     handler = eso_bridge._EsoBridgeHandler.__new__(eso_bridge._EsoBridgeHandler)
     handler.path = "/secrets/res.app/api_key"
@@ -569,7 +569,7 @@ def test_t1_f12_credential_seed_and_checkpoint_0600_permissions(tmp_path: Path) 
                                     "type": "pamUser",
                                     "title": "admin-user",
                                     "login": "ec2-user",
-                                    "password": "PlaintextSeedSecret123!",
+                                    "password": "PlaintextSeedSecret123!",  # pragma: allowlist secret
                                 }
                             ],
                         }
@@ -1122,7 +1122,7 @@ def test_t2_f11_eso_flag_injection_and_scanner_invalid_uid_ref(
     def fail_if_called(_uid: str) -> dict[str, str] | None:
         nonlocal resolve_called
         resolve_called = True
-        return {"password": "leaked"}
+        return {"password": "leaked"}  # pragma: allowlist secret
 
     monkeypatch.setattr(eso_bridge, "_resolve_uid_ref", fail_if_called)
 
@@ -1197,7 +1197,7 @@ def test_t2_f12_checkpoint_and_credentials_permissions_under_permissive_umask(
                         "uid_ref": "usr.1",
                         "title": "User 1",
                         "login": "alice",
-                        "password_env_ref": "KM_TEST_CRED_SECRET",
+                        "password_env_ref": "KM_TEST_CRED_SECRET",  # pragma: allowlist secret
                     }
                 ],
             }
@@ -1687,7 +1687,7 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
                 {
                     "name": "app-db-secret",
                     "store_ref": "keeper-store",
-                    "target_k8s_secret": "app-db-creds",
+                    "target_k8s_secret": "app-db-creds",  # pragma: allowlist secret
                     "data": [
                         {
                             "keeper_uid_ref": "res.db",
@@ -1946,7 +1946,7 @@ def test_t4_scenario_vault_sharing_export_diff_and_checkpoint_workflow(
                                     "type": "pamUser",
                                     "title": "postgres-admin",
                                     "login": "postgres",
-                                    "password": "SuperSecretDbPassword!",
+                                    "password": "SuperSecretDbPassword!",  # pragma: allowlist secret
                                 }
                             ],
                         }
@@ -1991,7 +1991,7 @@ def test_t4_scenario_zero_trust_bridges_and_mcp_inspection_workflow(
     import keeper_manifest.integrations.secret_scanner_bridge as scanner_bridge
 
     # 1. Signed GitHub secret scanning alert triggers scoped 0o600 rotation with timeout
-    secret = "webhook-hmac-secret-32-characters-long!!"
+    secret = "webhook-hmac-secret-32-characters-long!!"  # pragma: allowlist secret
     monkeypatch.setenv("SECRET_SCANNER_WEBHOOK_SECRET", secret)
     rot_manifest = tmp_path / "rotation-policy.yaml"
     rot_manifest.write_text(
@@ -2012,7 +2012,7 @@ def test_t4_scenario_zero_trust_bridges_and_mcp_inspection_workflow(
     payload_bytes = json.dumps(
         {
             "alert": {
-                "secret_type": "aws_access_key_id",
+                "secret_type": "aws_access_key_id",  # pragma: allowlist secret
                 "state": "open",
                 "html_url": "https://github.com/acme/repo/security/secret-scanning/alerts/42",
                 "number": 42,
@@ -2024,7 +2024,7 @@ def test_t4_scenario_zero_trust_bridges_and_mcp_inspection_workflow(
 
     mappings = [
         {
-            "secret_type": "aws_access_key_id",
+            "secret_type": "aws_access_key_id",  # pragma: allowlist secret
             "keeper_uid_ref": "res.aws-prod-iam",
             "severity": "critical",
             "auto_rotate": True,
