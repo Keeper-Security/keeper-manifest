@@ -23,7 +23,7 @@ def compute_cspm_diff(
     """Emit diff rows for every declared CSPM / CNAPP remediation resource."""
     live_index = extract_live_collection(
         live,
-        ("cnapp", "webhook", "policies"),
+        ("cnapp", "cnapp_queue", "webhook", "policies"),
         "cspm-remediation.v1 live readback requires Keeper CSPM remediation "
         "writer/readback APIs - pass live=None",
     )
@@ -42,7 +42,7 @@ def compute_cspm_diff(
                 payload=payload,
                 manifest_name=name,
                 live_index=live_index,
-                match_keys=("network_uid", "uid_ref", "cnapp"),
+                match_keys=(manifest.cnapp.network_uid, "cnapp"),
             ),
         )
         for item in manifest.cnapp.queue_items:
@@ -62,7 +62,7 @@ def compute_cspm_diff(
                     payload=q_payload,
                     manifest_name=name,
                     live_index=live_index,
-                    match_keys=("queue_id", "uid_ref"),
+                    match_keys=(str(item.queue_id), f"queue.{item.queue_id}"),
                 ),
             )
 

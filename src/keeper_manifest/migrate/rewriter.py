@@ -31,7 +31,7 @@ def apply_plan(
     *,
     project_root: Path | None = None,
     uid_map: dict[str, str] | None = None,
-    mode: str = "env",  # "env" | "notation"
+    mode: str = "env",  # "env" | "notation" | "keeper-uri"
     dry_run: bool = True,
     backup: bool = True,
 ) -> list[str]:
@@ -83,8 +83,14 @@ def apply_plan(
         if not line_rewrites:
             continue
 
-        # Resolve UID references in the replacement strings if mode=notation
-        if mode == "notation" and plan_uid_map:
+        # Resolve UID references in the replacement strings if mode=notation or keeper-uri
+        if mode == "keeper-uri":
+            line_rewrites = _substitute_keeper_uris(
+                line_rewrites,
+                plan_uid_map,
+                file_type=str(file_plan.get("file_type", "unknown")),
+            )
+        elif mode == "notation" and plan_uid_map:
             line_rewrites = _substitute_uids(line_rewrites, plan_uid_map)
 
         if dry_run:
@@ -180,9 +186,46 @@ def _substitute_uids(
         actual_uid = uid_map.get(uid_ref, "")
         if actual_uid and uid_ref in rw.get("replacement", ""):
             rw = dict(rw)
-            rw["replacement"] = rw["replacement"].replace(uid_ref, actual_uid)
+            replacement = rw["replacement"].replace(uid_ref, actual_uid)
+            if "=  # KSM-managed:" in replacement:
+                replacement = replacement.replace(
+                    "=  # KSM-managed:",
+                    f"=keeper://{actual_uid}/field/password  # KSM-managed:",
+                )
+            rw["replacement"] = replacement
             rw["ref_notation"] = rw.get("ref_notation", "").replace(uid_ref, actual_uid)
         result.append(rw)
+    return result
+
+
+def _substitute_keeper_uris(
+    line_rewrites: list[dict[str, Any]],
+    uid_map: dict[str, str],
+    *,
+    file_type: str = "unknown",
+) -> list[dict[str, Any]]:
+    """Rewrite replacement lines to use ``keeper://<uid_or_ref>/field/password`` URIs."""
+    import re as _re  # noqa: PLC0415
+
+    result: list[dict[str, Any]] = []
+    for rw in line_rewrites:
+        rw_copy = dict(rw)
+        uid_ref = str(rw_copy.get("uid_ref") or "").strip()
+        target_uid = uid_map.get(uid_ref) or uid_ref or "RECORD_UID"
+        keeper_uri = f"keeper://{target_uid}/field/password"
+        replacement = str(rw_copy.get("replacement") or "")
+        if "=  # KSM-managed:" in replacement:
+            replacement = replacement.replace(
+                "=  # KSM-managed:",
+                f"={keeper_uri}  # KSM-managed:",
+            )
+        elif file_type in ("yaml", "json") and "${{" in replacement:
+            replacement = _re.sub(r"\"\$\{\{[^}]+\}\}\"", f'"{keeper_uri}"', replacement)
+        elif uid_ref and uid_ref in replacement:
+            replacement = replacement.replace(uid_ref, keeper_uri)
+        rw_copy["replacement"] = replacement
+        rw_copy["ref_notation"] = keeper_uri
+        result.append(rw_copy)
     return result
 
 

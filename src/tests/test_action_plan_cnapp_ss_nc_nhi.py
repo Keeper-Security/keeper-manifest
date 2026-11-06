@@ -44,6 +44,7 @@ from keeper_manifest.providers._commander_mixins.device_approval import (
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
     apply_cspm_plan,
+    apply_secret_scanner_plan,
     discover_cspm,
     discover_nhi,
 )
@@ -155,7 +156,43 @@ def test_cspm_discover_and_apply_wire_to_pam_cnapp_commands(
         {"cnapp": {"network_uid": "NetUid1234567890abcdef", "provider": "wiz"}},
     )
     assert discovered["cnapp"][0]["cnapp_config_record_uid"] == "EncRecUid1234567890abc"
+    assert discovered["cnapp"][0]["provider"] == "wiz"
     assert discovered["cnapp_queue"][0]["cnappQueueId"] == 42
+    assert discovered["cnapp_queue"][0]["queue_id"] == 42
+
+    # Verify live-readback diff: matching config -> NOOP, drifted config -> UPDATE
+    manifest_for_diff = CspmRemediationManifestV1.model_validate(
+        {
+            "schema": "cspm-remediation.v1",
+            "name": "acme-wiz-cnapp",
+            "cnapp": {
+                "uid_ref": "cnapp.wiz.prod",
+                "network_uid": "NetUid1234567890abcdef",
+                "provider": "wiz",
+                "client_id": "wiz-client",
+                "api_endpoint_url": "https://api.us1.app.wiz.io/graphql",
+                "cnapp_config_record_uid": "EncRecUid1234567890abc",
+            },
+        }
+    )
+    live_matching = dict(discovered)
+    live_matching["cnapp"] = [
+        dict(
+            discovered["cnapp"][0],
+            api_endpoint_url="https://api.us1.app.wiz.io/graphql",
+            client_secret_env="KEEPER_CNAPP_CLIENT_SECRET",
+            queue_items=[],
+        )
+    ]
+    noop_changes = compute_cspm_diff(manifest_for_diff, live_matching)
+    assert len(noop_changes) == 1
+    assert noop_changes[0].kind == ChangeKind.NOOP
+
+    live_drifted = dict(discovered)
+    live_drifted["cnapp"] = [dict(live_matching["cnapp"][0], client_id="drifted-client")]
+    update_changes = compute_cspm_diff(manifest_for_diff, live_drifted)
+    assert len(update_changes) == 1
+    assert update_changes[0].kind == ChangeKind.UPDATE
 
     plan = Plan(
         "acme-wiz-cnapp",
@@ -295,6 +332,50 @@ def test_keeper_ss_sarif_ingest_and_migrate_plan_flag(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     assert (out_dir / "vault-import.yaml").is_file()
     assert (out_dir / "secret-scanner-bridge.yaml").is_file()
+
+    # One-step pipeline: `ss scan --output sarif` -> `keeper-manifest migrate apply --from-keeper-ss`
+    one_step_dir = tmp_path / "one-step-migration"
+    apply_res = runner.invoke(
+        migrate_group,
+        [
+            "apply",
+            str(one_step_dir),
+            "--from-keeper-ss",
+            str(sarif_path),
+            "--require-liveness-verified",
+            "--project-root",
+            str(tmp_path),
+            "--app-name",
+            "acme",
+            "--no-dry-run",
+        ],
+    )
+    assert apply_res.exit_code == 0, apply_res.output
+    assert (one_step_dir / "vault-import.yaml").is_file()
+    assert (one_step_dir / "secret-scanner-bridge.yaml").is_file()
+    rewritten_env = env_file.read_text(encoding="utf-8")
+    assert "keeper://vault.migrated.aws-secret-access-key/field/password" in rewritten_env
+
+    # Verify apply_secret_scanner_plan ingests findings_file and attaches rotation targets
+    ss_plan = Plan(
+        "acme-ss-bridge",
+        (
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="acme-ss-bridge",
+                resource_type="secret_scanner_bridge",
+                title="acme-ss-bridge",
+                before={},
+                after=bridge_doc,
+            ),
+        ),
+        ("acme-ss-bridge",),
+    )
+    ss_outcomes = apply_secret_scanner_plan(_DummyProvider(object()), ss_plan, dry_run=False)
+    assert len(ss_outcomes) == 1
+    assert ss_outcomes[0].details is not None
+    assert ss_outcomes[0].details["ingested_findings"] == 1
+    assert "vault.migrated.aws-secret-access-key" in ss_outcomes[0].details["rotation_targets"]
 
 
 # ---------------------------------------------------------------------------

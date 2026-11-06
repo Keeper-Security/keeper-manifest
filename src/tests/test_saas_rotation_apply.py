@@ -193,7 +193,7 @@ def test_discover_saas_rotation_parses_config_list_json(
         )
     )
 
-    assert calls == [(params, {"gateway": "GW_UID", "do_list": True})]
+    assert calls == [(params, {"gateway": "GW_UID", "do_list": True, "format": "json"})]
     assert live == {
         "CFGREC1": {
             "config_uid": "CFGREC1",

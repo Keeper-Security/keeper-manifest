@@ -1381,9 +1381,26 @@ def discover_cspm(provider: Any, manifest_source: Any) -> dict[str, Any]:
                 if isinstance(parsed_cfg, Mapping):
                     cfg_entry = dict(parsed_cfg)
                     cfg_entry["network_uid"] = cfg_entry.get("networkUid") or network_uid
-                    cfg_entry["provider"] = str(cfg_entry.get("provider") or provider_name).lower()
+                    cfg_entry["provider"] = (
+                        str(cfg_entry.get("provider") or provider_name)
+                        .lower()
+                        .removeprefix("cnapp_provider_")
+                    )
+                    if cfg_entry.get("clientId") and "client_id" not in cfg_entry:
+                        cfg_entry["client_id"] = cfg_entry["clientId"]
+                    if cfg_entry.get("apiEndpointUrl") and "api_endpoint_url" not in cfg_entry:
+                        cfg_entry["api_endpoint_url"] = cfg_entry["apiEndpointUrl"]
+                    if cfg_entry.get("authEndpointUrl") and "auth_endpoint_url" not in cfg_entry:
+                        cfg_entry["auth_endpoint_url"] = cfg_entry["authEndpointUrl"]
                     if cfg_entry.get("cnappConfigRecordUid"):
                         cfg_entry["cnapp_config_record_uid"] = cfg_entry["cnappConfigRecordUid"]
+                    if isinstance(cnapp_block, Mapping):
+                        if "client_secret_env" not in cfg_entry and cnapp_block.get(
+                            "client_secret_env"
+                        ):
+                            cfg_entry["client_secret_env"] = cnapp_block["client_secret_env"]
+                        if "queue_items" not in cfg_entry and "queue_items" in cnapp_block:
+                            cfg_entry["queue_items"] = cnapp_block["queue_items"]
                     discovered["cnapp"] = [cfg_entry]
         if queue_list_cls is not None:
             buf_q = _io.StringIO()
@@ -1403,7 +1420,16 @@ def discover_cspm(provider: Any, manifest_source: Any) -> dict[str, Any]:
             if raw_q:
                 parsed_q = _json.loads(raw_q)
                 if isinstance(parsed_q, Mapping):
-                    discovered["cnapp_queue"] = list(parsed_q.get("items") or [])
+                    norm_queue: list[dict[str, Any]] = []
+                    for raw_item in parsed_q.get("items") or []:
+                        if isinstance(raw_item, Mapping):
+                            q_row = dict(raw_item)
+                            if q_row.get("cnappQueueId") is not None and "queue_id" not in q_row:
+                                q_row["queue_id"] = int(str(q_row["cnappQueueId"]))
+                            if q_row.get("recordUid") and "record_uid_ref" not in q_row:
+                                q_row["record_uid_ref"] = q_row["recordUid"]
+                            norm_queue.append(q_row)
+                    discovered["cnapp_queue"] = norm_queue
     except Exception:  # noqa: BLE001
         pass
     return discovered
@@ -1648,10 +1674,45 @@ def apply_secret_scanner_plan(
     *,
     dry_run: bool = False,
 ) -> list[ApplyOutcome]:
-    """Apply ``secret-scanner-bridge.v1`` via Commander bridge."""
-    return _apply_generic_bridge_plan(
+    """Apply ``secret-scanner-bridge.v1`` via Commander bridge (with Keeper ``ss`` SARIF/JSON ingest)."""
+    outcomes = _apply_generic_bridge_plan(
         provider, plan, family="secret-scanner-bridge.v1", dry_run=dry_run
     )
+    from pathlib import Path as _Path  # noqa: PLC0415
+
+    from keeper_manifest.migrate.from_keeper_ss import load_keeper_ss_findings  # noqa: PLC0415
+
+    changes_by_ref = {c.uid_ref: c for c in _plan_changes(plan)}
+    enriched: list[ApplyOutcome] = []
+    for outcome in outcomes:
+        change = changes_by_ref.get(outcome.uid_ref)
+        payload = _payload(change) if change is not None else {}
+        findings_file = str(payload.get("findings_file") or "").strip()
+        if findings_file and _Path(findings_file).is_file():
+            try:
+                req_live = bool(payload.get("require_liveness_verified", False))
+                candidates, bridge_meta = load_keeper_ss_findings(
+                    _Path(findings_file),
+                    require_liveness_verified=req_live,
+                )
+                details = dict(outcome.details or {})
+                details["source"] = str(payload.get("source") or "keeper_ss")
+                details["findings_file"] = findings_file
+                details["ingested_findings"] = len(candidates)
+                details["rotation_targets"] = [
+                    str(m.get("keeper_uid_ref") or m.get("suggested_uid_ref") or "")
+                    for m in bridge_meta
+                ]
+                outcome = ApplyOutcome(
+                    uid_ref=outcome.uid_ref,
+                    action=outcome.action,
+                    keeper_uid=outcome.keeper_uid,
+                    details=details,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        enriched.append(outcome)
+    return enriched
 
 
 def discover_agent_kit_m(provider: Any, manifest_source: Any) -> dict[str, Any]:

@@ -3,6 +3,17 @@ name: acme-cspm-remediation
 version: "1"
 manager: keeper-manifest
 
+# Commander 18.1.9 native CNAPP integration (`pam cnapp`, KC-1290) + Keeper Encrypter
+cnapp:
+  uid_ref: acme.cnapp.wiz
+  network_uid: NET_UID_ACME_PROD
+  provider: wiz
+  client_id: wiz-service-client-prod
+  client_secret_env: KEEPER_CNAPP_CLIENT_SECRET
+  api_endpoint_url: https://api.us1.app.wiz.io/graphql
+  auth_endpoint_url: https://auth.app.wiz.io/oauth/token
+  cnapp_config_record_uid: REC_UID_KEEPER_ENCRYPTER
+
 webhook:
   source: wiz
   listen_port: 8087

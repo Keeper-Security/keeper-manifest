@@ -219,7 +219,7 @@ def migrate_scan(
 
 
 @migrate_group.command("plan")
-@click.argument("path", type=click.Path(exists=True))
+@click.argument("path", default=".", type=click.Path(exists=True))
 @click.option(
     "--output",
     "-o",
@@ -408,7 +408,7 @@ def migrate_plan(
 
 
 @migrate_group.command("apply")
-@click.argument("plan_dir", type=click.Path(exists=True))
+@click.argument("plan_dir", default="./ksm-migration", type=click.Path())
 @click.option(
     "--uid-map",
     "uid_map_path",
@@ -418,13 +418,36 @@ def migrate_plan(
 )
 @click.option(
     "--mode",
-    type=click.Choice(["env", "notation"]),
+    type=click.Choice(["env", "notation", "keeper-uri"]),
     default="env",
     show_default=True,
     help=(
         "env: replace values with env-var references (safe, no KSM access needed). "
-        "notation: replace with KSM uid notation strings (requires uid-map)."
+        "notation: replace with KSM uid notation strings (requires uid-map). "
+        "keeper-uri: rewrite config values directly to keeper://<uid>/field/password URIs."
     ),
+)
+@click.option(
+    "--from-keeper-ss",
+    "from_keeper_ss_path",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "One-step pipeline from Keeper Secrets Scanner (`ss scan --output sarif|json`): "
+        "generates declarative KSM/Vault YAML in PLAN_DIR and rewrites app configs to `keeper://`."
+    ),
+)
+@click.option(
+    "--app-name",
+    default="my-app",
+    show_default=True,
+    help="Short app name used when generating manifests with --from-keeper-ss.",
+)
+@click.option(
+    "--require-liveness-verified",
+    is_flag=True,
+    default=False,
+    help="When using --from-keeper-ss, only include findings verified live by `ss`.",
 )
 @click.option(
     "--dry-run",
@@ -456,6 +479,9 @@ def migrate_apply(
     plan_dir: str,
     uid_map_path: str | None,
     mode: str,
+    from_keeper_ss_path: Path | None,
+    app_name: str,
+    require_liveness_verified: bool,
     dry_run: bool,
     backup: bool,
     project_root: Path,
@@ -468,8 +494,8 @@ def migrate_apply(
     inject from KSM with: keeper-manifest run -- your-command
 
     \b
-    Notation mode (--mode notation): replaces with KSM notation strings
-    (requires uid-map.yaml filled with actual UIDs).
+    Notation mode (--mode notation / --mode keeper-uri): replaces with
+    `keeper://` notation strings.
 
     \b
     SAFETY: --dry-run is ON by default. Add --no-dry-run to actually write.
@@ -482,11 +508,49 @@ def migrate_apply(
         # Apply (creates .ksm-backup files):
         keeper-manifest migrate apply ./ksm-migration/ --no-dry-run
 
-        # Apply with KSM notation refs:
+        # One-step pipeline from Keeper Secrets Scanner (`ss scan --output sarif`):
         keeper-manifest migrate apply ./ksm-migration/ \\
-          --uid-map ./ksm-migration/uid-map.yaml --mode notation --no-dry-run
+          --from-keeper-ss findings.sarif --project-root ./ --no-dry-run
     """
     from keeper_manifest.migrate.rewriter import apply_plan, load_uid_map  # noqa: PLC0415
+
+    resolved_plan_dir = Path(plan_dir).resolve()
+    if from_keeper_ss_path is not None:
+        import yaml as _yaml  # noqa: PLC0415
+
+        from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
+            build_secret_scanner_bridge_manifest,
+            load_keeper_ss_findings,
+        )
+        from keeper_manifest.migrate.output import write_private_text  # noqa: PLC0415
+        from keeper_manifest.migrate.plan import build_plan, save_plan  # noqa: PLC0415
+
+        source_root = project_root.expanduser().resolve()
+        candidates, bridge_meta = load_keeper_ss_findings(
+            from_keeper_ss_path,
+            source_root=source_root,
+            require_liveness_verified=require_liveness_verified,
+        )
+        if not candidates:
+            _console.print("[green]✓ No credentials found in Keeper SS report.[/green]")
+            sys.exit(EXIT_OK)
+        plan = build_plan(candidates, source_root, app_name=app_name)
+        save_plan(plan, resolved_plan_dir)
+        bridge_manifest = build_secret_scanner_bridge_manifest(
+            bridge_meta,
+            name=f"{app_name}-keeper-ss-bridge",
+            findings_file=str(from_keeper_ss_path),
+            require_liveness_verified=require_liveness_verified,
+        )
+        write_private_text(
+            resolved_plan_dir / "secret-scanner-bridge.yaml",
+            _yaml.safe_dump(bridge_manifest, sort_keys=False),
+        )
+        if mode == "env":
+            mode = "keeper-uri"
+    elif not resolved_plan_dir.exists():
+        _err_console.print(f"[red]Plan directory not found:[/red] {plan_dir}")
+        sys.exit(EXIT_GENERIC)
 
     uid_map: dict[str, str] = {}
     if uid_map_path:
@@ -505,7 +569,7 @@ def migrate_apply(
 
     try:
         changes = apply_plan(
-            Path(plan_dir),
+            resolved_plan_dir,
             project_root=project_root,
             uid_map=uid_map,
             mode=mode,
@@ -665,3 +729,4 @@ migrate_group.add_command(from_kubernetes_cmd, name="from-kubernetes")
 migrate_group.add_command(from_env_cmd, name="from-env")
 migrate_group.add_command(from_keeper_ss_cmd, name="from-keeper-ss")
 migrate_group.add_command(from_cyberark_cmd, name="from-cyberark")
+migrate_group.add_command(from_cyberark_cmd, name="cyberark")

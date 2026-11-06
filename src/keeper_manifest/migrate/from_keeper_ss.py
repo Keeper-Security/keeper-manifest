@@ -302,7 +302,7 @@ def load_keeper_ss_findings(
     min_confidence: float = 0.0,
 ) -> tuple[list[CredentialCandidate], list[dict[str, Any]]]:
     """Load Keeper Secrets Scanner (``ss``) SARIF 2.1.0 or JSON findings."""
-    root = (source_root or Path(".")).resolve()
+    root = (source_root or Path(findings_path).parent).resolve()
     raw_text = Path(findings_path).read_text(encoding="utf-8")
     payload = json.loads(raw_text)
     if isinstance(payload, Mapping) and isinstance(payload.get("runs"), list):

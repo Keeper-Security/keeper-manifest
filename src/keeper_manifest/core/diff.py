@@ -1466,7 +1466,7 @@ def extract_live_collection(
                         indexed[str(k)] = dict(v)
             else:
                 indexed[key] = dict(raw)
-                for id_key in ("uid_ref", "name", "source"):
+                for id_key in ("uid_ref", "name", "source", "network_uid"):
                     val = raw.get(id_key)
                     if val not in (None, ""):
                         indexed[str(val)] = dict(raw)
@@ -1487,6 +1487,9 @@ def extract_live_collection(
                         "framework",
                         "uid",
                         "record_uid",
+                        "network_uid",
+                        "queue_id",
+                        "cnappQueueId",
                     ):
                         val = row.get(id_key)
                         if val not in (None, ""):

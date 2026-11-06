@@ -574,6 +574,16 @@ _DISCOVER_METHOD_FAMILY_OVERRIDES: dict[str, str] = {
     "discover_pipeline_env": "pipeline-ephemeral-environment.v1",
     "discover_mcp_binding": "mcp-secrets-binding.v1",
     "discover_spiffe": "spiffe-binding.v1",
+    "discover_agent_kit_m": "keeper-agent-kit.v1",
+    "discover_agent_memory_policy": "agent-memory-policy.v1",
+    "discover_agentic_skill_policy": "agentic-skill-policy.v1",
+    "discover_ai_act": "ai-act-profile.v1",
+    "discover_ai_token": "ai-token.v1",
+    "discover_cspm": "cspm-remediation.v1",
+    "discover_mcp_allowlist": "mcp-server-allowlist.v1",
+    "discover_pqc": "pqc-policy.v1",
+    "discover_secret_scanner": "secret-scanner-bridge.v1",
+    "discover_trust_chain": "ai-agent-trust-chain.v1",
 }
 
 
