@@ -222,3 +222,64 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
         gaps=0,
     )
     sys.exit(EXIT_OK)
+
+
+@audit_cmd.command("nhi")
+@click.option(
+    "--manifest",
+    "manifest_paths",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Declarative manifest(s) to include in NHI audit (repeatable).",
+)
+@click.option(
+    "--tier-limit",
+    "tier_limit",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Target NHI license/tier limit.",
+)
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["table", "json"]),
+    default="table",
+    show_default=True,
+    help="Output format.",
+)
+@click.pass_context
+def audit_nhi_cmd(
+    ctx: click.Context,
+    manifest_paths: tuple[Path, ...],
+    tier_limit: int | None,
+    fmt: str,
+) -> None:
+    """Audit Non-Human Identities (NHIs) for exact counts, tier compliance, and license optimization."""
+    from keeper_manifest.cli._report.common import serialize_report_payload
+    from keeper_manifest.cli._report.nhi_audit import (
+        render_nhi_audit_table,
+        run_nhi_audit_report,
+    )
+    from keeper_manifest.cli.cmd_report import KsmMockProvider, _make_provider_from_ctx
+
+    provider_mode = (ctx.obj or {}).get("provider", "mock")
+    provider_inst: Any | None = None
+    if provider_mode == "commander":
+        try:
+            provider_inst = _make_provider_from_ctx(ctx)
+        except Exception:
+            provider_inst = None
+    elif provider_mode == "mock" and not manifest_paths:
+        provider_inst = KsmMockProvider("nhi-audit")
+
+    payload = run_nhi_audit_report(
+        provider=provider_inst,
+        manifest_paths=manifest_paths,
+        tier_limit=tier_limit,
+    )
+    if fmt == "json":
+        click.echo(serialize_report_payload(payload))
+    else:
+        click.echo(render_nhi_audit_table(payload))
+    sys.exit(EXIT_OK)
+

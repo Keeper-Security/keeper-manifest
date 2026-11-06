@@ -42,6 +42,7 @@ Available reports:
   team-report                 Enterprise team rows from enterprise-info.
   role-report                 Per-role enforcement, members, and scoped nodes (enterprise-info + enterprise-role).
   personal-shared-candidates  Personal-vault records exhibiting shared-secret behaviour (promotion candidates).
+  nhi-audit                   Unified NHI inventory, tier compliance, and license optimization (PAM + KSM + AI/MCP + SCIM).
 """
 
 _DEFAULT_SANITIZE_UIDS_HELP = (
@@ -655,6 +656,99 @@ def report_external_roles(
         return
     result = {"target_mc": target_mc, "roles": roles, "count": len(roles)}
     click.echo(json.dumps(result, indent=2))
+
+
+@report_cli.command("nhi-audit")
+@click.option(
+    "--manifest",
+    "manifest_paths",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Declarative manifest(s) to include in NHI inventory and tier compliance audit (repeatable).",
+)
+@click.option(
+    "--tier-limit",
+    "tier_limit",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Target NHI license/tier limit (default: auto-inferred starter=25, standard=100, enterprise=500).",
+)
+@click.option(
+    "--created",
+    default="year_to_date",
+    show_default=True,
+    help="Commander nhi-report date window (today, last_30_days, year_to_date, etc.).",
+)
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["json", "table"]),
+    default="json",
+    show_default=True,
+    help="Output format (json or table).",
+)
+@click.option("--json", "as_json", is_flag=True, help="Emit JSON envelope (compatibility flag).")
+@_common_report_options("Fingerprint nhi_id values in JSON output")
+@click.pass_context
+def report_nhi_audit(
+    ctx: click.Context,
+    manifest_paths: tuple[Path, ...],
+    tier_limit: int | None,
+    created: str,
+    output_format: str,
+    as_json: bool,
+    quiet: bool,
+    sanitize_uids: bool,
+    keeper_bin: str | None,
+) -> None:
+    """Unified NHI inventory, tier compliance (KPAM-1776/AI-388/KPAM-1668), and license optimization."""
+    from keeper_manifest.cli._report.common import (
+        ReportOutputLeakError,
+        enforce_report_output_safety,
+    )
+    from keeper_manifest.cli._report.nhi_audit import (
+        render_nhi_audit_table,
+        run_nhi_audit_report,
+    )
+
+    provider_mode = (ctx.obj or {}).get("provider", "mock")
+    provider_inst: Any | None = None
+    if provider_mode == "commander":
+        try:
+            provider_inst = cli_main._make_provider_from_ctx(ctx)
+        except Exception:
+            provider_inst = None
+    elif provider_mode == "mock" and not manifest_paths:
+        provider_inst = (ctx.obj or {}).get("_ksm_report_provider_instance")
+        if provider_inst is None:
+            provider_inst = KsmMockProvider("nhi-audit")
+
+    try:
+        payload = run_nhi_audit_report(
+            provider=provider_inst,
+            manifest_paths=manifest_paths,
+            tier_limit=tier_limit,
+            created=created,
+            sanitize_uids=sanitize_uids,
+            quiet=quiet,
+            keeper_bin=keeper_bin,
+            config_file=os.environ.get("KEEPER_CONFIG"),
+            password=os.environ.get("KEEPER_PASSWORD"),
+        )
+    except CapabilityError as exc:
+        _emit_report_error(exc)
+        sys.exit(EXIT_CAPABILITY)
+
+    if output_format == "table" and not as_json:
+        try:
+            text = enforce_report_output_safety(render_nhi_audit_table(payload))
+        except ReportOutputLeakError as exc:
+            click.echo(f"report refused: output failed leak check: {exc.warnings!r}", err=True)
+            sys.exit(EXIT_GENERIC)
+        click.echo(text)
+        sys.exit(EXIT_OK)
+
+    _emit_report_json(payload)
 
 
 def _write_or_echo(text: str, output_path: str | None) -> None:

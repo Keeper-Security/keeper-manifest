@@ -185,20 +185,100 @@ def diff(
 
 
 @click.command(name="import")
-@click.argument("manifest_path", type=click.Path(exists=True, path_type=Path))
+@click.argument("manifest_path", required=False, type=click.Path(exists=True, path_type=Path))
 @click.option("--auto-approve", is_flag=True)
 @click.option("--dry-run", is_flag=True, help="Show what would be adopted without writing markers")
+@click.option(
+    "--from-cyberark",
+    is_flag=True,
+    default=False,
+    help="Hydrate PAM resources via Commander 18.1.9 `pam project cyberark-import` (KC-1246/MM-18) or CyberArk export JSON.",
+)
+@click.option(
+    "--cyberark-json",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="CyberArk PVWA accounts JSON export to convert into pam-environment.v1 YAML.",
+)
+@click.option("--pvwa-host", default=None, help="CyberArk PVWA server hostname for live Commander import.")
+@click.option("--cyberark-username", default=None, help="CyberArk PVWA username.")
+@click.option(
+    "--output",
+    "-o",
+    "output_path",
+    type=click.Path(dir_okay=False, path_type=Path),
+    default=None,
+    help="Output manifest YAML path when using --from-cyberark.",
+)
 @click.pass_context
 def import_(
     ctx: click.Context,
-    manifest_path: Path,
+    manifest_path: Path | None,
     auto_approve: bool,
     dry_run: bool,
+    from_cyberark: bool = False,
+    cyberark_json: Path | None = None,
+    pvwa_host: str | None = None,
+    cyberark_username: str | None = None,
+    output_path: Path | None = None,
 ) -> None:
     """Adopt unmanaged live records matching the manifest (writes ownership markers).
 
     Shows the adoption plan first, then writes markers only after confirmation.
+    Pass ``--from-cyberark`` to delegate CyberArk PAM resource hydration to
+    Commander's native ``pam project cyberark-import`` (KC-1246 / MM-18).
     """
+    if from_cyberark or cyberark_json is not None or pvwa_host is not None:
+        import yaml  # noqa: PLC0415
+
+        from keeper_manifest.migrate.from_cyberark import (  # noqa: PLC0415
+            build_cyberark_import_kwargs,
+            build_cyberark_pam_manifest_stub,
+        )
+
+        if cyberark_json is not None:
+            raw_data = json.loads(cyberark_json.read_text(encoding="utf-8"))
+            server_name = "cyberark.internal"
+            if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
+                server_name = str(raw_data[0].get("address") or server_name)
+            elif isinstance(raw_data, dict):
+                server_name = str(raw_data.get("server") or server_name)
+            pam_doc = build_cyberark_pam_manifest_stub(
+                name=cyberark_json.stem,
+                server=pvwa_host or server_name,
+                shared_folder_uid=ctx.obj.get("folder_uid") if ctx.obj else None,
+            )
+            rendered = yaml.safe_dump(pam_doc, sort_keys=False)
+            if output_path is not None:
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                output_path.write_text(rendered, encoding="utf-8")
+                click.echo(f"wrote CyberArk PAM manifest to {output_path}")
+            else:
+                click.echo(rendered, nl=False)
+            sys.exit(EXIT_OK)
+
+        if pvwa_host is not None:
+            kwargs = build_cyberark_import_kwargs(
+                server=pvwa_host,
+                username=cyberark_username or "admin",
+                shared_folder=ctx.obj.get("folder_uid") if ctx.obj else None,
+                dry_run=dry_run or not auto_approve,
+            )
+            click.echo(
+                json.dumps(
+                    {
+                        "delegated_command": "pam project cyberark-import",
+                        "kwargs": kwargs,
+                    },
+                    indent=2,
+                )
+            )
+            sys.exit(EXIT_OK)
+
+        raise click.UsageError("--from-cyberark requires either --cyberark-json <file> or --pvwa-host <host>")
+
+    if manifest_path is None:
+        raise click.UsageError("Missing argument 'MANIFEST_PATH' (or pass --from-cyberark).")
     try:
         document = read_manifest_document(manifest_path)
         fam = validate_manifest(document)

@@ -24,7 +24,14 @@ from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
 from keeper_manifest_mcp_server.tools.km_plan import km_plan
 from keeper_manifest_mcp_server.tools.km_validate import km_validate
 from keeper_manifest_mcp_server.tools.manifest_inspect import inspect_record, list_principals, list_records
-from keeper_manifest_mcp_server.tools.plan_propose import propose_offboard, propose_revoke, propose_rotation
+from keeper_manifest_mcp_server.tools.plan_propose import (
+    nhi_audit,
+    propose_cyberark_import,
+    propose_keeper_ss_migration,
+    propose_offboard,
+    propose_revoke,
+    propose_rotation,
+)
 from keeper_manifest_mcp_server.tools.refusal_explain import policy_check, refusal_explain
 
 SERVER_NAME = "keeper-manifest-mcp"
@@ -44,11 +51,26 @@ TOOL_SPECS = [
     ("keeper-manifest.validate_manifest", km_validate, "Validate a keeper-manifest YAML file (read-only)."),
     ("keeper-manifest.plan_manifest", km_plan, "Run keeper-manifest plan against a YAML file (read-only)."),
     ("keeper-manifest.apply_manifest_dry", km_apply_dry, "Dry-run apply - shows proposed changes, never mutates."),
-    ("keeper-manifest.list_families", km_list_families, "List all 55 registered manifest family IDs."),
+    ("keeper-manifest.list_families", km_list_families, "List all 58 registered manifest family IDs."),
     (
         "keeper-manifest.describe_family",
         km_describe_family,
         "Describe a manifest family: schema, example, description.",
+    ),
+    (
+        "keeper-manifest.propose_keeper_ss_migration",
+        propose_keeper_ss_migration,
+        "Ingest Keeper Secrets Scanner (ss) SARIF/JSON into Vault + secret-scanner-bridge.v1 plan.",
+    ),
+    (
+        "keeper-manifest.propose_cyberark_import",
+        propose_cyberark_import,
+        "Preview Commander 18.1.9 pam project cyberark-import plan and kwargs.",
+    ),
+    (
+        "keeper-manifest.nhi_audit",
+        nhi_audit,
+        "Audit Non-Human Identities (NHIs) for total counts, tier compliance, and license optimization.",
     ),
 ]
 

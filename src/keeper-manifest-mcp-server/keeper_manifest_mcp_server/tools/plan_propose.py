@@ -164,3 +164,35 @@ def propose_cyberark_import(
         )
 
     return tool_response(_run)
+
+
+def nhi_audit(
+    manifest_path: str = "",
+    *,
+    tier_limit: int = 0,
+) -> dict[str, Any]:
+    """Read-only MCP tool: audit Non-Human Identities (NHIs) for count, tier compliance, and license optimization."""
+    from pathlib import Path  # noqa: PLC0415
+
+    from keeper_manifest.cli._report.nhi_audit import run_nhi_audit_report  # noqa: PLC0415
+
+    def _run() -> dict[str, Any]:
+        paths: list[Path] = []
+        if manifest_path:
+            checked = validate_mcp_string(manifest_path, field="manifest_path")
+            if checked:
+                paths.append(Path(checked))
+        effective_limit = tier_limit if tier_limit > 0 else None
+        report = run_nhi_audit_report(
+            provider=None,
+            manifest_paths=paths,
+            tier_limit=effective_limit,
+        )
+        return _plan_result(
+            "keeper-manifest.nhi_audit",
+            {"manifest_path": manifest_path, "tier_limit": tier_limit},
+            report,
+        )
+
+    return tool_response(_run)
+

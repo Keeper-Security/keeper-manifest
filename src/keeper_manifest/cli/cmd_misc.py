@@ -72,6 +72,48 @@ def doctor() -> None:
             "set KEEPER_MANIFEST_PREVIEW=1 for preview families",
         )
 
+    import importlib.util as _imputil  # noqa: PLC0415
+
+    kc_spec = _imputil.find_spec("keepercommander")
+    kc_root = Path(kc_spec.origin).parent if (kc_spec and kc_spec.origin) else None
+
+    for label, rel_path, note in (
+        (
+            "pam cnapp (KC-1290)",
+            "commands/cnapp_commands.py",
+            "cspm-remediation.v1 live CNAPP bridge",
+        ),
+        (
+            "notification-center (KA-7597)",
+            "commands/notification.py",
+            "device/workflow approval channel",
+        ),
+        (
+            "cyberark-import (KC-1246)",
+            "commands/pam_import/cyberark_import.py",
+            "import --from-cyberark / migrate from-cyberark",
+        ),
+        (
+            "nhi-report (KPAM-1776)",
+            "commands/nhi_report.py",
+            "report nhi-audit / nhi-agent.v1 discovery",
+        ),
+    ):
+        if kc_root is not None and (kc_root / rel_path).is_file():
+            table.add_row(label, "✓ ok", note)
+        else:
+            table.add_row(label, "○ missing", f"upgrade keepercommander>=18.1.9 ({note})")
+
+    ss_bin = shutil.which("keeper-ss") or shutil.which("ss")
+    if ss_bin:
+        table.add_row("Keeper Secrets Scanner (ss)", "✓ ok", f"{ss_bin} (migrate --from-keeper-ss)")
+    else:
+        table.add_row(
+            "Keeper Secrets Scanner (ss)",
+            "○ optional",
+            "install keeper-ss for `ss scan --output sarif` -> `migrate --from-keeper-ss`",
+        )
+
     console.print(table)
     sys.exit(EXIT_OK if critical_ok else EXIT_GENERIC)
 

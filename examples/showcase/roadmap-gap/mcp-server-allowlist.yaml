@@ -1,13 +1,8 @@
 # =============================================================================
-# SHOWCASE, ROADMAP-GAP, mcp-server-allowlist.v1
+# SHOWCASE, MCP GOVERNANCE, mcp-server-allowlist.v1
 # =============================================================================
-# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
-# PURPOSE: MCP server allowlist for agents.
-#
-# STATUS: ROADMAP (mock/plan only, no live apply)
-# This family has NO Commander backing yet - the upstream API does not
-# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
-# live tenant; label it ROADMAP in any demo.
+# FAMILY SUPPORT BUCKET: partial (Desktop 18.7 MCP AI-388 + KEPM KPAM-1668)
+# PURPOSE: MCP server allowlist for agents with AI-388 access tiers.
 #
 # Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/mcp-server-allowlist.yaml
 # SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
@@ -31,6 +26,9 @@ servers:
     allowed_tools:
       - get_secret
       - list_secrets
+    permission_tier: read_only
+    kepm_enforcement_mode: audit
+    approval_channel: notification_center
     risk_level: low
     tags:
       vendor: keeper-security
@@ -46,6 +44,8 @@ servers:
     approved_at: "2026-04-15"
     allowed_agents:
       - nhi.copilot-enterprise
+    permission_tier: modifies
+    approval_channel: notification_center
     risk_level: medium
     tags:
       cve_watch: "CVE-2025-6514"

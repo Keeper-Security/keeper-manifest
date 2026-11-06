@@ -27,6 +27,10 @@ EXPECTED_TOOLS = {
     "keeper-manifest.apply_manifest_dry",
     "keeper-manifest.list_families",
     "keeper-manifest.describe_family",
+    # Wave 3 - Commander 18.1.9 & NHI governance tools
+    "keeper-manifest.propose_keeper_ss_migration",
+    "keeper-manifest.propose_cyberark_import",
+    "keeper-manifest.nhi_audit",
 }
 
 
@@ -36,12 +40,12 @@ def test_apply_blocked_constant_is_true() -> None:
 
 
 def test_server_exposes_nine_tools() -> None:
-    """Name preserved for history; now validates 14 tools (9 Wave-1 + 5 Wave-2 DD)."""
+    """Name preserved for history; now validates 17 tools (9 Wave-1 + 5 Wave-2 DD + 3 Wave-3)."""
     metadata = asyncio.run(list_tool_metadata())
     assert metadata["name"] == "keeper-manifest-mcp"
     assert metadata["version"] in ("0.1.0", "0.2.0")
     assert {tool["name"] for tool in metadata["tools"]} == EXPECTED_TOOLS
-    assert len(metadata["tools"]) == 14
+    assert len(metadata["tools"]) == 17
     assert all(tool["mutation"] is False for tool in metadata["tools"])
     assert all(tool["redaction_applied"] is True for tool in metadata["tools"])
 

@@ -18,8 +18,8 @@ Declarative `apply` through **the Keeper Commander dependency window in `pyproje
 | `keeper-policy.v1` - non-audit role enforcements | Preview | `enterprise-role --enforcement` | `discover_policies` readback wired for non-audit rows; lab apply/re-plan proof is the promotion gate; audit-policy rows remain upstream-gap |
 | `workflow-gate.v1` - declarative workflow approver configs | Supported | `WorkflowCreate/Update/Delete/ReadCommand` | Live readback via `WorkflowReadCommand`; a Commander release that exposes the required command surface |
 | `keeper-tunnel.v1` - durable tunnel config | Supported | `PAMTunnelEditCommand` / `PAMConnectionEditCommand` | Config applies; active tunnel sessions remain runtime-owned |
-| Reports - password, compliance, audit, KSM | Supported | `password-report` / `compliance-report` / `security-audit-report` / `secrets-manager usage` | Redacted envelopes; `--sanitize-uids` live-verified |
-| MCP server - 14 stdio JSON-RPC tools | Supported | - | `apply` is intentionally unavailable through MCP; validate/plan/dry-run/KSM bus only |
+| Reports - password, compliance, audit, KSM, NHI | Supported | `password-report` / `compliance-report` / `security-audit-report` / `secrets-manager usage` / `nhi-report` | Redacted envelopes; `report nhi-audit` & `audit nhi` unify PAM + KSM + AI/MCP + SCIM NHIs with tier compliance & license optimization |
+| MCP server - 17 stdio JSON-RPC tools | Supported | - | `apply` is intentionally unavailable through MCP; validate/plan/dry-run/KSM bus/NHI audit/SS & CyberArk proposals |
 | Locked manifests, credential tiers (Tier 0/1/2) | Supported | - | `lock.mode=enforce` → exit 5 before any Commander call |
 | `pam-connection-profile.v1` - SSH/RDP/DB profiles | Preview | `PAMConnectionEditCommand` | Apply live-proven; manifest-scoped protocol/port readback; DELETE absent |
 | `keeper-drive.v1` - folders + file records | Preview | `nested_share_folder.create_folder_v3`; `create_record_v3`; `share_record_v3` | Folder CREATE live-proven; empty file-record CREATE live-proven with root fallback; share/permission apply wired; stable readback waits on Commander Drive list APIs |

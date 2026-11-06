@@ -2,14 +2,10 @@
 # SHOWCASE, Legal (Veritas Compliance Group), CSPM REMEDIATION
 # =============================================================================
 # FAMILY SUPPORT BUCKET:
-#   cspm-remediation.v1 ........ PARTIAL (live with caveats - webhook bridge
-#                               opens PRs against target manifests; auto_approve
-#                               stays false in this slice).
+#   cspm-remediation.v1 ........ WIRED (Commander 18.1.9 `pam cnapp` KC-1290
+#                               + Keeper Encrypter zero-knowledge encryption).
 #
-# FOOTGUN (webhook fail-closed): the bridge refuses to start when
-#   CSPM_WEBHOOK_SECRET is unset (all inbound webhook integrations fail closed).
-#
-# AUTH CONTEXT: MC-admin / platform auth. Wiz findings → manifest PRs.
+# AUTH CONTEXT: MC-admin / platform auth. Wiz findings → PAM CNAPP remediation.
 #
 # SANITIZED: target_manifest paths are repo-relative; no real secrets.
 # =============================================================================
@@ -17,6 +13,16 @@ schema: cspm-remediation.v1
 name: veritas-cspm-remediation
 version: "1"
 manager: keeper-manifest-showcase
+
+cnapp:
+  uid_ref: cnapp.veritas-wiz
+  provider: wiz
+  network_uid: net_veritas_legal_prod
+  client_id: wiz-veritas-svc-client
+  client_secret_env: KEEPER_CNAPP_CLIENT_SECRET
+  api_endpoint_url: https://api.us1.app.wiz.io/graphql
+  auth_endpoint_url: https://auth.app.wiz.io/oauth/token
+  cnapp_config_record_uid: REC_UID_VERITAS_ENCRYPTER
 
 webhook:
   source: wiz

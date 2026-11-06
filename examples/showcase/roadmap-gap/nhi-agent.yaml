@@ -1,16 +1,27 @@
 # =============================================================================
-# SHOWCASE, ROADMAP-GAP, nhi-agent.v1
+# SHOWCASE, NHI GOVERNANCE, nhi-agent.v1
 # =============================================================================
-# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
-# PURPOSE: Non-human identity agent registry.
-#
-# STATUS: ROADMAP (mock/plan only, no live apply)
-# This family has NO Commander backing yet - the upstream API does not
-# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
-# live tenant; label it ROADMAP in any demo.
+# FAMILY SUPPORT BUCKET: partial (Admin Console 17.8.4/17.9.0 NHI Inventory MRD
+#                        KPAM-1776 + Commander 18.1.9 `nhi-report` discovery)
+# PURPOSE: Non-human identity agent registry and tier compliance.
 #
 # Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/nhi-agent.yaml
 # SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
 # =============================================================================
-# Minimal nhi-agent.v1 for offline smoke (validate + mock plan).
 schema: nhi-agent.v1
+resources:
+  - uid_ref: nhi.showcase.ci.deployer
+    name: Showcase CI Deployer
+    type: automation
+    purpose: "Pipeline principal promoting signed builds only."
+    inventory_source: ksm
+    owner_email: platform-sec@example.com
+    secret_age_days: 14
+    rotation_status: compliant
+    risk_level: medium
+    scope:
+      - vault:record:rec.showcase.deploy.key
+    allowed_tools:
+      - github_actions
+    expiration: "2027-12-31"
+    credential_ref: "keeper-vault:records:rec.showcase.deploy.key"

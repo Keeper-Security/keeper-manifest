@@ -1,13 +1,8 @@
 # =============================================================================
-# SHOWCASE, ROADMAP-GAP, agentic-skill-policy.v1
+# SHOWCASE, AI SKILL GOVERNANCE, agentic-skill-policy.v1
 # =============================================================================
-# FAMILY SUPPORT BUCKET: upstream-gap (ROADMAP)
-# PURPOSE: AI agent skill/tool allowlisting.
-#
-# STATUS: ROADMAP (mock/plan only, no live apply)
-# This family has NO Commander backing yet - the upstream API does not
-# exist. validate + `--provider mock` plan ONLY. NEVER apply against a
-# live tenant; label it ROADMAP in any demo.
+# FAMILY SUPPORT BUCKET: partial (Desktop 18.7 MCP AI-388 + KEPM KPAM-1668)
+# PURPOSE: AI agent skill/tool allowlisting and KEPM execution controls.
 #
 # Validate (offline): keeper-manifest validate examples/showcase/roadmap-gap/agentic-skill-policy.yaml
 # SANITIZED: example.com / illustrative identifiers only; no real UIDs/secrets.
@@ -23,6 +18,7 @@ skills:
     version_constraint: ">=1.0.0"
     approved_by: security-team
     approved_at: "2026-05-02"
+    permission_tier: read_only
     risk_level: low
     audit_log_enabled: true
     tags:
@@ -32,6 +28,7 @@ skills:
     name: Web Search
     skill_id: cursor.web-search
     platform: cursor
+    permission_tier: modifies
     risk_level: medium
     requires_human_approval: false
     denied_operations:
@@ -42,6 +39,11 @@ skills:
     name: Claude Computer Use
     skill_id: claude.computer-use
     platform: claude
+    permission_tier: high_risk
+    kepm_privilege_policy:
+      require_jit_elevation: true
+      elevation_mfa_required: true
+      session_recording: true
     risk_level: high
     requires_human_approval: true
     tags:
