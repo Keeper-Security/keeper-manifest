@@ -39,6 +39,7 @@ def test_keeper_policy_schema_loads() -> None:
         "wired",
         "partial-live",
         "live-proven",
+        "supported",
     )
 
 

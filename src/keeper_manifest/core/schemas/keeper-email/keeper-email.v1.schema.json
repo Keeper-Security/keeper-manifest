@@ -4,7 +4,7 @@
   "title": "keeper-email.v1",
   "description": "Outbound email provider configurations (SMTP / SES / SendGrid / OAuth) mapped to Commander email-config create/list/delete.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": [
       "tests/test_email_config_apply.py"
     ],

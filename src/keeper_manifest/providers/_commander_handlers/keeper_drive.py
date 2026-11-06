@@ -421,11 +421,245 @@ class KeeperDriveHandler:
                 )
                 continue
 
-            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
                 outcomes.append(
                     noop_outcome(
                         change,
                         {"skipped": change.kind.value},
+                    )
+                )
+                continue
+
+            if change.kind is ChangeKind.DELETE:
+                del_payload = change.before or payload
+                if rt == _SHARE_TYPE:
+                    file_ref = str(del_payload.get("file_uid_ref") or "")
+                    grantee = str(del_payload.get("grantee") or "")
+                    file_uid = change.keeper_uid or _resolve_uid_from_run_cache(
+                        uid_to_keeper_uid, file_ref
+                    )
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {
+                                    "family": _KEEPER_DRIVE_FAMILY,
+                                    "file_uid": file_uid,
+                                    "grantee": grantee,
+                                    "dry_run": True,
+                                },
+                                keeper_uid=file_uid or "",
+                            )
+                        )
+                        continue
+                    unshare_fn = getattr(_kd, "unshare_record_v3", None)
+                    if not callable(unshare_fn):
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="unshare_record_v3",
+                            reason=(
+                                "keeper-drive.v1 share delete requires "
+                                "keepercommander.nested_share_folder.unshare_record_v3"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="upgrade keepercommander to a version with Keeper Drive unshare helpers",
+                        )
+                    if not file_uid:
+                        file_uid = _resolve_keeper_drive_record_uid(_kd, params, file_ref)
+                    if not file_uid or not grantee:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="unshare_record_v3",
+                            reason="keeper-drive.v1 share delete requires resolved file_uid and grantee",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="verify file_uid_ref and grantee exist in Keeper Drive",
+                        )
+                    try:
+                        result = unshare_fn(
+                            params,
+                            record_uid=file_uid,
+                            recipient_email=grantee,
+                        )
+                    except Exception as exc:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="unshare_record_v3",
+                            reason=f"keeper-drive.v1 share delete failed: {type(exc).__name__}: {exc}",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="verify the share exists in Keeper Drive",
+                        ) from exc
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {
+                                "family": _KEEPER_DRIVE_FAMILY,
+                                "file_uid": file_uid,
+                                "grantee": grantee,
+                                "result": _share_result_summary(result),
+                            },
+                            keeper_uid=file_uid,
+                        )
+                    )
+                    continue
+
+                if rt == _FILE_TYPE:
+                    file_name = str(del_payload.get("name") or change.uid_ref or "")
+                    file_uid = change.keeper_uid or _resolve_uid_from_run_cache(
+                        uid_to_keeper_uid, change.uid_ref or ""
+                    )
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {
+                                    "family": _KEEPER_DRIVE_FAMILY,
+                                    "file_name": file_name,
+                                    "file_uid": file_uid or "",
+                                    "dry_run": True,
+                                },
+                                keeper_uid=file_uid or "",
+                            )
+                        )
+                        continue
+                    remove_rec_fn = getattr(_kd, "remove_record_v3", None)
+                    if not callable(remove_rec_fn):
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="remove_record_v3",
+                            reason=(
+                                "keeper-drive.v1 file delete requires "
+                                "keepercommander.nested_share_folder.remove_record_v3"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="upgrade keepercommander to a version with Keeper Drive remove helpers",
+                        )
+                    if not file_uid:
+                        file_uid = _resolve_keeper_drive_record_uid(
+                            _kd, params, change.uid_ref or "", file_name
+                        )
+                    if not file_uid:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="remove_record_v3",
+                            reason=f"keeper-drive.v1 file delete target could not be resolved: {file_name}",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="verify the file record exists in Keeper Drive",
+                        )
+                    try:
+                        remove_rec_fn(
+                            params,
+                            [{"record_uid": file_uid, "operation_type": "owner-trash"}],
+                        )
+                    except Exception as exc:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="remove_record_v3",
+                            reason=f"keeper-drive.v1 file delete failed: {type(exc).__name__}: {exc}",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="verify Commander session has KeeperDrive delete access",
+                        ) from exc
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {
+                                "family": _KEEPER_DRIVE_FAMILY,
+                                "file_name": file_name,
+                                "file_uid": file_uid,
+                            },
+                            keeper_uid=file_uid,
+                        )
+                    )
+                    continue
+
+                if rt == _FOLDER_TYPE:
+                    folder_name = str(del_payload.get("name") or change.uid_ref or "")
+                    del_folder_uid = change.keeper_uid or _resolve_uid_from_run_cache(
+                        uid_to_keeper_uid, change.uid_ref or ""
+                    )
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {
+                                    "family": _KEEPER_DRIVE_FAMILY,
+                                    "folder_name": folder_name,
+                                    "folder_uid": del_folder_uid or "",
+                                    "dry_run": True,
+                                },
+                                keeper_uid=del_folder_uid or "",
+                            )
+                        )
+                        continue
+                    remove_fld_fn = getattr(_kd, "remove_folder_v3", None)
+                    if not callable(remove_fld_fn):
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="remove_folder_v3",
+                            reason=(
+                                "keeper-drive.v1 folder delete requires "
+                                "keepercommander.nested_share_folder.remove_folder_v3"
+                            ),
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="upgrade keepercommander to a version with Keeper Drive remove helpers",
+                        )
+                    if not del_folder_uid:
+                        del_folder_uid = _resolve_keeper_drive_folder_uid(
+                            _kd, params, change.uid_ref or "", folder_name
+                        )
+                    if not del_folder_uid:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="remove_folder_v3",
+                            reason=f"keeper-drive.v1 folder delete target could not be resolved: {folder_name}",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="verify the folder exists in Keeper Drive",
+                        )
+                    try:
+                        remove_fld_fn(
+                            params,
+                            [{"folder_uid": del_folder_uid, "operation_type": "folder-trash"}],
+                        )
+                    except Exception as exc:
+                        raise CapabilityError.from_command(
+                            family=_KEEPER_DRIVE_FAMILY,
+                            command="remove_folder_v3",
+                            reason=f"keeper-drive.v1 folder delete failed: {type(exc).__name__}: {exc}",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=rt,
+                            next_action="verify Commander session has KeeperDrive delete access",
+                        ) from exc
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {
+                                "family": _KEEPER_DRIVE_FAMILY,
+                                "folder_name": folder_name,
+                                "folder_uid": del_folder_uid,
+                            },
+                            keeper_uid=del_folder_uid,
+                        )
+                    )
+                    continue
+
+                outcomes.append(
+                    noop_outcome(
+                        change,
+                        {"skipped_resource_type": rt},
+                        keeper_uid="",
                     )
                 )
                 continue

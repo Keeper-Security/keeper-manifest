@@ -35,6 +35,7 @@ def test_pam_connection_profile_schema_loads() -> None:
         "wired",
         "partial-live",
         "live-proven",
+        "supported",
     )
 
 

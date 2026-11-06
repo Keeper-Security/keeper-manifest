@@ -426,7 +426,7 @@ def _pam_extended_command_spec(change: Change) -> tuple[str, str, dict[str, Any]
             return (_DR_MODULE, _DR_REMOVE_CLASS, kwargs, argv)
 
         if change.kind is ChangeKind.UPDATE:
-            rule_id = _pam_extended_payload_value(change, "rule_id")
+            rule_id = _pam_extended_payload_value(change, "rule_id") or change.keeper_uid
             if rule_id not in (None, ""):
                 statement = _pam_extended_discovery_statement(change)
                 rule_action = (

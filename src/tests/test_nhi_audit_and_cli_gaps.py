@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from keeper_manifest.cli._report.nhi_audit import (
@@ -218,9 +219,18 @@ def test_cli_import_from_cyberark(tmp_path: Path) -> None:
     assert payload["kwargs"]["server"] == "pvwa.acme.internal"
 
 
-def test_mcp_nhi_audit_tool(tmp_path: Path) -> None:
+def test_mcp_nhi_audit_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify MCP `nhi_audit` tool returns NHI inventory and receipt."""
+    import sys
+
     from keeper_manifest_mcp_server.tools.plan_propose import nhi_audit
+
+    for mod_name in [
+        name
+        for name in list(sys.modules)
+        if name == "keepercommander" or name.startswith("keepercommander.")
+    ]:
+        monkeypatch.delitem(sys.modules, mod_name, raising=False)
 
     nhi_yaml = tmp_path / "nhi.yaml"
     nhi_yaml.write_text(

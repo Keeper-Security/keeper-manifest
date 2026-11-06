@@ -4,7 +4,7 @@
   "title": "keeper-automator.v1",
   "description": "Automator endpoint lifecycle. CREATE registers an SSO Cloud automator on a node; UPDATE edits name/URL/skills/enabled state; DELETE removes the automator. Automator endpoints handle device, team, and team-for-user approvals without requiring a human administrator.",
   "x-keeper-live-proof": {
-    "status": "wired",
+    "status": "supported",
     "evidence": [
       "tests/test_automator_apply.py"
     ],

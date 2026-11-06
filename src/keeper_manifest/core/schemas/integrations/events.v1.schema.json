@@ -4,7 +4,7 @@
   "title": "keeper-integrations-events.v1",
   "description": "Keeper Integrations - event routing for webhook audit-alert recipients and Enterprise Public API keys.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "tests/test_integrations_apply.py",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "event_routes and audit_alerts apply through Commander audit-alert add/edit/delete + recipient add. api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand. automation_rules remain declaration-only."

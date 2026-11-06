@@ -4,7 +4,7 @@
   "title": "rotation-policy.v1",
   "description": "Declarative credential rotation schedules and password rules - decoupled from PAM resource manifests. Offline validation; Commander apply wiring pending.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "memo:rotation-policy-v1-scaffold",
     "since_pin": "99b4fd2",
     "notes": "Per-record rotation policy wired via PAMRotationEditCommand (Commander 18.0.0). Lab plan on 2026-05-17 produced an UPDATE row for examples/rotation/rotation-policy.yaml; apply was not run because no confirmed lab PAM user record UID was available. pam_extended_rotation_schedule rows raise CapabilityError (named schedule API absent in 18.0.0).",

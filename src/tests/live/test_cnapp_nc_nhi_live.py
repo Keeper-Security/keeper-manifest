@@ -120,8 +120,8 @@ def test_live_cnapp_notification_center_nhi_audit_uss_and_cyberark(
 @pytest.mark.live
 def test_live_msplab_switch_to_mc_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify live MSP managed-company discovery and switch-to-mc on +msplab tenant."""
-    ksm_cfg = Path("/Users/martin/.keeper/ksm-config.json")
-    msp_cfg = Path("/Users/martin/.keeper/msp-commander-config.json")
+    ksm_cfg = Path.home() / ".keeper" / "ksm-config.json"
+    msp_cfg = Path.home() / ".keeper" / "msp-commander-config.json"
     if not ksm_cfg.is_file() or not msp_cfg.is_file():
         pytest.skip("+msplab KSM config not present on host")
 

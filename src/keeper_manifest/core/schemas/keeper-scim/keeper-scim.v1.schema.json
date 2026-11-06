@@ -4,7 +4,7 @@
   "title": "keeper-scim.v1",
   "description": "Declarative enterprise SCIM provisioning intent (teams, users, roles, node tree). Offline validation and typed models; plan/apply via Commander enterprise or SCIM API is preview-gated.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "docs/capabilities/LIVE_TEST_RESULTS.md",
     "provider": "commander",
     "tested": "2026-05-17",

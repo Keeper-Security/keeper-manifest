@@ -59,7 +59,7 @@ def test_device_approval_schema_status_wired():
     schema_file = next(SCHEMA_DIR.glob("*.json"))
     data = json.loads(schema_file.read_text())
     status = data.get("x-keeper-live-proof", {}).get("status")
-    assert status == "wired", f"Expected status=wired, got {status!r}"
+    assert status == "supported", f"Expected status=supported, got {status!r}"
 
 
 def test_device_approval_schema_required_fields():

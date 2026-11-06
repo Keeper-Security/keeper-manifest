@@ -4,7 +4,7 @@
   "title": "keeper-integrations-identity.v1",
   "description": "Keeper Integrations - identity provider domains, SCIM endpoints, Automator endpoints, and Enterprise Public API service accounts.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "tests/test_integrations_apply.py",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "domains apply through domain reserve add/token/delete; domain aliases apply through CreateDomainAliasCommand/DeleteDomainAliasCommand when verified; scim applies through scim create/edit/delete, api_keys apply through ApiKeyGenerateCommand/ApiKeyRevokeCommand, automators apply through automator create/edit/delete, and sso_providers apply through sso-cloud (SAML only; metadata upload + sso_idp_entity_id). default_role_uid_ref remains declaration-only; outbound_email is declaration-only here - use keeper-email.v1 for SMTP apply."

@@ -4,13 +4,16 @@
   "title": "cspm-remediation.v1",
   "description": "CSPM remediation bridge - declare cloud security posture management remediation policies wired to Commander 18.1.9 `pam cnapp` (KC-1290) and Keeper Encrypter.",
   "x-keeper-live-proof": {
-    "status": "wired",
+    "status": "supported",
     "evidence": "memo:cspm-remediation.v1-cnapp-wired",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Wired to Commander 18.1.9 PAMCnappConfigCommand (`pam cnapp config set/read/delete`) and PAMCnappQueueCommand (`pam cnapp queue list/associate/remediate`) via cnapp_helper + official Keeper Encrypter."
   },
   "type": "object",
-  "required": ["schema", "name"],
+  "required": [
+    "schema",
+    "name"
+  ],
   "additionalProperties": false,
   "properties": {
     "schema": {
@@ -34,13 +37,21 @@
       "description": "Tool managing this manifest"
     },
     "cnapp": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "Native Commander 18.1.9 `pam cnapp` + Keeper Encrypter configuration (KC-1290)",
       "additionalProperties": false,
-      "required": ["network_uid"],
+      "required": [
+        "network_uid"
+      ],
       "properties": {
         "uid_ref": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Optional stable manifest uid_ref for this CNAPP configuration"
         },
         "network_uid": {
@@ -50,37 +61,63 @@
         },
         "provider": {
           "type": "string",
-          "enum": ["wiz", "orca", "lacework", "generic"],
+          "enum": [
+            "wiz",
+            "orca",
+            "lacework",
+            "generic"
+          ],
           "default": "wiz",
           "description": "CNAPP provider keyword (Commander 18.1.9 supports 'wiz')"
         },
         "client_id": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Provider OAuth client ID"
         },
         "client_secret": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Provider OAuth client secret or keeper:// reference"
         },
         "client_secret_env": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "default": "KEEPER_CNAPP_CLIENT_SECRET",
           "description": "Environment variable holding the provider OAuth client secret"
         },
         "api_endpoint_url": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Provider GraphQL / API endpoint URL"
         },
         "auth_endpoint_url": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Optional custom OAuth token endpoint URL"
         },
         "cnapp_config_record_uid": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Vault record UID holding the Keeper Encrypter AES-256 key (field label 'Encryption Key')"
         },
         "encrypter_url": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "description": "Keeper Encrypter base URL (`--encrypter-url`) to auto-generate and upload the AES-256 key"
         },
         "queue_items": {
@@ -89,7 +126,9 @@
           "description": "Optional queue items to associate and remediate via `pam cnapp queue`",
           "items": {
             "type": "object",
-            "required": ["queue_id"],
+            "required": [
+              "queue_id"
+            ],
             "additionalProperties": false,
             "properties": {
               "queue_id": {
@@ -98,7 +137,10 @@
                 "description": "CNAPP queue item ID from `pam cnapp queue list`"
               },
               "record_uid_ref": {
-                "type": ["string", "null"],
+                "type": [
+                  "string",
+                  "null"
+                ],
                 "description": "Vault record UID or uid_ref to associate (`pam cnapp queue associate`)"
               },
               "action": {
@@ -113,16 +155,28 @@
                 "description": "Remediation action dispatched to the PAM gateway"
               },
               "resource_ref": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "pwd_complexity": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "controller_uid": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "group_name": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           }
@@ -137,7 +191,12 @@
       "properties": {
         "source": {
           "type": "string",
-          "enum": ["wiz", "orca", "lacework", "generic"],
+          "enum": [
+            "wiz",
+            "orca",
+            "lacework",
+            "generic"
+          ],
           "default": "generic",
           "description": "CSPM platform sending webhooks"
         },
@@ -158,7 +217,9 @@
           "description": "Ordered list of finding-type-to-action mappings",
           "items": {
             "type": "object",
-            "required": ["finding_type"],
+            "required": [
+              "finding_type"
+            ],
             "additionalProperties": false,
             "properties": {
               "finding_type": {
@@ -167,7 +228,13 @@
               },
               "min_severity": {
                 "type": "string",
-                "enum": ["critical", "high", "medium", "low", "informational"],
+                "enum": [
+                  "critical",
+                  "high",
+                  "medium",
+                  "low",
+                  "informational"
+                ],
                 "default": "high",
                 "description": "Minimum finding severity to trigger this rule"
               },

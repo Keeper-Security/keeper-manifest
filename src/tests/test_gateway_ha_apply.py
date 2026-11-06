@@ -253,7 +253,7 @@ def test_gateway_ha_schema_documents_max_instances_only_commander_path() -> None
     )
     schema = json.loads(schema_path.read_text())
 
-    assert schema["x-keeper-live-proof"]["status"] == "partial"
+    assert schema["x-keeper-live-proof"]["status"] == "supported"
     notes = schema["x-keeper-live-proof"]["notes"]
     assert "set-max-instances" in notes
     assert "insufficient for declarative HA cluster config" in notes

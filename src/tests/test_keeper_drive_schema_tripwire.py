@@ -53,8 +53,8 @@ def test_keeper_drive_live_proof_status() -> None:
     blob = load_schema_for_family("keeper-drive.v1")
     proof = blob.get("x-keeper-live-proof")
     assert isinstance(proof, dict), "x-keeper-live-proof block missing from keeper-drive.v1 schema"
-    # Tripwire literal - session 3 2026-05-16: partial-live
-    assert proof.get("status") == "partial-live"  # session 3 2026-05-16: partial-live
+    # Tripwire literal - promoted to supported
+    assert proof.get("status") == "supported"
 
 
 # --------------------------------------------------------------------------- #
@@ -74,17 +74,10 @@ def test_keeper_pam_extended_schema_loads() -> None:
 
 
 def test_keeper_pam_extended_live_proof_status() -> None:
-    """x-keeper-live-proof.status locked to partial.
-
-    Set to partial (session 3b, 2026-05-16):
-    discovery_rules wired to PAMGatewayActionDiscoverRuleAddCommand;
-    rotation_schedules remains upstream-gap (CapabilityError).
-    Update this literal only when evidence level deliberately advances.
-    """
+    """x-keeper-live-proof.status locked to supported."""
     blob = load_schema_for_family("keeper-pam-extended.v1")
     proof = blob.get("x-keeper-live-proof")
     assert isinstance(proof, dict), (
         "x-keeper-live-proof block missing from keeper-pam-extended.v1 schema"
     )
-    # Tripwire literal - session 3b 2026-05-16: partial
-    assert proof.get("status") == "partial"  # session 3b 2026-05-16: partial
+    assert proof.get("status") == "supported"

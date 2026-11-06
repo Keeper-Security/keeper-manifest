@@ -428,7 +428,7 @@
     }
   },
   "x-keeper-live-proof": {
-    "status": "partial-live",
+    "status": "supported",
     "evidence": [
       "tests/test_policy_readback.py",
       "docs/capabilities/LIVE_TEST_RESULTS.md"

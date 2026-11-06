@@ -10,7 +10,7 @@ callables so class- or instance-level monkeypatches on
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -285,12 +285,114 @@ class RotationHandler:
         return outcomes
 
     def discover_pam_extended(self, manifest_source: Any) -> dict[str, Any]:
-        """Return PAM extended configuration (session policies, approval gates)."""
+        """Return PAM extended configuration (session policies, approval gates, discovery rules)."""
         try:
             base = self._discover_privileged_access(manifest_source)
-            return dict(base.get("extended", {}))
+            result = dict(base.get("extended", {}))
         except Exception:  # noqa: BLE001
-            return {}
+            result = {}
+
+        desired_rules: list[dict[str, Any]] = []
+        if hasattr(manifest_source, "model_dump"):
+            dumped = manifest_source.model_dump(mode="python", exclude_none=True, by_alias=True)
+            desired_rules = [
+                dict(r) for r in (dumped.get("discovery_rules") or []) if isinstance(r, Mapping)
+            ]
+        elif isinstance(manifest_source, Mapping):
+            desired_rules = [
+                dict(r)
+                for r in (manifest_source.get("discovery_rules") or [])
+                if isinstance(r, Mapping)
+            ]
+
+        if not desired_rules:
+            return result
+
+        try:
+            import contextlib  # noqa: PLC0415
+            import io  # noqa: PLC0415
+            import json as _json  # noqa: PLC0415
+
+            from keepercommander.commands.discoveryrotation import (  # noqa: PLC0415
+                PAMGatewayActionDiscoverRuleListCommand,
+            )
+
+            params = self._get_keeper_params()
+            cmd = PAMGatewayActionDiscoverRuleListCommand()
+            rules_by_gw: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for dr in desired_rules:
+                gw_raw = dr.get("gateway_uid_ref") or dr.get("gateway_uid") or dr.get("gateway")
+                if not gw_raw:
+                    continue
+                gw = str(gw_raw).rsplit(":", 1)[-1].strip()
+                cfg_raw = (
+                    dr.get("config_uid_ref") or dr.get("configuration_uid") or dr.get("config_uid")
+                )
+                cfg = str(cfg_raw).rsplit(":", 1)[-1].strip() if cfg_raw else ""
+                key = (gw, cfg)
+                if key in rules_by_gw:
+                    continue
+                buf = io.StringIO()
+                kwargs: dict[str, Any] = {"gateway": gw, "format": "json"}
+                if cfg:
+                    kwargs["configuration_uid"] = cfg
+                with contextlib.redirect_stdout(buf):
+                    ret = cmd.execute(params, **kwargs)
+                parsed: Any = ret
+                if parsed is None:
+                    raw_out = buf.getvalue().strip()
+                    if raw_out:
+                        parsed = _json.loads(raw_out)
+                if isinstance(parsed, Mapping) and isinstance(parsed.get("rules"), list):
+                    rules_by_gw[key] = [
+                        dict(item) for item in parsed["rules"] if isinstance(item, Mapping)
+                    ]
+                else:
+                    rules_by_gw[key] = []
+
+            live_discovery_rules: list[dict[str, Any]] = []
+            for dr in desired_rules:
+                gw_raw = dr.get("gateway_uid_ref") or dr.get("gateway_uid") or dr.get("gateway")
+                if not gw_raw:
+                    continue
+                gw = str(gw_raw).rsplit(":", 1)[-1].strip()
+                cfg_raw = (
+                    dr.get("config_uid_ref") or dr.get("configuration_uid") or dr.get("config_uid")
+                )
+                cfg = str(cfg_raw).rsplit(":", 1)[-1].strip() if cfg_raw else ""
+                candidates = rules_by_gw.get((gw, cfg), [])
+                uid_ref = str(dr.get("uid_ref") or "")
+                name = str(dr.get("name") or uid_ref)
+                desired_rule_id = str(dr.get("rule_id") or "")
+                matched: dict[str, Any] | None = None
+                for cand in candidates:
+                    cand_id = str(cand.get("rule_id") or "")
+                    cand_name = str(cand.get("name") or "")
+                    if (desired_rule_id and cand_id == desired_rule_id) or (
+                        cand_name and cand_name in {name, uid_ref}
+                    ):
+                        matched = cand
+                        break
+                if matched is None:
+                    continue
+                live_row = dict(dr)
+                rule_id_val = str(matched.get("rule_id") or "")
+                if rule_id_val:
+                    live_row["keeper_uid"] = rule_id_val
+                    if "rule_id" in live_row:
+                        live_row["rule_id"] = rule_id_val
+                if "priority" in live_row and matched.get("priority") is not None:
+                    live_row["priority"] = int(matched["priority"])
+                if "rule_action" in live_row and matched.get("action"):
+                    live_row["rule_action"] = str(matched["action"]).lower()
+                live_discovery_rules.append(live_row)
+
+            if live_discovery_rules or "discovery_rules" not in result:
+                result["discovery_rules"] = live_discovery_rules
+        except Exception:  # noqa: BLE001
+            pass
+
+        return result
 
     def apply_pam_extended_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply extended PAM manifest discovery rules through Commander.

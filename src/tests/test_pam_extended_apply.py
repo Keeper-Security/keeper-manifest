@@ -499,3 +499,84 @@ def test_pam_extended_apply_rejects_unknown_resource_type(monkeypatch: pytest.Mo
 
     with pytest.raises(CapabilityError):
         provider.apply_pam_extended_plan(plan)
+
+
+def test_discover_pam_extended_queries_rule_list_and_update_uses_keeper_uid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """discover_pam_extended reads rules via PAMGatewayActionDiscoverRuleListCommand and UPDATE uses keeper_uid."""
+    import json
+
+    class _FakeRuleList:
+        def execute(self, _params: object, **kwargs: Any) -> None:
+            assert kwargs.get("gateway") == "GW-TEST-01"
+            assert kwargs.get("format") == "json"
+            print(
+                json.dumps(
+                    {
+                        "gateway": "GW-TEST-01",
+                        "rules": [
+                            {
+                                "rule_id": "RULE-LIVE-99",
+                                "name": "SSH hosts",
+                                "action": "ADD",
+                                "priority": 1,
+                            }
+                        ],
+                    }
+                )
+            )
+
+    fake_dr = types.SimpleNamespace(PAMGatewayActionDiscoverRuleListCommand=_FakeRuleList)
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.discoveryrotation", fake_dr)
+
+    provider = _provider(monkeypatch)
+    manifest_source = {
+        "schema": "keeper-pam-extended.v1",
+        "discovery_rules": [
+            {
+                "uid_ref": "disc.ssh",
+                "name": "SSH hosts",
+                "target_cidr": "10.0.0.0/16",
+                "protocol": "ssh",
+                "gateway_uid_ref": "pam:gateways:GW-TEST-01",
+                "rule_action": "add",
+                "priority": 1,
+            }
+        ],
+    }
+
+    live = provider.discover_pam_extended(manifest_source)
+    assert len(live["discovery_rules"]) == 1
+    assert live["discovery_rules"][0]["keeper_uid"] == "RULE-LIVE-99"
+
+    # Verify UPDATE falls back to keeper_uid when rule_id is not hardcoded in manifest
+    calls: list[tuple[str, object, dict[str, Any]]] = []
+    _install_fake_rule_update(monkeypatch, calls)
+    plan = Plan(
+        manifest_name="keeper-pam-extended",
+        order=["disc.ssh"],
+        changes=[
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="disc.ssh",
+                resource_type="pam_extended_discovery_rule",
+                title="SSH hosts",
+                keeper_uid="RULE-LIVE-99",
+                before={"priority": 1},
+                after={
+                    "name": "SSH hosts",
+                    "target_cidr": "10.0.0.0/16",
+                    "protocol": "ssh",
+                    "gateway_uid_ref": "GW-TEST-01",
+                    "priority": 3,
+                },
+            )
+        ],
+    )
+    with patch.object(provider, "_with_keeper_session_refresh", side_effect=lambda fn: fn()):
+        outcomes = provider.apply_pam_extended_plan(plan)
+
+    assert outcomes[0].action == "update"
+    assert calls[0][2]["rule_id"] == "RULE-LIVE-99"
+    assert calls[0][2]["priority"] == 3

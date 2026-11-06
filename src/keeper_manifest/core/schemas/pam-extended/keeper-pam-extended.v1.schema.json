@@ -4,7 +4,7 @@
   "title": "keeper-pam-extended.v1",
   "description": "Advanced PAM intent - gateway configs, rotation schedules, and discovery rules. discovery_rules apply(commander) wired via PAMGatewayActionDiscoverRuleAddCommand (Commander 18.0.0). rotation_schedules and gateway_configs remain upstream-gap (named schedule API absent in Commander 18.0.0).",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "docs/live-proof/keeper-pam-extended.v1.6574827c.wave8-live-b.sanitized.json",
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
     "notes": "discovery_rules apply(commander) wired 2026-05-16: PAMGatewayActionDiscoverRuleAddCommand in keepercommander.commands.discoveryrotation. rotation_schedules upstream-gap: PAMCreateRecordRotationCommand is per-record only; named schedule API absent in Commander 18.0.0."
@@ -225,7 +225,11 @@
         },
         "rule_action": {
           "type": "string",
-          "enum": ["add", "ignore", "prompt"],
+          "enum": [
+            "add",
+            "ignore",
+            "prompt"
+          ],
           "default": "add",
           "description": "Discovery rule action (Commander --action). Defaults to 'add'."
         },

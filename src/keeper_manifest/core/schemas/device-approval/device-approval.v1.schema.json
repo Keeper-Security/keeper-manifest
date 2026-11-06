@@ -4,13 +4,16 @@
   "title": "device-approval.v1",
   "description": "Device approval policy - declare which enterprise users and device types receive automatic Keeper device approval via Commander enterprise/approve_user_devices. Enables GitOps-style zero-touch device onboarding without manual Admin Console approval.",
   "x-keeper-live-proof": {
-    "status": "wired",
+    "status": "supported",
     "evidence": "memo:device-approval.v1-approve-user-devices",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Backed by enterprise/approve_user_devices REST endpoint (Commander 17.2.x+). approve_user_devices() helper in _commander_mixins/device_approval.py wraps ApproveUserDevicesRequest proto. Apply method calls the helper for each declared approval entry; dry_run is respected."
   },
   "type": "object",
-  "required": ["schema", "name"],
+  "required": [
+    "schema",
+    "name"
+  ],
   "additionalProperties": false,
   "properties": {
     "schema": {
@@ -36,7 +39,10 @@
       "description": "List of device approval declarations. When apply runs, each entry's pending device requests are approved via Commander.",
       "items": {
         "type": "object",
-        "required": ["uid_ref", "email"],
+        "required": [
+          "uid_ref",
+          "email"
+        ],
         "additionalProperties": false,
         "properties": {
           "uid_ref": {

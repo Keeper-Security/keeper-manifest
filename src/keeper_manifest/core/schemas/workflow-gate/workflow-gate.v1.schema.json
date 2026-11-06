@@ -4,23 +4,39 @@
   "title": "workflow-gate.v1",
   "description": "Keeper-native PAM approval workflow chains (Commander 17.2.14+). Distinct from ITSM/Slack external ticket gates.",
   "x-keeper-live-proof": {
-    "status": "wired",
+    "status": "supported",
     "evidence": "Commander 17.2.14 pam workflow config_commands",
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
     "notes": "Create/update/delete wired via WorkflowCreateCommand/WorkflowUpdateCommand/WorkflowDeleteCommand. Live readback via WorkflowReadCommand. Requires Commander 18.0.0+."
   },
   "type": "object",
-  "required": ["schema", "name"],
+  "required": [
+    "schema",
+    "name"
+  ],
   "additionalProperties": false,
   "properties": {
-    "schema": {"type": "string", "const": "workflow-gate.v1"},
-    "name": {"type": "string", "minLength": 1},
-    "version": {"type": "string", "default": "1"},
-    "manager": {"type": "string"},
+    "schema": {
+      "type": "string",
+      "const": "workflow-gate.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "default": "1"
+    },
+    "manager": {
+      "type": "string"
+    },
     "workflows": {
       "type": "array",
       "default": [],
-      "items": {"$ref": "#/$defs/workflow_gate"}
+      "items": {
+        "$ref": "#/$defs/workflow_gate"
+      }
     }
   },
   "$defs": {
@@ -31,29 +47,63 @@
     },
     "workflow_approver": {
       "type": "object",
-      "required": ["email"],
+      "required": [
+        "email"
+      ],
       "additionalProperties": true,
       "properties": {
-        "email": {"type": "string", "minLength": 1},
-        "notify": {"type": "string", "enum": ["email", "push", "both"]},
-        "fallback_email": {"type": "string"}
+        "email": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notify": {
+          "type": "string",
+          "enum": [
+            "email",
+            "push",
+            "both"
+          ]
+        },
+        "fallback_email": {
+          "type": "string"
+        }
       }
     },
     "workflow_step": {
       "type": "object",
       "additionalProperties": true,
       "properties": {
-        "name": {"type": "string"},
-        "step_type": {"type": "string"},
-        "approval_type": {"type": "string", "enum": ["any_approver", "all_approvers", "majority", "auto"]},
-        "timeout_minutes": {"type": "integer"},
-        "auto_deny_on_timeout": {"type": "boolean"},
+        "name": {
+          "type": "string"
+        },
+        "step_type": {
+          "type": "string"
+        },
+        "approval_type": {
+          "type": "string",
+          "enum": [
+            "any_approver",
+            "all_approvers",
+            "majority",
+            "auto"
+          ]
+        },
+        "timeout_minutes": {
+          "type": "integer"
+        },
+        "auto_deny_on_timeout": {
+          "type": "boolean"
+        },
         "approvers": {
           "type": "array",
           "items": {
             "oneOf": [
-              {"type": "string"},
-              {"$ref": "#/$defs/workflow_approver"}
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/workflow_approver"
+              }
             ]
           }
         }
@@ -63,31 +113,66 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
-        "pam_config_uid_ref": {"type": "string"},
-        "record_uid_ref": {"type": "string"},
-        "resource_uid_ref": {"type": "string"},
-        "require_justification": {"type": "boolean"},
-        "max_session_minutes": {"type": "integer"}
+        "pam_config_uid_ref": {
+          "type": "string"
+        },
+        "record_uid_ref": {
+          "type": "string"
+        },
+        "resource_uid_ref": {
+          "type": "string"
+        },
+        "require_justification": {
+          "type": "boolean"
+        },
+        "max_session_minutes": {
+          "type": "integer"
+        }
       }
     },
     "workflow_gate": {
       "type": "object",
       "additionalProperties": true,
       "properties": {
-        "uid_ref": {"$ref": "#/$defs/uid_ref"},
-        "name": {"type": "string"},
-        "description": {"type": "string"},
-        "trigger": {"$ref": "#/$defs/workflow_trigger"},
-        "record_uid_ref": {"type": "string"},
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/$defs/workflow_trigger"
+        },
+        "record_uid_ref": {
+          "type": "string"
+        },
         "steps": {
           "type": "array",
-          "items": {"$ref": "#/$defs/workflow_step"}
+          "items": {
+            "$ref": "#/$defs/workflow_step"
+          }
         },
-        "approvers": {"type": "array", "items": {"type": "string"}},
-        "approvals_needed": {"type": "integer"},
-        "audit_log": {"type": "boolean"},
-        "notify_requester": {"type": "boolean"},
-        "require_reason": {"type": "boolean"}
+        "approvers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approvals_needed": {
+          "type": "integer"
+        },
+        "audit_log": {
+          "type": "boolean"
+        },
+        "notify_requester": {
+          "type": "boolean"
+        },
+        "require_reason": {
+          "type": "boolean"
+        }
       }
     }
   }

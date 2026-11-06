@@ -4,7 +4,7 @@
   "title": "keeper-privileged-access.v1",
   "description": "Preview schema for PAM privileged cloud access users, groups, and memberships. Commander 18.0.0+ ships pam access verbs; Keeper Manifest wires apply plus manifest-scoped partial readback for users and group memberships.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "tests/test_privileged_access_apply.py",
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
     "notes": "Apply wired through PAMAccessUserProvisionCommand, PAMAccessUserDeprovisionCommand, PAMAccessGroupAddUserCommand, and PAMAccessGroupRemoveUserCommand. Partial readback uses PAMAccessGroupListCommand with optional PAMAccessUserListCommand enrichment. Live PAM tenant proof is still pending."

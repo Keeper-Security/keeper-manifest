@@ -61,8 +61,8 @@ def test_capability_audit_emits_family_count_doc_fragment(tmp_path: Path) -> Non
     payload = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
     assert payload == {
         "total": 58,
-        "commander": 22,
-        "partial": 19,
+        "commander": 37,
+        "partial": 4,
         "rest_env": 2,
         "shim": 2,
         "upstream_gap": 13,

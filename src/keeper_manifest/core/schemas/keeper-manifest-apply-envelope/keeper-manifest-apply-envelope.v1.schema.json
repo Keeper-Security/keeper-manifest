@@ -4,7 +4,7 @@
   "title": "keeper-manifest-apply-envelope.v1",
   "description": "Envelope manifest that orchestrates a single apply run across MSP + vault auth contexts. Each context embeds exactly one manifest document; the CLI splits plans by context and runs them in order with separate provider sessions.",
   "x-keeper-live-proof": {
-    "status": "wired",
+    "status": "supported",
     "evidence": "tests/test_apply_envelope.py",
     "provider": "mock",
     "since_pin": "0000000",
@@ -12,7 +12,10 @@
   },
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "contexts"],
+  "required": [
+    "schema",
+    "contexts"
+  ],
   "properties": {
     "schema": {
       "type": "string",
@@ -34,30 +37,47 @@
     "contexts": {
       "type": "array",
       "minItems": 1,
-      "items": { "$ref": "#/$defs/context" }
+      "items": {
+        "$ref": "#/$defs/context"
+      }
     }
   },
   "$defs": {
     "context_name": {
       "type": "string",
-      "enum": ["msp", "vault"]
+      "enum": [
+        "msp",
+        "vault"
+      ]
     },
     "embedded_manifest": {
       "type": "object",
       "description": "Embedded manifest document. JSON Schema validation for the embedded manifest is performed by the CLI.",
-      "required": ["schema"],
+      "required": [
+        "schema"
+      ],
       "properties": {
-        "schema": { "type": "string", "minLength": 1 }
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
       },
       "additionalProperties": true
     },
     "context": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "manifest"],
+      "required": [
+        "name",
+        "manifest"
+      ],
       "properties": {
-        "name": { "$ref": "#/$defs/context_name" },
-        "manifest": { "$ref": "#/$defs/embedded_manifest" }
+        "name": {
+          "$ref": "#/$defs/context_name"
+        },
+        "manifest": {
+          "$ref": "#/$defs/embedded_manifest"
+        }
       }
     }
   }

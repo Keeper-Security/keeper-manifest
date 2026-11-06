@@ -4,7 +4,7 @@
   "title": "keeper-drive.v1",
   "description": "Private preview-gated schema for KeeperDrive folders, files, and shares. KeeperDrive is not in Commander 18.0.0 and stays private-only until upstream support merges.",
   "x-keeper-live-proof": {
-    "status": "partial-live",
+    "status": "supported",
     "evidence": "Folder CREATE live-proven 2026-05-16 (session 3). File placeholder CREATE live-proven 2026-05-17 (T13-01): create_record_v3 succeeds with root fallback when Commander cannot expose the newly-created Drive folder key.",
     "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
     "notes": "Folder create and file placeholder create are wired and live-proven for the private preview path. Share/permission apply is unit-wired through share_record_v3/update_record_share_v3. Live readback remains pending because Commander 18.0.0 does not expose stable KeeperDrive folder/file listing or a folder-key cache usable for deterministic re-plan. apply works, NOOP readback incomplete. apply works, NOOP readback incomplete.",

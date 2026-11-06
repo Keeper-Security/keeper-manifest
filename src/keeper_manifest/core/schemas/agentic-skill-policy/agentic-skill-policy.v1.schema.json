@@ -4,7 +4,7 @@
   "title": "agentic-skill-policy.v1",
   "description": "Agentic skill policy \u2014 govern which Keeper vault skills and tools an AI agent may invoke. Offline validation; Commander apply awaits Keeper AI policy API GA.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "memo:agentic-skill-policy.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Reconciled with Desktop 18.7 MCP tool permission tiers (`read_only`, `modifies`, `high_risk`, AI-388) and KEPM v2.0-2.2 privilege policies (KPAM-1668); discover_agentic_skill_policy and apply_agentic_skill_policy_plan wired."
@@ -30,16 +30,34 @@
       "items": {
         "type": "object",
         "properties": {
-          "uid_ref": { "type": "string" },
-          "name": { "type": "string" },
-          "skill_id": { "type": "string" },
+          "uid_ref": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "skill_id": {
+            "type": "string"
+          },
           "platform": {
             "type": "string",
-            "enum": ["cursor", "claude", "codex", "copilot", "vscode", "gemini", "any"]
+            "enum": [
+              "cursor",
+              "claude",
+              "codex",
+              "copilot",
+              "vscode",
+              "gemini",
+              "any"
+            ]
           },
           "permission_tier": {
             "type": "string",
-            "enum": ["read_only", "modifies", "high_risk"],
+            "enum": [
+              "read_only",
+              "modifies",
+              "high_risk"
+            ],
             "default": "read_only",
             "description": "Desktop 18.7 MCP (AI-388) permission tier: Read Only, Modifies, or High-Risk"
           },
@@ -47,18 +65,40 @@
             "type": "object",
             "additionalProperties": {
               "type": "string",
-              "enum": ["read_only", "modifies", "high_risk"]
+              "enum": [
+                "read_only",
+                "modifies",
+                "high_risk"
+              ]
             },
             "default": {}
           },
           "kepm_enforcement_mode": {
-            "type": ["string", "null"],
-            "enum": ["disabled", "audit", "prompt", "enforce", null],
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "disabled",
+              "audit",
+              "prompt",
+              "enforce",
+              null
+            ],
             "description": "KEPM v2.0-2.2 (KPAM-1668) endpoint privilege enforcement mode"
           },
           "approval_channel": {
-            "type": ["string", "null"],
-            "enum": ["desktop_prompt", "notification_center", "slack", "itsm", null]
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "desktop_prompt",
+              "notification_center",
+              "slack",
+              "itsm",
+              null
+            ]
           }
         }
       }
@@ -69,14 +109,29 @@
       "items": {
         "type": "object",
         "properties": {
-          "uid_ref": { "type": "string" },
-          "role_name": { "type": "string" },
+          "uid_ref": {
+            "type": "string"
+          },
+          "role_name": {
+            "type": "string"
+          },
           "max_permission_tier": {
-            "type": ["string", "null"],
-            "enum": ["read_only", "modifies", "high_risk", null]
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "read_only",
+              "modifies",
+              "high_risk",
+              null
+            ]
           },
           "kepm_policy_ref": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

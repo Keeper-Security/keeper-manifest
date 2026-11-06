@@ -4,7 +4,7 @@
   "title": "nhi-agent.v1",
   "description": "Non-human identity (NHI) governance manifests - declare AI agents, automation principals, and service accounts with scoped capabilities. Offline validation and typed models; Commander apply awaits a Keeper NHI lifecycle writer.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "supported",
     "evidence": "memo:nhi-agent-v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Reconciled with Admin Console 17.8.4/17.9.0 NHI Inventory MRD (Confluence 4808736815, KPAM-1776); discover_nhi and apply_nhi_plan wired via KSM client + scope share bridge."
@@ -121,7 +121,10 @@
             "default": false
           },
           "nhi_type": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "enum": [
               "service_account",
               "ai_agent",
@@ -136,20 +139,35 @@
             ]
           },
           "source_provider": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "owner_email": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "secret_age_days": {
-            "type": ["integer", "null"],
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 0
           },
           "last_used_at": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "rotation_status": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "enum": [
               "compliant",
               "expiring_soon",
@@ -160,15 +178,36 @@
             ]
           },
           "risk_level": {
-            "type": ["string", "null"],
-            "enum": ["low", "medium", "high", "critical", null]
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "critical",
+              null
+            ]
           },
           "inventory_source": {
-            "type": ["string", "null"],
-            "enum": ["nhi_report", "pam_dag", "ksm", "manual", null]
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "nhi_report",
+              "pam_dag",
+              "ksm",
+              "manual",
+              null
+            ]
           },
           "gateway_uid_ref": {
-            "type": ["string", "null"]
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

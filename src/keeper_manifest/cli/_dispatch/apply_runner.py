@@ -41,12 +41,12 @@ _APPLY_REQUIRED_CAPABILITIES: dict[str, tuple[str, str]] = {
     ),
     "scim": (
         "keeper-scim.v1",
-        "use `--provider commander` for the SCIM apply stub or "
+        "use `--provider commander` for SCIM endpoint push/list apply or "
         "`--provider mock` for offline simulation",
     ),
     "enterprise": (
         "keeper-enterprise.v1",
-        "use `--provider commander` for Commander stub next_action hints "
+        "use `--provider commander` for Commander enterprise apply "
         "or `--provider mock` for offline simulation",
     ),
     "enterprise_api_key": (
@@ -66,38 +66,39 @@ _APPLY_REQUIRED_CAPABILITIES: dict[str, tuple[str, str]] = {
     "pam_extended": (
         "keeper-pam-extended.v1",
         "use `--provider commander` for discovery_rules apply "
-        "(PAMGatewayActionDiscoverRuleAddCommand); "
+        "(PAMGatewayActionDiscoverRuleAddCommand/UpdateCommand/RemoveCommand); "
         "rotation_schedules remain upstream-gap (per-record only via "
         "'pam rotation edit')",
     ),
     "nhi": (
         "nhi-agent.v1",
-        "use `--provider commander` for upstream GA stub diagnostics "
+        "use `--provider commander` for KSM-backed NHI inventory/apply "
         "or `--provider mock` for offline simulation",
     ),
     "ai_agent": (
         "ai-agent.v1",
-        "use `--provider commander` for upstream GA stub diagnostics "
+        "use `--provider commander` for upstream GA diagnostics "
         "or `--provider mock` for offline simulation",
     ),
     "privileged_access": (
         "keeper-privileged-access.v1",
-        "use `--provider mock` for offline simulation",
+        "use `--provider commander` with PAMAccessUserProvisionCommand / "
+        "PAMAccessGroupAddUserCommand or `--provider mock` for offline simulation",
     ),
     "workflow": (
         "keeper-workflow.v1",
-        "use `--provider mock` for offline simulation or "
-        "`KEEPER_MANIFEST_PREVIEW=1` with commander 17.2.14+",
+        "use `--provider commander` with WorkflowCreateCommand/UpdateCommand "
+        "or `--provider mock` for offline simulation",
     ),
     "saas_rotation": (
         "keeper-saas-rotation.v1",
-        "use `--provider mock` for offline simulation or "
-        "`KEEPER_MANIFEST_PREVIEW=1` with commander 18.0.0+",
+        "use `--provider commander` with PAM SaaS config/set/update commands "
+        "or `--provider mock` for offline simulation",
     ),
     "secrets_sync": (
         "keeper-secrets-sync.v1",
-        "use `--provider mock` for offline simulation; live apply needs "
-        "commander 18.0.5+ (pam universal-sync-config)",
+        "use `--provider commander` with pam universal-sync-config "
+        "or `--provider mock` for offline simulation",
     ),
     "email": (
         "keeper-email.v1",
