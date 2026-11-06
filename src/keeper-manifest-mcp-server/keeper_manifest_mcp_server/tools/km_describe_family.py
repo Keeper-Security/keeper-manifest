@@ -48,6 +48,19 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
         }
 
     schema_resource = SCHEMA_RESOURCE_BY_FAMILY[checked_family]
+    support_status: str | None = None
+    support_notes: str | None = None
+    try:
+        import json as _json  # noqa: PLC0415
+
+        schema_path = _REPO_ROOT / "src" / "keeper_manifest" / "core" / "schemas" / schema_resource
+        schema_doc = _json.loads(schema_path.read_text(encoding="utf-8"))
+        proof = schema_doc.get("x-keeper-live-proof")
+        if isinstance(proof, dict):
+            support_status = str(proof.get("status") or "") or None
+            support_notes = str(proof.get("notes") or "") or None
+    except Exception:  # noqa: BLE001
+        pass
 
     # example_path is best-effort; empty when installed as a wheel without examples/
     example_path: str | None = None
@@ -66,6 +79,8 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
         "family_id": checked_family,
         "found": True,
         "schema_resource": str(schema_resource),
+        "support_status": support_status,
+        "support_notes": support_notes,
         "example_path": example_path,
         "description": (
             f"Manifest family '{checked_family}'. Schema resource: {schema_resource}. "

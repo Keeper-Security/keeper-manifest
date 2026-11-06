@@ -21,7 +21,7 @@ def test_capability_audit_report_matches_docs_and_examples() -> None:
 
     assert report["canonical_family_count"] == 58
     assert report["deprecated_schema_count"] == 3
-    assert report["canonical_status_counts"]["upstream-gap"] == 16
+    assert report["canonical_status_counts"]["upstream-gap"] == 13
     assert report["canonical_status_counts"].get("preview-gated", 0) == 0
     assert report["example_coverage"]["missing"] == []
     assert report["example_coverage"]["extra"] == []
@@ -61,11 +61,11 @@ def test_capability_audit_emits_family_count_doc_fragment(tmp_path: Path) -> Non
     payload = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
     assert payload == {
         "total": 58,
-        "commander": 21,  # keeper-epm.v1 promoted to Commander-backed 2026-07-08
-        "partial": 17,  # keeper-epm.v1 removed from partial
+        "commander": 22,
+        "partial": 19,
         "rest_env": 2,
         "shim": 2,
-        "upstream_gap": 16,
+        "upstream_gap": 13,
     }
 
 

@@ -653,6 +653,11 @@ def v18_pam_cnapp_commands() -> bool:
     return supports_pam_cnapp_commands()
 
 
+def supports_pam_cnapp() -> bool:
+    """Compatibility alias for :func:`supports_pam_cnapp_commands`."""
+    return supports_pam_cnapp_commands()
+
+
 def v18_sm_usage_report() -> bool:
     """Compatibility alias for :func:`supports_secrets_manager_usage_report`."""
     return supports_secrets_manager_usage_report()

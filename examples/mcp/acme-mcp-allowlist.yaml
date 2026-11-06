@@ -17,6 +17,12 @@ servers:
     allowed_tools:
       - get_secret
       - list_secrets
+    permission_tier: read_only
+    tool_tiers:
+      get_secret: read_only
+      list_secrets: read_only
+    kepm_enforcement_mode: audit
+    approval_channel: notification_center
     risk_level: low
     tags:
       vendor: keeper-security

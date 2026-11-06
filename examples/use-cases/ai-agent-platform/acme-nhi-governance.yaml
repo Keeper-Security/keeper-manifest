@@ -7,6 +7,11 @@ resources:
     name: "ACME ML inference agent"
     type: ai_agent
     purpose: "Signed retrieval over internal docs - no direct SSH."
+    inventory_source: ksm
+    owner_email: ml-platform@example.invalid
+    secret_age_days: 14
+    rotation_status: compliant
+    risk_level: low
     scope:
       - vault:record:rec.acme.shared.api
     allowed_tools:

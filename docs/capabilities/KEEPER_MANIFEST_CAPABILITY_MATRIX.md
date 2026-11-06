@@ -2,7 +2,7 @@
 
 Per-family technical reference for `validate`, `plan`, and `apply` staging. **58** registered families (58 with packaged schemas). For a narrative overview see [`TOUR.md`](./TOUR.md); for the support contract see [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md). *Last reconciled: 2026-07-24 against the pinned Commander dependency in `pyproject.toml`.*
 
-**Support snapshot:** 21 live-supported / 21 preview-or-schema-only / 16 upstream-gap families.
+**Support snapshot:** 22 live-supported / 23 preview-or-schema-only / 13 upstream-gap families.
 
 ## Release Summary
 
@@ -116,7 +116,7 @@ Rows are grouped by capability area. Columns: `validate` and `plan` describe off
 | Family | validate | plan | diff | apply(mock) | apply(commander) | discover | import | export | Notes |
 |--------|----------|------|------|-------------|------------------|----------|--------|--------|-------|
 | agent-memory-policy.v1 | yes | yes | yes | yes | planned | no | - | - | Memory isolation policy validates and mock-applies; Commander has no AI memory-governance enforcement hook. Arrival has no published release window. |
-| agentic-skill-policy.v1 | yes | yes | yes | yes | planned | no | - | - | Skill allowlist policy validates and mock-applies; Commander has no skill governance enforcement hook. Arrival has no published release window. |
+| agentic-skill-policy.v1 | yes | yes | yes | yes | partial | partial | - | - | Reconciled with Desktop 18.7 MCP (`AI-388` `read_only`/`modifies`/`high_risk` tiers) and KEPM v2.0-2.2 (`KPAM-1668`); `discover_agentic_skill_policy` and `apply_agentic_skill_policy_plan` wired. |
 | ai-act-profile.v1 | yes | yes | yes | yes | planned | no | - | - | EU AI Act profile validates and mock-applies; Keeper exposes no tenant AI compliance-profile writer. Arrival has no published release window. |
 | ai-agent-trust-chain.v1 | yes | yes | yes | yes | planned | no | - | - | Delegation-chain metadata validates and mock-applies; Keeper exposes no trust-chain lifecycle API. Arrival has no published release window. |
 | ai-agent.v1 | yes | yes | yes | yes | planned | no | - | - | Roadmap-aligned with Keeper AI / NHI governance work; current Commander probes expose no declarative AI Agent writer. |
@@ -124,8 +124,8 @@ Rows are grouped by capability area. Columns: `validate` and `plan` describe off
 | keeper-agent-kit.v1 | yes | yes | yes | yes | planned | no | - | - | SAK declarative governance; Commander-backed apply not planned (Keeper SAK flows through Marketplace / `npx` skills tooling). |
 | keeper-ai-policy.v1 | yes | yes | yes | yes | rest-only | no | - | - | `AiPolicyProvider` (REST/env endpoints; CLI `--provider commander` routes here); no Commander mixin. |
 | mcp-secrets-binding.v1 | yes | yes | yes | yes | planned | no | - | - | MCP server secrets binding; no Commander verb exists for injection or enforcement. |
-| mcp-server-allowlist.v1 | yes | yes | yes | yes | planned | no | - | - | MCP tool poisoning allowlist (CVE-2025-6514 mitigations); no Commander allowlist enforcement verb exists. |
-| nhi-agent.v1 | yes | yes | yes | yes | planned | no | - | - | Roadmap-aligned with Keeper NHI inventory/governance work; current Commander probes expose reporting primitives but no declarative writer/readback surface. Schema is production-ready; apply wiring follows GA. |
+| mcp-server-allowlist.v1 | yes | yes | yes | yes | partial | partial | - | - | Reconciled with Desktop 18.7 MCP (`AI-388` `read_only`/`modifies`/`high_risk` tool permission tiers) and KEPM v2.0-2.2 (`KPAM-1668`); `discover_mcp_allowlist` and `apply_mcp_allowlist_plan` wired. |
+| nhi-agent.v1 | yes | yes | yes | yes | partial | partial | - | - | Reconciled with Admin Console 17.8.4/17.9.0 NHI Inventory MRD (Confluence 4808736815, `KPAM-1776`); `discover_nhi` and `apply_nhi_plan` wired via KSM client + scope share bridge. |
 
 ### Audit & Compliance
 
@@ -134,11 +134,11 @@ Rows are grouped by capability area. Columns: `validate` and `plan` describe off
 | cmmc-profile.v1 | yes | yes | yes | yes | partial | no | - | - | Mapping-report-only. `apply_cmmc_plan(dry_run=True)` emits the report plan; non-dry-run raises `CapabilityError` because Commander has no CMMC policy apply verb. |
 | compliance-bundle.v1 | yes | yes | yes | yes | partial | no | - | - | Evidence-generation-only. `apply_compliance_m_plan` runs Commander reports (`security-audit report`, `compliance report`, `password-report`, `risk-management security-benchmarks-get`) and writes JSON evidence files. Attestation vault records raise `CapabilityError` because Commander has no attestation writer. |
 | continuous-evidence-stream.v1 | yes | yes | yes | yes | partial | no | - | - | Scheduled-export declaration. `apply_evidence_stream_plan(dry_run=True)` emits scheduler work; non-dry-run raises `CapabilityError` because Commander has no scheduler or streaming evidence API. |
-| cspm-remediation.v1 | yes | yes | yes | yes | planned | no | - | - | CSPM finding metadata validates and mock-applies; Keeper exposes no CSPM-to-rotation remediation verb. External CSPM webhooks remain the delivery path. |
+| cspm-remediation.v1 | yes | yes | yes | yes | yes | yes | - | - | Wired to Commander 18.1.9 `pam cnapp` (`KC-1290`): `PAMCnappConfigCommand` (`set/read/delete`) and `PAMCnappQueueCommand` (`list/associate/remediate/delete`) + official Keeper Encrypter (`cnapp_config_record_uid`). |
 | dora-profile.v1 | yes | yes | yes | yes | partial | no | - | - | Mapping-report-only. `apply_dora_plan(dry_run=True)` emits the report plan; non-dry-run raises `CapabilityError` because Commander has no DORA policy apply verb. |
 | keeper-siem.v1 | yes | yes | yes | yes | yes | partial | - | - | Routes `alerts[]` audit events to HTTP webhooks via Commander audit-alert rules (`AuditAlertAdd` / `AuditAlertEdit` / `AuditAlertRecipients`). Supports Splunk, Microsoft Sentinel, PagerDuty, or any custom webhook. `sinks[]` and `routes[]` validate, plan, and mock-apply as declaration-only catalogue rows; no live sink/route lifecycle API is claimed. |
 | pqc-policy.v1 | yes | yes | yes | yes | planned | no | - | - | Post-quantum policy validates and mock-applies; Commander exposes no tenant PQC policy writer. Arrival has no published release window. |
-| secret-scanner-bridge.v1 | yes | yes | yes | yes | planned | no | - | - | Scanner finding metadata validates and mock-applies; Commander exposes no scanner-to-rotation bridge. GHAS/pre-commit integrations call Keeper Manifest externally. |
+| secret-scanner-bridge.v1 | yes | yes | yes | yes | partial | partial | - | - | Bridged to Keeper Secrets Scanner (`ss scan --output sarif|json`) via `--from-keeper-ss` (`load_keeper_ss_findings`, liveness + AI triage filtering, `keeper://` config rewriting). |
 
 ### Integration & Toolchain
 
@@ -183,11 +183,11 @@ Cells use short tokens for each stage:
 ## Summary
 
 - **Total families registered:** 58 (`SCHEMA_RESOURCE_BY_FAMILY`) as of the current release line; 58 have packaged canonical schemas. Deprecated duplicate schema files are excluded from these counts. *Last reconciled: 2026-07-24.*
-- **Commander-backed (`apply(commander) = yes`):** 21 - ... `epm-policy.v1` (live add/list/delete proof 2026-06-03), `keeper-epm.v1` (wrapper policy-row apply live-proven 2026-07-08).
-- **Partial (apply wire exists with documented limitation):** 17 - ... `keeper-secrets-sync.v1` (USS discovery+plan live-proven 2026-07-08; apply promotion blocked until PAM cloud network + Gateway on lab), ... (removed `keeper-epm.v1` - promoted to Commander-backed).
+- **Commander-backed (`apply(commander) = yes`):** 22 - ... `epm-policy.v1` (live add/list/delete proof 2026-06-03), `keeper-epm.v1` (wrapper policy-row apply live-proven 2026-07-08), `cspm-remediation.v1` (`pam cnapp` KC-1290 + Keeper Encrypter).
+- **Partial (apply wire exists with documented limitation):** 19 - ... `keeper-secrets-sync.v1` (USS discovery+plan live-proven 2026-07-08; apply promotion blocked until PAM cloud network + Gateway on lab), `secret-scanner-bridge.v1` (`ss` SARIF/JSON bridge), `nhi-agent.v1` (`KPAM-1776`), `mcp-server-allowlist.v1` (`AI-388`), `agentic-skill-policy.v1` (`KPAM-1668`).
 - **REST-only (`rest-only` on apply(commander)):** 2 - `ai-token.v1`, `keeper-ai-policy.v1`.
 - **CLI-shim (`cli-shim` on apply(commander)):** 2 - `keeper-k8s-eso.v1` (`kubectl`), `keeper-terraform.v1` (`terraform`). Both now have pure in-memory `apply(mock)` - `apply(commander)` remains `cli-shim` (no Commander verb).
-- **Planned / upstream gap:** 16 - all remaining families; no Commander or product API exists for live ownership today. Mock plan/apply work; Commander apply raises `CapabilityError`. (`rotation_schedules` within `keeper-pam-extended.v1` also raises, but the family itself is `partial`.)
+- **Planned / upstream gap:** 13 - all remaining families; no Commander or product API exists for live ownership today. Mock plan/apply work; Commander apply raises `CapabilityError`. (`rotation_schedules` within `keeper-pam-extended.v1` also raises, but the family itself is `partial`.)
 
 For the public support contract - the bridge between this raw matrix and external claims - see [`CAPABILITY_STATUS.md`](./CAPABILITY_STATUS.md). Keeper-native vs Keeper Manifest maturity framing is covered in [`family-maturity.md`](../concepts/family-maturity.md).
 

@@ -9,6 +9,7 @@ skills:
     version_constraint: ">=1.0.0"
     approved_by: security-team
     approved_at: "2026-05-02"
+    permission_tier: read_only
     risk_level: low
     audit_log_enabled: true
     tags:
@@ -28,8 +29,13 @@ skills:
     name: Claude Computer Use
     skill_id: claude.computer-use
     platform: claude
+    permission_tier: high_risk
     risk_level: high
     requires_human_approval: true
+    kepm_privilege_policy:
+      require_jit_elevation: true
+      elevation_mfa_required: true
+      session_recording: true
     tags:
       owasp_ast10: monitored
 

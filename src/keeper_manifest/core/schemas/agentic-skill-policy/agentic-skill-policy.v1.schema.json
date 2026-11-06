@@ -4,10 +4,10 @@
   "title": "agentic-skill-policy.v1",
   "description": "Agentic skill policy \u2014 govern which Keeper vault skills and tools an AI agent may invoke. Offline validation; Commander apply awaits Keeper AI policy API GA.",
   "x-keeper-live-proof": {
-    "status": "upstream-gap",
+    "status": "partial",
     "evidence": "memo:agentic-skill-policy.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
-    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+    "notes": "Reconciled with Desktop 18.7 MCP tool permission tiers (`read_only`, `modifies`, `high_risk`, AI-388) and KEPM v2.0-2.2 privilege policies (KPAM-1668); discover_agentic_skill_policy and apply_agentic_skill_policy_plan wired."
   },
   "type": "object",
   "required": [

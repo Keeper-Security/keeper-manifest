@@ -4,10 +4,10 @@
   "title": "nhi-agent.v1",
   "description": "Non-human identity (NHI) governance manifests - declare AI agents, automation principals, and service accounts with scoped capabilities. Offline validation and typed models; Commander apply awaits a Keeper NHI lifecycle writer.",
   "x-keeper-live-proof": {
-    "status": "upstream-gap",
+    "status": "partial",
     "evidence": "memo:nhi-agent-v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
-    "notes": "Packaged JSON Schema aligned with keeper_manifest.core.models_nhi.NhiAgentManifest / NhiAgentResource and Keeper NHI inventory/governance roadmap work. Live tenant apply is gated on a Keeper NHI PAM identity lifecycle API. Latest checked Commander 18.0.3 exposes NHI reporting primitives, but no declarative NHI lifecycle verb."
+    "notes": "Reconciled with Admin Console 17.8.4/17.9.0 NHI Inventory MRD (Confluence 4808736815, KPAM-1776); discover_nhi and apply_nhi_plan wired via KSM client + scope share bridge."
   },
   "x-keeper-planned": {
     "target_release": "TBD",

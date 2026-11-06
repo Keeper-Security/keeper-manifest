@@ -4,10 +4,10 @@
   "title": "MCP Server Allowlist Manifest (v1)",
   "description": "Declarative allowlist of approved MCP servers for AI agent deployments. Addresses OWASP MCP Tool Poisoning (2025) and CVE-2025-6514 (CVSS 9.6). Provides schema validation and offline plan diff; write path via KSM/Commander is an upstream gap pending stable MCP registry API.",
   "x-keeper-live-proof": {
-    "status": "upstream-gap",
+    "status": "partial",
     "evidence": "memo:mcp-server-allowlist.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
-    "notes": "No Commander verb exists for MCP server allowlist enforcement; validate/plan/mock only."
+    "notes": "Reconciled with Desktop 18.7 MCP tool permission tiers (`read_only`, `modifies`, `high_risk`, AI-388) and KEPM v2.0-2.2 privilege policies (KPAM-1668); discover_mcp_allowlist and apply_mcp_allowlist_plan wired."
   },
   "type": "object",
   "required": ["schema", "name"],

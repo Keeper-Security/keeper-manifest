@@ -4,7 +4,7 @@
   "title": "cspm-remediation.v1",
   "description": "CSPM remediation bridge - declare cloud security posture management remediation policies wired to Commander 18.1.9 `pam cnapp` (KC-1290) and Keeper Encrypter.",
   "x-keeper-live-proof": {
-    "status": "partial",
+    "status": "wired",
     "evidence": "memo:cspm-remediation.v1-cnapp-wired",
     "since_pin": "0000000000000000000000000000000000000000",
     "notes": "Wired to Commander 18.1.9 PAMCnappConfigCommand (`pam cnapp config set/read/delete`) and PAMCnappQueueCommand (`pam cnapp queue list/associate/remediate`) via cnapp_helper + official Keeper Encrypter."

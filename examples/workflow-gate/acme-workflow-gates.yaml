@@ -18,6 +18,7 @@ workflows:
           - email: security@example.invalid
     audit_log: true
     notify_requester: true
+    approval_channel: notification_center
 
   - name: db-write-approval
     description: "Database write access requires DBA approval"
@@ -32,3 +33,4 @@ workflows:
           - email: dba@example.invalid
     audit_log: true
     notify_requester: true
+    approval_channel: notification_center
