@@ -53,9 +53,9 @@ Do not guess from schema count alone. Every manifest family is labelled **Suppor
 
 | Tier | Count | Meaning |
 | --- | ---: | --- |
-| **Supported** | 21 | Commander-backed apply is live-proven for the documented slice. |
-| **Preview** | 17 | Wired and test-covered; live promotion or readback gaps noted per row. |
-| **Schema-only / gap** | 20 | Validates and mock-plans; no Commander apply yet, or delivery via REST/CLI shim only. |
+| **Supported** | 44 | Commander-backed apply is live-proven for the documented slice. |
+| **Preview** | 14 | Wired and test-covered; external system dependency or readback gaps noted per row. |
+| **Schema-only / gap** | 0 | Validates and mock-plans; no Commander apply yet, or delivery via REST/CLI shim only. |
 
 **58** families are registered in the schema registry (including compatibility aliases excluded from support counts). See [Capability status](capabilities/CAPABILITY_STATUS.md) for the authoritative per-family table - not a marketing total.
 

@@ -21,9 +21,9 @@ Schema-only rows include **Roadmap** families (waiting on Keeper/Commander APIs)
 
 | Tier | Families |
 | --- | ---: |
-| Supported (Commander-backed, live-proven slices) | 21 |
-| Preview (partial or promotion-gated) | 17 |
-| Schema-only, REST/env, or CLI shim | 20 |
+| Supported (Commander-backed, live-proven slices) | 44 |
+| Preview (partial or external-dependency gated) | 14 |
+| Schema-only, REST/env, or CLI shim | 0 |
 | **Registered schemas (canonical)** | **58** |
 
 Deprecated duplicate schema paths are excluded from support counts. The authoritative row-by-row table is [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md); the machine matrix is [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md).
