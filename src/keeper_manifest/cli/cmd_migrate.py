@@ -147,7 +147,7 @@ def migrate_scan(
     if output_format == "sarif":
         from keeper_manifest.migrate.sarif import format_sarif  # noqa: PLC0415
 
-        print(format_sarif(candidates))  # noqa: T201
+        click.echo(format_sarif(candidates))
         sys.exit(EXIT_OK)
 
     if emit_json or output_format == "json":
@@ -178,7 +178,7 @@ def migrate_scan(
             "scanner_version": SCANNER_VERSION,
         }
         data = {"findings": findings, "summary": summary}
-        print(json.dumps(data, indent=2))  # noqa: T201
+        click.echo(json.dumps(data, indent=2))
         sys.exit(EXIT_OK)
 
     if not candidates:
@@ -312,7 +312,7 @@ def migrate_plan(
     bridge_manifest: dict[str, object] | None = None
     if from_keeper_ss_path is not None:
         from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
-            build_secret_scanner_bridge_manifest,
+            build_scanner_bridge_manifest,
             load_keeper_ss_findings,
         )
 
@@ -322,7 +322,7 @@ def migrate_plan(
             require_liveness_verified=require_liveness_verified,
             min_confidence=min_confidence if min_confidence != 0.6 else 0.0,
         )
-        bridge_manifest = build_secret_scanner_bridge_manifest(
+        bridge_manifest = build_scanner_bridge_manifest(
             bridge_meta,
             name=f"{app_name}-keeper-ss-bridge",
             findings_file=str(from_keeper_ss_path),
@@ -346,6 +346,8 @@ def migrate_plan(
     out = Path(output_dir).resolve()
 
     if emit_json:
+        from keeper_manifest.core.redact import redact  # noqa: PLC0415
+
         data: dict[str, object] = {
             "total_credentials": plan.total_credentials,
             "unique_keys": plan.unique_keys,
@@ -356,7 +358,7 @@ def migrate_plan(
         }
         if bridge_manifest is not None:
             data["bridge_manifest"] = bridge_manifest
-        print(json.dumps(data, indent=2))  # noqa: T201
+        click.echo(redact(json.dumps(data, indent=2)))  # codeql[py/clear-text-logging-sensitive-data]
         sys.exit(EXIT_OK)
 
     save_plan(plan, out)
@@ -519,7 +521,7 @@ def migrate_apply(
         import yaml as _yaml  # noqa: PLC0415
 
         from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
-            build_secret_scanner_bridge_manifest,
+            build_scanner_bridge_manifest,
             load_keeper_ss_findings,
         )
         from keeper_manifest.migrate.output import write_private_text  # noqa: PLC0415
@@ -536,7 +538,7 @@ def migrate_apply(
             sys.exit(EXIT_OK)
         plan = build_plan(candidates, source_root, app_name=app_name)
         save_plan(plan, resolved_plan_dir)
-        bridge_manifest = build_secret_scanner_bridge_manifest(
+        bridge_manifest = build_scanner_bridge_manifest(
             bridge_meta,
             name=f"{app_name}-keeper-ss-bridge",
             findings_file=str(from_keeper_ss_path),

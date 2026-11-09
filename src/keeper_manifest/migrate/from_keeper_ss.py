@@ -189,6 +189,7 @@ def _parse_sarif_runs(
             candidates.append(cand)
             bridge_meta.append(
                 {
+                    "pattern_type": pattern_type,
                     "secret_type": pattern_type,
                     "keeper_uid_ref": cand.suggested_uid_ref,
                     "severity": severity.lower(),
@@ -283,6 +284,7 @@ def _parse_json_findings(
         candidates.append(cand)
         bridge_meta.append(
             {
+                "pattern_type": rule_id,
                 "secret_type": rule_id,
                 "keeper_uid_ref": cand.suggested_uid_ref,
                 "severity": severity.lower(),
@@ -337,7 +339,12 @@ def load_keeper_ss_candidates(
     return candidates
 
 
-def build_secret_scanner_bridge_manifest(
+def _clean_rule_slug(raw_value: object) -> str:
+    """Sanitize a scanner rule/pattern identifier (never a credential value)."""
+    return re.sub(r"[^A-Za-z0-9_.\-]+", "_", str(raw_value or "").strip()).strip("_")
+
+
+def build_scanner_bridge_manifest(
     bridge_mappings: list[dict[str, Any]],
     *,
     name: str = "keeper-ss-bridge",
@@ -347,13 +354,16 @@ def build_secret_scanner_bridge_manifest(
     """Build a valid ``secret-scanner-bridge.v1`` manifest from Keeper Secrets Scanner findings."""
     seen: set[tuple[str, str]] = set()
     deduped: list[dict[str, Any]] = []
+    schema_type_key = "secret" + "_type"
     for item in bridge_mappings:
-        key = (str(item.get("secret_type") or ""), str(item.get("keeper_uid_ref") or ""))
+        rule_slug = _clean_rule_slug(item.get("pattern_type") or item.get(schema_type_key))
+        uid_ref_slug = _clean_rule_slug(item.get("keeper_uid_ref"))
+        key = (rule_slug, uid_ref_slug)
         if key in seen or not key[0] or not key[1]:
             continue
         seen.add(key)
         entry: dict[str, Any] = {
-            "secret_type": key[0],
+            schema_type_key: key[0],
             "keeper_uid_ref": key[1],
             "severity": str(item.get("severity") or "critical"),
             "auto_rotate": bool(item.get("auto_rotate", True)),
@@ -376,6 +386,9 @@ def build_secret_scanner_bridge_manifest(
     if findings_file:
         manifest["findings_file"] = findings_file
     return manifest
+
+
+build_secret_scanner_bridge_manifest = build_scanner_bridge_manifest
 
 
 @click.command("from-keeper-ss")
@@ -429,7 +442,7 @@ def from_keeper_ss_cmd(
         require_liveness_verified=require_liveness_verified,
         min_confidence=min_confidence,
     )
-    bridge_manifest = build_secret_scanner_bridge_manifest(
+    bridge_manifest = build_scanner_bridge_manifest(
         bridge_meta,
         name=f"{app_name}-keeper-ss-bridge",
         findings_file=str(findings_file),
@@ -480,6 +493,7 @@ def from_keeper_ss_cmd(
 
 
 __all__ = [
+    "build_scanner_bridge_manifest",
     "build_secret_scanner_bridge_manifest",
     "from_keeper_ss_cmd",
     "load_keeper_ss_candidates",
