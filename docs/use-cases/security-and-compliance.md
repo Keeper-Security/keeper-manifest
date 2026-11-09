@@ -34,7 +34,7 @@ records:
 
 Plaintext credential scanning is fail-closed. If you put a raw secret in a manifest, the command stops.
 
-Use `ksm://` only with `run --token`. Vault fields use `value_ksm_ref`.
+Vault fields use `value_ksm_ref`, and PAM user/login fields use `password_ksm_ref` or `otp_ksm_ref`. For child process injection, use `keeper-manifest run --identity <ID> --manifest <PATH>` or `keeper-manifest keeper-run --map VAR=keeper://UID/field/password`.
 
 ### 2. Every apply is audited
 
@@ -53,6 +53,7 @@ Pull redacted reports straight from Commander:
 ```bash
 keeper-manifest report password-report --sanitize-uids
 keeper-manifest report compliance-report --node "Acme Corp"
+keeper-manifest report nhi-audit --tier-limit 50 --format table
 ```
 
 ### 4. One-command compliance evidence

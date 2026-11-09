@@ -55,19 +55,20 @@ records:
     type: login
 ```
 
-```
+```yaml
 schema: keeper-ksm.v1
-applications:
+apps:
   - uid_ref: ksm.app.platform-automation
     name: automation-plane
 ```
 
 **Pre-commit interception.** Hook `keeper-manifest pre-commit scan` (see [`../integrations/PRE_COMMIT_INTERCEPT.md`](../integrations/PRE_COMMIT_INTERCEPT.md)) before commits land plaintext secrets destined for Keeper records.
 
-**MCP binding.** Declare `mcp-secrets-binding.v1` intents next to MCP server manifests so auditors know which MCP processes can touch which records (Commander-backed apply remains upstream-gap for that family).
+**MCP binding.** Declare `mcp-secrets-binding.v1` intents next to MCP server manifests so auditors know which MCP processes can touch which records, and run `keeper-manifest report nhi-audit --tier-limit 50` or `keeper-manifest report ksm-usage` to audit KSM client devices and NHI license tier compliance.
 
 ## Where to go next
 
+- [`./secrets-ksm-owner.md`](./secrets-ksm-owner.md)
 - [`../families/KSM_BOOTSTRAP.md`](../families/KSM_BOOTSTRAP.md)
 - [`../families/KSM_INTEGRATION.md`](../families/KSM_INTEGRATION.md)
 - [`../mcp/MCP_SECRETS_BINDING.md`](../mcp/MCP_SECRETS_BINDING.md)

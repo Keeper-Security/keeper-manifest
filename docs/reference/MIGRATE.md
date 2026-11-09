@@ -44,7 +44,7 @@ keeper-manifest migrate scan . --min-confidence 0.7 --ignore "legacy/**" --json
 
 ## `keeper-manifest migrate plan PATH`
 
-Generate a complete migration plan from a codebase scan.
+Generate a complete migration plan from a codebase scan or Keeper Secrets Scanner (`ss`).
 
 ```text
 keeper-manifest migrate plan PATH
@@ -53,10 +53,12 @@ keeper-manifest migrate plan PATH
                               [--vault-folder STRING]
                               [--min-confidence FLOAT]
                               [--ignore GLOB]...
+                              [--from-keeper-ss PATH]
+                              [--require-liveness-verified]
                               [--json]
 ```
 
-**Description.** Runs the scanner, deduplicates by normalised key name, then writes a complete migration artefact bundle to `--output` (default `./ksm-migration/`):
+**Description.** Runs the scanner (or ingests a Keeper Secrets Scanner `ss scan --output sarif|json` report via `--from-keeper-ss`), deduplicates by normalised key name, then writes a complete migration artefact bundle to `--output` (default `./ksm-migration/`):
 
 | File | Purpose |
 |---|---|
@@ -64,6 +66,7 @@ keeper-manifest migrate plan PATH
 | `rewrite-plan.json` | Machine-readable per-file rewrite plan. Consumed by `migrate apply`. |
 | `uid-map.yaml` | Skeleton mapping `uid_ref → KSM UID` shipped with `PASTE_UID_HERE` markers. Fill in after applying the vault import; this is the same file `migrate apply --uid-map` consumes (no rename step). |
 | `vault-folders.yaml` | Optional `keeper-vault-sharing.v1` companion (only emitted when the plan has at least one record). Creates a named shared folder and places every migrated record into it declaratively via `share_folders[].kind=record`. Apply with `keeper-manifest apply vault-folders.yaml` after `vault-import.yaml`. The folder name comes from `--vault-folder` (default `ksm-migrated`). |
+| `secret-scanner-bridge.yaml` | Emitted when `--from-keeper-ss` is used (`secret-scanner-bridge.v1`). |
 | `MIGRATION-GUIDE.md` | Step-by-step guide tailored to this project's findings. |
 | `ksm-env.sh`, `ksm_init.py` | Universal SDK bootstraps (shell + Python). |
 
@@ -76,6 +79,8 @@ keeper-manifest migrate plan PATH
 | `--vault-folder STRING` | `ksm-migrated` | `folder:` value in the generated vault-import manifest. |
 | `--min-confidence FLOAT` | `0.6` | Forwarded to the scanner. |
 | `--ignore GLOB` | (empty, repeatable) | Forwarded to the scanner. |
+| `--from-keeper-ss PATH` | none | Ingest findings from Keeper Secrets Scanner (`ss scan --output sarif\|json`). |
+| `--require-liveness-verified` | off | With `--from-keeper-ss`, only include findings verified live by `ss`. |
 | `--json` | off | Emit the plan summary as JSON instead of writing files. |
 
 **Exit codes.** `0` on success. `1` on internal error.
@@ -84,30 +89,37 @@ keeper-manifest migrate plan PATH
 
 ```bash
 keeper-manifest migrate plan . --output ./ksm-migration --app-name acme
+keeper-manifest migrate plan . --from-keeper-ss findings.sarif --require-liveness-verified --output ./ksm-migration
 ```
 
 ---
 
 ## `keeper-manifest migrate apply PLAN_DIR`
 
-Rewrite source files using a saved plan.
+Rewrite source files using a saved plan or a Keeper Secrets Scanner report.
 
 ```text
 keeper-manifest migrate apply PLAN_DIR
                                [--uid-map PATH]
-                               [--mode {env|notation}]
+                               [--mode {env|notation|keeper-uri}]
+                               [--from-keeper-ss PATH]
+                               [--require-liveness-verified]
+                               [--project-root DIR]
                                [--dry-run] [--no-dry-run]
                                [--no-backup]
 ```
 
-**Description.** Reads `rewrite-plan.json` from `PLAN_DIR`, then visits each source file and applies the recorded `LineRewrite`s. **`--dry-run` is the default** - you must pass `--no-dry-run` to mutate files. Every modified file gets a `.ksm-backup` sibling unless `--no-backup` is passed. In `--mode notation` (requires `--uid-map`), value references are rendered as `ksm://uid:field` strings; in the default `--mode env` they are rendered as `${ENV_VAR}` references.
+**Description.** Reads `rewrite-plan.json` from `PLAN_DIR` (or generates it directly from `--from-keeper-ss`), then visits each source file and applies the recorded `LineRewrite`s. **`--dry-run` is the default** - you must pass `--no-dry-run` to mutate files. Every modified file gets a `.ksm-backup` sibling unless `--no-backup` is passed. In `--mode notation` or `--mode keeper-uri`, value references are rendered as `keeper://UID/field/password` notation strings; in the default `--mode env` they are rendered as `${ENV_VAR}` references.
 
 **Options.**
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--uid-map PATH` | none | YAML mapping `uid_ref → KSM UID`, required for `--mode notation`. |
-| `--mode {env\|notation}` | `env` | `env` → `${VAR}` (universal); `notation` → `ksm://uid:field` (KSM-specific). |
+| `--uid-map PATH` | none | YAML mapping `uid_ref → KSM UID`, used by `--mode notation` and `--mode keeper-uri`. |
+| `--mode {env\|notation\|keeper-uri}` | `env` | `env` → `${VAR}` (universal); `notation` / `keeper-uri` → `keeper://UID/field/password` URI. |
+| `--from-keeper-ss PATH` | none | One-step pipeline from Keeper Secrets Scanner (`ss scan --output sarif\|json`). |
+| `--require-liveness-verified` | off | With `--from-keeper-ss`, only include findings verified live by `ss`. |
+| `--project-root DIR` | `.` | Trusted project root; rewritten source files must reside under this directory. |
 | `--dry-run` / `--no-dry-run` | `--dry-run` | `--dry-run` (default) prints the diff; `--no-dry-run` writes files. |
 | `--no-backup` | off | Skip creating `.ksm-backup` files. Not recommended. |
 
@@ -126,6 +138,12 @@ keeper-manifest migrate apply ./ksm-migration/ --no-dry-run
 keeper-manifest migrate apply ./ksm-migration/ \
   --uid-map ./ksm-migration/uid-map.yaml \
   --mode notation --no-dry-run
+
+# One-step pipeline from Keeper Secrets Scanner (ss)
+keeper-manifest migrate apply ./ksm-migration/ \
+  --from-keeper-ss findings.sarif \
+  --project-root . \
+  --mode keeper-uri --no-dry-run
 ```
 
 ---
@@ -253,6 +271,27 @@ keeper-manifest migrate from-kubernetes ./clusters/prod --namespace production -
 
 ```bash
 keeper-manifest migrate from-env ./.env --output ./ksm-migration --allow-plaintext-output
+```
+
+### `migrate from-keeper-ss`
+
+**Description.** Ingests a Keeper Secrets Scanner (`ss scan --output sarif|json`) report and writes `vault-import.yaml` (`keeper-vault.v1`), `secret-scanner-bridge.yaml` (`secret-scanner-bridge.v1`), `rewrite-plan.json`, and `uid-map.yaml`.
+
+**Required options.** `FINDINGS_PATH` to the SARIF or JSON report from `ss`. Optional `--require-liveness-verified` restricts import to findings verified active by `ss`.
+
+```bash
+ss scan --output sarif > findings.sarif
+keeper-manifest migrate from-keeper-ss findings.sarif --source-root . --require-liveness-verified --output ./ksm-migration
+```
+
+### `migrate from-cyberark`
+
+**Description.** Imports CyberArk Safe/Account exports (JSON or CSV) into `keeper-vault.v1` and `pam-environment.v1` manifests.
+
+**Required options.** `--input PATH` to the CyberArk export file.
+
+```bash
+keeper-manifest migrate from-cyberark --input ./cyberark-safes.json --output ./ksm-migration
 ```
 
 ---
