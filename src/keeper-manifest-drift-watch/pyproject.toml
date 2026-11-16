@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "keeper-manifest-drift-watch"
-version = "0.2.0"
+version = "0.3.0"
 description = "Drift-detection daemon for Keeper Manifest tenants - polls live state, opens GitHub PRs, posts to Slack/ServiceNow."
 requires-python = ">=3.11"
 readme = "README.md"
