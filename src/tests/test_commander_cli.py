@@ -92,6 +92,17 @@ def _install_fake_write_marker(monkeypatch: pytest.MonkeyPatch, calls: list[list
     monkeypatch.setattr(CommanderCliProvider, "_write_marker", fake_write_marker)
 
 
+def _freeze_clock(monkeypatch: pytest.MonkeyPatch, ts: str) -> None:
+    """Freeze both the provider clock and the marker-encoding clock.
+
+    ``encode_marker`` falls back to ``core.metadata._utc_now`` for
+    ``first_applied_at``; freezing only the provider clock lets the expected
+    and actual markers straddle a second boundary (flaky on CI).
+    """
+    monkeypatch.setattr("keeper_manifest.providers.commander_cli.utc_timestamp", lambda: ts)
+    monkeypatch.setattr("keeper_manifest.core.metadata._utc_now", lambda: ts)
+
+
 def test_run_cmd_retries_subprocess_once_on_session_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1432,9 +1443,7 @@ def test_apply_uses_unique_title_parent_type_fallback_for_marker_tuning_and_rota
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
     monkeypatch.setenv("KEEPER_MANIFEST_EXPERIMENTAL_ROTATION_APPLY", "1")
     manifest = _rotation_manifest()
     manifest["resources"][0]["type"] = "pamMachine"
@@ -2014,9 +2023,7 @@ def test_apply_writes_marker_after_create(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -2237,9 +2244,7 @@ def test_apply_verifies_fields_match(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -2311,9 +2316,7 @@ def test_apply_executes_post_import_connection_tuning_after_rediscovery(
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -2465,9 +2468,7 @@ def test_apply_executes_post_import_rbi_tuning_after_rediscovery(
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -2673,9 +2674,7 @@ def test_apply_post_import_tuning_resolves_user_from_project_users_folder(
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
     project_entries = [
@@ -2932,9 +2931,7 @@ def test_apply_reports_field_drift(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -3004,9 +3001,7 @@ def test_apply_deletes_managed_record(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
     monkeypatch.setattr(
@@ -3421,9 +3416,7 @@ def test_apply_reference_existing_splits_to_extend(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-24T12:34:56Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-24T12:34:56Z")
 
     calls: list[list[str]] = []
 
@@ -3937,9 +3930,7 @@ def test_apply_partial_failure_records_outcomes_then_raises(
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.utc_timestamp", lambda: "2026-04-26T00:00:00Z"
-    )
+    _freeze_clock(monkeypatch, "2026-04-26T00:00:00Z")
     calls: list[list[str]] = []
     monkeypatch.setattr(
         CommanderCliProvider,
