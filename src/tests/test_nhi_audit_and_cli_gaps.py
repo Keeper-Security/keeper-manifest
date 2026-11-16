@@ -153,7 +153,16 @@ agents:
 
     res_json = runner.invoke(
         cli,
-        ["report", "nhi-audit", "--manifest", str(nhi_yaml), "--tier-limit", "25", "--format", "json"],
+        [
+            "report",
+            "nhi-audit",
+            "--manifest",
+            str(nhi_yaml),
+            "--tier-limit",
+            "25",
+            "--format",
+            "json",
+        ],
     )
     assert res_json.exit_code == 0, res_json.output
     data = json.loads(res_json.output)
@@ -274,7 +283,11 @@ def test_import_from_cloud_secrets_dry_run() -> None:
     """Verify `keeper-manifest import` supports `--from-aws`, `--from-azure`, `--from-gcp`."""
     runner = CliRunner()
     for flag, expected_cmd, extra in [
-        ("--from-aws", "aws-secrets-import", ["--cloud-region", "us-east-1", "--filter-prefix", "prod/"]),
+        (
+            "--from-aws",
+            "aws-secrets-import",
+            ["--cloud-region", "us-east-1", "--filter-prefix", "prod/"],
+        ),
         ("--from-azure", "azure-secrets-import", ["--azure-vault", "kv-acme-prod"]),
         ("--from-gcp", "gcp-secrets-import", ["--gcp-project", "acme-sec-prod"]),
     ]:
@@ -283,5 +296,3 @@ def test_import_from_cloud_secrets_dry_run() -> None:
         payload = json.loads(res.output)
         assert payload["kwargs"]["dry_run"] is True
         assert payload["delegated_command"] == expected_cmd
-
-

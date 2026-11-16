@@ -282,4 +282,3 @@ def audit_nhi_cmd(
     else:
         click.echo(render_nhi_audit_table(payload))
     sys.exit(EXIT_OK)
-

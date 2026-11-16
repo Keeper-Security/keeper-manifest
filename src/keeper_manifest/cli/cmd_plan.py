@@ -200,7 +200,9 @@ def diff(
     default=None,
     help="CyberArk PVWA accounts JSON export to convert into pam-environment.v1 YAML.",
 )
-@click.option("--pvwa-host", default=None, help="CyberArk PVWA server hostname for live Commander import.")
+@click.option(
+    "--pvwa-host", default=None, help="CyberArk PVWA server hostname for live Commander import."
+)
 @click.option("--cyberark-username", default=None, help="CyberArk PVWA username.")
 @click.option(
     "--from-aws",
@@ -223,7 +225,9 @@ def diff(
 @click.option("--cloud-region", default=None, help="AWS region for --from-aws (e.g. us-east-1).")
 @click.option("--azure-vault", default=None, help="Azure Key Vault name for --from-azure.")
 @click.option("--gcp-project", default=None, help="GCP project ID for --from-gcp.")
-@click.option("--filter-prefix", default=None, help="Optional secret name prefix filter (--name-starts-with).")
+@click.option(
+    "--filter-prefix", default=None, help="Optional secret name prefix filter (--name-starts-with)."
+)
 @click.option(
     "--output",
     "-o",
@@ -341,7 +345,9 @@ def import_(
             )
             sys.exit(EXIT_OK)
 
-        raise click.UsageError("--from-cyberark requires either --cyberark-json <file> or --pvwa-host <host>")
+        raise click.UsageError(
+            "--from-cyberark requires either --cyberark-json <file> or --pvwa-host <host>"
+        )
 
     if manifest_path is None:
         raise click.UsageError("Missing argument 'MANIFEST_PATH' (or pass --from-cyberark).")

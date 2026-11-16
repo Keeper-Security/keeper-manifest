@@ -195,4 +195,3 @@ def nhi_audit(
         )
 
     return tool_response(_run)
-

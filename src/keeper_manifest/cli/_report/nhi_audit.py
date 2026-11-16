@@ -76,7 +76,9 @@ def _is_expired(expires_at: Any) -> bool:
         return False
 
 
-def _extract_nhis_from_manifest_doc(doc: Mapping[str, Any], source_label: str) -> list[dict[str, Any]]:
+def _extract_nhis_from_manifest_doc(
+    doc: Mapping[str, Any], source_label: str
+) -> list[dict[str, Any]]:
     """Extract normalized NHI rows from a parsed declarative manifest dictionary."""
     schema = str(doc.get("schema") or "").strip()
     rows: list[dict[str, Any]] = []
@@ -93,7 +95,9 @@ def _extract_nhis_from_manifest_doc(doc: Mapping[str, Any], source_label: str) -
                 or "read_only"
             )
             rot_status = str(agent.get("rotation_status") or "active").lower()
-            status = str(agent.get("status") or ("expired" if rot_status == "expired" else "active")).lower()
+            status = str(
+                agent.get("status") or ("expired" if rot_status == "expired" else "active")
+            ).lower()
             exp = agent.get("expiration") or agent.get("expires_at")
             rot_days = agent.get("rotation_schedule_days")
             if rot_days is None:
@@ -143,7 +147,8 @@ def _extract_nhis_from_manifest_doc(doc: Mapping[str, Any], source_label: str) -
                     "requires_human_approval": bool(agent.get("requires_human_approval")),
                     "expires_at": agent.get("expires_at"),
                     "pinned": True,
-                    "key_count": len(agent.get("secret_refs") or agent.get("allowed_records") or []) or 1,
+                    "key_count": len(agent.get("secret_refs") or agent.get("allowed_records") or [])
+                    or 1,
                     "source": source_label,
                 }
             )
@@ -217,7 +222,11 @@ def _extract_nhis_from_manifest_doc(doc: Mapping[str, Any], source_label: str) -
             )
 
     elif schema in ("ksm.v1", "keeper-ksm.v1"):
-        shares = [s for s in (doc.get("record_shares") or doc.get("shares") or []) if isinstance(s, Mapping)]
+        shares = [
+            s
+            for s in (doc.get("record_shares") or doc.get("shares") or [])
+            if isinstance(s, Mapping)
+        ]
         for app in doc.get("apps") or doc.get("applications") or []:
             if not isinstance(app, Mapping):
                 continue
@@ -227,7 +236,9 @@ def _extract_nhis_from_manifest_doc(doc: Mapping[str, Any], source_label: str) -
                 for s in shares
                 if str(s.get("app_uid_ref") or "").endswith(uid) or s.get("app_uid_ref") == uid
             ]
-            any_editable = any(bool(s.get("editable")) for s in app_shares) or bool(app.get("editable"))
+            any_editable = any(bool(s.get("editable")) for s in app_shares) or bool(
+                app.get("editable")
+            )
             share_targets = tuple(
                 sorted(
                     str(s.get("record_uid_ref") or s.get("folder_uid_ref") or "")
@@ -242,7 +253,9 @@ def _extract_nhis_from_manifest_doc(doc: Mapping[str, Any], source_label: str) -
                     "name": str(app.get("name") or uid),
                     "category": "ksm_applications",
                     "nhi_type": "ksm_application",
-                    "access_tier": _normalize_access_tier(app.get("access_tier"), editable=any_editable),
+                    "access_tier": _normalize_access_tier(
+                        app.get("access_tier"), editable=any_editable
+                    ),
                     "owner": str(app.get("owner") or doc.get("manager") or ""),
                     "status": "active" if key_count > 0 else "dormant",
                     "active": key_count > 0,
@@ -306,7 +319,13 @@ def _extract_nhis_from_manifest_doc(doc: Mapping[str, Any], source_label: str) -
             )
 
     elif schema in ("enterprise-api-key.v1", "scim.v1"):
-        items = doc.get("api_keys") or doc.get("keys") or doc.get("endpoints") or doc.get("scim_configs") or []
+        items = (
+            doc.get("api_keys")
+            or doc.get("keys")
+            or doc.get("endpoints")
+            or doc.get("scim_configs")
+            or []
+        )
         for item in items:
             if not isinstance(item, Mapping):
                 continue
@@ -374,7 +393,9 @@ def _collect_live_commander_nhis(
         except Exception:
             nhi_data = {}
 
-    nhi_rep = nhi_data.get("nhi_report") if isinstance(nhi_data.get("nhi_report"), Mapping) else nhi_data
+    nhi_rep = (
+        nhi_data.get("nhi_report") if isinstance(nhi_data.get("nhi_report"), Mapping) else nhi_data
+    )
     if isinstance(nhi_rep, Mapping):
         for uid in nhi_rep.get("pam_users") or []:
             rows.append(
@@ -446,7 +467,9 @@ def _collect_live_commander_nhis(
                 "name": str(agent.get("name") or agent.get("title") or uid),
                 "category": "ai_and_mcp_agents",
                 "nhi_type": str(agent.get("agent_type") or "nhi_agent"),
-                "access_tier": _normalize_access_tier(agent.get("access_tier") or agent.get("risk_level")),
+                "access_tier": _normalize_access_tier(
+                    agent.get("access_tier") or agent.get("risk_level")
+                ),
                 "owner": str(agent.get("owner") or ""),
                 "status": str(agent.get("status") or "active").lower(),
                 "active": str(agent.get("status") or "active").lower() == "active",
@@ -725,8 +748,12 @@ def _evaluate_tier_optimization(
     optimized_count = max(0, provisioned - reclaimable_count)
     recommended_tier, recommended_limit = _infer_tier_for_count(max(1, optimized_count))
 
-    current_util_pct = round((provisioned / effective_limit) * 100.0, 1) if effective_limit > 0 else 0.0
-    optimized_util_pct = round((optimized_count / effective_limit) * 100.0, 1) if effective_limit > 0 else 0.0
+    current_util_pct = (
+        round((provisioned / effective_limit) * 100.0, 1) if effective_limit > 0 else 0.0
+    )
+    optimized_util_pct = (
+        round((optimized_count / effective_limit) * 100.0, 1) if effective_limit > 0 else 0.0
+    )
     headroom = max(0, effective_limit - provisioned)
 
     if recommended_limit < effective_limit and current_tier != "custom":
@@ -895,15 +922,41 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
     inv_table.add_column("Metric / Category")
     inv_table.add_column("Count", justify="right")
     inv_table.add_column("Notes")
-    inv_table.add_row("Total Provisioned NHIs", str(summary.get("total_nhis", 0)), "All tracked non-human identities")
-    inv_table.add_row("Active NHIs", str(summary.get("active_nhis", 0)), "Currently active / non-expired")
-    inv_table.add_row("Dormant / Orphan NHIs", str(summary.get("dormant_or_orphan_nhis", 0)), "Reclaimable quota candidates")
-    inv_table.add_row("PAM Users", str(by_cat.get("pam_users", 0)), "Rotated / active PAM user accounts")
-    inv_table.add_row("PAM Resources", str(by_cat.get("pam_resources", 0)), "PAM machines, databases, directories")
+    inv_table.add_row(
+        "Total Provisioned NHIs",
+        str(summary.get("total_nhis", 0)),
+        "All tracked non-human identities",
+    )
+    inv_table.add_row(
+        "Active NHIs", str(summary.get("active_nhis", 0)), "Currently active / non-expired"
+    )
+    inv_table.add_row(
+        "Dormant / Orphan NHIs",
+        str(summary.get("dormant_or_orphan_nhis", 0)),
+        "Reclaimable quota candidates",
+    )
+    inv_table.add_row(
+        "PAM Users", str(by_cat.get("pam_users", 0)), "Rotated / active PAM user accounts"
+    )
+    inv_table.add_row(
+        "PAM Resources", str(by_cat.get("pam_resources", 0)), "PAM machines, databases, directories"
+    )
     inv_table.add_row("PAM Gateways", str(by_cat.get("pam_gateways", 0)), "Keeper PAM Gateways")
-    inv_table.add_row("KSM Applications", str(by_cat.get("ksm_applications", 0)), "Secrets Manager apps (bridged beyond nhi-report)")
-    inv_table.add_row("AI & MCP Agents", str(by_cat.get("ai_and_mcp_agents", 0)), "NHI agents, AI agents, MCP servers, skills")
-    inv_table.add_row("SCIM & Enterprise API Keys", str(by_cat.get("scim_and_api_keys", 0)), "Provisioning & automation tokens")
+    inv_table.add_row(
+        "KSM Applications",
+        str(by_cat.get("ksm_applications", 0)),
+        "Secrets Manager apps (bridged beyond nhi-report)",
+    )
+    inv_table.add_row(
+        "AI & MCP Agents",
+        str(by_cat.get("ai_and_mcp_agents", 0)),
+        "NHI agents, AI agents, MCP servers, skills",
+    )
+    inv_table.add_row(
+        "SCIM & Enterprise API Keys",
+        str(by_cat.get("scim_and_api_keys", 0)),
+        "Provisioning & automation tokens",
+    )
     inv_table.add_row(
         "Access Tiers (AI-388)",
         f"RO={by_tier.get('read_only', 0)} / MOD={by_tier.get('modifies', 0)} / HIGH={by_tier.get('high_risk', 0)}",
@@ -914,14 +967,23 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
     opt_table = Table(title="Tier Compliance & License Optimization")
     opt_table.add_column("Field")
     opt_table.add_column("Value")
-    opt_table.add_row("Current Tier / Limit", f"{optimization.get('current_tier')} ({optimization.get('tier_limit')} NHIs)")
-    opt_table.add_row("Current Utilization", f"{optimization.get('current_utilization_pct')}% (headroom: {optimization.get('headroom_nhis')} NHIs)")
+    opt_table.add_row(
+        "Current Tier / Limit",
+        f"{optimization.get('current_tier')} ({optimization.get('tier_limit')} NHIs)",
+    )
+    opt_table.add_row(
+        "Current Utilization",
+        f"{optimization.get('current_utilization_pct')}% (headroom: {optimization.get('headroom_nhis')} NHIs)",
+    )
     opt_table.add_row("Reclaimable NHIs", str(optimization.get("reclaimable_nhis_count", 0)))
     opt_table.add_row(
         "Optimized NHI Count / Tier",
         f"{optimization.get('optimized_nhi_count', 0)} NHIs -> {optimization.get('recommended_tier')} ({optimization.get('optimized_utilization_pct')}%)",
     )
-    opt_table.add_row("Compliance Score", f"{compliance.get('compliance_score_pct', 100.0)}% ({compliance.get('compliant_nhis', 0)}/{compliance.get('total_evaluated', 0)} compliant)")
+    opt_table.add_row(
+        "Compliance Score",
+        f"{compliance.get('compliance_score_pct', 100.0)}% ({compliance.get('compliant_nhis', 0)}/{compliance.get('total_evaluated', 0)} compliant)",
+    )
     opt_table.add_row("Tier Compliant", "YES" if optimization.get("tier_compliant") else "NO")
     console.print(opt_table)
 

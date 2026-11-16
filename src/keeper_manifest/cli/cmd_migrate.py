@@ -358,7 +358,9 @@ def migrate_plan(
         }
         if bridge_manifest is not None:
             data["bridge_manifest"] = bridge_manifest
-        click.echo(redact(json.dumps(data, indent=2)))  # codeql[py/clear-text-logging-sensitive-data]
+        click.echo(
+            redact(json.dumps(data, indent=2))
+        )  # codeql[py/clear-text-logging-sensitive-data]
         sys.exit(EXIT_OK)
 
     save_plan(plan, out)

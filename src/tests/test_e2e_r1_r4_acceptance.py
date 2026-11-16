@@ -478,7 +478,11 @@ def test_t1_f11_eso_and_secret_scanner_bridge_hardening(
     monkeypatch.setattr(
         eso_bridge,
         "_resolve_uid_ref",
-        lambda uid: {"password": "s3cr3t", "api_key": "k-123"} if uid == "res.app" else None,  # pragma: allowlist secret
+        lambda uid: (
+            {"password": "s3cr3t", "api_key": "k-123"}  # pragma: allowlist secret
+            if uid == "res.app"
+            else None
+        ),
     )
     handler = eso_bridge._EsoBridgeHandler.__new__(eso_bridge._EsoBridgeHandler)
     handler.path = "/secrets/res.app/api_key"

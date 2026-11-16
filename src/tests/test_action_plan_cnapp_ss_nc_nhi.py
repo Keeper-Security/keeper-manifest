@@ -244,7 +244,9 @@ def test_cspm_discover_and_apply_wire_to_pam_cnapp_commands(
 
 def test_keeper_ss_sarif_ingest_and_migrate_plan_flag(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
-    env_file.write_text("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n")  # pragma: allowlist secret
+    env_file.write_text(
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"  # pragma: allowlist secret
+    )
 
     sarif_doc = {
         "version": "2.1.0",
