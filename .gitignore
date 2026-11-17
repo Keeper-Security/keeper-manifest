@@ -133,3 +133,8 @@ rulesync.local.jsonc
 **/.claude/
 !.rulesync/.aiignore
 # End of Rulesync
+
+# Rust workspace & local agent scaffold
+/target/
+/SCAFFOLD.md
+

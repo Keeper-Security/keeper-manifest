@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-manifest-apply-envelope/v1.json",
+  "title": "keeper-manifest-apply-envelope.v1",
+  "description": "Envelope manifest that orchestrates a single apply run across MSP + vault auth contexts. Each context embeds exactly one manifest document; the CLI splits plans by context and runs them in order with separate provider sessions.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": "tests/test_apply_envelope.py",
+    "provider": "mock",
+    "since_pin": "0000000",
+    "notes": "Envelope wrapper with context routing; mock-level tests validate schema, ordering, and safe context isolation. Commander proof pending."
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "contexts"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-manifest-apply-envelope.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional envelope name used in CLI output."
+    },
+    "version": {
+      "type": "string",
+      "const": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "contexts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/context"
+      }
+    }
+  },
+  "$defs": {
+    "context_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+    },
+    "embedded_manifest": {
+      "type": "object",
+      "description": "Embedded manifest document. JSON Schema validation for the embedded manifest is performed by the CLI.",
+      "required": [
+        "schema"
+      ],
+      "properties": {
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "manifest"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/context_name"
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/context_name"
+          },
+          "uniqueItems": true,
+          "default": []
+        },
+        "target_mc": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder_uid": {
+          "type": "string",
+          "minLength": 1
+        },
+        "manifest": {
+          "$ref": "#/$defs/embedded_manifest"
+        }
+      }
+    }
+  }
+}

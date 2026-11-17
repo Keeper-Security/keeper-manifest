@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/ai-agent-trust-chain/ai-agent-trust-chain.v1.schema.json",
+  "title": "ai-agent-trust-chain.v1",
+  "description": "AI agent trust chain \u2014 declare trust anchors and attestation policies for AI agent identity verification. Offline validation; Commander apply awaits Keeper AI identity API GA.",
+  "x-keeper-live-proof": {
+    "status": "upstream-gap",
+    "evidence": "memo:ai-agent-trust-chain.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "ai-agent-trust-chain.v1",
+      "description": "Must be 'ai-agent-trust-chain.v1'"
+    }
+  }
+}

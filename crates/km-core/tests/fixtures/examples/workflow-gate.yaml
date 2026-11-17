@@ -1,0 +1,29 @@
+schema: workflow-gate.v1
+name: aurea-workflow-gates
+version: "1"
+manager: keeper-manifest-showcase
+
+workflows:
+  - uid_ref: wf.aurea.warehouse-db-access
+    name: warehouse-db-access
+    description: "Joint approval for production warehouse DB access"
+    trigger:
+      pam_configuration_uid_ref: cfg.aurea.warehouse
+      require_justification: true
+      max_session_minutes: 60
+    steps:
+      - name: warehouse-security-approval
+        approval_type: all_approvers
+        approvers:
+          - email: "data-lead@aurea.example.com"
+          - email: "platform-eng@aurea.example.com"
+          - email: "security@aurea.example.com"
+
+  - uid_ref: wf.aurea.break-glass
+    name: break-glass-auto-audit
+    description: "Break-glass: auto-approve with justification and session limit"
+    trigger:
+      pam_configuration_uid_ref: cfg.aurea.break-glass
+      require_justification: true
+      max_session_minutes: 30
+    steps: []

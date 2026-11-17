@@ -1,0 +1,16 @@
+schema: keeper-siem.v1
+name: acme-siem
+
+sinks:
+  - uid_ref: siem.splunk.prod
+    name: Production Splunk HEC
+    type: splunk
+    endpoint: https://splunk.acme.example.com:8088/services/collector/event
+    token: keeper-vault:records:rec.splunk-hec-token
+    batch_size: 500
+    flush_interval_sec: 30
+
+routes:
+  - uid_ref: route.pam-sessions
+    event_type_patterns: ["pam.session.*"]
+    sink_uid_refs: [siem.splunk.prod]

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/spiffe-binding/spiffe-binding.v1.schema.json",
+  "title": "spiffe-binding.v1",
+  "description": "SPIFFE binding \u2014 declare SPIFFE/SPIRE workload identity bindings for zero-trust PAM access. Offline validation; Commander apply awaits SPIFFE integration API GA.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": "memo:spiffe-binding.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "trust_domain",
+    "allowed_audiences"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "spiffe-binding.v1",
+      "description": "Must be 'spiffe-binding.v1'"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "manager": {
+      "type": "string"
+    },
+    "trust_domain": {
+      "type": "string",
+      "minLength": 1
+    },
+    "allowed_audiences": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

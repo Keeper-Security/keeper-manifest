@@ -1,0 +1,28 @@
+[package]
+name = "km-proto-ext"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+prost = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+hkdf = { workspace = true }
+aes-gcm = { workspace = true }
+p256 = { workspace = true }
+rsa = { workspace = true }
+ring = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
+keeper-crypto = { workspace = true }
+keeper-api = { workspace = true }
+keeper-core = { workspace = true }
+keeper-sdk = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

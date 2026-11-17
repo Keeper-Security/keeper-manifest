@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-automator/keeper-automator.v1.schema.json",
+  "title": "keeper-automator.v1",
+  "description": "Automator endpoint lifecycle. CREATE registers an SSO Cloud automator on a node; UPDATE edits name/URL/skills/enabled state; DELETE removes the automator. Automator endpoints handle device, team, and team-for-user approvals without requiring a human administrator.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": [
+      "tests/test_automator_apply.py"
+    ],
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Wired via Commander AutomatorCreateCommand / AutomatorEditCommand / AutomatorDeleteCommand / AutomatorListCommand. REST endpoints: automator/automator_create, automator/automator_edit, automator/automator_delete, automator/automator_enable."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-automator.v1"
+    },
+    "automators": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/automator"
+      }
+    }
+  },
+  "$defs": {
+    "automator": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "node_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable automator name (must be unique within the node)."
+        },
+        "node_id": {
+          "type": "integer",
+          "description": "Commander enterprise node ID to which this automator is attached."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Webhook URL the automator listens on (https://host/path). Set after creation via automator-edit."
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the automator is enabled. Disabled automators accept no approval requests."
+        },
+        "skills": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "enum": [
+              "device",
+              "team",
+              "team_for_user"
+            ]
+          },
+          "description": "Approval skill types this automator handles."
+        }
+      }
+    },
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
+    }
+  }
+}

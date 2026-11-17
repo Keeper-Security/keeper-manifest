@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://keeper.io/keeper-manifest/schemas/_common/lock.v1.schema.json",
+  "title": "Lock intent",
+  "description": "Declarative immutability marker. The loader strips this from manifests before family validation and consults the planner gate for enforcement.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mode"],
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": ["enforce", "warn", "off"],
+      "description": "enforce: refuse non-additive ops (UPDATE/DELETE). warn: log warning but proceed. off: declarative bookkeeping only."
+    },
+    "unlock": {
+      "type": "string",
+      "enum": ["gitops", "env_flag", "workflow_approval"],
+      "default": "gitops",
+      "description": "gitops: change `mode` to `off` in the YAML and re-apply (version-control IS the protection). env_flag: set KEEPER_MANIFEST_UNLOCK=<manifest-path>. workflow_approval: parsed but fails closed until a Commander/workflow approval receipt hook can issue, verify, consume, and audit approvals at plan/apply time."
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 512,
+      "description": "Operator-facing why-locked text (compliance scope, ticket, etc.)."
+    },
+    "sealed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO timestamp informational; planner does not validate freshness."
+    }
+  }
+}

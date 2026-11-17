@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/itsm-approval-gate/itsm-approval-gate.v1.schema.json",
+  "title": "itsm-approval-gate.v1",
+  "description": "ITSM approval gate \u2014 declare IT service management approval workflow gates (ServiceNow, Jira, etc.). Offline validation; Commander apply awaits ITSM integration API GA.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": "memo:itsm-approval-gate.v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Packaged JSON Schema for offline validation. Live Commander apply awaits upstream API GA."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "itsm-approval-gate.v1",
+      "description": "Must be 'itsm-approval-gate.v1'"
+    }
+  }
+}

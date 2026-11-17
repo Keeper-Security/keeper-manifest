@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/epm-policy.v1.schema.json",
+  "title": "epm-policy.v1",
+  "description": "Endpoint Privilege Management application control policies (Commander 18.0.0 PedmPolicyAddCommand). Declarative elevation rules per group.",
+  "x-keeper-live-proof": {
+    "status": "live-proven",
+    "evidence": [
+      "Commander 18.0.0 PedmPolicyAddCommand",
+      "docs/live-proof/2026-06-03-lab-live-proof.md",
+      "docs/live-proof/2026-07-08-commander-18.0.11-pedm-lab-smoke.md"
+    ],
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "provider": "commander",
+    "notes": "Apply live-proven via PedmPolicyAddCommand/PedmPolicyDeleteCommand with PedmPolicyListCommand readback on PEDM-enabled tenants (2026-06-03 Phase G; re-verified 2026-07-08 on Commander 18.0.11)."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"type": "string", "const": "epm-policy.v1"},
+    "name": {"type": "string", "minLength": 1},
+    "version": {"type": "string", "default": "1"},
+    "manager": {"type": "string"},
+    "policies": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/epm_policy"}
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "epm_policy": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {"$ref": "#/$defs/uid_ref"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "policy_type": {
+          "type": "string",
+          "enum": ["elevation", "file_access", "command", "least_privilege"],
+          "default": "elevation"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["enforce", "monitor", "monitor_and_notify"]
+        },
+        "control": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["allow", "deny", "audit", "notify", "mfa", "justify", "approval"]
+          }
+        },
+        "enable": {"type": "string", "enum": ["on", "off"]},
+        "default_effect": {
+          "type": "string",
+          "enum": ["allow", "audit", "deny"],
+          "default": "audit"
+        }
+      }
+    }
+  }
+}

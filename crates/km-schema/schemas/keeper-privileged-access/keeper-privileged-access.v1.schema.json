@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-privileged-access.v1.schema.json",
+  "title": "keeper-privileged-access.v1",
+  "description": "Preview schema for PAM privileged cloud access users, groups, and memberships. Commander 18.0.0+ ships pam access verbs; Keeper Manifest wires apply plus manifest-scoped partial readback for users and group memberships.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": "tests/test_privileged_access_apply.py",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "notes": "Apply wired through PAMAccessUserProvisionCommand, PAMAccessUserDeprovisionCommand, PAMAccessGroupAddUserCommand, and PAMAccessGroupRemoveUserCommand. Partial readback uses PAMAccessGroupListCommand with optional PAMAccessUserListCommand enrichment. Live PAM tenant proof is still pending."
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-privileged-access.v1"
+    },
+    "users": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/privileged_user"
+      }
+    },
+    "groups": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/privileged_group"
+      }
+    },
+    "group_memberships": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/privileged_group_membership"
+      }
+    },
+    "pam_configuration_uid_ref": {
+      "type": "string",
+      "description": "Default PAM config UID applied to all privileged users that don't specify their own"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "user_ref": {
+      "type": "string",
+      "pattern": "^keeper-privileged-access:users:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "group_ref": {
+      "type": "string",
+      "pattern": "^keeper-privileged-access:groups:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "provider": {
+      "type": "string",
+      "enum": [
+        "aws",
+        "azure",
+        "gcp",
+        "generic"
+      ],
+      "default": "generic"
+    },
+    "privileged_user": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "principal"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "type": "string"
+        },
+        "principal": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "pam_configuration_uid_ref": {
+          "type": "string",
+          "description": "PAM config UID for this user (overrides manifest-level default)"
+        }
+      }
+    },
+    "privileged_group": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "provider": {
+          "$ref": "#/$defs/provider"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "privileged_group_membership": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "user_uid_ref",
+        "group_uid_ref"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "user_uid_ref": {
+          "$ref": "#/$defs/user_ref"
+        },
+        "group_uid_ref": {
+          "$ref": "#/$defs/group_ref"
+        }
+      }
+    }
+  }
+}

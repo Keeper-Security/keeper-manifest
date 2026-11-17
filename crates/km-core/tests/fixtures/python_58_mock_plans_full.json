@@ -1,0 +1,4931 @@
+{
+  "agent-memory-policy.v1": {
+    "example": "examples/ai-coding-agents/acme-memory-policy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-agent-memory-policy",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "mem.coding-agents",
+        "mem.security-review-agent"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "mem.coding-agents",
+          "resource_type": "agent_memory_policy",
+          "title": "Coding Agent Memory Policy",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "mem.coding-agents",
+            "name": "Coding Agent Memory Policy",
+            "applies_to_agent_refs": [
+              "nhi.codex-cicd",
+              "nhi.claude-code-dev",
+              "nhi.copilot-enterprise"
+            ],
+            "isolation_mode": "session",
+            "max_context_tokens": 32000,
+            "allow_cross_session_recall": false,
+            "allow_tool_output_in_memory": true,
+            "allow_file_content_in_memory": true,
+            "allow_web_content_in_memory": false,
+            "sanitize_html": true,
+            "sanitize_markdown_links": true,
+            "goal_lock_enabled": true,
+            "max_instruction_depth": 40,
+            "tags": {
+              "owasp": "A3-A4",
+              "risk": "medium"
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "mem.security-review-agent",
+          "resource_type": "agent_memory_policy",
+          "title": "Security Review Agent Memory",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "mem.security-review-agent",
+            "name": "Security Review Agent Memory",
+            "applies_to_agent_refs": [],
+            "isolation_mode": "session",
+            "max_context_tokens": 16000,
+            "allow_cross_session_recall": false,
+            "allow_tool_output_in_memory": true,
+            "allow_file_content_in_memory": true,
+            "allow_web_content_in_memory": false,
+            "sanitize_html": true,
+            "sanitize_markdown_links": true,
+            "goal_lock_enabled": true,
+            "max_instruction_depth": 20,
+            "tags": {
+              "owasp": "A3-A4",
+              "risk": "high"
+            }
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "agentic-skill-policy.v1": {
+    "example": "examples/ai-coding-agents/acme-skill-policy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-skill-policy",
+      "summary": {
+        "create": 5,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "skill.keeper-secrets",
+        "skill.web-search",
+        "skill.computer-use",
+        "role.dev",
+        "role.security-review"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "skill.keeper-secrets",
+          "resource_type": "agentic_skill",
+          "title": "Keeper Secrets Skill",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "skill.keeper-secrets",
+            "name": "Keeper Secrets Skill",
+            "skill_id": "@keeper-security/secrets",
+            "platform": "cursor",
+            "version_constraint": ">=1.0.0",
+            "approved_by": "security-team",
+            "approved_at": "2026-05-02",
+            "risk_level": "low",
+            "permission_tier": "read_only",
+            "tool_tiers": {},
+            "allowed_operations": [],
+            "denied_operations": [],
+            "requires_human_approval": false,
+            "audit_log_enabled": true,
+            "tags": {
+              "vendor": "keeper-security"
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "skill.web-search",
+          "resource_type": "agentic_skill",
+          "title": "Web Search",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "skill.web-search",
+            "name": "Web Search",
+            "skill_id": "cursor.web-search",
+            "platform": "cursor",
+            "risk_level": "medium",
+            "permission_tier": "read_only",
+            "tool_tiers": {},
+            "allowed_operations": [],
+            "denied_operations": [
+              "submit_form",
+              "authenticate"
+            ],
+            "requires_human_approval": false,
+            "audit_log_enabled": true,
+            "tags": {}
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "skill.computer-use",
+          "resource_type": "agentic_skill",
+          "title": "Claude Computer Use",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "skill.computer-use",
+            "name": "Claude Computer Use",
+            "skill_id": "claude.computer-use",
+            "platform": "claude",
+            "risk_level": "high",
+            "permission_tier": "high_risk",
+            "tool_tiers": {},
+            "kepm_privilege_policy": {
+              "require_jit_elevation": true,
+              "elevation_mfa_required": true,
+              "session_recording": true
+            },
+            "allowed_operations": [],
+            "denied_operations": [],
+            "requires_human_approval": true,
+            "audit_log_enabled": true,
+            "tags": {
+              "owasp_ast10": "monitored"
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "role.dev",
+          "resource_type": "agentic_skill_role_policy",
+          "title": "dev",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "role.dev",
+            "role_name": "dev",
+            "allowed_skill_refs": [
+              "skill.keeper-secrets",
+              "skill.web-search"
+            ],
+            "deny_unlisted": true,
+            "max_concurrent_skills": 3,
+            "session_timeout_minutes": 60
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "role.security-review",
+          "resource_type": "agentic_skill_role_policy",
+          "title": "security-review",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "role.security-review",
+            "role_name": "security-review",
+            "allowed_skill_refs": [
+              "skill.keeper-secrets",
+              "skill.computer-use"
+            ],
+            "deny_unlisted": true,
+            "session_timeout_minutes": 30
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "ai-act-profile.v1": {
+    "example": "examples/ai-act/acme-ai-act-profile.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-ai-act-profile",
+      "summary": {
+        "create": 7,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "mcp.acme-ai-orchestrator",
+          "resource_type": "ai_act_logging_req",
+          "title": "mcp.acme-ai-orchestrator",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "mcp.acme-ai-orchestrator",
+            "retain_days": 730,
+            "log_inputs": true,
+            "log_outputs": true,
+            "log_credential_access": true,
+            "log_human_overrides": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "ai-token.acme-agent-pool",
+          "resource_type": "ai_act_logging_req",
+          "title": "ai-token.acme-agent-pool",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "ai-token.acme-agent-pool",
+            "retain_days": 365,
+            "log_inputs": false,
+            "log_outputs": true,
+            "log_credential_access": true,
+            "log_human_overrides": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-ai-act-profile.0",
+          "resource_type": "ai_act_oversight_gate",
+          "title": "acme-ai-act-profile.0",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "ai-prod-human-override",
+            "ai_system_uid_ref": "mcp.acme-ai-orchestrator",
+            "approval_gate_ref": "slack-gate.prod-secops",
+            "override_allowed": true,
+            "stop_button": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-ai-act-profile.0",
+          "resource_type": "ai_act_control",
+          "title": "art-9",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-9",
+            "obligation": "Establish, implement, document and maintain a risk management system for the AI system throughout its lifecycle\n",
+            "status": "compliant",
+            "keeper_manifest_families_used": [
+              "ai-token.v1",
+              "ai-agent-trust-chain.v1",
+              "mcp-secrets-binding.v1"
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-ai-act-profile.1",
+          "resource_type": "ai_act_control",
+          "title": "art-12",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-12",
+            "obligation": "High-risk AI systems shall be designed to automatically generate logs; logs shall be kept for minimum period appropriate to purpose\n",
+            "status": "compliant",
+            "keeper_manifest_families_used": [
+              "mcp-secrets-binding.v1",
+              "continuous-evidence-stream.v1"
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-ai-act-profile.2",
+          "resource_type": "ai_act_control",
+          "title": "art-14",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-14",
+            "obligation": "High-risk AI systems shall be designed to allow natural persons to oversee the system's functioning; operators shall implement human oversight\n",
+            "status": "partially_compliant",
+            "keeper_manifest_families_used": [
+              "slack-approval-gate.v1",
+              "itsm-approval-gate.v1"
+            ],
+            "remediation_note": "Human override gate implemented for AI orchestrator. Legacy batch AI job (res.batch-scoring) does not yet have stop-button capability - remediation planned before August 2 2026 deadline.\n"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-ai-act-profile.3",
+          "resource_type": "ai_act_control",
+          "title": "art-10",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-10",
+            "obligation": "Data governance - training, validation, and testing data used for high-risk AI systems shall be subject to appropriate data governance\n",
+            "status": "not_applicable",
+            "keeper_manifest_families_used": []
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "ai-agent-trust-chain.v1": {
+    "example": "examples/showcase/roadmap-gap/ai-agent-trust-chain.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "ai-agent-trust-chain",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "ai-agent-trust-chain.rules.0",
+          "resource_type": "trust_chain_rule",
+          "title": "langchain-supervisor-to-workers",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "langchain-supervisor-to-workers",
+            "description": "LangChain supervisor delegates read-only DB access to worker agents",
+            "orchestrator_uid_ref": "nhi.langchain-supervisor",
+            "sub_agent_uid_refs": [
+              "nhi.worker-agent-retrieval",
+              "nhi.worker-agent-analysis"
+            ],
+            "mode": "attenuation",
+            "attestation": "signed_jwt",
+            "scope": {
+              "uid_refs": [
+                "res.docs-vault",
+                "res.db-readonly"
+              ],
+              "max_ttl_seconds": 900,
+              "allow_re_delegation": false,
+              "scopes": [
+                "read"
+              ]
+            },
+            "audit_log": true,
+            "revoke_on_orchestrator_exit": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "ai-agent-trust-chain.rules.1",
+          "resource_type": "trust_chain_rule",
+          "title": "ci-orchestrator-to-deploy-agent",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "ci-orchestrator-to-deploy-agent",
+            "description": "CI pipeline orchestrator delegates deploy credentials to deploy sub-agent",
+            "orchestrator_uid_ref": "nhi.ci-pipeline-orchestrator",
+            "sub_agent_uid_refs": [
+              "nhi.deploy-agent"
+            ],
+            "mode": "projection",
+            "attestation": "spiffe",
+            "scope": {
+              "uid_refs": [
+                "res.k8s-prod"
+              ],
+              "max_ttl_seconds": 600,
+              "allow_re_delegation": false,
+              "scopes": [
+                "execute"
+              ]
+            },
+            "audit_log": true,
+            "revoke_on_orchestrator_exit": true
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "ai-agent.v1": {
+    "example": "examples/ai-agent/smoke-minimal.yaml",
+    "validate_rc": 0,
+    "plan_rc": 0,
+    "plan": {
+      "manifest_name": "smoke-minimal",
+      "summary": {
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": []
+    }
+  },
+  "ai-token.v1": {
+    "example": "examples/agent-kit/keeper-manifest-run-ci-bot.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-manifest-run-ci-bot",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "keeper-manifest-run-ci-bot.0",
+          "resource_type": "ai_capability_token",
+          "title": "ci-pipeline-bot",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "ci-pipeline-bot",
+            "description": "Short-lived read credential issued to the CI/CD pipeline for the duration of a single build.  Automatically expires; no standing access.\n",
+            "agent_uid_ref": "nhi.ci-pipeline-bot",
+            "resources": [
+              {
+                "uid_ref": "rec.npm-registry-token",
+                "scope": "read",
+                "allow_secret_fetch": true,
+                "allow_connection": false
+              },
+              {
+                "uid_ref": "rec.docker-pull-secret",
+                "scope": "read",
+                "allow_secret_fetch": true,
+                "allow_connection": false
+              }
+            ],
+            "workload_identity": {
+              "federation_type": "github_actions",
+              "issuer_uri": "https://token.actions.githubusercontent.com",
+              "subject_pattern": "repo:acme-org/acme-api:ref:refs/heads/main",
+              "audience": "keeper-manifest",
+              "max_token_lifetime_seconds": 1800
+            },
+            "ttl_seconds": 900,
+            "revocation": "any",
+            "audit_log": true,
+            "max_issuances_per_hour": 20
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "cloud-jit.v1": {
+    "example": "examples/cloud-jit/acme-cloud-jit.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-cloud-jit",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-cloud-jit.policies.0",
+          "resource_type": "cloud_jit_policy",
+          "title": "aws-prod-admin-jit",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "aws-prod-admin-jit",
+            "description": "AWS production admin JIT - gated by Keeper PAM session",
+            "provider": "aws",
+            "keeper_pam_uid_ref": "cfg.aws-prod",
+            "aws": {
+              "account_id": "000000000000",
+              "permission_set_arn": "arn:aws:sso:::permissionSet/ssoins-placeholder/ps-placeholder",
+              "identity_store_id": "d-placeholder000",
+              "duration_hours": 2
+            },
+            "require_keeper_session": true,
+            "audit_log": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-cloud-jit.policies.1",
+          "resource_type": "cloud_jit_policy",
+          "title": "azure-subscription-owner-jit",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "azure-subscription-owner-jit",
+            "description": "Azure subscription owner JIT via PIM - 1h, MFA required",
+            "provider": "azure",
+            "keeper_pam_uid_ref": "cfg.azure-prod",
+            "azure": {
+              "subscription_id": "00000000-0000-0000-0000-000000000000",
+              "role_definition_id": "00000000-0000-0000-0000-000000000000",
+              "tenant_id": "11111111-1111-1111-1111-111111111111",
+              "duration_hours": 1,
+              "require_mfa": true
+            },
+            "require_keeper_session": true,
+            "audit_log": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-cloud-jit.policies.2",
+          "resource_type": "cloud_jit_policy",
+          "title": "gcp-compute-admin-jit",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "gcp-compute-admin-jit",
+            "description": "GCP compute admin JIT - 4h window",
+            "provider": "gcp",
+            "keeper_pam_uid_ref": "cfg.gcp-prod",
+            "gcp": {
+              "project_id": "acme-production",
+              "role": "roles/compute.admin",
+              "duration_hours": 4
+            },
+            "require_keeper_session": true,
+            "audit_log": true
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "cmmc-profile.v1": {
+    "example": "examples/cmmc/acme-defense-cmmc-profile.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-defense-cmmc-profile",
+      "summary": {
+        "create": 5,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "3.1.1",
+          "resource_type": "cmmc_mapping_report",
+          "title": "3.1.1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "practice_id": "3.1.1",
+            "domain": "AC",
+            "description": "Limit system access to authorized users, processes acting on behalf of authorized users, and devices (including other systems)\n",
+            "status": "met",
+            "keeper_resources": [
+              "gw.prod-gateway",
+              "cfg.prod-pam-config"
+            ],
+            "evidence_artifacts": [
+              "session_log",
+              "config_snapshot"
+            ],
+            "evidence_output_dir": "cmmc-evidence/",
+            "mode": "mapping-report-only"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "3.1.2",
+          "resource_type": "cmmc_mapping_report",
+          "title": "3.1.2",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "practice_id": "3.1.2",
+            "domain": "AC",
+            "description": "Limit system access to the types of transactions and functions that authorized users are permitted to execute\n",
+            "status": "met",
+            "keeper_resources": [
+              "res.db-cui-store",
+              "res.k8s-classified"
+            ],
+            "evidence_artifacts": [
+              "session_log",
+              "rotation_log"
+            ],
+            "evidence_output_dir": "cmmc-evidence/",
+            "mode": "mapping-report-only"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "3.5.3",
+          "resource_type": "cmmc_mapping_report",
+          "title": "3.5.3",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "practice_id": "3.5.3",
+            "domain": "IA",
+            "description": "Use multifactor authentication for local and network access to privileged accounts and for network access to non-privileged accounts\n",
+            "status": "met",
+            "keeper_resources": [
+              "gw.prod-gateway"
+            ],
+            "evidence_artifacts": [
+              "mfa_record",
+              "session_log"
+            ],
+            "evidence_output_dir": "cmmc-evidence/",
+            "mode": "mapping-report-only"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "3.1.6",
+          "resource_type": "cmmc_mapping_report",
+          "title": "3.1.6",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "practice_id": "3.1.6",
+            "domain": "AC",
+            "description": "Use non-privileged accounts or roles when accessing non-security functions\n",
+            "status": "partially_met",
+            "keeper_resources": [
+              "res.windows-workstation"
+            ],
+            "evidence_artifacts": [
+              "config_snapshot"
+            ],
+            "c3pao_notes": "JIT ephemeral accounts implemented for DB and K8s. Windows workstation PAM session recording enabled but standing admin account still exists for break-glass. Remediation: migrate to JIT checkout by Q3 2026.\n",
+            "evidence_output_dir": "cmmc-evidence/",
+            "mode": "mapping-report-only"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "3.3.1",
+          "resource_type": "cmmc_mapping_report",
+          "title": "3.3.1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "practice_id": "3.3.1",
+            "domain": "AU",
+            "description": "Create and retain system audit logs and records to the extent needed to enable the monitoring, analysis, investigation, and reporting of unlawful or unauthorized system activity\n",
+            "status": "met",
+            "keeper_resources": [
+              "res.db-cui-store",
+              "res.k8s-classified"
+            ],
+            "evidence_artifacts": [
+              "session_log",
+              "rotation_log"
+            ],
+            "evidence_output_dir": "cmmc-evidence/",
+            "mode": "mapping-report-only"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "compliance-bundle.v1": {
+    "example": "examples/compliance/acme-compliance-bundle.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-compliance-bundle",
+      "summary": {
+        "create": 5,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-compliance-bundle.controls.0",
+          "resource_type": "compliance_evidence_export",
+          "title": "acme-compliance-bundle.controls.0",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "control_id": "CC6.1",
+            "description": "Logical access controls for privileged production resources.",
+            "report": "compliance-report",
+            "report_args": [
+              "--sanitize-uids"
+            ],
+            "evidence_file": "cc61-logical-access.json",
+            "output_dir": "compliance-evidence/acme/",
+            "output_path": "compliance-evidence/acme/cc61-logical-access.json",
+            "mode": "evidence-generation-only"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-compliance-bundle.controls.1",
+          "resource_type": "compliance_evidence_export",
+          "title": "acme-compliance-bundle.controls.1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "control_id": "CC6.6",
+            "description": "Credential rotation and revocation evidence.",
+            "report": "password-report",
+            "report_args": [
+              "--sanitize-uids"
+            ],
+            "evidence_file": "cc66-credential-rotation.json",
+            "output_dir": "compliance-evidence/acme/",
+            "output_path": "compliance-evidence/acme/cc66-credential-rotation.json",
+            "mode": "evidence-generation-only"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-compliance-bundle.controls.2",
+          "resource_type": "compliance_evidence_export",
+          "title": "acme-compliance-bundle.controls.2",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "control_id": "A.5.15",
+            "description": "Access control review for Keeper-managed secrets.",
+            "report": "security-audit-report",
+            "report_args": [
+              "--sanitize-uids"
+            ],
+            "evidence_file": "iso27001-a515-access-control.json",
+            "output_dir": "compliance-evidence/acme/",
+            "output_path": "compliance-evidence/acme/iso27001-a515-access-control.json",
+            "mode": "evidence-generation-only"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-compliance-bundle.frameworks.0",
+          "resource_type": "compliance_framework",
+          "title": "soc2-type2",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "framework": "soc2-type2"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-compliance-bundle.frameworks.1",
+          "resource_type": "compliance_framework",
+          "title": "iso27001",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "framework": "iso27001"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "continuous-evidence-stream.v1": {
+    "example": "examples/evidence-stream/acme-evidence-stream.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-evidence-stream",
+      "summary": {
+        "create": 6,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-evidence-stream.entries.0",
+          "resource_type": "evidence_export_schedule",
+          "title": "acme-evidence-stream.entries.0",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "control_id": "AC-2",
+            "description": "Account management - privileged accounts",
+            "report": "compliance-report",
+            "report_args": [
+              "--sanitize-uids"
+            ],
+            "evidence_file_prefix": "ac-2-account-mgmt",
+            "schedule": "daily",
+            "storage": {
+              "backend": "s3",
+              "bucket": "acme-compliance-evidence",
+              "prefix": "keeper-manifest-evidence/fedramp/",
+              "region": "us-east-1",
+              "credential_env_var": "***redacted***",
+              "retention_days": 365
+            },
+            "mode": "scheduled-evidence-export"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-evidence-stream.entries.1",
+          "resource_type": "evidence_export_schedule",
+          "title": "acme-evidence-stream.entries.1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "control_id": "AC-17",
+            "description": "Remote access - PAM gateway configurations",
+            "report": "security-audit-report",
+            "report_args": [
+              "--sanitize-uids",
+              "--quiet"
+            ],
+            "evidence_file_prefix": "ac-17-remote-access",
+            "schedule": "daily",
+            "storage": {
+              "backend": "s3",
+              "bucket": "acme-compliance-evidence",
+              "prefix": "keeper-manifest-evidence/fedramp/",
+              "region": "us-east-1",
+              "credential_env_var": "***redacted***",
+              "retention_days": 365
+            },
+            "mode": "scheduled-evidence-export"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-evidence-stream.entries.2",
+          "resource_type": "evidence_export_schedule",
+          "title": "acme-evidence-stream.entries.2",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "control_id": "IA-5",
+            "description": "Authenticator management - password rotation",
+            "report": "password-report",
+            "report_args": [
+              "--sanitize-uids"
+            ],
+            "evidence_file_prefix": "ia-5-password-rotation",
+            "schedule": "daily",
+            "storage": {
+              "backend": "s3",
+              "bucket": "acme-compliance-evidence",
+              "prefix": "keeper-manifest-evidence/fedramp/",
+              "region": "us-east-1",
+              "credential_env_var": "***redacted***",
+              "retention_days": 365
+            },
+            "mode": "scheduled-evidence-export"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-evidence-stream.entries.3",
+          "resource_type": "evidence_export_schedule",
+          "title": "acme-evidence-stream.entries.3",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "control_id": "CC6.1",
+            "description": "SOC2 - logical access controls",
+            "report": "compliance-report",
+            "report_args": [],
+            "evidence_file_prefix": "cc61-logical-access",
+            "schedule": "daily",
+            "storage": {
+              "backend": "s3",
+              "bucket": "acme-compliance-evidence",
+              "prefix": "keeper-manifest-evidence/fedramp/",
+              "region": "us-east-1",
+              "credential_env_var": "***redacted***",
+              "retention_days": 365
+            },
+            "mode": "scheduled-evidence-export"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-evidence-stream.frameworks.0",
+          "resource_type": "evidence_framework",
+          "title": "fedramp-high",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "framework": "fedramp-high"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-evidence-stream.frameworks.1",
+          "resource_type": "evidence_framework",
+          "title": "soc2-type2",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "framework": "soc2-type2"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "cspm-remediation.v1": {
+    "example": "examples/cspm/acme-cspm-remediation.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-cspm-remediation",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme.cnapp.wiz",
+          "resource_type": "cspm_cnapp_config",
+          "title": "cnapp:wiz:NET_UID_ACME_PROD",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "acme.cnapp.wiz",
+            "network_uid": "NET_UID_ACME_PROD",
+            "provider": "wiz",
+            "client_id": "***redacted***",
+            "client_secret_env": "***redacted***",
+            "api_endpoint_url": "https://api.us1.app.wiz.io/graphql",
+            "auth_endpoint_url": "https://auth.app.wiz.io/oauth/token",
+            "cnapp_config_record_uid": "REC_UID_KEEPER_ENCRYPTER",
+            "queue_items": []
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-cspm-remediation.webhook",
+          "resource_type": "cspm_webhook",
+          "title": "acme-cspm-remediation.webhook",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "source": "wiz",
+            "listen_port": 8087,
+            "secret_env_var": "***redacted***",
+            "finding_rules": [
+              {
+                "finding_type": "EXPOSED_VM",
+                "min_severity": "high",
+                "action": "add_pam_gateway",
+                "target_manifest": "manifests/aws-production.yaml",
+                "auto_approve": false,
+                "create_pr": true
+              },
+              {
+                "finding_type": "OVERPRIVILEGED_ROLE",
+                "min_severity": "critical",
+                "action": "create_jit_policy",
+                "target_manifest": "manifests/jit-policies.yaml",
+                "auto_approve": false,
+                "create_pr": true
+              },
+              {
+                "finding_type": "STALE_CREDENTIALS",
+                "min_severity": "medium",
+                "action": "enforce_rotation",
+                "target_manifest": "manifests/rotation-policies.yaml",
+                "auto_approve": false,
+                "create_pr": true
+              },
+              {
+                "finding_type": "UNMANAGED_VM",
+                "min_severity": "high",
+                "action": "add_to_manifest",
+                "target_manifest": "manifests/aws-production.yaml",
+                "auto_approve": false,
+                "create_pr": true
+              }
+            ]
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "db-access-policy.v1": {
+    "example": "examples/db-access/acme-db-access-policy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-db-access-policy",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "res.db-prod-mysql",
+          "resource_type": "db_access_rule",
+          "title": "res.db-prod-mysql",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "res.db-prod-mysql",
+            "db_engine": "mysql",
+            "account_mode": "jit_ephemeral",
+            "jit_ttl_minutes": 60,
+            "allowed_users": [
+              "alice@acme.example",
+              "bob@acme.example"
+            ],
+            "sql_assist": "read_only_assist",
+            "audit": {
+              "record_queries": true,
+              "retain_days": 730,
+              "alert_on_ddl": true,
+              "alert_on_bulk_export": true
+            },
+            "max_concurrent_sessions": 3,
+            "db_proxy_enabled": true,
+            "db_proxy_local_port": 3307,
+            "idle_timeout_minutes": 30,
+            "max_session_duration_minutes": 120
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "res.db-analytics-pg",
+          "resource_type": "db_access_rule",
+          "title": "res.db-analytics-pg",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "res.db-analytics-pg",
+            "db_engine": "postgresql",
+            "account_mode": "jit_checkout",
+            "jit_ttl_minutes": 240,
+            "allowed_users": [
+              "data-team@acme.example"
+            ],
+            "sql_assist": "full_assist",
+            "audit": {
+              "record_queries": true,
+              "retain_days": 365,
+              "alert_on_ddl": true,
+              "alert_on_bulk_export": false
+            },
+            "db_proxy_enabled": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "res.db-legacy-oracle",
+          "resource_type": "db_access_rule",
+          "title": "res.db-legacy-oracle",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "res.db-legacy-oracle",
+            "db_engine": "oracle",
+            "account_mode": "standing",
+            "allowed_users": [],
+            "sql_assist": "disabled",
+            "audit": {
+              "record_queries": true,
+              "retain_days": 365,
+              "alert_on_ddl": true,
+              "alert_on_bulk_export": true
+            },
+            "max_concurrent_sessions": 1,
+            "db_proxy_enabled": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "device-approval.v1": {
+    "example": "examples/device-approval/acme-device-auto-approval.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-device-auto-approval",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "approval.ci.deploy-runner",
+        "approval.ops.alice",
+        "approval.ops.bob"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "approval.ci.deploy-runner",
+          "resource_type": "device_approval",
+          "title": "deploy-runner@acme.com",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "approval.ci.deploy-runner",
+            "email": "deploy-runner@acme.com",
+            "device_id": "DeployRunner7",
+            "note": "CI/CD service account - approve only the registered runner device prefix"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "approval.ops.alice",
+          "resource_type": "device_approval",
+          "title": "alice@acme.com",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "approval.ops.alice",
+            "email": "alice@acme.com",
+            "device_id": "AliceWorkstation7",
+            "note": "On-call SRE - approve only the registered onboarding workstation prefix"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "approval.ops.bob",
+          "resource_type": "device_approval",
+          "title": "bob@acme.com",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "approval.ops.bob",
+            "email": "bob@acme.com",
+            "device_id": "Abc123XYZ",
+            "note": "Specific device token pref*** for Bob's new workstation"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "dora-profile.v1": {
+    "example": "examples/dora/acme-bank-dora-profile.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-bank-dora-profile",
+      "summary": {
+        "create": 6,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "art-9.4",
+          "resource_type": "dora_mapping_report",
+          "title": "art-9",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-9",
+            "paragraph": "4",
+            "control_description": "ICT risk management - privileged access to critical systems controlled via automated PAM with session recording and MFA enforcement\n",
+            "status": "satisfied",
+            "keeper_resources": [
+              "gw.prod-gateway",
+              "cfg.prod-pam-config",
+              "res.db-prod",
+              "res.k8s-admin"
+            ],
+            "evidence_types": [
+              "session_recording",
+              "mfa_enforcement",
+              "pam_configuration_snapshot"
+            ],
+            "mode": "mapping-report-only",
+            "output_dir": "dora-evidence/"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "art-9.4.a",
+          "resource_type": "dora_mapping_report",
+          "title": "art-9",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-9",
+            "paragraph": "4.a",
+            "control_description": "Password policies - privileged credentials rotated on schedule, no standing passwords older than 90 days\n",
+            "status": "satisfied",
+            "keeper_resources": [
+              "rotation.standard-90d"
+            ],
+            "evidence_types": [
+              "rotation_log"
+            ],
+            "mode": "mapping-report-only",
+            "output_dir": "dora-evidence/"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "art-10",
+          "resource_type": "dora_mapping_report",
+          "title": "art-10",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-10",
+            "control_description": "Protection and prevention - privileged access restricted to approved JIT sessions with automated time-bound revocation\n",
+            "status": "partial",
+            "keeper_resources": [
+              "res.db-prod"
+            ],
+            "evidence_types": [
+              "jit_access_record",
+              "access_log"
+            ],
+            "remediation_note": "JIT coverage incomplete for legacy mainframe (res.mainframe-legacy). Remediation planned Q3 2026.\n",
+            "mode": "mapping-report-only",
+            "output_dir": "dora-evidence/"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "art-11",
+          "resource_type": "dora_mapping_report",
+          "title": "art-11",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-11",
+            "control_description": "Detection - anomalous PAM session behaviour detected via AI session policy with automated alert and optional termination\n",
+            "status": "satisfied",
+            "keeper_resources": [
+              "res.db-prod",
+              "res.k8s-admin"
+            ],
+            "evidence_types": [
+              "compliance_report",
+              "session_recording"
+            ],
+            "mode": "mapping-report-only",
+            "output_dir": "dora-evidence/"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "art-28",
+          "resource_type": "dora_mapping_report",
+          "title": "art-28",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-28",
+            "control_description": "Third-party ICT risk - KSM used by third-party integrations governed declaratively; rotation evidence available on demand\n",
+            "status": "satisfied",
+            "keeper_resources": [
+              "res.vendor-api-key"
+            ],
+            "evidence_types": [
+              "rotation_log",
+              "compliance_report"
+            ],
+            "mode": "mapping-report-only",
+            "output_dir": "dora-evidence/"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "art-12",
+          "resource_type": "dora_mapping_report",
+          "title": "art-12",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "article": "art-12",
+            "control_description": "Response and recovery - break-glass access documented and tested quarterly; session recordings retained 12 months\n",
+            "status": "satisfied",
+            "keeper_resources": [
+              "res.break-glass-admin"
+            ],
+            "evidence_types": [
+              "session_recording",
+              "access_log"
+            ],
+            "mode": "mapping-report-only",
+            "output_dir": "dora-evidence/"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "epm-policy.v1": {
+    "example": "crates/km-core/tests/fixtures/examples/acme-epm-policies.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "epm-policy.v1",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "epm.developers-audit",
+        "epm.admin-elevation-approval",
+        "epm.least-privilege-deny"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "epm.developers-audit",
+          "resource_type": "epm_policy_rule",
+          "title": "developers-epm-audit",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "epm.developers-audit",
+            "name": "developers-epm-audit",
+            "description": "Developer workstations - monitor privilege elevation requests",
+            "policy_type": "elevation",
+            "status": "monitor",
+            "enable": "on",
+            "default_effect": "audit"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "epm.admin-elevation-approval",
+          "resource_type": "epm_policy_rule",
+          "title": "admin-elevation-approval",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "epm.admin-elevation-approval",
+            "name": "admin-elevation-approval",
+            "description": "Require justification and approval for workstation privilege elevation",
+            "policy_type": "elevation",
+            "status": "enforce",
+            "control": [
+              "justify",
+              "approval"
+            ],
+            "enable": "on"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "epm.least-privilege-deny",
+          "resource_type": "epm_policy_rule",
+          "title": "untrusted-elevation-deny",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "epm.least-privilege-deny",
+            "name": "untrusted-elevation-deny",
+            "description": "Deny unapproved least-privilege overrides",
+            "policy_type": "least_privilege",
+            "status": "enforce",
+            "enable": "on",
+            "default_effect": "deny"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "gateway-ha.v1": {
+    "example": "examples/gateway-ha/acme-gw-cluster.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-gw-cluster",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-gw-cluster.clusters.0",
+          "resource_type": "gateway_ha_cluster",
+          "title": "aws-prod-gw-cluster",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "aws-prod-gw-cluster",
+            "description": "AWS production gateway HA cluster - active/passive, 3 members",
+            "members": [
+              {
+                "uid_ref": "gw.aws-prod-primary",
+                "priority": 300,
+                "labels": {
+                  "region": "us-east-1",
+                  "role": "primary"
+                }
+              },
+              {
+                "uid_ref": "gw.aws-prod-secondary",
+                "priority": 200,
+                "labels": {
+                  "region": "us-east-1",
+                  "role": "secondary"
+                }
+              },
+              {
+                "uid_ref": "gw.aws-prod-dr",
+                "labels": {
+                  "region": "us-west-2",
+                  "role": "dr"
+                }
+              }
+            ]
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "itsm-approval-gate.v1": {
+    "example": "examples/itsm-gate/acme-itsm-approval.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-itsm-approval",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-itsm-approval.gates.0",
+          "resource_type": "itsm_gate",
+          "title": "prod-snow",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "prod-snow",
+            "platform": "servicenow",
+            "instance_url_env": "SERVICENOW_INSTANCE_URL",
+            "api_token_env": "***redacted***",
+            "change_category": "normal",
+            "required_state": "approved",
+            "policy": "require_approved",
+            "assignment_group": "CAB-PAM-Security",
+            "auto_create_ticket": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-itsm-approval.gates.1",
+          "resource_type": "itsm_gate",
+          "title": "emergency-snow",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "emergency-snow",
+            "platform": "servicenow",
+            "instance_url_env": "SERVICENOW_INSTANCE_URL",
+            "api_token_env": "***redacted***",
+            "change_category": "emergency",
+            "required_state": "approved_with_conditions",
+            "policy": "require_implementation_window",
+            "assignment_group": "Emergency-CAB",
+            "auto_create_ticket": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-itsm-approval.gates.2",
+          "resource_type": "itsm_gate",
+          "title": "dev-jira",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "dev-jira",
+            "platform": "jira_sm",
+            "instance_url_env": "JIRA_INSTANCE_URL",
+            "api_token_env": "***redacted***",
+            "change_category": "standard",
+            "required_state": "approved",
+            "policy": "block_on_pending",
+            "auto_create_ticket": true,
+            "ticket_template": "PAM-CHANGE-001"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "jit-access.v1": {
+    "example": "examples/jit/acme-jit-policy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-lab-jit",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "res.db-prod",
+        "res.ci-secrets"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "res.db-prod",
+          "resource_type": "jit_access",
+          "title": "db-prod-emergency",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "policy_name": "db-prod-emergency",
+            "uid_ref": "res.db-prod",
+            "role": "admin",
+            "justification_required": true,
+            "window": {
+              "duration_minutes": 60,
+              "max_extensions": 1,
+              "extension_minutes": 30
+            },
+            "approval": {
+              "mode": "dual",
+              "approvers": [
+                "security-lead@acme.com",
+                "dba-lead@acme.com"
+              ],
+              "ticket_system": null,
+              "ticket_field": null,
+              "ticket_value": null
+            },
+            "audit_log": true,
+            "auto_revoke": true,
+            "description": "Emergency break-glass access to production DB - dual approver + auto-revoke"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "res.ci-secrets",
+          "resource_type": "jit_access",
+          "title": "ci-pipeline-readonly",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "policy_name": "ci-pipeline-readonly",
+            "uid_ref": "res.ci-secrets",
+            "role": "read",
+            "justification_required": false,
+            "window": {
+              "duration_minutes": 15,
+              "max_extensions": 0,
+              "extension_minutes": 0
+            },
+            "approval": {
+              "mode": "auto",
+              "approvers": [],
+              "ticket_system": null,
+              "ticket_field": null,
+              "ticket_value": null
+            },
+            "audit_log": true,
+            "auto_revoke": true,
+            "description": "CI pipeline read-only access - auto-approved, 15-minute window"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-agent-kit.v1": {
+    "example": "examples/agent-kit/acme-agent-kit.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-agent-kit",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "sak.cursor-dev",
+          "resource_type": "agent_kit_policy",
+          "title": "sak.cursor-dev",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "sak.cursor-dev",
+            "enabled_skills": [
+              "keeper-secrets",
+              "keeper-admin"
+            ],
+            "enabled_agents": [
+              "cursor",
+              "codex"
+            ],
+            "ksm_binding": {
+              "ksm_app_uid_ref": "ksm.dev-app",
+              "allowed_secret_refs": "***redacted***"
+            },
+            "commander_binding": {
+              "allowed_commands": [
+                "pam tunnel",
+                "record get",
+                "rm"
+              ]
+            },
+            "audit_log_enabled": true,
+            "session_timeout_minutes": 120
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-ai-policy.v1": {
+    "example": "examples/ai-policy/acme-ai-session-policy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-ai-session-policy",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-ai-session-policy.0",
+          "resource_type": "ai_session_policy",
+          "title": "prod-high-sensitivity",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "prod-high-sensitivity",
+            "description": "Production PAM sessions: high anomaly sensitivity, terminate on geo anomaly",
+            "applies_to_pam_config_uid_refs": [
+              "cfg.aws-prod",
+              "cfg.azure-prod"
+            ],
+            "recording_required": true,
+            "anomaly_rules": [
+              {
+                "name": "unusual-access-hour",
+                "pattern": "unusual_hour",
+                "sensitivity": "high",
+                "actions": [
+                  "alert",
+                  "notify_approver"
+                ],
+                "cooldown_minutes": 30
+              },
+              {
+                "name": "geo-anomaly-terminate",
+                "pattern": "geo_anomaly",
+                "sensitivity": "medium",
+                "actions": [
+                  "alert",
+                  "terminate"
+                ],
+                "cooldown_minutes": 0
+              },
+              {
+                "name": "high-command-rate",
+                "pattern": "high_command_rate",
+                "sensitivity": "medium",
+                "actions": [
+                  "alert",
+                  "record"
+                ],
+                "cooldown_minutes": 15
+              }
+            ],
+            "baseline_window_days": 30,
+            "audit_log": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-ai-session-policy.1",
+          "resource_type": "ai_session_policy",
+          "title": "dev-baseline-monitoring",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "dev-baseline-monitoring",
+            "description": "Dev/staging: baseline monitoring, alert only",
+            "applies_to_pam_config_uid_refs": [],
+            "recording_required": false,
+            "anomaly_rules": [
+              {
+                "name": "sensitive-data-flag",
+                "pattern": "sensitive_data_access",
+                "sensitivity": "low",
+                "actions": [
+                  "alert"
+                ],
+                "cooldown_minutes": 60
+              }
+            ],
+            "baseline_window_days": 14,
+            "audit_log": true
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-automator.v1": {
+    "example": "examples/automator/acme-automator.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-automator",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "automator.acme.device-approval"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "automator.acme.device-approval",
+          "resource_type": "automator",
+          "title": "acme-device-approval-automator",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "automator.acme.device-approval",
+            "name": "acme-device-approval-automator",
+            "node_id": 0,
+            "url": "https://automator.example.com/keeper",
+            "enabled": true,
+            "skills": [
+              "device"
+            ]
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-drive.v1": {
+    "example": "examples/keeper-drive/acme-drive.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-drive",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "keeper-drive:folders:acme-engineering",
+          "resource_type": "keeper_drive_folder",
+          "title": "Engineering",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "keeper-drive:folders:acme-engineering",
+            "name": "Engineering"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "keeper-drive:folders:acme-security",
+          "resource_type": "keeper_drive_folder",
+          "title": "Security",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "keeper-drive:folders:acme-security",
+            "name": "Security",
+            "parent_folder_uid_ref": "keeper-drive:folders:acme-engineering"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "keeper-drive:folders:acme-runbooks",
+          "resource_type": "keeper_drive_folder",
+          "title": "Runbooks",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "keeper-drive:folders:acme-runbooks",
+            "name": "Runbooks",
+            "parent_folder_uid_ref": "keeper-drive:folders:acme-engineering"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-email.v1": {
+    "example": "examples/email/acme-outbound-email.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-outbound-email",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "email.smtp-primary",
+        "email.ses-bulk"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "email.smtp-primary",
+          "resource_type": "email_config",
+          "title": "Acme SMTP",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "email.smtp-primary",
+            "name": "Acme SMTP",
+            "provider": "smtp",
+            "from_address": "noreply@acme.example.com",
+            "from_name": "Acme Notifications",
+            "secret_ref": "keeper-vault:records:SMTP_PASSWORD_UID",
+            "smtp_host": "smtp.acme.example.com",
+            "smtp_port": 587,
+            "smtp_username": "mailer",
+            "smtp_use_tls": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "email.ses-bulk",
+          "resource_type": "email_config",
+          "title": "Acme SES",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "email.ses-bulk",
+            "name": "Acme SES",
+            "provider": "ses",
+            "from_address": "bulk@acme.example.com",
+            "from_name": "Keeper Commander",
+            "secret_ref": "keeper-vault:records:SES_SECRET_UID",
+            "smtp_port": 587,
+            "aws_region": "us-east-1",
+            "aws_access_key": "***redacted***"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-enterprise-api-key.v1": {
+    "example": "examples/enterprise/acme-enterprise-api-key.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-enterprise-api-key",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "api.acme.siem-read",
+        "api.acme.cspm-read"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "api.acme.siem-read",
+          "resource_type": "enterprise_api_key",
+          "title": "ACME SIEM Reader",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "api.acme.siem-read",
+            "name": "ACME SIEM Reader",
+            "roles": [
+              {
+                "name": "SIEM",
+                "action": "read"
+              }
+            ],
+            "expires": "30d",
+            "external": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "api.acme.cspm-read",
+          "resource_type": "enterprise_api_key",
+          "title": "ACME CSPM Reader",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "api.acme.cspm-read",
+            "name": "ACME CSPM Reader",
+            "roles": [
+              {
+                "name": "CSPM",
+                "action": "read"
+              }
+            ],
+            "expires": "7d",
+            "external": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-enterprise.v1": {
+    "example": "examples/enterprise/acme-enterprise-setup.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-enterprise-setup",
+      "summary": {
+        "create": 9,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "node.acme.root",
+        "node.acme.security",
+        "node.acme.platform",
+        "user.acme.alice",
+        "user.acme.bob",
+        "role.acme.security-admin",
+        "role.acme.pam-operator",
+        "team.acme.security",
+        "team.acme.platform"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "node.acme.platform",
+          "resource_type": "enterprise_node",
+          "title": "Platform Engineering",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "node.acme.platform",
+            "name": "Platform Engineering",
+            "parent_uid_ref": "keeper-enterprise:nodes:node.acme.root"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "node.acme.root",
+          "resource_type": "enterprise_node",
+          "title": "ACME Root",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "node.acme.root",
+            "name": "ACME Root"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "node.acme.security",
+          "resource_type": "enterprise_node",
+          "title": "Security",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "node.acme.security",
+            "name": "Security",
+            "parent_uid_ref": "keeper-enterprise:nodes:node.acme.root"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "user.acme.alice",
+          "resource_type": "enterprise_user",
+          "title": "alice@acme.example",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "user.acme.alice",
+            "email": "alice@acme.example",
+            "name": "Alice Nguyen",
+            "node_uid_ref": "keeper-enterprise:nodes:node.acme.security",
+            "status": "active",
+            "job_title": "Security Engineer",
+            "role_uid_refs": [
+              "keeper-enterprise:roles:role.acme.security-admin"
+            ],
+            "team_uid_refs": [
+              "keeper-enterprise:teams:team.acme.security"
+            ],
+            "aliases": []
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "user.acme.bob",
+          "resource_type": "enterprise_user",
+          "title": "bob@acme.example",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "user.acme.bob",
+            "email": "bob@acme.example",
+            "name": "Bob Jones",
+            "node_uid_ref": "keeper-enterprise:nodes:node.acme.platform",
+            "status": "active",
+            "job_title": "Platform Engineer",
+            "role_uid_refs": [
+              "keeper-enterprise:roles:role.acme.pam-operator"
+            ],
+            "team_uid_refs": [
+              "keeper-enterprise:teams:team.acme.platform"
+            ],
+            "aliases": []
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "role.acme.pam-operator",
+          "resource_type": "enterprise_role",
+          "title": "ACME PAM Operator",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "role.acme.pam-operator",
+            "name": "ACME PAM Operator",
+            "node_uid_ref": "keeper-enterprise:nodes:node.acme.platform",
+            "user_uid_refs": [
+              "keeper-enterprise:users:user.acme.bob"
+            ],
+            "team_uid_refs": [],
+            "managed_node_uid_refs": [
+              "keeper-enterprise:nodes:node.acme.platform"
+            ],
+            "privileges": [
+              "manage_pam"
+            ],
+            "enforcements": {}
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "role.acme.security-admin",
+          "resource_type": "enterprise_role",
+          "title": "ACME Security Admin",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "role.acme.security-admin",
+            "name": "ACME Security Admin",
+            "node_uid_ref": "keeper-enterprise:nodes:node.acme.security",
+            "user_uid_refs": [
+              "keeper-enterprise:users:user.acme.alice"
+            ],
+            "team_uid_refs": [],
+            "managed_node_uid_refs": [
+              "keeper-enterprise:nodes:node.acme.security"
+            ],
+            "privileges": [
+              "manage_nodes",
+              "manage_roles"
+            ],
+            "enforcements": {},
+            "visible_below": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "team.acme.platform",
+          "resource_type": "enterprise_team",
+          "title": "ACME Platform",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "team.acme.platform",
+            "name": "ACME Platform",
+            "node_uid_ref": "keeper-enterprise:nodes:node.acme.platform",
+            "user_uid_refs": [
+              "keeper-enterprise:users:user.acme.bob"
+            ],
+            "role_uid_refs": [
+              "keeper-enterprise:roles:role.acme.pam-operator"
+            ],
+            "restrict_edit": false,
+            "restrict_share": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "team.acme.security",
+          "resource_type": "enterprise_team",
+          "title": "ACME Security",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "team.acme.security",
+            "name": "ACME Security",
+            "node_uid_ref": "keeper-enterprise:nodes:node.acme.security",
+            "user_uid_refs": [
+              "keeper-enterprise:users:user.acme.alice"
+            ],
+            "role_uid_refs": [
+              "keeper-enterprise:roles:role.acme.security-admin"
+            ],
+            "restrict_edit": false,
+            "restrict_share": true
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-epm.v1": {
+    "example": "examples/epm/acme-keeper-epm.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-epm.v1",
+      "summary": {
+        "create": 4,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "wl.admin-tools",
+        "pol.dev-elevate",
+        "apr.platform",
+        "audit_config"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "wl.admin-tools",
+          "resource_type": "epm_watchlist",
+          "title": "Trusted admin CLI",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "wl.admin-tools",
+            "name": "Trusted admin CLI",
+            "description": "Signed admin utilities for platform hosts",
+            "policy_type": "allowlist",
+            "entries": [
+              "/usr/bin/sudo",
+              "C:\\Program Files\\Keeper\\*.exe"
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "pol.dev-elevate",
+          "resource_type": "epm_policy",
+          "title": "Developer elevation",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "pol.dev-elevate",
+            "name": "Developer elevation",
+            "elevation_type": "approval",
+            "target_users": [
+              "devlead@acme.example.com"
+            ],
+            "target_groups": [
+              "developers"
+            ],
+            "application_patterns": [
+              "keeper://epm/***"
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "apr.platform",
+          "resource_type": "epm_approver",
+          "title": "Platform approvers",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "apr.platform",
+            "name": "Platform approvers",
+            "email": "approvals@acme.example.com",
+            "scope_uid_refs": [
+              "pol.dev-elevate"
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "audit_config",
+          "resource_type": "epm_audit_config",
+          "title": "audit_config",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "retention_days": 365,
+            "alert_on_denied": true,
+            "export_format": "json"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-integrations-events.v1": {
+    "example": "examples/integrations/acme-event-routing.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-event-routing",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "events.api.siem",
+        "events.route.splunk",
+        "events.route.sentinel"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "events.api.siem",
+          "resource_type": "events_api_key",
+          "title": "ACME SIEM Webhook API",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "events.api.siem",
+            "name": "ACME SIEM Webhook API",
+            "scopes": [],
+            "ip_allowlist": [],
+            "roles": [
+              {
+                "action": "read",
+                "name": "SIEM"
+              }
+            ],
+            "expires": "30d"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "events.route.sentinel",
+          "resource_type": "events_event_route",
+          "title": "Sentinel incident webhook",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "events.route.sentinel",
+            "name": "Sentinel incident webhook",
+            "event_types": [
+              "login_failed",
+              "role_created"
+            ],
+            "webhook_url": "***redacted***",
+            "cert_errors": "ignore",
+            "frequency": "1:event",
+            "active": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "events.route.splunk",
+          "resource_type": "events_event_route",
+          "title": "Splunk HEC audit events",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "events.route.splunk",
+            "name": "Splunk HEC audit events",
+            "event_types": [
+              "enterprise_setting_changed",
+              "login_failed",
+              "record_shared"
+            ],
+            "webhook_url": "***redacted***",
+            "auth_header": "Bearer ${keeper-vault:records:splunk-hec-token}",
+            "cert_errors": "ignore",
+            "frequency": "1:event",
+            "active": true
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-integrations-identity.v1": {
+    "example": "examples/integrations/acme-identity-integration.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-integrations-identity.v1",
+      "summary": {
+        "create": 5,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "acme.example.com",
+        "identity.scim.okta",
+        "identity.api.okta",
+        "identity.automator.primary",
+        "identity.sso.primary"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme.example.com",
+          "resource_type": "identity_domain",
+          "title": "acme.example.com",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "acme.example.com",
+            "verified": true,
+            "primary": true,
+            "aliases": []
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "identity.scim.okta",
+          "resource_type": "identity_scim",
+          "title": "Okta workforce SCIM",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "Okta workforce SCIM",
+            "uid_ref": "identity.scim.okta",
+            "provider": "okta",
+            "sync_groups": true,
+            "node_id": "12345",
+            "prefix": "OKTA-",
+            "unique_groups": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "identity.api.okta",
+          "resource_type": "identity_api_key",
+          "title": "Okta Service Account API",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "identity.api.okta",
+            "name": "Okta Service Account API",
+            "roles": [
+              {
+                "action": "read",
+                "name": "SIEM"
+              }
+            ],
+            "expires": "30d",
+            "external": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "identity.automator.primary",
+          "resource_type": "identity_automator",
+          "title": "Acme SSO Automator",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "identity.automator.primary",
+            "name": "Acme SSO Automator",
+            "node_id": "12345",
+            "url": "https://automator.acme.example.com",
+            "skills": [
+              "device",
+              "team"
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "identity.sso.primary",
+          "resource_type": "identity_sso_provider",
+          "title": "Acme SAML",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "Acme SAML",
+            "uid_ref": "identity.sso.primary",
+            "type": "saml",
+            "entity_id": "https://sso.acme.example.com/saml/metadata",
+            "metadata_url": "https://sso.acme.example.com/metadata.xml"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-k8s-eso.v1": {
+    "example": "examples/k8s/acme-eso.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-k8s-eso.v1",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "ClusterSecretStore:keeper-acme-prod",
+        "ExternalSecret:external-secrets/payments-api-database",
+        "ExternalSecret:external-secrets/platform-release-signing"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "ClusterSecretStore:keeper-acme-prod",
+          "resource_type": "ClusterSecretStore",
+          "title": "keeper-acme-prod",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "apiVersion": "external-secrets.io/v1",
+            "kind": "ClusterSecretStore",
+            "metadata": {
+              "name": "keeper-acme-prod"
+            },
+            "spec": {
+              "provider": {
+                "keepersecurity": {
+                  "authRef": {
+                    "name": "keeper-ksm-acme-prod",
+                    "key": "ksm_config",
+                    "namespace": "external-secrets"
+                  }
+                }
+              }
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "ExternalSecret:***",
+          "resource_type": "ExternalSecret",
+          "title": "payments-api-database",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "apiVersion": "external-secrets.io/v1",
+            "kind": "ExternalSecret",
+            "metadata": {
+              "name": "payments-api-database",
+              "namespace": "external-secrets"
+            },
+            "spec": {
+              "secretStoreRef": "***redacted***",
+              "target": {
+                "name": "payments-api-db",
+                "creationPolicy": "Owner"
+              },
+              "data": [
+                {
+                  "secretKey": "***redacted***",
+                  "remoteRef": {
+                    "key": "keeper-vault:records:rec.acme.payments-db",
+                    "property": "login"
+                  }
+                },
+                {
+                  "secretKey": "***redacted***",
+                  "remoteRef": {
+                    "key": "keeper-vault:records:rec.acme.payments-db",
+                    "property": "password"
+                  }
+                }
+              ]
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "ExternalSecret:***",
+          "resource_type": "ExternalSecret",
+          "title": "platform-release-signing",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "apiVersion": "external-secrets.io/v1",
+            "kind": "ExternalSecret",
+            "metadata": {
+              "name": "platform-release-signing",
+              "namespace": "external-secrets"
+            },
+            "spec": {
+              "secretStoreRef": "***redacted***",
+              "target": {
+                "name": "platform-release-signing",
+                "creationPolicy": "Owner"
+              },
+              "data": [
+                {
+                  "secretKey": "***redacted***",
+                  "remoteRef": {
+                    "key": "keeper-vault:records:rec.acme.release-signing-key",
+                    "property": "privateKey"
+                  }
+                }
+              ]
+            }
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-ksm.v1": {
+    "example": "examples/ksm/acme-ksm-apps.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-ksm-apps",
+      "summary": {
+        "create": 5,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "ksm.app.acme-platform",
+        "ksm.client.acme-platform-ci",
+        "_ksm_config_output:keeper-ksm:apps:ksm.app.acme-platform|artifacts/ksm/acme-platform-config.json",
+        "_ksm_share:keeper-ksm:apps:ksm.app.acme-platform|keeper-vault:records:rec.acme.ci.deploy-key",
+        "_ksm_share:keeper-ksm:apps:ksm.app.acme-platform|keeper-vault-sharing:shared_folders:sf.acme.platform-secrets"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "ksm.app.acme-platform",
+          "resource_type": "ksm_app",
+          "title": "ACME Platform Automation",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "ksm.app.acme-platform",
+            "name": "ACME Platform Automation",
+            "scopes": [
+              "CONFIGURATION",
+              "RECORD"
+            ],
+            "allowed_ips": [
+              "198.51.100.0/24",
+              "203.0.113.10/32"
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "ksm.client.acme-platform-ci",
+          "resource_type": "ksm_client",
+          "title": "acme-platform-ci",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "ksm.client.acme-platform-ci",
+            "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-platform",
+            "name": "acme-platform-ci",
+            "allowed_ips": [],
+            "count": 2,
+            "unlock_ip": true,
+            "first_access_expires_in_min": 60,
+            "access_expires_in_min": 1440,
+            "client_type": 1
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "share:keeper-ksm:apps:ksm.app.acme-platform:keeper-vault-sharing:shared_folders:sf.acme.platform-secrets",
+          "resource_type": "ksm_record_share",
+          "title": "keeper-ksm:apps:ksm.app.acme-platform -> keeper-vault-sharing:shared_folders:sf.acme.platform-secrets",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-platform",
+            "shared_folder_uid_ref": "keeper-vault-sharing:shared_folders:sf.acme.platform-secrets",
+            "editable": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "share:keeper-ksm:apps:ksm.app.acme-platform:keeper-vault:records:rec.acme.ci.deploy-key",
+          "resource_type": "ksm_record_share",
+          "title": "keeper-ksm:apps:ksm.app.acme-platform -> keeper-vault:records:rec.acme.ci.deploy-key",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-platform",
+            "record_uid_ref": "keeper-vault:records:rec.acme.ci.deploy-key",
+            "editable": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "config:keeper-ksm:apps:ksm.app.acme-platform:artifacts/ksm/acme-platform-config.json",
+          "resource_type": "ksm_config_output",
+          "title": "artifacts/ksm/acme-platform-config.json",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "app_uid_ref": "keeper-ksm:apps:ksm.app.acme-platform",
+            "format": "json",
+            "output_path": "artifacts/ksm/acme-platform-config.json"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-manifest-apply-envelope.v1": {
+    "example": "examples/apply-envelope/msp-vault-envelope.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "schema": "keeper-manifest-apply-envelope.v1",
+      "manifest_name": "acme-msp-vault-envelope",
+      "context_order": [
+        "msp",
+        "vault"
+      ],
+      "summary_by_context": {
+        "msp": {
+          "create": 1,
+          "update": 0,
+          "delete": 0,
+          "conflict": 0,
+          "noop": 0
+        },
+        "vault": {
+          "create": 1,
+          "update": 0,
+          "delete": 0,
+          "conflict": 0,
+          "noop": 0
+        }
+      },
+      "plans": {
+        "msp": {
+          "manifest_name": "acme-msp",
+          "summary": {
+            "create": 1,
+            "update": 0,
+            "delete": 0,
+            "conflict": 0,
+            "noop": 0
+          },
+          "warnings": [],
+          "order": [
+            "Acme FinTech"
+          ],
+          "changes": [
+            {
+              "kind": "create",
+              "uid_ref": "Acme FinTech",
+              "resource_type": "managed_company",
+              "title": "Acme FinTech",
+              "keeper_uid": null,
+              "before": {},
+              "after": {
+                "name": "Acme FinTech",
+                "plan": "enterprise",
+                "seats": 5,
+                "file_plan": null,
+                "addons": []
+              },
+              "reason": null
+            }
+          ]
+        },
+        "vault": {
+          "manifest_name": "msp-vault-envelope-vault",
+          "summary": {
+            "create": 1,
+            "update": 0,
+            "delete": 0,
+            "conflict": 0,
+            "noop": 0
+          },
+          "warnings": [],
+          "order": [
+            "example-note"
+          ],
+          "changes": [
+            {
+              "kind": "create",
+              "uid_ref": "example-note",
+              "resource_type": "generalNote",
+              "title": "Example vault note",
+              "keeper_uid": null,
+              "before": {},
+              "after": {
+                "uid_ref": "example-note",
+                "type": "generalNote",
+                "title": "Example vault note"
+              },
+              "reason": null
+            }
+          ]
+        }
+      }
+    }
+  },
+  "keeper-manifest-spec.v1": {
+    "example": "examples/showcase/per-mc/legal/manifest-spec.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "hartwell-vault-spec-bundle",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "spec.hartwell.dataroom-rotation",
+        "spec.hartwell.docusign-broker"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "spec.hartwell.dataroom-rotation",
+          "resource_type": "keeper_manifest_spec",
+          "title": "Dataroom signing-key rotation (vault-edited)",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "spec.hartwell.dataroom-rotation",
+            "title": "Dataroom signing-key rotation (vault-edited)",
+            "record_type": "generalNote",
+            "manifest_yaml": "schema: rotation-policy.v1\nname: hartwell-dataroom-rotation\nversion: \"1\"\nmanager: keeper-manifest-showcase\npolicies:\n  - name: dataroom-signing-key\n    description: \"Quarterly dataroom signing-key rotation\"\n    applies_to:\n      - keeper-vault:records:rec.hartwell.dataroom-signing-key\n    schedule:\n      type: cron\n      cron: \"0 6 1 */3 *\"\n",
+            "source_path": "examples/showcase/per-mc/legal/synced/dataroom-rotation.yaml",
+            "family": "rotation-policy.v1",
+            "notes": "Quarterly rotation of the M&A dataroom signing key. Compliance partners\ntweak the cadence from the Web Vault UI for the standard Keeper audit trail.\n",
+            "sha256": "e575e2a559d631f2557ce7f43648c1b4b3d2b4a8cedd70e07e6b0ade8c9ef9c6"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "spec.hartwell.docusign-broker",
+          "resource_type": "keeper_manifest_spec",
+          "title": "DocuSign token brok*** (vault-edited)",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "spec.hartwell.docusign-broker",
+            "title": "DocuSign token brok*** (vault-edited)",
+            "record_type": "generalNote",
+            "manifest_yaml": "schema: ai-token.v1\nname: hartwell-docusign-broker\ntokens:\n  - name: docusign-read\n    agent_uid_ref: nhi.hartwell-docusign\n    resources: []\n    ttl_seconds: 900\n    revocation: any\n    audit_log: true\n",
+            "source_path": "examples/showcase/per-mc/legal/synced/docusign-broker.yaml",
+            "family": "ai-token.v1",
+            "notes": "Short-lived read scope for the DocuSign integration key. Sealed by the\nplatform team; edits auto-pulled by the watcher every 5 minutes.\n",
+            "sha256": "6dce32c203fe87813bee644197cb49d6c7418deaaae64166cf7250b8483a8eb2"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-pam-extended.v1": {
+    "example": "examples/pam/acme-pam-extended.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-pam-extended.v1",
+      "summary": {
+        "create": 4,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "db-admin-rotation",
+        "gw.edge-cluster",
+        "dr-corp-ssh-01",
+        "dr-corp-db-01"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "db-admin-rotation",
+          "resource_type": "pam_extended_resource",
+          "title": "db-admin-rotation",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "db-admin-rotation",
+            "gateway_ref": "gw.edge-cluster",
+            "rotation_policy": {
+              "type": "on-demand"
+            },
+            "jit_policy": {
+              "enabled": false
+            },
+            "tags": {
+              "env": "production",
+              "owner": "platform-sre"
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "gw.edge-cluster",
+          "resource_type": "pam_extended_gateway_config",
+          "title": "dmz-privileged",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "gateway_uid_ref": "gw.edge-cluster",
+            "network_segment": "dmz-privileged",
+            "allowed_ports": [
+              22,
+              443
+            ],
+            "health_check_interval_s": 60
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "dr-corp-db-01",
+          "resource_type": "pam_extended_discovery_rule",
+          "title": "scan-corp-databases",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "scan-corp-databases",
+            "uid_ref": "dr-corp-db-01",
+            "scan_network": true,
+            "target_cidr": "10.16.0.0/20",
+            "protocol": "database",
+            "credential_uid_ref": "***redacted***",
+            "gateway_uid_ref": "GW-HEALTHCARE-01",
+            "rule_action": "add",
+            "priority": 2
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "dr-corp-ssh-01",
+          "resource_type": "pam_extended_discovery_rule",
+          "title": "scan-corp-ssh-machines",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "scan-corp-ssh-machines",
+            "uid_ref": "dr-corp-ssh-01",
+            "scan_network": true,
+            "target_cidr": "10.16.0.0/20",
+            "protocol": "ssh",
+            "credential_uid_ref": "***redacted***",
+            "gateway_uid_ref": "GW-HEALTHCARE-01",
+            "rule_action": "add",
+            "priority": 1
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-policy.v1": {
+    "example": "examples/enterprise/acme-policy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-enterprise-policy",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "policy.acme.password.platform",
+        "policy.acme.sharing.security",
+        "policy.acme.2fa.all-admins"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "policy.acme.password.platform",
+          "resource_type": "password_policy",
+          "title": "ACME platform password posture",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "policy.acme.password.platform",
+            "name": "ACME platform password posture",
+            "role_uid_ref": "keeper-enterprise:roles:role.acme.pam-operator",
+            "description": "Require strong passwords and periodic changes for PAM operators.",
+            "min_length": 16,
+            "min_digits": 1,
+            "min_uppercase": 1,
+            "min_lowercase": 1,
+            "min_special": 1,
+            "max_age_days": 90,
+            "reuse_restrict_days": 365,
+            "mask_passwords_while_editing": true,
+            "policy_type": "password-policy"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "policy.acme.sharing.security",
+          "resource_type": "sharing_policy",
+          "title": "ACME security sharing guardrails",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "policy.acme.sharing.security",
+            "name": "ACME security sharing guardrails",
+            "role_uid_ref": "keeper-enterprise:roles:role.acme.security-admin",
+            "description": "Restrict external sharing for security administrators.",
+            "restrict_enterprise_outgoing": true,
+            "restrict_file_upload": false,
+            "restrict_export": true,
+            "restrict_link_sharing": true,
+            "restrict_record_share_attachments": true,
+            "policy_type": "sharing-policy"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "policy.acme.2fa.all-admins",
+          "resource_type": "two_fa_policy",
+          "title": "ACME admin 2FA",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "policy.acme.2fa.all-admins",
+            "name": "ACME admin 2FA",
+            "role_uid_ref": "keeper-enterprise:roles:role.acme.security-admin",
+            "description": "Require phishing-resistant 2FA on admin roles.",
+            "require_two_factor": true,
+            "duration_web": "login",
+            "duration_mobile": "12_hours",
+            "duration_desktop": "12_hours",
+            "restrict_text": true,
+            "restrict_google": false,
+            "restrict_security_keys": false,
+            "require_security_key_pin": true,
+            "policy_type": "2FA-policy"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-privileged-access.v1": {
+    "example": "examples/jit/acme-jit-vendor-access.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-jit-vendor-access",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "vendor.contractor-alice"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "vendor.contractor-alice",
+          "resource_type": "privileged_user",
+          "title": "contractor-alice@vendor.example.com",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "vendor.contractor-alice",
+            "principal": "contractor-alice@vendor.example.com",
+            "provider": "generic",
+            "enabled": true,
+            "pam_configuration_uid_ref": "pam.production-db",
+            "_pam_config_uid": "pam.production-db"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-saas-rotation.v1": {
+    "example": "examples/saas-rotation/acme-saas-rotation.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-saas-rotation",
+      "summary": {
+        "create": 4,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "okta-svc-accounts",
+        "github-tokens",
+        "bind-okta-ci",
+        "bind-github-ci"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "okta-svc-accounts",
+          "resource_type": "saas_rotation_config",
+          "title": "okta-service-accounts-90d",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "okta-svc-accounts",
+            "name": "okta-service-accounts-90d",
+            "provider": "okta",
+            "gateway_uid_ref": "gw.acme-prod",
+            "schedule": "0 2 1 */3 *",
+            "enabled": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "github-tokens",
+          "resource_type": "saas_rotation_config",
+          "title": "github-pat-rotation-30d",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "github-tokens",
+            "name": "github-pat-rotation-30d",
+            "provider": "github",
+            "gateway_uid_ref": "gw.acme-prod",
+            "schedule": "0 3 1 * *",
+            "enabled": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "bind-okta-ci",
+          "resource_type": "saas_rotation_binding",
+          "title": "bind-okta-ci",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "bind-okta-ci",
+            "rotation_uid_ref": "keeper-saas-rotation:rotations:okta-svc-accounts",
+            "record_uid_ref": "keeper-vault:records:acme-okta-ci-svc-account",
+            "account": "ci-service-account@acme.com"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "bind-github-ci",
+          "resource_type": "saas_rotation_binding",
+          "title": "bind-github-ci",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "bind-github-ci",
+            "rotation_uid_ref": "keeper-saas-rotation:rotations:github-tokens",
+            "record_uid_ref": "keeper-vault:records:acme-github-ci-pat",
+            "account": "ci-bot-github-pat"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-scim.v1": {
+    "example": "examples/enterprise/acme-scim.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-scim",
+      "summary": {
+        "create": 5,
+        "update": 1,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "node.acme.root",
+        "node.acme.idp",
+        "role.acme.scim-user",
+        "team.acme.engineering",
+        "user.acme.alice",
+        "scim.acme.google"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "node.acme.root",
+          "resource_type": "scim_node",
+          "title": "Acme Corp",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "node.acme.root",
+            "name": "Acme Corp"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "node.acme.idp",
+          "resource_type": "scim_node",
+          "title": "Identity Provider Imports",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "node.acme.idp",
+            "name": "Identity Provider Imports",
+            "parent_uid_ref": "node.acme.root"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "role.acme.scim-user",
+          "resource_type": "scim_role",
+          "title": "SCIM Provisioned User",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "role.acme.scim-user",
+            "name": "SCIM Provisioned User",
+            "node_uid_ref": "node.acme.idp",
+            "enforce_2fa": true,
+            "restrict_vault_ip": false,
+            "disable_offline_mode": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "team.acme.engineering",
+          "resource_type": "scim_team",
+          "title": "Engineering from IdP",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "team.acme.engineering",
+            "name": "Engineering from IdP",
+            "node_uid_ref": "node.acme.idp",
+            "member_uid_refs": [
+              "user.acme.alice"
+            ],
+            "restrict_edit": false,
+            "restrict_share": true,
+            "restrict_view": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "user.acme.alice",
+          "resource_type": "scim_user",
+          "title": "Alice Nguyen",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "user.acme.alice",
+            "email": "alice@acme.example",
+            "display_name": "Alice Nguyen",
+            "role_uid_refs": [
+              "role.acme.scim-user"
+            ],
+            "team_uid_refs": [
+              "team.acme.engineering"
+            ],
+            "node_uid_ref": "node.acme.idp"
+          },
+          "reason": null
+        },
+        {
+          "kind": "update",
+          "uid_ref": "scim.acme.google",
+          "resource_type": "scim_push",
+          "title": "scim push acme-google-workspace",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "node_id": "acme-google-workspace",
+            "push_type": "all",
+            "prefix": "acme",
+            "uid_ref": "scim.acme.google",
+            "source": "google",
+            "creds_record_uid": "keeper-vault:records:rec.acme.scim.google-creds"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-secrets-sync.v1": {
+    "example": "examples/secrets-sync/acme-secrets-sync.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-secrets-sync",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "acme-aws-prod"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-aws-prod",
+          "resource_type": "secrets_sync_config",
+          "title": "pam.aws.acme-prod",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "acme-aws-prod",
+            "network_uid_ref": "pam.aws.acme-prod",
+            "enabled": true,
+            "dry_run": true,
+            "folders": [
+              "ACME_CI_SECRETS_FOLDER_UID"
+            ],
+            "vault_name": "acme-prod",
+            "run_after_apply": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-siem.v1": {
+    "example": "crates/km-core/tests/fixtures/examples/acme-siem.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-siem",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "siem.splunk.prod",
+        "route.pam-sessions"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "siem.splunk.prod",
+          "resource_type": "siem_sink",
+          "title": "Production Splunk HEC",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "siem.splunk.prod",
+            "name": "Production Splunk HEC",
+            "type": "splunk",
+            "endpoint": "https://splunk.acme.example.com:8088/services/collector/event",
+            "token": "***redacted***",
+            "batch_size": 500,
+            "flush_interval_sec": 30
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "route.pam-sessions",
+          "resource_type": "siem_route",
+          "title": "route.pam-sessions",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "route.pam-sessions",
+            "event_type_patterns": [
+              "pam.session.*"
+            ],
+            "sink_uid_refs": [
+              "siem.splunk.prod"
+            ]
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-terraform.v1": {
+    "example": "examples/pam/acme-terraform-mappings.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-terraform.v1",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "pam-environment.v1:keeper_pam_environment",
+        "keeper-vault.v1:keeper_record"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "pam-environment.v1:keeper_pam_environment",
+          "resource_type": "terraform_mapping",
+          "title": "keeper_pam_environment",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "keeper_manifest_family": "pam-environment.v1",
+            "tf_resource_type": "keeper_pam_environment",
+            "direction": "keeper_manifest_source"
+          },
+          "reason": "Terraform workspace is not initialized; generated HCL will be created"
+        },
+        {
+          "kind": "create",
+          "uid_ref": "keeper-vault.v1:keeper_record",
+          "resource_type": "terraform_mapping",
+          "title": "keeper_record",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "keeper_manifest_family": "keeper-vault.v1",
+            "tf_resource_type": "keeper_record",
+            "direction": "bidirectional"
+          },
+          "reason": "Terraform workspace is not initialized; generated HCL will be created"
+        }
+      ]
+    }
+  },
+  "keeper-tunnel.v1": {
+    "example": "examples/showcase/per-mc/retail/tunnel.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "tunnel",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "tun.prism.catalog-db",
+          "resource_type": "tunnel_config",
+          "title": "prism-catalog-postgres-tunnel",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "tun.prism.catalog-db",
+            "name": "prism-catalog-postgres-tunnel",
+            "protocol": "tcp",
+            "enabled": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "tun.prism.redis",
+          "resource_type": "tunnel_config",
+          "title": "prism-redis-cache-tunnel",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "tun.prism.redis",
+            "name": "prism-redis-cache-tunnel",
+            "protocol": "tcp",
+            "enabled": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "tun.prism.staging-debug",
+          "resource_type": "tunnel_config",
+          "title": "prism-staging-debug-tunnel",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "tun.prism.staging-debug",
+            "name": "prism-staging-debug-tunnel",
+            "protocol": "tcp",
+            "enabled": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "keeper-vault-sharing.v1": {
+    "example": "examples/scaffold-only/vaultSharingMinimal.yaml",
+    "validate_rc": 0,
+    "plan_rc": 0,
+    "plan": {
+      "manifest_name": "vaultSharingMinimal",
+      "summary": {
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": []
+    }
+  },
+  "keeper-vault.v1": {
+    "example": "examples/06-msp-target-admin-bootstrap/manifest.yaml",
+    "validate_rc": 0,
+    "plan_rc": 0,
+    "plan": {
+      "manifest_name": "manifest",
+      "summary": {
+        "create": 0,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": []
+    }
+  },
+  "keeper-workflow.v1": {
+    "example": "examples/jit/acme-jit-vendor-workflow.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "keeper-workflow",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "workflow.vendor-access",
+        "security-team"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "security-team",
+          "resource_type": "workflow_approver",
+          "title": "Security Team",
+          "keeper_uid": "pam.production-db",
+          "before": {},
+          "after": {
+            "uid_ref": "security-team",
+            "name": "Security Team",
+            "email": "security-team@example.com",
+            "workflow_uid_ref": "workflow.vendor-access"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "workflow.vendor-access",
+          "resource_type": "workflow_config",
+          "title": "Vendor Access Approval",
+          "keeper_uid": "pam.production-db",
+          "before": {},
+          "after": {
+            "uid_ref": "workflow.vendor-access",
+            "name": "Vendor Access Approval",
+            "requires_approval": true,
+            "resource_uid_ref": "pam.production-db",
+            "approvers": [
+              "security-team@example.com"
+            ],
+            "approver_uid_refs": [
+              "keeper-workflow:approvers:security-team"
+            ],
+            "enabled": true,
+            "approvals_needed": 1
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "mcp-secrets-binding.v1": {
+    "example": "examples/mcp/acme-mcp-secrets.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-mcp-secrets",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-mcp-secrets.servers.0",
+          "resource_type": "mcp_server_binding",
+          "title": "cursor-mcp-openai",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "cursor-mcp-openai",
+            "description": "Cursor IDE MCP server - OpenAI API key from KSM",
+            "mcp_server_id": "openai",
+            "config_file": "~/.cursor/mcp.json",
+            "credentials": "***redacted***",
+            "audit_log": true,
+            "alert_on_hardcoded": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-mcp-secrets.servers.1",
+          "resource_type": "mcp_server_binding",
+          "title": "postgres-mcp-server",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "postgres-mcp-server",
+            "description": "PostgreSQL MCP server - DB credentials from PAM",
+            "mcp_server_id": "postgres",
+            "config_file": "~/.cursor/mcp.json",
+            "credentials": "***redacted***",
+            "audit_log": true,
+            "alert_on_hardcoded": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-mcp-secrets.servers.2",
+          "resource_type": "mcp_server_binding",
+          "title": "github-mcp-server",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "github-mcp-server",
+            "description": "GitHub MCP server - PAT from KSM",
+            "mcp_server_id": "github",
+            "credentials": "***redacted***",
+            "audit_log": true,
+            "alert_on_hardcoded": true
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "mcp-server-allowlist.v1": {
+    "example": "examples/mcp/acme-mcp-allowlist.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-mcp-allowlist",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "mcp.keeper-secrets",
+        "mcp.github-tools"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "mcp.keeper-secrets",
+          "resource_type": "mcp_server_allowlist",
+          "title": "Keeper Secrets MCP Server",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "mcp.keeper-secrets",
+            "name": "Keeper Secrets MCP Server",
+            "server_uri": "npx @keeper-security/mcp-secrets",
+            "transport": "stdio",
+            "version_constraint": ">=1.0.0",
+            "approved_by": "platform-sec-team",
+            "approved_at": "2026-05-01",
+            "allowed_agents": [
+              "nhi.codex-cicd",
+              "nhi.claude-code-dev"
+            ],
+            "allowed_tools": [
+              "get_secret",
+              "list_secrets"
+            ],
+            "risk_level": "low",
+            "permission_tier": "read_only",
+            "tool_tiers": {
+              "get_secret": "***redacted***",
+              "list_secrets": "***redacted***"
+            },
+            "requires_per_call_approval": false,
+            "kepm_enforcement_mode": "audit",
+            "approval_channel": "notification_center",
+            "tags": {
+              "vendor": "keeper-security",
+              "reviewed": "true"
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "mcp.github-tools",
+          "resource_type": "mcp_server_allowlist",
+          "title": "GitHub MCP Server",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "mcp.github-tools",
+            "name": "GitHub MCP Server",
+            "server_uri": "npx @github/mcp-server",
+            "transport": "stdio",
+            "sha256_pin": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "version_constraint": ">=2.1.0",
+            "approved_by": "security-team",
+            "approved_at": "2026-04-15",
+            "allowed_agents": [
+              "nhi.copilot-enterprise"
+            ],
+            "allowed_tools": [],
+            "risk_level": "medium",
+            "permission_tier": "read_only",
+            "tool_tiers": {},
+            "requires_per_call_approval": false,
+            "tags": {
+              "cve_watch": "CVE-2025-6514"
+            }
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "msp-environment.v1": {
+    "example": "examples/msp/02-with-modules.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "example-partner-modules",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "Example Partner"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "Example Partner",
+          "resource_type": "managed_company",
+          "title": "Example Partner",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "Example Partner",
+            "plan": "businessPlus",
+            "seats": 25,
+            "file_plan": null,
+            "addons": [
+              {
+                "name": "secrets_manager",
+                "seats": 25
+              }
+            ]
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "msp-target-admin-bootstrap.v1": {
+    "example": "examples/msp-demo/bootstrap/fintech-apex-payments.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "msp-target-admin-bootstrap.v1",
+      "summary": {
+        "create": 1,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "apex-it-admin"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "apex-it-admin",
+          "resource_type": "msp_target_admin_bootstrap",
+          "title": "admin-apex@example.com",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "apex-it-admin",
+            "email": "admin-apex@example.com",
+            "name": "Apex IT Admin",
+            "node": null,
+            "folder": null,
+            "verbose": false,
+            "admin": true,
+            "enrol_totp": true,
+            "totp_issuer": "ApexPayments",
+            "keeper_uid": null,
+            "stashed_record_uid": null
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "nhi-agent.v1": {
+    "example": "examples/ai-coding-agents/acme-agents.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-agents",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "nhi.codex-cicd",
+        "nhi.claude-code-dev",
+        "nhi.copilot-enterprise"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "nhi.codex-cicd",
+          "resource_type": "nhi_agent",
+          "title": "OpenAI Codex CI/CD Agent",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "nhi.codex-cicd",
+            "name": "OpenAI Codex CI/CD Agent",
+            "type": "ai_agent",
+            "purpose": "Automated code review and PR triage for acme-backend",
+            "scope": [
+              "github:repo:read",
+              "github:pr:write"
+            ],
+            "allowed_tools": [
+              "github"
+            ],
+            "expiration": "2026-12-31",
+            "credential_ref": "rec.codex-oauth-token",
+            "tags": {
+              "team": "platform-eng",
+              "risk": "medium"
+            },
+            "require_expiration": false,
+            "privilege_review_required": false,
+            "caep_enabled": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "nhi.claude-code-dev",
+          "resource_type": "nhi_agent",
+          "title": "Anthropic Claude Code (dev workspace)",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "nhi.claude-code-dev",
+            "name": "Anthropic Claude Code (dev workspace)",
+            "type": "ai_agent",
+            "purpose": "Local code assistance - read-only vault access only",
+            "scope": [
+              "vault:record:read"
+            ],
+            "allowed_tools": [
+              "keeper-secrets"
+            ],
+            "expiration": "2026-09-01",
+            "credential_ref": "rec.claude-code-ksm-token",
+            "tags": {
+              "team": "dev",
+              "risk": "low"
+            },
+            "require_expiration": false,
+            "privilege_review_required": false,
+            "caep_enabled": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "nhi.copilot-enterprise",
+          "resource_type": "nhi_agent",
+          "title": "GitHub Copilot Enterprise",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "nhi.copilot-enterprise",
+            "name": "GitHub Copilot Enterprise",
+            "type": "ai_agent",
+            "purpose": "In-IDE code suggestions and PR reviews",
+            "scope": [
+              "github:repo:read",
+              "github:pr:read"
+            ],
+            "allowed_tools": [
+              "github"
+            ],
+            "expiration": "2026-12-31",
+            "credential_ref": "rec.copilot-github-token",
+            "tags": {
+              "team": "all-eng",
+              "risk": "high",
+              "cve_watch": "CVE-2025-53773,RoguePilot"
+            },
+            "require_expiration": false,
+            "privilege_review_required": false,
+            "caep_enabled": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "pam-connection-profile.v1": {
+    "example": "examples/connection-profiles/acme-connection-profiles.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-connection-profiles",
+      "summary": {
+        "create": 4,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-connection-profiles.profiles.0",
+          "resource_type": "pam_connection_profile",
+          "title": "linux-ssh-standard",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "linux-ssh-standard",
+            "description": "Standard Linux SSH profile - high fidelity recording, 1h timeout",
+            "protocol": "ssh",
+            "recording_quality": "high",
+            "ssh": {
+              "port": 22,
+              "host_key_checking": true,
+              "compression": true,
+              "keepalive_interval": 30
+            },
+            "session_timeout_minutes": 60,
+            "idle_timeout_minutes": 15,
+            "max_concurrent_sessions": 10,
+            "launch_credentials": "***redacted***"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-connection-profiles.profiles.1",
+          "resource_type": "pam_connection_profile",
+          "title": "windows-rdp-secure",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "windows-rdp-secure",
+            "description": "Secure Windows RDP - 1080p, no drive redirect, full recording",
+            "protocol": "rdp",
+            "recording_quality": "high",
+            "rdp": {
+              "port": 3389,
+              "color_depth": 24,
+              "width": 1920,
+              "height": 1080,
+              "enable_drive_redirection": false
+            },
+            "session_timeout_minutes": 120,
+            "idle_timeout_minutes": 30
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-connection-profiles.profiles.2",
+          "resource_type": "pam_connection_profile",
+          "title": "postgres-prod",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "postgres-prod",
+            "description": "Production PostgreSQL - SSL required, 30 connection limit",
+            "protocol": "postgres",
+            "recording_quality": "medium",
+            "database": {
+              "ssl_mode": "verify-full",
+              "connection_timeout_seconds": 10,
+              "max_connections": 30
+            },
+            "session_timeout_minutes": 30,
+            "idle_timeout_minutes": 5,
+            "max_concurrent_sessions": 30
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-connection-profiles.profiles.3",
+          "resource_type": "pam_connection_profile",
+          "title": "ssh-via-proxy",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "ssh-via-proxy",
+            "description": "SSH through SOCKS5 proxy for air-gapped environments",
+            "protocol": "ssh",
+            "recording_quality": "medium",
+            "proxy": {
+              "type": "socks5",
+              "host": "proxy-placeholder.example.invalid",
+              "port": 1080
+            },
+            "ssh": {
+              "port": 22,
+              "host_key_checking": true
+            },
+            "session_timeout_minutes": 60,
+            "idle_timeout_minutes": 10
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "pam-environment.v1": {
+    "example": "examples/db-proxy/pam-database-keeperdb-proxy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "example-db-proxy-pam-database",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "example-sf-resources",
+        "example-gw",
+        "example-cfg",
+        "example-db-proxy-1"
+      ],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "example-cfg",
+          "resource_type": "pam_configuration",
+          "title": "Example Local PAM Configuration",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "example-cfg",
+            "environment": "local",
+            "title": "Example Local PAM Configuration",
+            "gateway_uid_ref": "example-gw",
+            "options": {
+              "connections": "on",
+              "tunneling": "on"
+            },
+            "network_id": "example-net",
+            "network_cidr": "10.16.9.0/28"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "example-db-proxy-1",
+          "resource_type": "pamDatabase",
+          "title": "example-db-proxy-1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "example-db-proxy-1",
+            "title": "example-db-proxy-1",
+            "pam_configuration_uid_ref": "example-cfg",
+            "shared_folder": "resources",
+            "users": [],
+            "type": "pamDatabase",
+            "database_type": "postgresql",
+            "host": "10.16.9.20",
+            "port": "5432",
+            "use_ssl": true,
+            "database_id": "example-db",
+            "tunnel_settings": {
+              "db_proxy_enabled": true,
+              "db_proxy_uid_ref": "ref.tunnel.example-db",
+              "db_proxy_local_port": 15432
+            }
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "pipeline-ephemeral-environment.v1": {
+    "example": "examples/pipeline-envs/acme-pipeline-envs.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-pipeline-envs",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-pipeline-envs.environments.0",
+          "resource_type": "pipeline_ephemeral_env",
+          "title": "pr-test-db",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "pr-test-db",
+            "description": "Ephemeral test DB per PR - auto-destroy after 60 min or completion",
+            "provider": "github_actions",
+            "trigger_on": [
+              "pull_request"
+            ],
+            "branch_pattern": "feature/*",
+            "resources": [
+              {
+                "uid_ref": "res.db-test",
+                "credential_scope": "***redacted***",
+                "rotate_on_destroy": true,
+                "inject_as_env": "TEST_DATABASE_URL"
+              },
+              {
+                "uid_ref": "res.secrets-test",
+                "credential_scope": "***redacted***",
+                "rotate_on_destroy": true,
+                "inject_as_env": "TEST_API_KEY"
+              }
+            ],
+            "max_lifetime_minutes": 60,
+            "destroy_on_completion": true,
+            "audit_log": true,
+            "isolate_per_pr": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-pipeline-envs.environments.1",
+          "resource_type": "pipeline_ephemeral_env",
+          "title": "main-deploy-env",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "main-deploy-env",
+            "description": "Main branch deploy - staging credentials, auto-rotate on completion",
+            "provider": "github_actions",
+            "trigger_on": [
+              "push"
+            ],
+            "branch_pattern": "main",
+            "resources": [
+              {
+                "uid_ref": "res.staging-server",
+                "credential_scope": "***redacted***",
+                "rotate_on_destroy": true,
+                "inject_as_env": "DEPLOY_SSH_KEY"
+              }
+            ],
+            "max_lifetime_minutes": 120,
+            "destroy_on_completion": true,
+            "audit_log": true,
+            "isolate_per_pr": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "pqc-policy.v1": {
+    "example": "examples/pqc/acme-pqc-policy.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-pqc-policy",
+      "summary": {
+        "create": 4,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "res.db-prod",
+          "resource_type": "pqc_requirement",
+          "title": "acme-pqc-policy.req.0",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "res.db-prod",
+            "required_algorithm": "kyber-768",
+            "migration_deadline": "2026-12-31",
+            "current_status": "in_progress"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "res.break-glass-admin",
+          "resource_type": "pqc_requirement",
+          "title": "acme-pqc-policy.req.1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "res.break-glass-admin",
+            "required_algorithm": "kyber-1024",
+            "migration_deadline": "2026-06-30",
+            "current_status": "completed"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "res.legacy-mainframe",
+          "resource_type": "pqc_requirement",
+          "title": "acme-pqc-policy.req.2",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "res.legacy-mainframe",
+            "required_algorithm": "hybrid-classical-pqc",
+            "migration_deadline": "2028-12-31",
+            "current_status": "not_started"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "ksm.ci-api-key",
+          "resource_type": "pqc_requirement",
+          "title": "acme-pqc-policy.req.3",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "uid_ref": "ksm.ci-api-key",
+            "required_algorithm": "kyber-768",
+            "current_status": "exempt",
+            "exemption_justification": "Short-lived token rota*** hourly - PQC adds no material benefit"
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "rotation-policy.v1": {
+    "example": "examples/pam/acme-rotation.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-rotation",
+      "summary": {
+        "create": 0,
+        "update": 2,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [
+        "res.acme.web01",
+        "rec.acme.break-glass-admin"
+      ],
+      "changes": [
+        {
+          "kind": "update",
+          "uid_ref": "res.acme.web01",
+          "resource_type": "rotation_policy",
+          "title": "acme-linux-nightly",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "policy_name": "acme-linux-nightly",
+            "record_uid_ref": "res.acme.web01",
+            "enabled": true,
+            "schedule_type": "CRON",
+            "schedule_cron": "0 3 * * *",
+            "password_policy": {
+              "min_length": 24,
+              "max_length": 64,
+              "require_uppercase": true,
+              "require_lowercase": true,
+              "require_digits": true,
+              "require_special": true,
+              "excluded_special": "'\"\\`"
+            }
+          },
+          "reason": null
+        },
+        {
+          "kind": "update",
+          "uid_ref": "rec.acme.break-glass-admin",
+          "resource_type": "rotation_policy",
+          "title": "acme-break-glass-manual",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "policy_name": "acme-break-glass-manual",
+            "record_uid_ref": "rec.acme.break-glass-admin",
+            "enabled": false,
+            "schedule_type": "ON_DEMAND",
+            "password_policy": {
+              "min_length": 48,
+              "max_length": 64,
+              "require_uppercase": true,
+              "require_lowercase": true,
+              "require_digits": true,
+              "require_special": true,
+              "excluded_special": "'\"\\`"
+            }
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "secret-scanner-bridge.v1": {
+    "example": "examples/secret-scanner/acme-secret-scanner-bridge.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "acme-secret-scanner-bridge",
+      "summary": {
+        "create": 8,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.repos.0",
+          "resource_type": "secret_scanner_repo",
+          "title": "acme/backend",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "repo": "acme/backend"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.repos.1",
+          "resource_type": "secret_scanner_repo",
+          "title": "acme/infrastructure",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "repo": "acme/infrastructure"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.repos.2",
+          "resource_type": "secret_scanner_repo",
+          "title": "acme/data-pipeline",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "repo": "acme/data-pipeline"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.mappings.0",
+          "resource_type": "secret_scanner_mapping",
+          "title": "acme-secret-scanner-bridge.mappings.0",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "secret_type": "***redacted***",
+            "keeper_uid_ref": "res.aws-prod-iam",
+            "severity": "critical",
+            "auto_rotate": true,
+            "notify_slack_channel": "C01SECOPS",
+            "liveness_verified": true,
+            "ai_triage_verdict": "true_positive"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.mappings.1",
+          "resource_type": "secret_scanner_mapping",
+          "title": "acme-secret-scanner-bridge.mappings.1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "secret_type": "***redacted***",
+            "keeper_uid_ref": "res.cloudflare-prod",
+            "severity": "critical",
+            "auto_rotate": true,
+            "notify_slack_channel": "C01SECOPS"
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.mappings.2",
+          "resource_type": "secret_scanner_mapping",
+          "title": "acme-secret-scanner-bridge.mappings.2",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "secret_type": "***redacted***",
+            "keeper_uid_ref": "res.github-ci-token",
+            "severity": "high",
+            "auto_rotate": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.mappings.3",
+          "resource_type": "secret_scanner_mapping",
+          "title": "acme-secret-scanner-bridge.mappings.3",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "secret_type": "***redacted***",
+            "keeper_uid_ref": "res.ksm-config-prod",
+            "severity": "critical",
+            "auto_rotate": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "acme-secret-scanner-bridge.mappings.4",
+          "resource_type": "secret_scanner_mapping",
+          "title": "acme-secret-scanner-bridge.mappings.4",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "secret_type": "***redacted***",
+            "keeper_uid_ref": "res.generic-api-key",
+            "rotation_policy_ref": "rotation.standard-24h",
+            "severity": "medium",
+            "auto_rotate": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "slack-approval-gate.v1": {
+    "example": "examples/showcase/roadmap-gap/slack-approval-gate.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "slack-approval-gate",
+      "summary": {
+        "create": 3,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "slack-approval-gate.gates.0",
+          "resource_type": "slack_gate",
+          "title": "prod-default",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "prod-default",
+            "channel": "C00EXAMPLE01",
+            "approvers": [
+              {
+                "slack_user_id": "U00USER01"
+              },
+              {
+                "slack_group_id": "S00GROUP01"
+              }
+            ],
+            "mode": "any_approver",
+            "timeout_minutes": 30,
+            "on_timeout": "block",
+            "require_explicit_approval_opt_in": false,
+            "require_reason": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "slack-approval-gate.gates.1",
+          "resource_type": "slack_gate",
+          "title": "break-glass",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "break-glass",
+            "channel": "C00EXAMPLE02",
+            "message_template": ":rotating_light: *BREAK-GLASS apply* - `{manifest_name}` needs *all* approvers.",
+            "approvers": [
+              {
+                "slack_user_id": "U00USER02"
+              },
+              {
+                "slack_user_id": "U00USER03"
+              }
+            ],
+            "mode": "all_approvers",
+            "timeout_minutes": 10,
+            "on_timeout": "block",
+            "require_explicit_approval_opt_in": false,
+            "require_reason": false
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "slack-approval-gate.gates.2",
+          "resource_type": "slack_gate",
+          "title": "low-risk-auto",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "name": "low-risk-auto",
+            "channel": "C00EXAMPLE03",
+            "approvers": [],
+            "mode": "any_approver",
+            "timeout_minutes": 60,
+            "on_timeout": "auto_approve",
+            "require_explicit_approval_opt_in": true,
+            "require_reason": false
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "spiffe-binding.v1": {
+    "example": "examples/showcase/roadmap-gap/spiffe-binding.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "spiffe-binding",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "spiffe-binding.rules.0",
+          "resource_type": "spiffe_rule",
+          "title": "spiffe-binding.rules.0",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "spiffe_id": "spiffe://acme.com/ns/prod/sa/ci-runner",
+            "match": "exact",
+            "trust_domain": "acme.com",
+            "resources": [
+              {
+                "uid_ref": "res.ci-secrets",
+                "role": "read",
+                "ttl_seconds": 900
+              }
+            ],
+            "allow_jit": false,
+            "audit_log": true
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "spiffe-binding.rules.1",
+          "resource_type": "spiffe_rule",
+          "title": "spiffe-binding.rules.1",
+          "keeper_uid": null,
+          "before": {},
+          "after": {
+            "spiffe_id": "spiffe://acme.com/ns/prod/sa/",
+            "match": "prefix",
+            "trust_domain": "acme.com",
+            "resources": [
+              {
+                "uid_ref": "res.db-prod",
+                "role": "read",
+                "ttl_seconds": 3600
+              }
+            ],
+            "allow_jit": true,
+            "audit_log": true
+          },
+          "reason": null
+        }
+      ]
+    }
+  },
+  "workflow-gate.v1": {
+    "example": "crates/km-core/tests/fixtures/examples/workflow-gate.yaml",
+    "validate_rc": 0,
+    "plan_rc": 2,
+    "plan": {
+      "manifest_name": "workflow-gate",
+      "summary": {
+        "create": 2,
+        "update": 0,
+        "delete": 0,
+        "conflict": 0,
+        "noop": 0
+      },
+      "warnings": [],
+      "order": [],
+      "changes": [
+        {
+          "kind": "create",
+          "uid_ref": "wf.aurea.warehouse-db-access",
+          "resource_type": "workflow_gate",
+          "title": "warehouse-db-access",
+          "keeper_uid": "cfg.aurea.warehouse",
+          "before": {},
+          "after": {
+            "uid_ref": "wf.aurea.warehouse-db-access",
+            "name": "warehouse-db-access",
+            "description": "Joint approval for production warehouse DB access",
+            "trigger": {
+              "pam_configuration_uid_ref": "cfg.aurea.warehouse",
+              "require_justification": true,
+              "max_session_minutes": 60
+            },
+            "steps": [
+              {
+                "name": "warehouse-security-approval",
+                "approvers": [
+                  {
+                    "email": "data-lead@aurea.example.com"
+                  },
+                  {
+                    "email": "platform-eng@aurea.example.com"
+                  },
+                  {
+                    "email": "security@aurea.example.com"
+                  }
+                ],
+                "approval_type": "all_approvers"
+              }
+            ]
+          },
+          "reason": null
+        },
+        {
+          "kind": "create",
+          "uid_ref": "wf.aurea.break-glass",
+          "resource_type": "workflow_gate",
+          "title": "break-glass-auto-audit",
+          "keeper_uid": "cfg.aurea.break-glass",
+          "before": {},
+          "after": {
+            "uid_ref": "wf.aurea.break-glass",
+            "name": "break-glass-auto-audit",
+            "description": "Break-glass: auto-approve with justification and session limit",
+            "trigger": {
+              "pam_configuration_uid_ref": "cfg.aurea.break-glass",
+              "require_justification": true,
+              "max_session_minutes": 30
+            },
+            "steps": []
+          },
+          "reason": null
+        }
+      ]
+    }
+  }
+}

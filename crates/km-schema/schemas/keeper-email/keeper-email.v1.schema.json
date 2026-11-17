@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-email/keeper-email.v1.schema.json",
+  "title": "keeper-email.v1",
+  "description": "Outbound email provider configurations (SMTP / SES / SendGrid / OAuth) mapped to Commander email-config create/list/delete.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": [
+      "tests/test_email_config_apply.py"
+    ],
+    "provider": "commander",
+    "since_pin": "8f125060a695914f3a17ab353b113b426bc2d709",
+    "notes": "Commander email-config list prints to stdout (no structured payload), so drift detection relies on offline snapshots or dry-run verification."
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-email.v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "default": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "configs": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/outbound_email_config"
+      }
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "vault_record_ref": {
+      "type": "string",
+      "pattern": "^keeper-vault:records:[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "email_provider": {
+      "type": "string",
+      "enum": [
+        "smtp",
+        "ses",
+        "sendgrid",
+        "gmail-oauth",
+        "microsoft-oauth"
+      ]
+    },
+    "outbound_email_config": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name",
+        "provider",
+        "from_address"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "provider": {
+          "$ref": "#/$defs/email_provider"
+        },
+        "from_address": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "from_name": {
+          "type": "string",
+          "default": "Keeper Commander"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "secret_ref": {
+          "$ref": "#/$defs/vault_record_ref"
+        },
+        "smtp_host": {
+          "type": "string"
+        },
+        "smtp_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 587
+        },
+        "smtp_username": {
+          "type": "string"
+        },
+        "smtp_use_tls": {
+          "type": "boolean"
+        },
+        "smtp_use_ssl": {
+          "type": "boolean"
+        },
+        "aws_region": {
+          "type": "string"
+        },
+        "aws_access_key": {
+          "type": "string"
+        },
+        "oauth_client_id": {
+          "type": "string"
+        },
+        "oauth_tenant_id": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

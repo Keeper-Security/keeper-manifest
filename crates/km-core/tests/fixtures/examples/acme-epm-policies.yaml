@@ -1,0 +1,31 @@
+schema: epm-policy.v1
+name: acme-epm-policies
+version: "1"
+manager: keeper-manifest
+
+policies:
+  - uid_ref: epm.developers-audit
+    name: developers-epm-audit
+    description: "Developer workstations - monitor privilege elevation requests"
+    policy_type: elevation
+    status: monitor
+    enable: "on"
+    default_effect: audit
+
+  - uid_ref: epm.admin-elevation-approval
+    name: admin-elevation-approval
+    description: "Require justification and approval for workstation privilege elevation"
+    policy_type: elevation
+    status: enforce
+    control:
+      - justify
+      - approval
+    enable: "on"
+
+  - uid_ref: epm.least-privilege-deny
+    name: untrusted-elevation-deny
+    description: "Deny unapproved least-privilege overrides"
+    policy_type: least_privilege
+    status: enforce
+    enable: "on"
+    default_effect: deny

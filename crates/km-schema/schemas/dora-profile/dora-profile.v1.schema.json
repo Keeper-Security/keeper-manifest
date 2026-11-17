@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/dora-profile/dora-profile.v1.schema.json",
+  "title": "dora-profile.v1",
+  "description": "DORA mapping profile. Maps Keeper evidence to ICT risk management, change management, and recovery metrics; Commander evidence export only.",
+  "x-keeper-live-proof": {
+    "status": "mapping-report-only",
+    "evidence": "Keeper Manifest DORA mapping report",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Mock apply returns mapping-report outcomes. Commander apply is not a DORA policy write path."
+  },
+  "type": "object",
+  "required": ["schema", "name"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "dora-profile.v1",
+      "description": "Must be 'dora-profile.v1'"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string",
+      "default": "1"
+    },
+    "manager": {
+      "type": "string",
+      "default": "keeper_manifest"
+    },
+    "entity_name": {
+      "type": ["string", "null"]
+    },
+    "lei_code": {
+      "type": ["string", "null"]
+    },
+    "controls": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["article", "control_description", "status"],
+        "additionalProperties": true,
+        "properties": {
+          "article": {
+            "enum": ["art-5", "art-9", "art-10", "art-11", "art-12", "art-16", "art-28"]
+          },
+          "paragraph": {
+            "type": ["string", "null"]
+          },
+          "control_description": {
+            "type": "string"
+          },
+          "status": {
+            "enum": ["satisfied", "partial", "not_applicable", "gap"]
+          },
+          "keeper_resources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "evidence_types": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "session_recording",
+                "access_log",
+                "rotation_log",
+                "mfa_enforcement",
+                "jit_access_record",
+                "pam_configuration_snapshot",
+                "compliance_report"
+              ]
+            },
+            "default": []
+          },
+          "remediation_note": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "reporting": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "output_dir": {
+          "type": "string",
+          "default": "dora-evidence/"
+        },
+        "include_session_logs": {
+          "type": "boolean",
+          "default": true
+        },
+        "include_rotation_history": {
+          "type": "boolean",
+          "default": true
+        },
+        "audit_period_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3650,
+          "default": 365
+        }
+      }
+    },
+    "reviewed_by": {
+      "type": ["string", "null"]
+    },
+    "review_date": {
+      "type": ["string", "null"]
+    },
+    "mapping_report_only": {
+      "type": "boolean",
+      "default": true
+    }
+  }
+}

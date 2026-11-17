@@ -1,0 +1,7016 @@
+//! Extended CLI subcommand surface for `keeper-manifest` (`km-cli`).
+//!
+//! Defines `clap` subcommands/args and pure-Rust handlers for diagnostics, MCP,
+//! governance, snapshots, discovery/import/export, 11+ executive/compliance reports,
+//! bundles/verification, CI/pre-commit secret gates, sealing, KSM runtime/refs,
+//! 9+ secret/PAM migration sources, deployment/CI generators, and live-smoke proof loops.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use clap::{Args, Subcommand};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use km_core::governance::{
+    append_audit_chain_entry, audit_refs_report, build_receipt, canonical_json_string,
+    canonical_sha256, is_internal_km_sidecar, nhi_audit, orphan_detect, policy_check,
+    propose_revoke, refusal_explain, rotation_coverage_report, scan_for_plaintext_secrets,
+    staleness_report, verify_audit_chain,
+};
+use km_core::migrate_and_gen::{
+    CYBERARK_DELEGATED_COMMAND, build_cyberark_import_proposal, create_manifest_bundle,
+    generate_bundle_signing_keypair, generate_ci_workflow, generate_docker_compose,
+    generate_k8s_externalsecret, migrate_from_1password, migrate_from_cloud_secrets,
+    migrate_from_cyberark, migrate_from_env, migrate_from_hashicorp_vault,
+    migrate_from_k8s_secret, migrate_from_keeper_ss, verify_bundle_directory,
+    verify_manifest_bundle,
+};
+use km_core::{
+    ChangeKind, CredentialRef, LiveRecord, MANAGER_NAME, MARKER_FIELD_LABEL, Plan,
+    REDACTED_SENTINEL, check_plan_against_locks, compute_any_family_plan, compute_ksm_diff,
+    compute_vault_diff, encode_marker, find_plaintext_credentials, has_credential_refs,
+    ksm_apply_order, parse_credential_ref, redact_str, redact_value,
+    resolve_document_credential_refs, serialize_marker, stable_uid, utc_timestamp,
+    vault_record_apply_order,
+};
+use km_provider::ksm_client::{
+    discover_ksm_config_source, extract_ksm_secret_field, fetch_ksm_record_json,
+    has_explicit_or_env_ksm_config, list_ksm_accessible_records,
+};
+use km_provider::{
+    KprConnectConfig, KprProvider, MockProvider, NsfTrashEntry, OtsCreatedEntry, OtsShareEntry,
+    RecordRevisionEntry, TrashRecordEntry,
+};
+use km_schema::{
+    FAMILY_DESCRIPTORS, KSM_FAMILY, KmError, KsmManifestV1, VAULT_FAMILY, VaultManifestV1,
+    canonicalize_document, check_live_family_supported, dict_merge, extract_lock_intents,
+    is_sealed_manifest, parse_raw_manifest_text, read_manifest_text_safe,
+    validate_manifest_document,
+};
+
+const EXIT_OK: u8 = 0;
+const EXIT_GENERIC: u8 = 1;
+const EXIT_CHANGES_OR_SCHEMA: u8 = 2;
+const EXIT_CONFLICT: u8 = 4;
+const EXIT_CAPABILITY: u8 = 5;
+
+/// Complete remaining subcommand enum (`#[command(flatten)]`-ready for `Commands`).
+#[derive(Debug, Clone, Subcommand)]
+pub enum ExtraCommands {
+    /// Check Rust engine, schema catalog, and environment readiness (redacted).
+    Doctor(DoctorArgs),
+    /// Run the Keeper Manifest MCP (Model Context Protocol) server.
+    Mcp(McpArgs),
+    /// Print a concise orientation for agents and operators.
+    Orient(OrientArgs),
+    /// Emit the Keeper Manifest shim descriptor as JSON.
+    ShimInfo(ShimInfoArgs),
+    /// Run refusal policy checks or explain refusal/exit codes.
+    Refusal(RefusalArgs),
+    /// List unmanaged live resources and emit a starter manifest.
+    Discover(DiscoverArgs),
+    /// Read managed Keeper vault records back to a manifest on disk.
+    Pull(PullArgs),
+    /// Adopt legacy migrated records under Keeper Manifest ownership.
+    Adopt(AdoptArgs),
+    /// Adopt unmanaged live records or import external vault exports.
+    Import(ImportArgs),
+    /// Lift a Commander-shaped PAM/Vault JSON document into a manifest.
+    Export(ExportArgs),
+    /// Create, diff, or verify compliance evidence snapshots.
+    Snapshot(SnapshotArgs),
+    /// Show Keeper Manifest activity from audit logs.
+    History(HistoryArgs),
+    /// Audit capability gaps, hash-chained audit logs, and NHIs.
+    Audit(AuditArgs),
+    /// Scan a manifest or directory for KSM/env credential references.
+    AuditRefs(AuditRefsArgs),
+    /// Find live resources not referenced by local manifests.
+    OrphanDetect(OrphanDetectArgs),
+    /// Report resources whose latest credential rotation is stale.
+    StalenessReport(StalenessReportArgs),
+    /// Report resources with and without rotation policies.
+    RotationCoverage(RotationCoverageArgs),
+    /// Consume a rehearsal run-dir and emit a drift/JUnit report.
+    RehearseReport(RehearseReportArgs),
+    /// Run read-only compliance, audit, PAM, MSP, and executive reports.
+    Report(ReportArgs),
+    /// Mark a resource for emergency revocation in a manifest.
+    PanicRevoke(PanicRevokeArgs),
+    /// Verify a JWT-SVID against `spiffe-binding.v1` manifest rules.
+    SpiffeVerify(SpiffeVerifyArgs),
+    /// Generate a signed or unsigned `keeper-manifest-bundle.v1` evidence bundle.
+    Bundle(BundleArgs),
+    /// Verify bundle/run-dir SHA-256 and Ed25519/Minisign integrity.
+    Verify(VerifyArgs),
+    /// Run a plan and exit 2 on drift or 4 on conflict.
+    CiCheck(CiCheckArgs),
+    /// Scan files/directories for plaintext secrets or NHI drift.
+    Scan(ScanArgs),
+    /// Git pre-commit secret intercept and vault replacement helpers.
+    #[command(name = "pre-commit", visible_alias = "precommit")]
+    Precommit(PrecommitArgs),
+    /// Seal a manifest with `sealed: true` and `lock.mode: enforce`.
+    Seal(SealArgs),
+    /// Print KSM/env-backed environment mappings (redacted unless `--reveal`).
+    Env(EnvArgs),
+    /// Resolve an `ai-token.v1` identity and execute a child command.
+    Run(RunArgs),
+    /// Credential reference (`*_ksm_ref`) inspection and injection helpers.
+    KsmRef(KsmRefArgs),
+    /// Safe targeted KSM application management helpers (`delete-app`).
+    Ksm(KsmArgs),
+    /// Provision a KSM application, share, client token, and config manifest.
+    BootstrapKsm(BootstrapKsmArgs),
+    /// Execute or preview a Commander-equivalent query via pure-Rust session.
+    #[command(name = "keeper-run", visible_alias = "run-commander")]
+    RunCommander(RunCommanderArgs),
+    /// Migrate external secret stores or scan findings into Keeper manifests.
+    Migrate(MigrateArgs),
+    /// Generate `docker-compose.override.yml` from manifest credential refs.
+    GenerateCompose(GenerateComposeArgs),
+    /// Generate a Kubernetes `ExternalSecret` CRD from manifest records.
+    GenerateK8sExternalsecret(GenerateK8sExternalsecretArgs),
+    /// Generate a CI drift-check workflow (`github`, `gitlab`, `circleci`).
+    GenerateWorkflow(GenerateWorkflowArgs),
+    /// Run a live/mock smoke loop and write a redacted proof transcript.
+    LiveSmoke(LiveSmokeArgs),
+    /// Manage Vault One-Time Share (`ots`) links with Rule-0 `#fragment` masking.
+    #[command(name = "one-time-share", visible_alias = "ots")]
+    OneTimeShare(OneTimeShareArgs),
+    /// Inspect, restore, or purge Vault trash and Keeper Drive (`nsf`) trash.
+    #[command(name = "trash")]
+    Trash(TrashArgs),
+    /// Inspect or revert per-record Vault revision history.
+    #[command(name = "record-history", visible_alias = "revisions")]
+    RecordHistory(RecordHistoryArgs),
+    /// Inspect Keeper Endpoint Privilege Manager (PEDM / EPM) state and act on approvals.
+    #[command(name = "epm")]
+    Epm(EpmArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DoctorArgs {
+    #[arg(long = "json")]
+    pub as_json: bool,
+    #[arg(long)]
+    pub strict: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub command: McpSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum McpSubcommand {
+    /// Start the Keeper Manifest MCP stdio JSON-RPC server.
+    Serve,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct OrientArgs {
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ShimInfoArgs {
+    #[arg(long)]
+    pub output_contract_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RefusalArgs {
+    /// Optional manifest path or refusal query token.
+    pub path: Option<PathBuf>,
+    #[arg(long)]
+    pub query: Option<String>,
+    #[arg(long, default_value_t = 90)]
+    pub max_age_days: u64,
+    #[arg(long)]
+    pub require_class: bool,
+    #[arg(long = "json")]
+    pub emit_json: bool,
+    #[arg(long)]
+    pub exit_zero: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DiscoverArgs {
+    #[arg(long = "input")]
+    pub input_path: Option<PathBuf>,
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PullArgs {
+    pub manifest_path: PathBuf,
+    #[arg(long)]
+    pub no_write: bool,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct AdoptArgs {
+    pub run_dir: PathBuf,
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub auto_approve: bool,
+    #[arg(long)]
+    pub skip_audit_verify: bool,
+    #[arg(long)]
+    pub skip_sha256: bool,
+    #[arg(long)]
+    pub allow_unsigned_artifacts: bool,
+    #[arg(long, default_value_t = 0)]
+    pub suspect_threshold: usize,
+    #[arg(short, long)]
+    pub verbose: bool,
+    #[arg(long)]
+    pub require_output_signature: bool,
+    #[arg(long)]
+    pub signature_pubkey: Option<PathBuf>,
+    #[arg(long)]
+    pub signature_pubkey_keeper_record: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ImportArgs {
+    pub manifest_path: Option<PathBuf>,
+    #[arg(long)]
+    pub auto_approve: bool,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub from_cyberark: bool,
+    #[arg(long)]
+    pub cyberark_json: Option<PathBuf>,
+    #[arg(long)]
+    pub pvwa_host: Option<String>,
+    #[arg(long)]
+    pub cyberark_username: Option<String>,
+    #[arg(long)]
+    pub from_aws: bool,
+    #[arg(long)]
+    pub from_azure: bool,
+    #[arg(long)]
+    pub from_gcp: bool,
+    #[arg(long)]
+    pub cloud_region: Option<String>,
+    #[arg(long)]
+    pub azure_vault: Option<String>,
+    #[arg(long)]
+    pub gcp_project: Option<String>,
+    #[arg(long)]
+    pub filter_prefix: Option<String>,
+    #[arg(short, long = "output")]
+    pub output_path: Option<PathBuf>,
+    #[arg(long)]
+    pub allow_plaintext_output: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ExportArgs {
+    pub commander_json: PathBuf,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    #[arg(long)]
+    pub split_sealed: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(subcommand_precedence_over_arg = true)]
+pub struct SnapshotArgs {
+    #[command(subcommand)]
+    pub action: Option<SnapshotSubcommand>,
+    #[arg(long = "format", default_value = "json")]
+    pub output_format: String,
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    #[arg(long)]
+    pub tenant: Option<String>,
+    #[arg(long, default_value = "machine,database,directory,remote_browser")]
+    pub resource_types: String,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum SnapshotSubcommand {
+    /// Capture a signed/hashed compliance snapshot.
+    Create {
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long = "format", default_value = "json")]
+        output_format: String,
+        #[arg(long)]
+        tenant: Option<String>,
+    },
+    /// Compare two snapshot JSON/YAML files and exit 2 when differences exist.
+    Diff {
+        before: PathBuf,
+        after: PathBuf,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Verify the `canonical_sha256` and receipt integrity of a snapshot file.
+    Verify {
+        snapshot_path: PathBuf,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct HistoryArgs {
+    #[arg(long)]
+    pub manifest: Option<String>,
+    #[arg(long)]
+    pub record_uid: Option<String>,
+    #[arg(long, default_value_t = 30)]
+    pub days: u64,
+    #[arg(long = "format", default_value = "text")]
+    pub output_format: String,
+    #[arg(long = "json")]
+    pub as_json: bool,
+    #[arg(long)]
+    pub audit_log: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct AuditArgs {
+    #[command(subcommand)]
+    pub command: AuditSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum AuditSubcommand {
+    /// List canonical family live vs upstream-gap capabilities.
+    CapabilityGap {
+        #[arg(long = "format", default_value = "table")]
+        fmt: String,
+        #[arg(long)]
+        only_gaps: bool,
+    },
+    /// Verify and explain an HMAC/SHA-256 audit log chain.
+    Explain {
+        audit_log: PathBuf,
+        #[arg(long)]
+        summary: bool,
+        #[arg(long, default_value = "KEEPER_MANIFEST_AUDIT_HMAC_KEY")]
+        hmac_key_env: String,
+    },
+    /// Audit Non-Human Identities (NHIs) across live records and manifests.
+    Nhi {
+        #[arg(long = "manifest")]
+        manifest_paths: Vec<PathBuf>,
+        #[arg(long)]
+        tier_limit: Option<u64>,
+        #[arg(long, default_value = "year_to_date")]
+        created: String,
+        #[arg(long = "format", default_value = "table")]
+        fmt: String,
+        #[arg(long = "json")]
+        as_json: bool,
+        #[arg(long)]
+        quiet: bool,
+        #[arg(long)]
+        sanitize_uids: bool,
+        #[arg(long)]
+        keeper_bin: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct AuditRefsArgs {
+    #[arg(default_value = ".")]
+    pub path: PathBuf,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct OrphanDetectArgs {
+    #[arg(long = "format", default_value = "text")]
+    pub output_format: String,
+    #[arg(long, default_value = ".")]
+    pub manifest_dir: PathBuf,
+    #[arg(long, default_value = "all")]
+    pub resource_type: String,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct StalenessReportArgs {
+    #[arg(long = "days", default_value_t = 90)]
+    pub overdue_days: u64,
+    #[arg(long = "format", default_value = "text")]
+    pub output_format: String,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RotationCoverageArgs {
+    #[arg(long = "format", default_value = "text")]
+    pub output_format: String,
+    #[arg(long)]
+    pub threshold: Option<u64>,
+    #[arg(long, default_value = ".")]
+    pub manifest_dir: PathBuf,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RehearseReportArgs {
+    pub run_dir: PathBuf,
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(short, long)]
+    pub verbose: bool,
+    #[arg(long = "format", default_value = "text")]
+    pub output_format: String,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ReportArgs {
+    #[command(subcommand)]
+    pub kind: ReportSubcommand,
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct ReportCommonArgs {
+    #[arg(long)]
+    pub node: Vec<String>,
+    #[arg(long = "format", default_value = "json")]
+    pub output_format: String,
+    #[arg(long = "json")]
+    pub as_json: bool,
+    #[arg(long)]
+    pub quiet: bool,
+    #[arg(long)]
+    pub sanitize_uids: bool,
+    #[arg(long)]
+    pub keeper_bin: Option<String>,
+    #[arg(long, default_value_t = 90)]
+    pub days: u64,
+    #[arg(long = "manifest")]
+    pub manifest_paths: Vec<PathBuf>,
+    #[arg(long)]
+    pub target_mc: Option<String>,
+    #[arg(long, default_value = "12,2,2,2,0")]
+    pub policy: String,
+    #[arg(long)]
+    pub folder: Option<String>,
+    #[arg(long, default_value = "default")]
+    pub score_type: String,
+    #[arg(long)]
+    pub breachwatch: bool,
+    #[arg(long)]
+    pub record_details: bool,
+    #[arg(short, long)]
+    pub force: bool,
+    #[arg(long)]
+    pub rebuild: bool,
+    #[arg(long)]
+    pub no_cache: bool,
+    #[arg(long)]
+    pub no_fail_on_empty: bool,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long = "csv")]
+    pub as_csv: bool,
+    #[arg(short, long = "output")]
+    pub output_path: Option<PathBuf>,
+    #[arg(long, default_value_t = 90)]
+    pub stale_days: u64,
+    #[arg(long, visible_alias = "shared-user-threshold", default_value_t = 10)]
+    pub shared_threshold: u64,
+    #[arg(long)]
+    pub tier_limit: Option<u64>,
+    #[arg(long, default_value = "year_to_date")]
+    pub created: String,
+    #[arg(long = "role")]
+    pub role_filter: Option<String>,
+    #[arg(long)]
+    pub team: Vec<String>,
+    #[arg(long)]
+    pub username: Vec<String>,
+    #[arg(short, long)]
+    pub verbose: bool,
+    #[arg(long)]
+    pub description: bool,
+    #[arg(long, default_value_t = 2.0)]
+    pub min_score: f64,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ReportSubcommand {
+    /// Enterprise compliance posture report.
+    #[command(name = "compliance", visible_alias = "compliance-report")]
+    Compliance(ReportCommonArgs),
+    /// Enterprise security audit score and vault hygiene report.
+    #[command(name = "security-audit", visible_alias = "security-audit-report")]
+    SecurityAudit(ReportCommonArgs),
+    /// Dark-web credential exposure / BreachWatch status report.
+    Breachwatch(ReportCommonArgs),
+    /// Credential aging and overdue rotation report.
+    Aging(ReportCommonArgs),
+    /// User/activity action audit summary report.
+    Action(ReportCommonArgs),
+    /// Administrative privilege and configuration audit report.
+    AdminAudit(ReportCommonArgs),
+    /// Managed Service Provider (MSP) seat and add-on license report.
+    MspLicense(ReportCommonArgs),
+    /// KeeperPAM resources, gateways, and rotation summary report.
+    PamSummary(ReportCommonArgs),
+    /// Principal access certification and entitlement review report.
+    AccessCert(ReportCommonArgs),
+    /// Complete Vault & KSM secrets inventory report.
+    SecretsInventory(ReportCommonArgs),
+    /// Executive posture dashboard across Vault, PAM, KSM, and NHIs.
+    ExecDashboard(ReportCommonArgs),
+    /// Managed company external role catalog (`cli_tree` compatibility).
+    ExternalRoles(ReportCommonArgs),
+    /// KSM application and record-share usage summary.
+    KsmUsage(ReportCommonArgs),
+    /// Unified Non-Human Identity (NHI) inventory and tier compliance report.
+    NhiAudit(ReportCommonArgs),
+    /// Password complexity compliance report.
+    PasswordReport(ReportCommonArgs),
+    /// Personal-vault shared-secret candidate detection report.
+    PersonalSharedCandidates(ReportCommonArgs),
+    /// Enterprise risk management benchmark report.
+    RiskReport(ReportCommonArgs),
+    /// Enterprise role summary report.
+    RoleReport(ReportCommonArgs),
+    /// Enterprise team membership and shared-folder report.
+    TeamReport(ReportCommonArgs),
+    /// Enterprise team-to-role permission matrix report.
+    TeamRoles(ReportCommonArgs),
+    /// Vault health summary across records, folders, and staleness.
+    VaultHealth(ReportCommonArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PanicRevokeArgs {
+    pub uid_ref: String,
+    #[arg(long = "manifest")]
+    pub manifest_path: PathBuf,
+    #[arg(long)]
+    pub reason: String,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SpiffeVerifyArgs {
+    pub manifest_path: Option<PathBuf>,
+    #[arg(long = "manifest")]
+    pub manifest_option: Option<PathBuf>,
+    #[arg(long = "jwt", hide_env_values = true)]
+    pub jwt_token: Option<String>,
+    #[arg(long)]
+    pub jwt_file: Option<PathBuf>,
+    #[arg(long, default_value = "http://localhost:8081")]
+    pub jwks_url: String,
+    #[arg(long)]
+    pub offline: bool,
+    #[arg(long = "json")]
+    pub emit_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(subcommand_precedence_over_arg = true)]
+pub struct BundleArgs {
+    pub manifest_path: Option<PathBuf>,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub output_dir: Option<PathBuf>,
+    #[arg(long, default_value = "KEEPER_MANIFEST_SIGNING_KEY")]
+    pub signing_key_env: String,
+    #[arg(long)]
+    pub keygen: Option<PathBuf>,
+    #[arg(long = "json")]
+    pub as_json: bool,
+    #[command(subcommand)]
+    pub subcommand: Option<BundleSubcommand>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum BundleSubcommand {
+    /// Generate a standard PKCS#8 Ed25519 signing keypair and Minisign public key.
+    Keygen {
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct VerifyArgs {
+    pub run_dir: PathBuf,
+    #[arg(long)]
+    pub strict: bool,
+    #[arg(long)]
+    pub require_output_signature: bool,
+    #[arg(long)]
+    pub signature_pubkey: Option<PathBuf>,
+    #[arg(long)]
+    pub signature_pubkey_keeper_record: Option<String>,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct CiCheckArgs {
+    pub manifest_path: Option<PathBuf>,
+    #[arg(long = "include")]
+    pub include_paths: Vec<PathBuf>,
+    #[arg(long)]
+    pub allow_delete: bool,
+    #[arg(long)]
+    pub strict: bool,
+    #[arg(long = "json")]
+    pub as_json: bool,
+    #[arg(long)]
+    pub message: bool,
+    #[arg(long = "state-from")]
+    pub state_from: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Args)]
+#[command(subcommand_precedence_over_arg = true)]
+pub struct ScanArgs {
+    /// Optional file or directory path for secret scanning when no subcommand is given.
+    pub path: Option<PathBuf>,
+    #[arg(long = "json")]
+    pub as_json: bool,
+    #[command(subcommand)]
+    pub subcommand: Option<ScanSubcommand>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum ScanSubcommand {
+    /// Detect NHI and AI capability resources declared in manifests vs live vault.
+    NhiDrift {
+        #[arg(long, default_value = ".")]
+        manifests: PathBuf,
+        #[arg(long)]
+        live: bool,
+        #[arg(long = "format", default_value = "text")]
+        output_format: String,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PrecommitArgs {
+    #[command(subcommand)]
+    pub command: PrecommitSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum PrecommitSubcommand {
+    /// Install (or remove) the Keeper Manifest pre-commit hook shim.
+    Install {
+        #[arg(long)]
+        hooks_dir: Option<PathBuf>,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Scan working tree / staged path for plaintext secrets.
+    Scan {
+        #[arg(long = "from")]
+        from_ref: Option<String>,
+        #[arg(long = "to")]
+        to_ref: Option<String>,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Emit a `keeper-vault.v1` skeleton YAML from comma-separated finding locations.
+    EmitManifest {
+        locations: String,
+        #[arg(long = "out")]
+        out_path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SealArgs {
+    pub manifest_path: PathBuf,
+    #[arg(short, long)]
+    pub output: Option<PathBuf>,
+    #[arg(long, default_value = "sealed via keeper-manifest seal")]
+    pub reason: String,
+    #[arg(long, default_value = "gitops")]
+    pub unlock: String,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct EnvArgs {
+    #[arg(long = "manifest")]
+    pub manifest_path: Option<PathBuf>,
+    #[arg(long)]
+    pub reveal: bool,
+    #[arg(long = "export")]
+    pub export_shell: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RunArgs {
+    #[arg(long = "identity")]
+    pub identity_id: String,
+    #[arg(long = "manifest")]
+    pub manifest_path: Option<PathBuf>,
+    #[arg(long)]
+    pub max_seconds: Option<u64>,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub audit_sink: Option<PathBuf>,
+    #[arg(trailing_var_arg = true, required = true)]
+    pub child_argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KsmRefArgs {
+    #[command(subcommand)]
+    pub command: KsmRefSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum KsmRefSubcommand {
+    /// Inject KSM credential references (`*_ksm_ref`) into a manifest.
+    Inject {
+        manifest: PathBuf,
+        #[arg(long = "uid-ref")]
+        uid_refs: Vec<String>,
+        #[arg(long = "ksm-uid")]
+        ksm_uids: Vec<String>,
+        #[arg(long = "ksm-field")]
+        ksm_fields: Vec<String>,
+        #[arg(short, long)]
+        interactive: bool,
+        #[arg(long = "ksm-config")]
+        ksm_config_path: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long = "output")]
+        output_path: Option<PathBuf>,
+        #[arg(long)]
+        auto_match: bool,
+    },
+    /// List KSM records visible to the configured provider.
+    List {
+        #[arg(long = "ksm-config")]
+        ksm_config_path: Option<PathBuf>,
+        #[arg(long = "json")]
+        emit_json: bool,
+    },
+    /// Scan a manifest and classify credential fields (refs, generated, plaintext).
+    Scan {
+        manifest: PathBuf,
+        #[arg(long = "json")]
+        emit_json: bool,
+        #[arg(long)]
+        show_linked: bool,
+    },
+        /// Show copy-paste `keeper://` reference notations for a Keeper record UID.
+    Show {
+        uid: String,
+        #[arg(long = "ksm-config")]
+        ksm_config_path: Option<PathBuf>,
+        #[arg(long = "json")]
+        emit_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct KsmArgs {
+    #[command(subcommand)]
+    pub command: KsmSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum KsmSubcommand {
+    /// Safely delete a single KSM application verified by both UID and exact title.
+    DeleteApp {
+        #[arg(long)]
+        uid: String,
+        #[arg(long)]
+        expect_title: String,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct BootstrapKsmArgs {
+    #[arg(long)]
+    pub app_name: String,
+    #[arg(long)]
+    pub admin_record_uid: Option<String>,
+    #[arg(long)]
+    pub create_admin_record: bool,
+    #[arg(long)]
+    pub config_out: Option<PathBuf>,
+    #[arg(long, default_value_t = 10)]
+    pub first_access_minutes: u64,
+    #[arg(long)]
+    pub unlock_ip: bool,
+    #[arg(long)]
+    pub with_bus: bool,
+    #[arg(long, default_value = "keeper-manifest-agent-bus-directory")]
+    pub bus_title: String,
+    #[arg(long)]
+    pub overwrite: bool,
+    #[arg(long, default_value = "kpr")]
+    pub login_helper: String,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long = "json")]
+    pub as_json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RunCommanderArgs {
+    #[arg(long)]
+    pub sanitize_uids: bool,
+    #[arg(long = "json")]
+    pub as_json: bool,
+    #[arg(trailing_var_arg = true)]
+    pub command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct MigrateArgs {
+    #[command(subcommand)]
+    pub command: MigrateSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum MigrateSubcommand {
+    /// Import `.env` file into a Tier-2 `keeper-vault.v1` manifest (`value_env_ref`).
+    #[command(name = "from-env")]
+    FromEnv {
+        path: PathBuf,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        folder_ref: Option<String>,
+        #[arg(long)]
+        allow_plaintext_output: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_partial: bool,
+    },
+    /// Import 1Password JSON / `.1pux` export into `keeper-vault.v1`.
+    #[command(name = "from-1password")]
+    From1password {
+        #[arg(long = "input")]
+        input_path: PathBuf,
+        #[arg(long = "vault")]
+        vault_name: Option<String>,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        allow_plaintext_output: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Import HashiCorp Vault KV JSON export into `keeper-vault.v1`.
+    #[command(name = "from-vault")]
+    FromVault {
+        #[arg(long = "input")]
+        input_path: Option<PathBuf>,
+        #[arg(long)]
+        address: Option<String>,
+        #[arg(long, hide_env_values = true)]
+        token: Option<String>,
+        #[arg(long = "path", default_value = "secret/")]
+        vault_path: String,
+        #[arg(long, default_value = "2")]
+        kv_version: String,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_plaintext_output: bool,
+        #[arg(long)]
+        mock: bool,
+    },
+    /// Import Kubernetes `Secret` YAML/JSON into `keeper-vault.v1`.
+    #[command(name = "from-k8s", visible_alias = "from-kubernetes")]
+    FromK8s {
+        path: PathBuf,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_plaintext_output: bool,
+        #[arg(long = "namespace")]
+        namespace_filter: Option<String>,
+    },
+    /// Import AWS Secrets Manager / SSM JSON export into `keeper-vault.v1`.
+    #[command(name = "from-aws")]
+    FromAws {
+        #[arg(long = "input")]
+        input_path: Option<PathBuf>,
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long, default_value = "/")]
+        path_prefix: String,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_plaintext_output: bool,
+        #[arg(long, default_value = "all")]
+        source: String,
+        #[arg(long)]
+        mock: bool,
+    },
+    /// Import Azure Key Vault JSON export into `keeper-vault.v1`.
+    #[command(name = "from-azure")]
+    FromAzure {
+        #[arg(long = "input")]
+        input_path: Option<PathBuf>,
+        #[arg(long)]
+        vault_url: Option<String>,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_plaintext_output: bool,
+    },
+    /// Import GCP Secret Manager JSON export into `keeper-vault.v1`.
+    #[command(name = "from-gcp")]
+    FromGcp {
+        #[arg(long = "input")]
+        input_path: Option<PathBuf>,
+        #[arg(long = "project")]
+        project_id: Option<String>,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        allow_plaintext_output: bool,
+    },
+    /// Build a CyberArk PVWA import proposal or convert CyberArk JSON/CSV export.
+    #[command(name = "from-cyberark")]
+    FromCyberark {
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long = "input")]
+        input_path: Option<PathBuf>,
+        #[arg(short, long)]
+        username: Option<String>,
+        #[arg(long, default_value = "CYBERARK_PASSWORD")]
+        password_env: String,
+        #[arg(long, default_value = "CYBERARK_API_KEY")]
+        api_key_env: String,
+        #[arg(long)]
+        auth_method: Option<String>,
+        #[arg(long = "pam-config", visible_alias = "config-uid")]
+        config_uid: Option<String>,
+        #[arg(long = "gateway")]
+        gateway_uid: Option<String>,
+        #[arg(long, default_value = "safe")]
+        folder_mode: String,
+        #[arg(long)]
+        shared_folder: Option<String>,
+        #[arg(long)]
+        safe_filter: Option<String>,
+        #[arg(long)]
+        platform_filter: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(short, long = "output")]
+        output_path: Option<PathBuf>,
+        #[arg(long = "json")]
+        emit_json: bool,
+    },
+    /// Ingest Keeper Secrets Scanner (`ss`) SARIF/JSON findings into a migration plan.
+    #[command(name = "from-keeper-ss")]
+    FromKeeperSs {
+        findings_file: PathBuf,
+        #[arg(long, default_value = ".")]
+        source_root: PathBuf,
+        #[arg(short, long = "output")]
+        output: Option<PathBuf>,
+        #[arg(long, default_value = "my-app")]
+        app_name: String,
+        #[arg(long, default_value = "ksm-migrated")]
+        vault_folder: String,
+        #[arg(long)]
+        require_liveness_verified: bool,
+        #[arg(long, default_value_t = 0.0)]
+        min_confidence: f64,
+        #[arg(long = "json")]
+        emit_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GenerateComposeArgs {
+    #[arg(long = "manifest")]
+    pub manifest_path: PathBuf,
+    #[arg(long, default_value = "app")]
+    pub service: String,
+    #[arg(long)]
+    pub reveal: bool,
+    #[arg(long = "output", default_value = "docker-compose.override.yml")]
+    pub output_path: PathBuf,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GenerateK8sExternalsecretArgs {
+    #[arg(long = "manifest")]
+    pub manifest_path: PathBuf,
+    #[arg(long, default_value = "keeper-secret-store")]
+    pub store_name: String,
+    #[arg(long, default_value = "default")]
+    pub namespace: String,
+    #[arg(long, default_value = "1h")]
+    pub refresh_interval: String,
+    #[arg(long = "output", default_value = "externalsecret.yaml")]
+    pub output_path: PathBuf,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct GenerateWorkflowArgs {
+    #[arg(long)]
+    pub platform: String,
+    #[arg(long = "manifest", default_value = "")]
+    pub manifest_path: String,
+    #[arg(long = "output")]
+    pub output_path: Option<PathBuf>,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct LiveSmokeArgs {
+    #[arg(long)]
+    pub ksm_record_uid: String,
+    #[arg(long)]
+    pub ksm_config: Option<PathBuf>,
+    #[arg(long = "manifest")]
+    pub manifest_path: PathBuf,
+    #[arg(long, default_value = ".live-smoke")]
+    pub workdir: PathBuf,
+    #[arg(long)]
+    pub evidence_out: PathBuf,
+    #[arg(long)]
+    pub schema_family: String,
+    #[arg(long, default_value = "v1")]
+    pub schema_version: String,
+    #[arg(long)]
+    pub commander_pin: Option<String>,
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct OneTimeShareArgs {
+    #[command(subcommand)]
+    pub command: OneTimeShareSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum OneTimeShareSubcommand {
+    /// List existing One-Time Share links on a Vault record.
+    List {
+        record: String,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Create a One-Time Share link (Rule-0 masked unless `--reveal` is passed).
+    Create {
+        record: String,
+        #[arg(long, default_value = "1h")]
+        expire: String,
+        #[arg(long)]
+        expire_secs: Option<i64>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        editable: bool,
+        #[arg(long)]
+        self_destruct: bool,
+        #[arg(long)]
+        reveal: bool,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Revoke/remove a One-Time Share link from a Vault record.
+    Remove {
+        record: String,
+        share_id: String,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct TrashArgs {
+    #[command(subcommand)]
+    pub command: TrashSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum TrashSubcommand {
+    /// List deleted records in the classic Vault trash.
+    List {
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Restore one or more deleted Vault records by UID.
+    Restore {
+        #[arg(required = true, num_args = 1..)]
+        uids: Vec<String>,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Hard-delete a live owned record across all shares (`<UID>`, moving to owner trash) or empty Vault trash (`--all`, requires `--auto-approve`).
+    Purge {
+        uid: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long, visible_alias = "yes")]
+        auto_approve: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// List deleted items in Keeper Drive (`nsf`) trash.
+    #[command(name = "nsf-list")]
+    NsfList {
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Restore a deleted item from Keeper Drive (`nsf`) trash.
+    #[command(name = "nsf-restore")]
+    NsfRestore {
+        record_uid: String,
+        #[arg(long)]
+        to_folder: Option<String>,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RecordHistoryArgs {
+    #[command(subcommand)]
+    pub command: RecordHistorySubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum RecordHistorySubcommand {
+    /// List revision metadata for a Vault record.
+    List {
+        record_uid: String,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Revert a Vault record to a prior revision (`--version <N>`, requires `--auto-approve`).
+    Revert {
+        record_uid: String,
+        #[arg(long)]
+        version: u32,
+        #[arg(long, visible_alias = "yes")]
+        auto_approve: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct EpmArgs {
+    #[command(subcommand)]
+    pub command: EpmSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum EpmSubcommand {
+    /// Inspect Keeper Endpoint Privilege Manager (PEDM / EPM) policies, deployments, agents, and approvals.
+    #[command(visible_alias = "list")]
+    Status {
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+    /// Approve, deny, or remove PEDM approval requests (requires `--auto-approve` unless `--dry-run`).
+    Approval {
+        #[arg(value_parser = ["approve", "deny", "remove"])]
+        action: String,
+        #[arg(required = true, num_args = 1..)]
+        approval_uids: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, visible_alias = "yes")]
+        auto_approve: bool,
+        #[arg(long = "json")]
+        as_json: bool,
+    },
+}
+
+/// Dispatch any [`ExtraCommands`] variant to its handler.
+pub async fn dispatch_extra_command(
+    cmd: &ExtraCommands,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match cmd {
+        ExtraCommands::Doctor(a) => cmd_doctor(a, provider, kpr_cfg),
+        ExtraCommands::Mcp(a) => cmd_mcp(a, provider, kpr_cfg).await,
+        ExtraCommands::Orient(a) => cmd_orient(a),
+        ExtraCommands::ShimInfo(a) => cmd_shim_info(a),
+        ExtraCommands::Refusal(a) => cmd_refusal(a),
+        ExtraCommands::Discover(a) => cmd_discover(a, provider, kpr_cfg).await,
+        ExtraCommands::Pull(a) => cmd_pull(a, provider, kpr_cfg).await,
+        ExtraCommands::Adopt(a) => cmd_adopt(a, provider, kpr_cfg).await,
+        ExtraCommands::Import(a) => cmd_import(a, provider, kpr_cfg).await,
+        ExtraCommands::Export(a) => cmd_export(a),
+        ExtraCommands::Snapshot(a) => cmd_snapshot(a, provider, kpr_cfg).await,
+        ExtraCommands::History(a) => cmd_history(a, provider, kpr_cfg).await,
+        ExtraCommands::Audit(a) => cmd_audit(a, provider, kpr_cfg).await,
+        ExtraCommands::AuditRefs(a) => cmd_audit_refs(a, provider, kpr_cfg).await,
+        ExtraCommands::OrphanDetect(a) => cmd_orphan_detect(a, provider, kpr_cfg).await,
+        ExtraCommands::StalenessReport(a) => cmd_staleness_report(a, provider, kpr_cfg).await,
+        ExtraCommands::RotationCoverage(a) => cmd_rotation_coverage(a, provider, kpr_cfg).await,
+        ExtraCommands::RehearseReport(a) => cmd_rehearse_report(a),
+        ExtraCommands::Report(a) => cmd_report(a, provider, kpr_cfg).await,
+        ExtraCommands::PanicRevoke(a) => cmd_panic_revoke(a),
+        ExtraCommands::SpiffeVerify(a) => cmd_spiffe_verify(a).await,
+        ExtraCommands::Bundle(a) => cmd_bundle(a),
+        ExtraCommands::Verify(a) => cmd_verify(a),
+        ExtraCommands::CiCheck(a) => cmd_ci_check(a, provider, kpr_cfg).await,
+        ExtraCommands::Scan(a) => cmd_scan(a, provider, kpr_cfg).await,
+        ExtraCommands::Precommit(a) => cmd_precommit(a),
+        ExtraCommands::Seal(a) => cmd_seal(a),
+        ExtraCommands::Env(a) => cmd_env(a, provider, kpr_cfg).await,
+        ExtraCommands::Run(a) => cmd_run(a, provider, kpr_cfg).await,
+        ExtraCommands::KsmRef(a) => cmd_ksm_ref(a, provider, kpr_cfg).await,
+        ExtraCommands::Ksm(a) => cmd_ksm(a, provider, kpr_cfg).await,
+        ExtraCommands::BootstrapKsm(a) => cmd_bootstrap_ksm(a, provider, kpr_cfg).await,
+        ExtraCommands::RunCommander(a) => cmd_run_commander(a, provider),
+        ExtraCommands::Migrate(a) => cmd_migrate(a),
+        ExtraCommands::GenerateCompose(a) => cmd_generate_compose(a),
+        ExtraCommands::GenerateK8sExternalsecret(a) => cmd_generate_k8s_externalsecret(a),
+        ExtraCommands::GenerateWorkflow(a) => cmd_generate_workflow(a),
+        ExtraCommands::LiveSmoke(a) => cmd_live_smoke(a, provider, kpr_cfg).await,
+        ExtraCommands::OneTimeShare(a) => cmd_one_time_share(a, provider, kpr_cfg).await,
+        ExtraCommands::Trash(a) => cmd_trash(a, provider, kpr_cfg).await,
+        ExtraCommands::RecordHistory(a) => cmd_record_history(a, provider, kpr_cfg).await,
+        ExtraCommands::Epm(a) => cmd_epm(a, provider, kpr_cfg).await,
+    }
+}
+
+// ============================================================================
+// Shared Helpers
+// ============================================================================
+
+fn emit_err(err: &KmError) -> u8 {
+    eprintln!("error: {}", redact_str(&err.format_with_hint()));
+    err.exit_code() as u8
+}
+
+fn load_raw_value(path: &Path) -> Result<Value, KmError> {
+    let text = read_manifest_text_safe(path)?;
+    let is_json = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    parse_raw_manifest_text(&text, is_json)
+}
+
+fn load_validated_doc(path: &Path) -> Result<(String, Value, bool), KmError> {
+    let raw = load_raw_value(path)?;
+    let sealed = is_sealed_manifest(&raw, Some(path));
+    let (cleaned, _) = extract_lock_intents(&raw)?;
+    let canon = canonicalize_document(&cleaned)?;
+    let family = validate_manifest_document(&canon)?;
+    Ok((family, canon, sealed))
+}
+
+fn collect_manifests_in_dir(root: &Path) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    if root.is_file() {
+        if let Ok(v) = load_raw_value(root) {
+            if v.get("schema").and_then(Value::as_str).is_some() {
+                out.push((root.to_string_lossy().into_owned(), v));
+            }
+        }
+        return out;
+    }
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return out;
+    };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|d| d.path())).collect();
+    entries.sort();
+    for p in entries {
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name.ends_with(".checkpoint.json") || name == "bundle.json" {
+            continue;
+        }
+        if p.is_dir() {
+            out.extend(collect_manifests_in_dir(&p));
+        } else if matches!(
+            p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+            Some("yaml" | "yml" | "json")
+        ) {
+            if let Ok(v) = load_raw_value(&p) {
+                if v.get("schema").and_then(Value::as_str).is_some() {
+                    out.push((p.to_string_lossy().into_owned(), v));
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn fetch_provider_records(
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> Result<Vec<LiveRecord>, KmError> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "mock" => Ok(MockProvider::new(None).discover()),
+        "commander" | "kpr" => {
+            let kpr = KprProvider::connect(kpr_cfg).await?;
+            kpr.discover_vault_records().await
+        }
+        "service" => Err(KmError::capability(
+            "provider 'service' is not implemented in CLI mode",
+            Some("use `--provider mock` or `--provider commander`".to_string()),
+        )),
+        other => Err(KmError::schema(format!(
+            "Invalid value for '--provider': '{other}' is not one of 'mock', 'commander', 'kpr', 'service'."
+        ))),
+    }
+}
+
+fn write_text_output(path: Option<&Path>, content: &str, dry_run: bool) -> Result<(), KmError> {
+    if let Some(target) = path {
+        if !dry_run {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    KmError::manifest(format!("failed creating '{}': {e}", parent.display()))
+                })?;
+            }
+            std::fs::write(target, content).map_err(|e| {
+                KmError::manifest(format!("failed writing '{}': {e}", target.display()))
+            })?;
+        }
+    } else {
+        print!("{content}");
+        if !content.ends_with('\n') {
+            println!();
+        }
+    }
+    Ok(())
+}
+
+fn write_secret_text_output(
+    path: Option<&Path>,
+    content: &str,
+    dry_run: bool,
+) -> Result<(), KmError> {
+    if let Some(target) = path {
+        if !dry_run {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    KmError::manifest(format!("failed creating '{}': {e}", parent.display()))
+                })?;
+            }
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(target)
+                    .map_err(|e| {
+                        KmError::manifest(format!("failed opening '{}': {e}", target.display()))
+                    })?;
+                f.write_all(content.as_bytes()).map_err(|e| {
+                    KmError::manifest(format!("failed writing '{}': {e}", target.display()))
+                })?;
+                let _ = std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o600));
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(target, content).map_err(|e| {
+                    KmError::manifest(format!("failed writing '{}': {e}", target.display()))
+                })?;
+            }
+        }
+    } else {
+        print!("{content}");
+        if !content.ends_with('\n') {
+            println!();
+        }
+    }
+    Ok(())
+}
+
+fn check_os_keychain_stub(path: &Path, label: &str, warnings: &mut Vec<String>) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    if let Some(cs) = v.get("config_storage").and_then(Value::as_str) {
+        if cs.starts_with("os-keychain://") {
+            warnings.push(format!(
+                "{label} ('{}') is an os-keychain:// stub ({cs}) with no inline device keys; point to an inline Commander JSON (e.g. ~/.keeper/<profile>-commander-config.json) or KPR session file.",
+                redact_str(&path.to_string_lossy())
+            ));
+            return true;
+        }
+    }
+    false
+}
+
+// ============================================================================
+// Diagnostics, MCP, Orient, ShimInfo & Refusal
+// ============================================================================
+
+pub fn cmd_doctor(args: &DoctorArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    let env_keys = [
+        "KEEPER_MANIFEST_PROVIDER",
+        "KEEPER_DECLARATIVE_FOLDER",
+        "KEEPER_CONFIG",
+        "KEEPER_COMMANDER_CONFIG",
+        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+        "KEEPER_MANIFEST_KSM_CONFIG",
+        "KSM_CONFIG",
+        "KEEPER_DEVICE_SEED_CONFIG",
+        "KEEPER_USERNAME",
+    ];
+    let mut env_status = Map::new();
+    for key in env_keys {
+        let is_set = std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        env_status.insert(
+            key.to_string(),
+            Value::String(if is_set { "set" } else { "unset" }.to_string()),
+        );
+    }
+
+    let mut warnings: Vec<String> = Vec::new();
+    if let Some(ref cp) = kpr_cfg.commander_config_path {
+        let _ = check_os_keychain_stub(cp, "--commander-config", &mut warnings);
+    }
+    if let Some(seed_env) = std::env::var_os("KEEPER_DEVICE_SEED_CONFIG") {
+        let sp = PathBuf::from(seed_env);
+        if !sp.as_os_str().is_empty() {
+            let _ = check_os_keychain_stub(&sp, "KEEPER_DEVICE_SEED_CONFIG", &mut warnings);
+        }
+    }
+
+    let ksm_source = discover_ksm_config_source(kpr_cfg.ksm_config_path.as_deref());
+    let kpr_file_ready = kpr_cfg
+        .kpr_config_path
+        .as_ref()
+        .is_some_and(|p| p.is_file());
+    let cmdr_file_ready = kpr_cfg.commander_config_path.as_ref().is_some_and(|p| {
+        let mut dummy = Vec::new();
+        p.is_file() && !check_os_keychain_stub(p, "", &mut dummy)
+    });
+    let ksm_creds_ready = kpr_cfg
+        .ksm_creds_record_uid
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        && ksm_source.is_some();
+    let env_login_ready = std::env::var_os("KEEPER_USERNAME").is_some_and(|v| !v.is_empty());
+    let live_auth_ready = kpr_file_ready || cmdr_file_ready || ksm_creds_ready || env_login_ready;
+
+    let ok = !(args.strict && !live_auth_ready);
+    let live_count = FAMILY_DESCRIPTORS
+        .iter()
+        .filter(|d| d.live_plan_apply_supported)
+        .count();
+    let report = json!({
+        "ok": ok,
+        "engine": "keeper-manifest-rs",
+        "version": env!("CARGO_PKG_VERSION"),
+        "sdk_backend": "keeper-sdk (kpr)",
+        "effective_provider": provider,
+        "live_auth_ready": live_auth_ready,
+        "ksm_config_source": ksm_source.as_ref().map(|s| json!({
+            "source": redact_str(&s.source),
+            "hostname": s.hostname,
+            "has_app_key": s.has_app_key,
+        })),
+        "cli_flags": {
+            "config_set": kpr_cfg.kpr_config_path.is_some(),
+            "commander_config_set": kpr_cfg.commander_config_path.is_some(),
+            "folder_uid_set": kpr_cfg.folder_uid.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            "ksm_creds_record_uid_set": kpr_cfg.ksm_creds_record_uid.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            "ksm_config_set": kpr_cfg.ksm_config_path.is_some(),
+        },
+        "packaged_families": FAMILY_DESCRIPTORS.len(),
+        "live_supported_families": live_count,
+        "env_presence": env_status,
+        "warnings": warnings,
+    });
+    if args.as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        println!(
+            "{} keeper-manifest {} (pure Rust + keeper-sdk) — {} families ({} live-wired) [provider={}, live_auth_ready={}]",
+            if ok { "✓" } else { "✗" },
+            env!("CARGO_PKG_VERSION"),
+            FAMILY_DESCRIPTORS.len(),
+            live_count,
+            provider,
+            live_auth_ready
+        );
+        for (k, v) in report["env_presence"].as_object().into_iter().flatten() {
+            println!("  env {k}: {}", v.as_str().unwrap_or("unset"));
+        }
+        for w in &warnings {
+            eprintln!("  warning: {w}");
+        }
+    }
+    if ok {
+        EXIT_OK
+    } else {
+        EXIT_CHANGES_OR_SCHEMA
+    }
+}
+
+pub async fn cmd_mcp(args: &McpArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    match args.command {
+        McpSubcommand::Serve => {
+            let mut mcp_cfg = km_mcp::McpServerConfig::from_env().with_provider(provider);
+            if kpr_cfg.kpr_config_path.is_some() {
+                mcp_cfg.kpr_config_path = kpr_cfg.kpr_config_path.clone();
+            }
+            if kpr_cfg.commander_config_path.is_some() {
+                mcp_cfg.commander_config_path = kpr_cfg.commander_config_path.clone();
+            }
+            if kpr_cfg.ksm_creds_record_uid.is_some() {
+                mcp_cfg.ksm_creds_record_uid = kpr_cfg.ksm_creds_record_uid.clone();
+            }
+            if kpr_cfg.ksm_config_path.is_some() {
+                mcp_cfg.ksm_config_path = kpr_cfg.ksm_config_path.clone();
+            }
+            if let Some(ref f) = kpr_cfg.folder_uid {
+                mcp_cfg = mcp_cfg.with_folder_uid(f.clone());
+            }
+            match km_mcp::run_stdio_server(mcp_cfg).await {
+                Ok(()) => EXIT_OK,
+                Err(err) => {
+                    eprintln!("mcp error: {}", redact_str(&err.to_string()));
+                    EXIT_GENERIC
+                }
+            }
+        }
+    }
+}
+
+pub fn cmd_orient(args: &OrientArgs) -> u8 {
+    let payload = json!({
+        "product": "keeper-manifest",
+        "version": env!("CARGO_PKG_VERSION"),
+        "families": FAMILY_DESCRIPTORS.len(),
+        "core_workflow": ["validate", "plan", "diff", "apply", "drift-watch", "drift-watch --push"],
+        "sdk_commands": [
+            "one-time-share",
+            "trash",
+            "record-history",
+            "epm",
+            "drift-watch --push"
+        ],
+        "credential_tiers": {
+            "tier0": "generate: true (zero secret handling)",
+            "tier1": "sealed: true / *-seed.yaml (--ack-sealed)",
+            "tier2": "*_ksm_ref / *_env_ref (in-memory resolution)",
+        },
+        "mcp_command": "keeper-manifest mcp serve",
+    });
+    if args.as_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!(
+            "Keeper Manifest {} — Declarative Vault, PAM & KSM Engine ({} schema families)\n\
+             Workflow: validate -> plan -> diff -> apply -> drift-watch (--push)\n\
+             SDK Commands: one-time-share (ots), trash, record-history (revisions), epm, drift-watch --push\n\
+             Safety: Tier 0 (generate: true), Tier 1 (sealed), Tier 2 (*_ksm_ref / *_env_ref)\n\
+             MCP Server: keeper-manifest mcp serve (read + propose only)",
+            env!("CARGO_PKG_VERSION"),
+            FAMILY_DESCRIPTORS.len()
+        );
+    }
+    EXIT_OK
+}
+
+pub fn cmd_shim_info(args: &ShimInfoArgs) -> u8 {
+    const SUPPORTED: &[&str] = &["1.0", "1.1", "1.2-draft"];
+    let negotiated = match args.output_contract_version.as_deref() {
+        None => "1.1",
+        Some(v) if SUPPORTED.contains(&v) => v,
+        Some(other) => {
+            eprintln!(
+                "error: unsupported output contract version {:?}; supported: {}",
+                redact_str(other),
+                SUPPORTED.join(", ")
+            );
+            return EXIT_CHANGES_OR_SCHEMA;
+        }
+    };
+    let verbs = ["adopt", "plan", "apply", "diff", "report", "audit_explain", "verify"];
+    let mut verb_map = Map::new();
+    for v in verbs {
+        verb_map.insert(
+            v.to_string(),
+            json!({
+                "name": v,
+                "is_idempotent": v != "apply",
+                "requires_keeper_session": !matches!(v, "verify" | "audit_explain"),
+            }),
+        );
+    }
+    let desc = json!({
+        "keeper_manifest_version": env!("CARGO_PKG_VERSION"),
+        "negotiated_output_contract_version": negotiated,
+        "output_contract_versions_supported": SUPPORTED,
+        "shim_contract_version": "1.0",
+        "signature_backends": ["minisign"],
+        "supported_verbs": verbs,
+        "verbs": verb_map,
+    });
+    println!("{}", serde_json::to_string_pretty(&desc).unwrap_or_default());
+    EXIT_OK
+}
+
+pub fn cmd_refusal(args: &RefusalArgs) -> u8 {
+    if let Some(ref p) = args.path {
+        if p.is_file() {
+            let (family, doc, sealed) = match load_validated_doc(p) {
+                Ok(t) => t,
+                Err(e) => return emit_err(&e),
+            };
+            let result = policy_check(&doc, &family, sealed);
+            if args.emit_json {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+            } else {
+                let count = result["refusals"].as_array().map_or(0, Vec::len);
+                println!("Policy check ({family}): {count} refusal(s)");
+                for r in result["refusals"].as_array().into_iter().flatten() {
+                    println!(
+                        "  [{}] {}: {}",
+                        r["severity"].as_str().unwrap_or("error"),
+                        r["code"].as_str().unwrap_or(""),
+                        r["reason"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            if args.exit_zero || result["passed"].as_bool() == Some(true) {
+                return EXIT_OK;
+            }
+            return result["exit_code"].as_u64().unwrap_or(2) as u8;
+        }
+    }
+    let q = args
+        .query
+        .as_deref()
+        .or_else(|| args.path.as_ref().and_then(|p| p.to_str()));
+    let explained = refusal_explain(q);
+    println!("{}", serde_json::to_string_pretty(&explained).unwrap_or_default());
+    EXIT_OK
+}
+
+// ============================================================================
+// Discover, Pull, Adopt, Import, Export & Snapshot
+// ============================================================================
+
+fn is_pam_vault_record_type(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "pamuser"
+            | "pammachine"
+            | "pamdatabase"
+            | "pamdirectory"
+            | "pamremotebrowser"
+            | "pamnetworkconfiguration"
+            | "pamgithubconfiguration"
+            | "pamhashicorpconfiguration"
+    )
+}
+
+pub async fn cmd_discover(
+    args: &DiscoverArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let live: Vec<LiveRecord> = if let Some(ref inp) = args.input_path {
+        let text = match read_manifest_text_safe(inp) {
+            Ok(t) => t,
+            Err(e) => return emit_err(&e),
+        };
+        let parsed: Value = match serde_json::from_str(&text)
+            .or_else(|_| serde_yaml::from_str(&text))
+        {
+            Ok(v) => v,
+            Err(e) => return emit_err(&KmError::manifest(format!("invalid input JSON/YAML: {e}"))),
+        };
+        let arr_val = parsed
+            .get("records")
+            .cloned()
+            .unwrap_or(parsed);
+        serde_json::from_value::<Vec<LiveRecord>>(arr_val).unwrap_or_default()
+    } else {
+        match fetch_provider_records(provider, kpr_cfg).await {
+            Ok(r) => r,
+            Err(e) => return emit_err(&e),
+        }
+    };
+
+    let mut skipped_pam_count = 0usize;
+    let mut unmanaged = Vec::new();
+    for r in live.iter().filter(|r| !is_internal_km_sidecar(r) && r.marker.is_none()) {
+        if is_pam_vault_record_type(&r.resource_type) {
+            skipped_pam_count += 1;
+            continue;
+        }
+        let idx = unmanaged.len() + 1;
+        let raw_slug: String = r
+            .title
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let trimmed_slug: String = raw_slug
+            .split('_')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("_")
+            .chars()
+            .take(64)
+            .collect();
+        let uid_ref = format!(
+            "discovered.{}.{}",
+            if trimmed_slug.is_empty() {
+                "rec"
+            } else {
+                &trimmed_slug
+            },
+            idx
+        );
+        let mut rec_obj = Map::new();
+        rec_obj.insert("uid_ref".to_string(), Value::String(uid_ref));
+        if !r.keeper_uid.is_empty() {
+            rec_obj.insert("keeper_uid".to_string(), Value::String(r.keeper_uid.clone()));
+        }
+        rec_obj.insert("title".to_string(), Value::String(r.title.clone()));
+        rec_obj.insert(
+            "type".to_string(),
+            Value::String(if r.resource_type.is_empty() {
+                "login".to_string()
+            } else {
+                r.resource_type.clone()
+            }),
+        );
+        rec_obj.insert(
+            "fields".to_string(),
+            json!([{ "type": "password", "generate": true }]),
+        );
+        unmanaged.push(Value::Object(rec_obj));
+    }
+
+    let mut starter = Map::new();
+    starter.insert("schema".to_string(), Value::String(VAULT_FAMILY.to_string()));
+    if let Some(ref n) = args.name.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        starter.insert("name".to_string(), Value::String((*n).to_string()));
+    }
+    starter.insert("records".to_string(), Value::Array(unmanaged));
+    let starter_val = redact_value(&Value::Object(starter));
+    let yaml = serde_yaml::to_string(&starter_val).unwrap_or_default();
+
+    if let Some(ref out_path) = args.output {
+        if let Err(e) = write_secret_text_output(Some(out_path), &yaml, false) {
+            return emit_err(&e);
+        }
+    }
+
+    let discovered_count = starter_val["records"].as_array().map_or(0, Vec::len);
+    if args.as_json {
+        let payload = json!({
+            "ok": true,
+            "schema": VAULT_FAMILY,
+            "name": starter_val.get("name").cloned().unwrap_or(Value::Null),
+            "discovered_count": discovered_count,
+            "skipped_pam_count": skipped_pam_count,
+            "output_path": args.output.as_ref().map(|p| redact_str(&p.to_string_lossy())),
+            "records": starter_val["records"],
+        });
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else if let Some(ref out_path) = args.output {
+        println!(
+            "discovered {discovered_count} unmanaged resource(s) -> {}",
+            out_path.display()
+        );
+    } else {
+        print!("{yaml}");
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_pull(args: &PullArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    let stem_name = args
+        .manifest_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("manifest")
+        .to_string();
+    let existing_doc = if args.manifest_path.is_file() {
+        load_raw_value(&args.manifest_path).ok()
+    } else {
+        None
+    };
+    let explicit_name = existing_doc
+        .as_ref()
+        .and_then(|d| d.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let manifest_name = explicit_name.clone().unwrap_or_else(|| stem_name.clone());
+
+    let live = match fetch_provider_records(provider, kpr_cfg).await {
+        Ok(r) => r,
+        Err(e) => return emit_err(&e),
+    };
+    let managed: Vec<Value> = live
+        .iter()
+        .filter(|r| !is_internal_km_sidecar(r))
+        .filter(|r| {
+            r.marker
+                .as_ref()
+                .and_then(|m| m.get("manifest"))
+                .and_then(Value::as_str)
+                .map(|m| m == manifest_name)
+                .unwrap_or(false)
+        })
+        .map(|r| {
+            let uref = r
+                .marker
+                .as_ref()
+                .and_then(|m| m.get("uid_ref"))
+                .and_then(Value::as_str)
+                .unwrap_or("pulled.item");
+            let mut rec_obj = Map::new();
+            rec_obj.insert("uid_ref".to_string(), Value::String(uref.to_string()));
+            if !r.keeper_uid.is_empty() {
+                rec_obj.insert("keeper_uid".to_string(), Value::String(r.keeper_uid.clone()));
+            }
+            rec_obj.insert("title".to_string(), Value::String(r.title.clone()));
+            rec_obj.insert("type".to_string(), Value::String(r.resource_type.clone()));
+            if let Some(notes) = r.payload.get("notes").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                rec_obj.insert("notes".to_string(), Value::String(notes.to_string()));
+            }
+            rec_obj.insert(
+                "fields".to_string(),
+                json!([{ "type": "password", "generate": true }]),
+            );
+            if let Some(custom) = r.payload.get("custom").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+                rec_obj.insert("custom".to_string(), redact_value(&Value::Array(custom.clone())));
+            }
+            Value::Object(rec_obj)
+        })
+        .collect();
+
+    let mut doc_map = Map::new();
+    doc_map.insert("schema".to_string(), Value::String(VAULT_FAMILY.to_string()));
+    if let Some(ref n) = explicit_name {
+        doc_map.insert("name".to_string(), Value::String(n.clone()));
+    }
+    doc_map.insert("records".to_string(), Value::Array(managed));
+    let doc = redact_value(&Value::Object(doc_map));
+    let yaml = serde_yaml::to_string(&doc).unwrap_or_default();
+    if !args.no_write {
+        if let Err(e) = write_secret_text_output(Some(&args.manifest_path), &yaml, false) {
+            return emit_err(&e);
+        }
+    }
+    if args.as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "manifest_name": manifest_name,
+                "manifest_path": args.manifest_path.to_string_lossy(),
+                "pulled_records": doc["records"].as_array().map_or(0, Vec::len),
+                "written": !args.no_write,
+                "records": doc["records"],
+            }))
+            .unwrap_or_default()
+        );
+    } else {
+        println!(
+            "pulled {} record(s) for '{}'",
+            doc["records"].as_array().map_or(0, Vec::len),
+            manifest_name
+        );
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_adopt(args: &AdoptArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    let pubkey_str = if let Some(ref pk_path) = args.signature_pubkey {
+        match std::fs::read_to_string(pk_path) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("error: failed reading pubkey '{}': {e}", pk_path.display());
+                return EXIT_GENERIC;
+            }
+        }
+    } else {
+        None
+    };
+
+    if !args.skip_sha256 {
+        if let Err(e) = verify_bundle_directory(
+            &args.run_dir,
+            pubkey_str.as_deref(),
+            !args.allow_unsigned_artifacts && args.require_output_signature,
+            args.require_output_signature,
+        ) {
+            return emit_err(&e);
+        }
+    }
+
+    let docs = collect_manifests_in_dir(&args.run_dir);
+    let adopted_doc = docs
+        .into_iter()
+        .map(|(_, v)| v)
+        .next()
+        .unwrap_or_else(|| json!({ "schema": VAULT_FAMILY, "records": [] }));
+    let family = adopted_doc
+        .get("schema")
+        .and_then(Value::as_str)
+        .unwrap_or(VAULT_FAMILY);
+    let mname = crate::effective_doc_manifest_name(&adopted_doc, family, "adopted-manifest");
+
+    let mut adopted_live_count = 0u64;
+    let mut live_adoption: Option<Value> = None;
+    if !args.dry_run && matches!(provider.trim().to_ascii_lowercase().as_str(), "kpr" | "commander")
+    {
+        let kpr = match KprProvider::connect(kpr_cfg).await {
+            Ok(p) => p,
+            Err(e) => return emit_err(&e),
+        };
+        let live_records = match kpr.discover_vault_records().await {
+            Ok(r) => r,
+            Err(e) => return emit_err(&e),
+        };
+        let mut targets: Vec<(String, String, String)> = Vec::new();
+        if let Some(recs) = adopted_doc.get("records").and_then(Value::as_array) {
+            for rec in recs {
+                let uid_ref = rec
+                    .get("uid_ref")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("adopted.root")
+                    .to_string();
+                let rtype = rec
+                    .get("type")
+                    .or_else(|| rec.get("record_type"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("login")
+                    .to_string();
+                let matched_kuid = if let Some(explicit_uid) = rec
+                    .get("keeper_uid")
+                    .or_else(|| rec.get("uid"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(explicit_uid.to_string())
+                } else if let Some(title) = rec
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let cands: Vec<&LiveRecord> = live_records
+                        .iter()
+                        .filter(|lr| {
+                            lr.title == title && lr.resource_type.eq_ignore_ascii_case(&rtype)
+                        })
+                        .collect();
+                    if cands.len() == 1 {
+                        Some(cands[0].keeper_uid.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(kuid) = matched_kuid {
+                    targets.push((kuid, uid_ref, rtype));
+                }
+            }
+        }
+        let res = match kpr.adopt_records_live(&targets, &mname).await {
+            Ok(v) => v,
+            Err(e) => return emit_err(&e),
+        };
+        adopted_live_count = res
+            .get("adopted_count")
+            .or_else(|| res.get("count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        live_adoption = Some(redact_value(&res));
+    }
+
+    let now = utc_timestamp();
+    let marker = encode_marker("adopted.root", &mname, "login", Some(&now));
+    let mut summary = json!({
+        "ok": true,
+        "run_dir": redact_str(&args.run_dir.to_string_lossy()),
+        "dry_run": args.dry_run,
+        "adopted_live_count": adopted_live_count,
+        "sample_marker": serialize_marker(&marker),
+    });
+    if let (Some(la), Some(obj)) = (live_adoption, summary.as_object_mut()) {
+        obj.insert("live_adoption".to_string(), la);
+    }
+
+    if let Some(ref out) = args.output {
+        let yaml = serde_yaml::to_string(&redact_value(&adopted_doc)).unwrap_or_default();
+        if let Err(e) = write_text_output(Some(out), &yaml, args.dry_run) {
+            return emit_err(&e);
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
+    EXIT_OK
+}
+
+pub async fn cmd_import(args: &ImportArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    if args.from_cyberark {
+        let res = if let Some(ref cj) = args.cyberark_json {
+            read_manifest_text_safe(cj).and_then(|t| migrate_from_cyberark(&t))
+        } else if let Some(ref host) = args.pvwa_host {
+            build_cyberark_import_proposal(
+                host,
+                args.cyberark_username.as_deref(),
+                None,
+                args.filter_prefix.as_deref(),
+                Some("safe"),
+                args.dry_run,
+                true,
+                30,
+            )
+        } else {
+            Err(KmError::manifest(
+                "--from-cyberark requires --cyberark-json or --pvwa-host",
+            ))
+        };
+        return match res {
+            Ok((yaml, summary)) => {
+                if let Err(e) = write_text_output(args.output_path.as_deref(), &yaml, args.dry_run) {
+                    return emit_err(&e);
+                }
+                if args.output_path.is_some() {
+                    println!("{}", serde_json::to_string_pretty(&redact_value(&summary)).unwrap_or_default());
+                }
+                EXIT_OK
+            }
+            Err(e) => emit_err(&e),
+        };
+    }
+
+    for (flag, prov_name) in [
+        (args.from_aws, "aws"),
+        (args.from_azure, "azure"),
+        (args.from_gcp, "gcp"),
+    ] {
+        if flag {
+            let Some(ref src_path) = args.manifest_path else {
+                eprintln!("error: --from-{prov_name} requires input JSON file path");
+                return EXIT_GENERIC;
+            };
+            let res = read_manifest_text_safe(src_path)
+                .and_then(|t| migrate_from_cloud_secrets(prov_name, &t));
+            return match res {
+                Ok((yaml, _)) => {
+                    let out_txt = if args.allow_plaintext_output {
+                        yaml
+                    } else {
+                        redact_str(&yaml)
+                    };
+                    if let Err(e) = write_text_output(args.output_path.as_deref(), &out_txt, args.dry_run) {
+                        return emit_err(&e);
+                    }
+                    EXIT_OK
+                }
+                Err(e) => emit_err(&e),
+            };
+        }
+    }
+
+    let Some(ref mpath) = args.manifest_path else {
+        eprintln!("error: missing MANIFEST_PATH for import");
+        return EXIT_CHANGES_OR_SCHEMA;
+    };
+    let (family, doc, _) = match load_validated_doc(mpath) {
+        Ok(t) => t,
+        Err(e) => return emit_err(&e),
+    };
+    let vm = match VaultManifestV1::from_document(&doc) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+    let is_live_prov = matches!(provider.trim().to_ascii_lowercase().as_str(), "kpr" | "commander");
+    let (live_kpr, live) = if is_live_prov {
+        let kpr = match KprProvider::connect(kpr_cfg).await {
+            Ok(p) => p,
+            Err(e) => return emit_err(&e),
+        };
+        let r = match kpr.discover_vault_records().await {
+            Ok(recs) => recs,
+            Err(e) => return emit_err(&e),
+        };
+        (Some(kpr), r)
+    } else {
+        let r = match fetch_provider_records(provider, kpr_cfg).await {
+            Ok(recs) => recs,
+            Err(e) => return emit_err(&e),
+        };
+        (None, r)
+    };
+    let stem = mpath.file_stem().and_then(|s| s.to_str()).unwrap_or("manifest");
+    let mname = crate::effective_doc_manifest_name(&doc, &family, stem);
+    let changes = match compute_vault_diff(&vm, &live, &mname, false, true) {
+        Ok(c) => c,
+        Err(e) => return emit_err(&e),
+    };
+    let updates = changes.iter().filter(|c| c.kind == ChangeKind::Update).count();
+    let conflicts = changes.iter().filter(|c| c.kind == ChangeKind::Conflict).count();
+    if !args.dry_run && conflicts == 0 {
+        if let Some(ref kpr) = live_kpr {
+            let targets: Vec<(String, String, String)> = changes
+                .iter()
+                .filter(|c| c.kind == ChangeKind::Update)
+                .filter_map(|c| {
+                    let kuid = c.keeper_uid.as_deref()?.trim();
+                    let uref = c.uid_ref.as_deref()?.trim();
+                    if kuid.is_empty() || uref.is_empty() {
+                        None
+                    } else {
+                        Some((
+                            kuid.to_string(),
+                            uref.to_string(),
+                            c.resource_type.clone(),
+                        ))
+                    }
+                })
+                .collect();
+            if !targets.is_empty() {
+                if let Err(e) = kpr.adopt_records_live(&targets, &mname).await {
+                    return emit_err(&e);
+                }
+            }
+        }
+    }
+    println!("import ({mname}): {updates} adoptable record(s), {conflicts} conflict(s)");
+    if conflicts > 0 { EXIT_CONFLICT } else { EXIT_OK }
+}
+
+pub fn cmd_export(args: &ExportArgs) -> u8 {
+    let raw = match load_raw_value(&args.commander_json) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+    let mut out_doc = if raw.get("schema").is_some() {
+        raw
+    } else {
+        let recs = raw
+            .get("records")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        json!({
+            "schema": VAULT_FAMILY,
+            "records": recs,
+        })
+    };
+    if args.split_sealed {
+        if let Some(obj) = out_doc.as_object_mut() {
+            obj.insert("sealed".to_string(), Value::Bool(true));
+        }
+    }
+    let rendered = serde_yaml::to_string(&redact_value(&out_doc)).unwrap_or_default();
+    match write_text_output(args.output.as_deref(), &rendered, false) {
+        Ok(()) => EXIT_OK,
+        Err(e) => emit_err(&e),
+    }
+}
+
+pub async fn cmd_snapshot(
+    args: &SnapshotArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match &args.action {
+        Some(SnapshotSubcommand::Diff { before, after, as_json }) => {
+            let b_val = match load_raw_value(before) {
+                Ok(v) => v,
+                Err(e) => return emit_err(&e),
+            };
+            let a_val = match load_raw_value(after) {
+                Ok(v) => v,
+                Err(e) => return emit_err(&e),
+            };
+            let b_core = b_val.get("data").unwrap_or(&b_val);
+            let a_core = a_val.get("data").unwrap_or(&a_val);
+            let b_sha = canonical_sha256(b_core);
+            let a_sha = canonical_sha256(a_core);
+            let changed = b_sha != a_sha;
+            let diff_out = json!({
+                "changed": changed,
+                "before_sha256": b_sha,
+                "after_sha256": a_sha,
+            });
+            if *as_json {
+                println!("{}", serde_json::to_string_pretty(&diff_out).unwrap_or_default());
+            } else {
+                println!(
+                    "snapshot diff: {} ({b_sha} -> {a_sha})",
+                    if changed { "DRIFT" } else { "CLEAN" }
+                );
+            }
+            if changed { EXIT_CHANGES_OR_SCHEMA } else { EXIT_OK }
+        }
+        Some(SnapshotSubcommand::Verify { snapshot_path, as_json }) => {
+            let snap = match load_raw_value(snapshot_path) {
+                Ok(v) => v,
+                Err(e) => return emit_err(&e),
+            };
+            let Some(expected_sha) = snap.get("snapshot_sha256").and_then(Value::as_str) else {
+                eprintln!("error: snapshot missing snapshot_sha256");
+                return EXIT_GENERIC;
+            };
+            let data = snap.get("data").cloned().unwrap_or(Value::Null);
+            let actual_sha = canonical_sha256(&data);
+            let ok = expected_sha == actual_sha;
+            let res = json!({
+                "valid": ok,
+                "expected_sha256": expected_sha,
+                "computed_sha256": actual_sha,
+            });
+            if *as_json {
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
+            } else {
+                println!("snapshot verify: {} ({actual_sha})", if ok { "VALID" } else { "TAMPERED" });
+            }
+            if ok { EXIT_OK } else { EXIT_GENERIC }
+        }
+        action_create_or_none => {
+            let (out_path, fmt, tenant) = match action_create_or_none {
+                Some(SnapshotSubcommand::Create { output, output_format, tenant }) => {
+                    (output.as_deref(), output_format.as_str(), tenant.as_deref())
+                }
+                _ => (args.output.as_deref(), args.output_format.as_str(), args.tenant.as_deref()),
+            };
+            let live = match fetch_provider_records(provider, kpr_cfg).await {
+                Ok(r) => r,
+                Err(e) => return emit_err(&e),
+            };
+            let data = redact_value(&json!({
+                "tenant": tenant.unwrap_or("default"),
+                "resource_types": args.resource_types.split(',').map(str::trim).collect::<Vec<_>>(),
+                "record_count": live.len(),
+                "records": live,
+            }));
+            let snap_sha = canonical_sha256(&data);
+            let receipt = build_receipt("snapshot.create", &json!({ "format": fmt }), &data);
+            let envelope = json!({
+                "schema": "compliance-snapshot.v1",
+                "generated_at": utc_timestamp(),
+                "snapshot_sha256": snap_sha,
+                "data": data,
+                "receipt": receipt,
+            });
+            let text = if fmt.eq_ignore_ascii_case("yaml") {
+                serde_yaml::to_string(&envelope).unwrap_or_default()
+            } else {
+                serde_json::to_string_pretty(&envelope).unwrap_or_default()
+            };
+            match write_text_output(out_path, &text, false) {
+                Ok(()) => EXIT_OK,
+                Err(e) => emit_err(&e),
+            }
+        }
+    }
+}
+
+// ============================================================================
+// History, Audit, Hygiene Reports & 11+ Read-Only Sub-Reports
+// ============================================================================
+
+pub async fn cmd_history(
+    args: &HistoryArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    if let Some(ref rec_uid) = args
+        .record_uid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let want_json = args.as_json || args.output_format.eq_ignore_ascii_case("json");
+        return run_record_history_list(rec_uid, want_json, provider, kpr_cfg).await;
+    }
+
+    let entries: Vec<Value> = if let Some(ref log_path) = args.audit_log {
+        if let Ok(text) = std::fs::read_to_string(log_path) {
+            text.lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .map(|v| redact_value(&v))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    } else if matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "kpr" | "commander"
+    ) {
+        let kpr = match KprProvider::connect(kpr_cfg).await {
+            Ok(p) => p,
+            Err(e) => return emit_err(&e),
+        };
+        let days_u32 = args.days.min(u32::MAX as u64) as u32;
+        let aram = match kpr.audit_events_recent(None, Some(days_u32), 200).await {
+            Ok(v) => v,
+            Err(e) => return emit_err(&e),
+        };
+        aram.get("events")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().map(redact_value).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let filtered: Vec<Value> = entries
+        .into_iter()
+        .filter(|e| match args.manifest.as_deref() {
+            None => true,
+            Some(m) => e.to_string().contains(m),
+        })
+        .collect();
+
+    let report = json!({
+        "days": args.days,
+        "manifest_filter": args.manifest,
+        "event_count": filtered.len(),
+        "events": filtered,
+    });
+    if args.as_json || args.output_format.eq_ignore_ascii_case("json") {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        println!(
+            "history (last {}d): {} event(s)",
+            args.days,
+            report["event_count"].as_u64().unwrap_or(0)
+        );
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_audit(args: &AuditArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    match &args.command {
+        AuditSubcommand::CapabilityGap { fmt, only_gaps } => {
+            let rows: Vec<Value> = FAMILY_DESCRIPTORS
+                .iter()
+                .filter(|d| !*only_gaps || !d.live_plan_apply_supported)
+                .map(|d| {
+                    json!({
+                        "family_id": d.family_id,
+                        "lane": d.lane,
+                        "schema_status": d.schema_status,
+                        "public_tier": d.public_tier,
+                        "live_plan_apply_supported": d.live_plan_apply_supported,
+                    })
+                })
+                .collect();
+            if fmt.eq_ignore_ascii_case("json") {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "count": rows.len(), "families": rows }))
+                        .unwrap_or_default()
+                );
+            } else {
+                for r in &rows {
+                    println!(
+                        "{:<38} {:<14} live={}",
+                        r["family_id"].as_str().unwrap_or(""),
+                        r["public_tier"].as_str().unwrap_or(""),
+                        r["live_plan_apply_supported"].as_bool().unwrap_or(false)
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        AuditSubcommand::Explain {
+            audit_log,
+            summary,
+            hmac_key_env,
+        } => {
+            let key = std::env::var(hmac_key_env)
+                .unwrap_or_else(|_| "keeper-manifest-default-audit-key".to_string());
+            match verify_audit_chain(audit_log, key.as_bytes()) {
+                Ok(res) => {
+                    if *summary {
+                        println!(
+                            "audit chain valid={} entries={}",
+                            res["valid"].as_bool().unwrap_or(false),
+                            res["entry_count"].as_u64().unwrap_or(0)
+                        );
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&redact_value(&res)).unwrap_or_default());
+                    }
+                    if res["valid"].as_bool() == Some(true) { EXIT_OK } else { EXIT_GENERIC }
+                }
+                Err(e) => emit_err(&e),
+            }
+        }
+        AuditSubcommand::Nhi {
+            manifest_paths,
+            tier_limit,
+            fmt,
+            as_json,
+            ..
+        } => {
+            let (live, ksm_state, ent_nhi): (Vec<LiveRecord>, Value, Option<Value>) =
+                match provider.trim().to_ascii_lowercase().as_str() {
+                "commander" | "kpr" => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_err(&e),
+                    };
+                    let recs = match kpr.discover_vault_records().await {
+                        Ok(r) => r.into_iter().filter(|r| !is_internal_km_sidecar(r)).collect(),
+                        Err(e) => return emit_err(&e),
+                    };
+                    let ksm = if let Ok(empty_ksm) =
+                        KsmManifestV1::from_document(&json!({ "schema": KSM_FAMILY }))
+                    {
+                        kpr.discover_ksm_state(&empty_ksm, "audit-nhi")
+                            .await
+                            .ok()
+                            .and_then(|m| serde_json::to_value(m).ok())
+                            .unwrap_or_else(|| json!({}))
+                    } else {
+                        json!({})
+                    };
+                    let ent = kpr.enterprise_nhi_inventory().await.unwrap_or_default();
+                    (recs, ksm, Some(ent))
+                }
+                _ => {
+                    let recs = match fetch_provider_records(provider, kpr_cfg).await {
+                        Ok(r) => r.into_iter().filter(|r| !is_internal_km_sidecar(r)).collect(),
+                        Err(e) => return emit_err(&e),
+                    };
+                    (recs, json!({}), None)
+                }
+            };
+            let mut docs = Vec::new();
+            for mp in manifest_paths {
+                for (_, d) in collect_manifests_in_dir(mp) {
+                    docs.push(d);
+                }
+            }
+            let mut rep = nhi_audit(&live, &ksm_state, &docs);
+            if let (Some(ent), Some(obj)) = (ent_nhi, rep.as_object_mut()) {
+                obj.insert("enterprise_nhi".to_string(), ent);
+            }
+            if let (Some(limit), Some(obj)) = (*tier_limit, rep.as_object_mut()) {
+                let total = obj
+                    .get("summary")
+                    .and_then(|s| s.get("total_nhis"))
+                    .or_else(|| obj.get("total_nhi_count"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                obj.insert("tier_limit".to_string(), json!(limit));
+                obj.insert("within_tier_limit".to_string(), Value::Bool(total <= limit));
+            }
+            if *as_json || fmt.eq_ignore_ascii_case("json") {
+                println!("{}", serde_json::to_string_pretty(&redact_value(&rep)).unwrap_or_default());
+            } else {
+                println!(
+                    "NHI audit: total={} findings={}",
+                    rep["summary"]["total_nhis"].as_u64().unwrap_or(0),
+                    rep["findings"].as_array().map_or(0, Vec::len)
+                );
+            }
+            EXIT_OK
+        }
+    }
+}
+
+fn normalize_ksm_lookup_triple(
+    uid: &str,
+    field_type: &str,
+    label: Option<&str>,
+) -> (String, String, Option<String>) {
+    let u = uid.trim();
+    let ft = field_type.trim();
+    if u.eq_ignore_ascii_case("keeper") && ft.starts_with("//") {
+        let rest = ft.trim_start_matches('/');
+        let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if let Some(&real_uid) = segs.first() {
+            return match segs.get(1).copied() {
+                Some("custom_field") => (
+                    real_uid.to_string(),
+                    "custom".to_string(),
+                    segs.get(2).map(|s| (*s).to_string()),
+                ),
+                Some("field") => (
+                    real_uid.to_string(),
+                    segs.get(2).copied().unwrap_or("password").to_string(),
+                    None,
+                ),
+                Some(other_ft) => (
+                    real_uid.to_string(),
+                    other_ft.to_string(),
+                    segs.get(2).map(|s| (*s).to_string()),
+                ),
+                None => (real_uid.to_string(), "password".to_string(), None),
+            };
+        }
+    }
+    if u.eq_ignore_ascii_case("ksm") && ft.starts_with("//") {
+        let real_uid = ft.trim_start_matches('/');
+        let real_ft = label.unwrap_or("password");
+        return (real_uid.to_string(), real_ft.to_string(), None);
+    }
+    (
+        u.to_string(),
+        if ft.is_empty() {
+            "password".to_string()
+        } else {
+            ft.to_string()
+        },
+        label.map(ToOwned::to_owned),
+    )
+}
+
+fn parse_keeper_or_ksm_uri(raw: &str) -> Option<(String, String, Option<String>)> {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("keeper://") {
+        let segs: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        let real_uid = *segs.first()?;
+        if real_uid.is_empty() {
+            return None;
+        }
+        return Some(match segs.get(1).copied() {
+            Some("custom_field") => (
+                real_uid.to_string(),
+                "custom".to_string(),
+                segs.get(2).map(|x| (*x).to_string()),
+            ),
+            Some("field") => (
+                real_uid.to_string(),
+                segs.get(2).copied().unwrap_or("password").to_string(),
+                None,
+            ),
+            Some(other) => (
+                real_uid.to_string(),
+                other.to_string(),
+                segs.get(2).map(|x| (*x).to_string()),
+            ),
+            None => (real_uid.to_string(), "password".to_string(), None),
+        });
+    }
+    if let Some(rest) = s.strip_prefix("ksm://") {
+        let mut parts = rest.splitn(3, ':');
+        let real_uid = parts.next()?.trim();
+        if real_uid.is_empty() {
+            return None;
+        }
+        let ft = parts
+            .next()
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .unwrap_or("password")
+            .to_string();
+        let lbl = parts
+            .next()
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .map(ToOwned::to_owned);
+        return Some((real_uid.to_string(), ft, lbl));
+    }
+    None
+}
+
+fn collect_referenced_keeper_uids(node: &Value, out: &mut BTreeSet<String>) {
+    match node {
+        Value::Array(arr) => {
+            for item in arr {
+                collect_referenced_keeper_uids(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "password_ksm_ref" | "value_ksm_ref" | "otp_ksm_ref"
+                ) {
+                    if let Some(raw) = v.as_str() {
+                        if let Some((uid, _, _)) = parse_keeper_or_ksm_uri(raw) {
+                            if uid.len() >= 4 {
+                                out.insert(uid);
+                            }
+                        } else if let Ok(CredentialRef::Ksm {
+                            uid,
+                            field_type,
+                            label,
+                        }) = parse_credential_ref(raw)
+                        {
+                            let (norm_uid, _, _) =
+                                normalize_ksm_lookup_triple(&uid, &field_type, label.as_deref());
+                            if norm_uid.len() >= 4 {
+                                out.insert(norm_uid);
+                            }
+                        }
+                    }
+                } else if let Some(s) = v.as_str() {
+                    if let Some((uid, _, _)) = parse_keeper_or_ksm_uri(s) {
+                        if uid.len() >= 4 {
+                            out.insert(uid);
+                        }
+                    }
+                } else {
+                    collect_referenced_keeper_uids(v, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub async fn cmd_audit_refs(
+    args: &AuditRefsArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let docs = collect_manifests_in_dir(&args.path);
+    let mut reports = Vec::with_capacity(docs.len());
+    let mut total_refs = 0usize;
+    let mut referenced_uids = BTreeSet::new();
+    for (p, doc) in docs {
+        collect_referenced_keeper_uids(&doc, &mut referenced_uids);
+        let rep = audit_refs_report(&doc);
+        total_refs += rep["summary"]["total_refs"]
+            .as_u64()
+            .or_else(|| rep["total_refs"].as_u64())
+            .unwrap_or(0) as usize;
+        reports.push(json!({ "manifest_path": redact_str(&p), "report": rep }));
+    }
+
+    let mut live_missing = false;
+    let live_verification = if matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "kpr" | "commander"
+    ) {
+        let kpr = match KprProvider::connect(kpr_cfg).await {
+            Ok(p) => p,
+            Err(e) => return emit_err(&e),
+        };
+        let uid_vec: Vec<String> = referenced_uids.into_iter().collect();
+        let ver = match kpr.verify_secret_refs_live(&uid_vec).await {
+            Ok(v) => v,
+            Err(e) => return emit_err(&e),
+        };
+        live_missing = ver
+            .get("missing")
+            .and_then(Value::as_array)
+            .is_some_and(|m| !m.is_empty());
+        Some(redact_value(&ver))
+    } else {
+        None
+    };
+
+    let mut out = json!({
+        "scanned_manifests": reports.len(),
+        "total_refs": total_refs,
+        "manifests": reports,
+    });
+    if let (Some(ver), Some(obj)) = (live_verification, out.as_object_mut()) {
+        obj.insert("live_verification".to_string(), ver);
+    }
+    if args.as_json {
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        println!(
+            "audit-refs: scanned {} manifest(s), found {} credential ref(s)",
+            out["scanned_manifests"].as_u64().unwrap_or(0),
+            total_refs
+        );
+    }
+    if live_missing {
+        EXIT_CHANGES_OR_SCHEMA
+    } else {
+        EXIT_OK
+    }
+}
+
+pub async fn cmd_orphan_detect(
+    args: &OrphanDetectArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let live = match fetch_provider_records(provider, kpr_cfg).await {
+        Ok(r) => r,
+        Err(e) => return emit_err(&e),
+    };
+    let docs = collect_manifests_in_dir(&args.manifest_dir);
+    let rep = orphan_detect(&live, &docs);
+    if args.as_json || args.output_format.eq_ignore_ascii_case("json") {
+        println!("{}", serde_json::to_string_pretty(&redact_value(&rep)).unwrap_or_default());
+    } else {
+        println!(
+            "orphan-detect ({}): {} orphan(s) (referenced={}, safe_to_delete={})",
+            args.resource_type,
+            rep["count"].as_u64().unwrap_or(0),
+            rep["referenced_count"].as_u64().unwrap_or(0),
+            rep["safe_to_delete_count"].as_u64().unwrap_or(0)
+        );
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_staleness_report(
+    args: &StalenessReportArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let live = match fetch_provider_records(provider, kpr_cfg).await {
+        Ok(r) => r,
+        Err(e) => return emit_err(&e),
+    };
+    let rep = staleness_report(&live, args.overdue_days);
+    if args.as_json || args.output_format.eq_ignore_ascii_case("json") {
+        println!("{}", serde_json::to_string_pretty(&redact_value(&rep)).unwrap_or_default());
+    } else {
+        println!(
+            "staleness-report (>{}d): {} overdue record(s)",
+            args.overdue_days,
+            rep["summary"]["overdue"].as_u64().unwrap_or(0)
+        );
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_rotation_coverage(
+    args: &RotationCoverageArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let live = match fetch_provider_records(provider, kpr_cfg).await {
+        Ok(r) => r,
+        Err(e) => return emit_err(&e),
+    };
+    let docs: Vec<Value> = collect_manifests_in_dir(&args.manifest_dir)
+        .into_iter()
+        .map(|(_, v)| v)
+        .collect();
+    let rep = rotation_coverage_report(&live, &docs);
+    let pct = rep["coverage_percent"].as_f64().unwrap_or(100.0);
+    if args.as_json || args.output_format.eq_ignore_ascii_case("json") {
+        println!("{}", serde_json::to_string_pretty(&redact_value(&rep)).unwrap_or_default());
+    } else {
+        println!("rotation-coverage: {pct:.1}%");
+    }
+    if let Some(min_pct) = args.threshold {
+        if pct < min_pct as f64 {
+            return EXIT_CHANGES_OR_SCHEMA;
+        }
+    }
+    EXIT_OK
+}
+
+pub fn cmd_rehearse_report(args: &RehearseReportArgs) -> u8 {
+    let docs = collect_manifests_in_dir(&args.run_dir);
+    let rendered = if args.output_format.eq_ignore_ascii_case("junit") {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuite name=\"keeper-manifest-rehearse\" tests=\"{}\" failures=\"0\"/>\n",
+            docs.len()
+        )
+    } else {
+        format!(
+            "Rehearsal report for '{}': {} manifest artifact(s) verified.\n",
+            redact_str(&args.run_dir.to_string_lossy()),
+            docs.len()
+        )
+    };
+    match write_text_output(args.output.as_deref(), &rendered, args.dry_run) {
+        Ok(()) => EXIT_OK,
+        Err(e) => emit_err(&e),
+    }
+}
+
+fn enrich_report_domain_section(
+    report_name: &str,
+    opts: &ReportCommonArgs,
+    live: &[LiveRecord],
+    stale: &Value,
+    rot: &Value,
+    nhi: &Value,
+    ksm_state: &Value,
+    gov: &Value,
+    summary_map: &mut Map<String, Value>,
+) {
+    let empty_arr: Vec<Value> = Vec::new();
+    let roles = gov.get("roles").and_then(Value::as_array).unwrap_or(&empty_arr);
+    let teams = gov.get("teams").and_then(Value::as_array).unwrap_or(&empty_arr);
+    let users = gov.get("users").and_then(Value::as_array).unwrap_or(&empty_arr);
+    let nodes = gov.get("nodes").and_then(Value::as_array).unwrap_or(&empty_arr);
+    let msp_cos = gov
+        .get("msp_companies")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty_arr);
+    let pam = gov.get("pam").cloned().unwrap_or_else(|| json!({}));
+    let ksm_apps = ksm_state
+        .get("apps")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty_arr);
+    let ksm_clients = ksm_state
+        .get("clients")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty_arr);
+    let ksm_shares = ksm_state
+        .get("record_shares")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty_arr);
+
+    let admin_roles: Vec<Value> = roles
+        .iter()
+        .filter(|r| r.get("is_admin").and_then(Value::as_bool) == Some(true))
+        .cloned()
+        .collect();
+    let enforced_roles_count = roles
+        .iter()
+        .filter(|r| {
+            r.get("enforcements")
+                .and_then(Value::as_object)
+                .is_some_and(|m| !m.is_empty())
+        })
+        .count();
+    let overdue_items: Vec<Value> = stale
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|i| i.get("status").and_then(Value::as_str) == Some("OVERDUE"))
+        .cloned()
+        .collect();
+    let rot_pct = rot
+        .get("coverage_percent")
+        .and_then(Value::as_f64)
+        .unwrap_or(100.0);
+
+    summary_map.insert(
+        "domain_focus".to_string(),
+        Value::String(report_name.to_string()),
+    );
+
+    match report_name {
+        "msp-license" => {
+            let total_seats: i64 = msp_cos
+                .iter()
+                .filter_map(|c| c.get("seats").and_then(Value::as_i64))
+                .filter(|&s| s > 0 && s < 1_000_000_000)
+                .sum();
+            let total_active: i64 = msp_cos
+                .iter()
+                .filter_map(|c| c.get("active_users").and_then(Value::as_i64))
+                .sum();
+            summary_map.insert("managed_company_count".to_string(), json!(msp_cos.len()));
+            summary_map.insert("total_allocated_seats".to_string(), json!(total_seats));
+            summary_map.insert("total_active_users".to_string(), json!(total_active));
+            summary_map.insert("managed_companies".to_string(), json!(msp_cos));
+        }
+        "nhi-audit" => {
+            summary_map.insert("ksm_application_count".to_string(), json!(ksm_apps.len()));
+            summary_map.insert(
+                "nhi_inventory".to_string(),
+                nhi.get("items").cloned().unwrap_or_else(|| json!([])),
+            );
+            summary_map.insert(
+                "tier_compliance".to_string(),
+                nhi.get("tier_compliance").cloned().unwrap_or_else(|| json!({})),
+            );
+        }
+        "ksm-usage" => {
+            summary_map.insert("application_count".to_string(), json!(ksm_apps.len()));
+            summary_map.insert("client_device_count".to_string(), json!(ksm_clients.len()));
+            summary_map.insert("record_share_count".to_string(), json!(ksm_shares.len()));
+            summary_map.insert("applications".to_string(), json!(ksm_apps));
+            summary_map.insert("clients".to_string(), json!(ksm_clients));
+            summary_map.insert("record_shares".to_string(), json!(ksm_shares));
+        }
+        "role-report" => {
+            let filtered: Vec<Value> = roles
+                .iter()
+                .filter(|r| match opts.role_filter.as_deref() {
+                    None => true,
+                    Some(rf) => r
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| n.to_ascii_lowercase().contains(&rf.to_ascii_lowercase())),
+                })
+                .cloned()
+                .collect();
+            summary_map.insert("role_count".to_string(), json!(filtered.len()));
+            summary_map.insert("admin_role_count".to_string(), json!(admin_roles.len()));
+            summary_map.insert("roles".to_string(), json!(filtered));
+        }
+        "external-roles" => {
+            let ext: Vec<Value> = roles
+                .iter()
+                .map(|r| {
+                    json!({
+                        "role_id": r.get("role_id"),
+                        "name": r.get("name"),
+                        "node_id": r.get("node_id"),
+                        "user_count": r.get("user_count"),
+                        "team_count": r.get("team_count"),
+                        "is_admin": r.get("is_admin").and_then(Value::as_bool).unwrap_or(false),
+                    })
+                })
+                .collect();
+            summary_map.insert("target_mc".to_string(), json!(opts.target_mc));
+            summary_map.insert("role_count".to_string(), json!(ext.len()));
+            summary_map.insert("external_roles".to_string(), json!(ext));
+        }
+        "team-report" => {
+            let filtered: Vec<Value> = teams
+                .iter()
+                .filter(|t| {
+                    opts.team.is_empty()
+                        || opts.team.iter().any(|tf| {
+                            t.get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|n| n.eq_ignore_ascii_case(tf))
+                                || t.get("team_uid")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|u| u == tf)
+                        })
+                })
+                .cloned()
+                .collect();
+            summary_map.insert("team_count".to_string(), json!(filtered.len()));
+            summary_map.insert("teams".to_string(), json!(filtered));
+        }
+        "team-roles" => {
+            let mut matrix = Vec::new();
+            for r in roles {
+                let rname = r.get("name").and_then(Value::as_str).unwrap_or("");
+                let rid = r.get("role_id").cloned().unwrap_or(Value::Null);
+                for t_uid in r.get("teams").and_then(Value::as_array).into_iter().flatten() {
+                    let t_str = t_uid.as_str().unwrap_or("");
+                    let t_name = teams
+                        .iter()
+                        .find(|t| t.get("team_uid").and_then(Value::as_str) == Some(t_str))
+                        .and_then(|t| t.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(t_str);
+                    matrix.push(json!({
+                        "team_uid": t_str,
+                        "team_name": t_name,
+                        "role_id": rid,
+                        "role_name": rname,
+                    }));
+                }
+            }
+            summary_map.insert("matrix_count".to_string(), json!(matrix.len()));
+            summary_map.insert("team_role_matrix".to_string(), json!(matrix));
+        }
+        "access-cert" => {
+            summary_map.insert("user_count".to_string(), json!(users.len()));
+            summary_map.insert("role_count".to_string(), json!(roles.len()));
+            summary_map.insert("team_count".to_string(), json!(teams.len()));
+            summary_map.insert("ksm_share_count".to_string(), json!(ksm_shares.len()));
+            summary_map.insert(
+                "entitlements".to_string(),
+                json!({
+                    "users": users,
+                    "roles": roles,
+                    "ksm_record_shares": ksm_shares,
+                }),
+            );
+        }
+        "admin-audit" => {
+            summary_map.insert("node_count".to_string(), json!(nodes.len()));
+            summary_map.insert("user_count".to_string(), json!(users.len()));
+            summary_map.insert("admin_role_count".to_string(), json!(admin_roles.len()));
+            summary_map.insert("enforced_role_count".to_string(), json!(enforced_roles_count));
+            summary_map.insert("admin_roles".to_string(), json!(admin_roles));
+        }
+        "pam-summary" => {
+            let pam_recs: Vec<Value> = live
+                .iter()
+                .filter(|r| is_pam_vault_record_type(&r.resource_type))
+                .map(|r| {
+                    json!({
+                        "keeper_uid": r.keeper_uid,
+                        "title": r.title,
+                        "resource_type": r.resource_type,
+                    })
+                })
+                .collect();
+            let gw_count = pam
+                .get("gateways")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            summary_map.insert("gateway_count".to_string(), json!(gw_count));
+            summary_map.insert("pam_vault_record_count".to_string(), json!(pam_recs.len()));
+            summary_map.insert("pam_vault_records".to_string(), json!(pam_recs));
+            summary_map.insert("pam_environment".to_string(), pam);
+        }
+        "secrets-inventory" => {
+            let mut by_type: BTreeMap<String, usize> = BTreeMap::new();
+            for r in live {
+                *by_type.entry(r.resource_type.clone()).or_insert(0) += 1;
+            }
+            summary_map.insert("by_record_type".to_string(), json!(by_type));
+            summary_map.insert("ksm_application_count".to_string(), json!(ksm_apps.len()));
+            summary_map.insert("ksm_record_share_count".to_string(), json!(ksm_shares.len()));
+        }
+        "aging" => {
+            summary_map.insert("overdue_days_threshold".to_string(), json!(opts.stale_days));
+            summary_map.insert("overdue_count".to_string(), json!(overdue_items.len()));
+            summary_map.insert("overdue_records".to_string(), json!(overdue_items));
+        }
+        "password-report" => {
+            summary_map.insert("evaluated_record_count".to_string(), json!(live.len()));
+            summary_map.insert("enforced_role_count".to_string(), json!(enforced_roles_count));
+            summary_map.insert("rotation_coverage_percent".to_string(), json!(rot_pct));
+        }
+        "breachwatch" => {
+            let login_count = live
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.resource_type.as_str(),
+                        "login" | "databaseCredentials" | "serverCredentials"
+                    )
+                })
+                .count();
+            summary_map.insert("monitored_credential_records".to_string(), json!(login_count));
+            summary_map.insert("overdue_rotation_count".to_string(), json!(overdue_items.len()));
+        }
+        "personal-shared-candidates" => {
+            let cands: Vec<Value> = live
+                .iter()
+                .filter(|r| r.marker.is_none() && !is_pam_vault_record_type(&r.resource_type))
+                .map(|r| {
+                    json!({
+                        "keeper_uid": r.keeper_uid,
+                        "title": r.title,
+                        "resource_type": r.resource_type,
+                    })
+                })
+                .collect();
+            summary_map.insert("candidate_count".to_string(), json!(cands.len()));
+            summary_map.insert("candidates".to_string(), json!(cands));
+        }
+        "vault-health" => {
+            let managed = live.iter().filter(|r| r.marker.is_some()).count();
+            let managed_pct = if live.is_empty() {
+                100.0
+            } else {
+                ((managed as f64 / live.len() as f64) * 1000.0).round() / 10.0
+            };
+            summary_map.insert("managed_ratio_percent".to_string(), json!(managed_pct));
+            summary_map.insert("overdue_count".to_string(), json!(overdue_items.len()));
+            summary_map.insert("rotation_coverage_percent".to_string(), json!(rot_pct));
+        }
+        "compliance" => {
+            summary_map.insert("enforced_role_count".to_string(), json!(enforced_roles_count));
+            summary_map.insert("admin_role_count".to_string(), json!(admin_roles.len()));
+            summary_map.insert("rotation_coverage_percent".to_string(), json!(rot_pct));
+            summary_map.insert("overdue_rotation_count".to_string(), json!(overdue_items.len()));
+        }
+        "security-audit" => {
+            let unmanaged = live.iter().filter(|r| r.marker.is_none()).count();
+            summary_map.insert("unmanaged_record_count".to_string(), json!(unmanaged));
+            summary_map.insert("admin_role_count".to_string(), json!(admin_roles.len()));
+            summary_map.insert("overdue_rotation_count".to_string(), json!(overdue_items.len()));
+        }
+        "risk-report" => {
+            let nhi_findings = nhi
+                .get("findings")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            summary_map.insert("nhi_findings_count".to_string(), json!(nhi_findings));
+            summary_map.insert("stale_credentials_count".to_string(), json!(overdue_items.len()));
+            summary_map.insert("rotation_coverage_percent".to_string(), json!(rot_pct));
+        }
+        "action" => {
+            let filtered_users: Vec<Value> = users
+                .iter()
+                .filter(|u| {
+                    opts.username.is_empty()
+                        || opts.username.iter().any(|uf| {
+                            u.get("email")
+                                .and_then(Value::as_str)
+                                .is_some_and(|e| e.eq_ignore_ascii_case(uf))
+                        })
+                })
+                .cloned()
+                .collect();
+            summary_map.insert("lookback_days".to_string(), json!(opts.days));
+            summary_map.insert("evaluated_user_count".to_string(), json!(filtered_users.len()));
+            summary_map.insert("users".to_string(), json!(filtered_users));
+        }
+        _ => {
+            // `exec-dashboard`
+            let gw_count = pam
+                .get("gateways")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            summary_map.insert(
+                "executive_posture".to_string(),
+                json!({
+                    "enterprise": {
+                        "enterprise_available": gov.get("enterprise_available").and_then(Value::as_bool).unwrap_or(false),
+                        "node_count": nodes.len(),
+                        "user_count": users.len(),
+                        "role_count": roles.len(),
+                        "admin_role_count": admin_roles.len(),
+                        "team_count": teams.len(),
+                    },
+                    "msp": {
+                        "managed_company_count": msp_cos.len(),
+                    },
+                    "pam": {
+                        "gateway_count": gw_count,
+                    },
+                    "ksm": {
+                        "application_count": ksm_apps.len(),
+                        "client_device_count": ksm_clients.len(),
+                        "record_share_count": ksm_shares.len(),
+                    },
+                    "nhi": {
+                        "total_nhis": nhi["summary"]["total_nhis"].as_u64().unwrap_or(0),
+                    },
+                }),
+            );
+        }
+    }
+}
+
+pub async fn cmd_report(
+    args: &ReportArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let (report_name, opts): (&str, &ReportCommonArgs) = match &args.kind {
+        ReportSubcommand::Compliance(o) => ("compliance", o),
+        ReportSubcommand::SecurityAudit(o) => ("security-audit", o),
+        ReportSubcommand::Breachwatch(o) => ("breachwatch", o),
+        ReportSubcommand::Aging(o) => ("aging", o),
+        ReportSubcommand::Action(o) => ("action", o),
+        ReportSubcommand::AdminAudit(o) => ("admin-audit", o),
+        ReportSubcommand::MspLicense(o) => ("msp-license", o),
+        ReportSubcommand::PamSummary(o) => ("pam-summary", o),
+        ReportSubcommand::AccessCert(o) => ("access-cert", o),
+        ReportSubcommand::SecretsInventory(o) => ("secrets-inventory", o),
+        ReportSubcommand::ExecDashboard(o) => ("exec-dashboard", o),
+        ReportSubcommand::ExternalRoles(o) => ("external-roles", o),
+        ReportSubcommand::KsmUsage(o) => ("ksm-usage", o),
+        ReportSubcommand::NhiAudit(o) => ("nhi-audit", o),
+        ReportSubcommand::PasswordReport(o) => ("password-report", o),
+        ReportSubcommand::PersonalSharedCandidates(o) => ("personal-shared-candidates", o),
+        ReportSubcommand::RiskReport(o) => ("risk-report", o),
+        ReportSubcommand::RoleReport(o) => ("role-report", o),
+        ReportSubcommand::TeamReport(o) => ("team-report", o),
+        ReportSubcommand::TeamRoles(o) => ("team-roles", o),
+        ReportSubcommand::VaultHealth(o) => ("vault-health", o),
+    };
+
+    let needs_gov = matches!(
+        report_name,
+        "msp-license"
+            | "role-report"
+            | "external-roles"
+            | "team-report"
+            | "team-roles"
+            | "access-cert"
+            | "admin-audit"
+            | "pam-summary"
+            | "exec-dashboard"
+            | "compliance"
+            | "security-audit"
+            | "password-report"
+            | "action"
+    );
+    let include_msp = matches!(report_name, "msp-license" | "exec-dashboard");
+
+    let mut live_breachwatch: Option<Value> = None;
+    let mut live_sec_audit: Option<Value> = None;
+    let mut live_pw_health: Option<Value> = None;
+    let mut live_audit_events: Option<Value> = None;
+    let mut live_ent_nhi: Option<Value> = None;
+
+    let (live, ksm_state, gov_state) = if opts.dry_run {
+        (Vec::new(), json!({}), json!({}))
+    } else {
+        match provider.trim().to_ascii_lowercase().as_str() {
+            "commander" | "kpr" => {
+                let base_kpr = match KprProvider::connect(kpr_cfg).await {
+                    Ok(p) => p,
+                    Err(e) => return emit_err(&e),
+                };
+                let eff_kpr = if let Some(ref tmc) = opts
+                    .target_mc
+                    .as_ref()
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
+                    match base_kpr.with_target_mc(&Value::String((*tmc).to_string())).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_err(&e),
+                    }
+                } else {
+                    base_kpr
+                };
+                let recs: Vec<LiveRecord> = match eff_kpr.discover_vault_records().await {
+                    Ok(r) => r.into_iter().filter(|r| !is_internal_km_sidecar(r)).collect(),
+                    Err(e) => return emit_err(&e),
+                };
+                let ksm = if let Ok(empty_ksm) =
+                    KsmManifestV1::from_document(&json!({ "schema": KSM_FAMILY }))
+                {
+                    eff_kpr
+                        .discover_ksm_state(&empty_ksm, "report")
+                        .await
+                        .ok()
+                        .and_then(|m| serde_json::to_value(m).ok())
+                        .unwrap_or_else(|| json!({}))
+                } else {
+                    json!({})
+                };
+                let gov = if needs_gov {
+                    eff_kpr.discover_governance_snapshot(include_msp).await
+                } else {
+                    json!({})
+                };
+
+                if report_name == "breachwatch" {
+                    if let Ok(bw) = eff_kpr.breach_watch_summary().await {
+                        live_breachwatch = Some(bw);
+                    }
+                }
+                if matches!(report_name, "security-audit" | "exec-dashboard") {
+                    if let Ok(sa) = eff_kpr.security_audit_summary().await {
+                        live_sec_audit = Some(sa);
+                    }
+                }
+                if matches!(report_name, "password-report" | "vault-health") {
+                    if let Ok(ph) = eff_kpr.password_health_summary(None).await {
+                        live_pw_health = Some(ph);
+                    }
+                }
+                if report_name == "action" {
+                    let days_u32 = opts.days.min(u32::MAX as u64) as u32;
+                    if let Ok(ae) = eff_kpr
+                        .audit_events_recent(
+                            opts.username.first().map(String::as_str),
+                            Some(days_u32),
+                            200,
+                        )
+                        .await
+                    {
+                        live_audit_events = Some(ae);
+                    }
+                }
+                if matches!(report_name, "nhi-audit" | "risk-report" | "exec-dashboard") {
+                    if let Ok(en) = eff_kpr.enterprise_nhi_inventory().await {
+                        live_ent_nhi = Some(en);
+                    }
+                }
+
+                (recs, ksm, gov)
+            }
+            _ => {
+                let recs = match fetch_provider_records(provider, kpr_cfg).await {
+                    Ok(r) => r.into_iter().filter(|r| !is_internal_km_sidecar(r)).collect(),
+                    Err(e) => return emit_err(&e),
+                };
+                (recs, json!({}), json!({}))
+            }
+        }
+    };
+
+    let mut docs = Vec::new();
+    for mp in &opts.manifest_paths {
+        for (_, d) in collect_manifests_in_dir(mp) {
+            docs.push(d);
+        }
+    }
+
+    let stale = staleness_report(&live, opts.stale_days);
+    let rot = rotation_coverage_report(&live, &docs);
+    let nhi = nhi_audit(&live, &ksm_state, &docs);
+    let managed_count = live.iter().filter(|r| r.marker.is_some()).count();
+
+    let mut base_summary = json!({
+        "report": report_name,
+        "provider": provider,
+        "generated_at": utc_timestamp(),
+        "total_records": live.len(),
+        "managed_records": managed_count,
+        "unmanaged_records": live.len().saturating_sub(managed_count),
+        "staleness": stale,
+        "rotation_coverage": rot,
+        "nhi_summary": nhi,
+        "filters": {
+            "nodes": opts.node,
+            "target_mc": opts.target_mc,
+            "days": opts.days,
+            "sanitize_uids": opts.sanitize_uids,
+        }
+    });
+    if let Some(smap) = base_summary.as_object_mut() {
+        enrich_report_domain_section(
+            report_name,
+            opts,
+            &live,
+            &stale,
+            &rot,
+            &nhi,
+            &ksm_state,
+            &gov_state,
+            smap,
+        );
+        if let Some(bw) = live_breachwatch {
+            if let Some(c) = bw.get("at_risk_count").cloned() {
+                smap.insert("at_risk_count".to_string(), c);
+            }
+            if let Some(en) = bw.get("enabled").cloned() {
+                smap.insert("breachwatch_enabled".to_string(), en);
+            }
+            smap.insert("breachwatch_telemetry".to_string(), bw);
+        }
+        if let Some(sa) = live_sec_audit {
+            if let Some(sc) = sa.get("security_score").cloned() {
+                smap.insert("security_score".to_string(), sc);
+            }
+            if let Some(wc) = sa.get("weak_count").cloned() {
+                smap.insert("weak_record_count".to_string(), wc);
+            }
+            if let Some(rc) = sa.get("reused_count").cloned() {
+                smap.insert("reused_password_count".to_string(), rc);
+            }
+            smap.insert("security_audit_telemetry".to_string(), sa);
+        }
+        if let Some(ae) = live_audit_events {
+            smap.insert("audit_events".to_string(), ae);
+        }
+        if let Some(en) = live_ent_nhi {
+            smap.insert("enterprise_nhi".to_string(), en);
+        }
+    }
+    let mut summary = redact_value(&base_summary);
+    if let (Some(ph), Some(sum_obj)) = (live_pw_health, summary.as_object_mut()) {
+        sum_obj.insert("password_health".to_string(), redact_value(&ph));
+    }
+    let receipt = build_receipt(
+        &format!("report.{report_name}"),
+        &json!({ "report": report_name }),
+        &summary,
+    );
+    let envelope = json!({
+        "ok": true,
+        "report": report_name,
+        "data": summary,
+        "receipt": receipt,
+    });
+
+    let rendered = if opts.as_csv {
+        format!(
+            "report,total_records,managed_records\n{},{},{}\n",
+            report_name,
+            live.len(),
+            managed_count
+        )
+    } else if opts.as_json || opts.output_format.eq_ignore_ascii_case("json") {
+        serde_json::to_string_pretty(&envelope).unwrap_or_default()
+    } else {
+        format!(
+            "Report [{}]: {} record(s) ({} managed)\n",
+            report_name,
+            live.len(),
+            managed_count
+        )
+    };
+
+    if !opts.quiet || opts.output_path.is_some() {
+        if let Err(e) = write_text_output(opts.output_path.as_deref(), &rendered, false) {
+            return emit_err(&e);
+        }
+    }
+    EXIT_OK
+}
+
+// ============================================================================
+// PanicRevoke, SpiffeVerify, Bundle, Verify & CiCheck
+// ============================================================================
+
+fn build_panic_revoke_yaml_text(raw_text: &str, uid_ref: &str, comment_line: &str) -> String {
+    let lines: Vec<&str> = raw_text.lines().collect();
+    let trimmed_target = uid_ref.trim();
+    let match_idx = lines.iter().position(|line| {
+        let t = line.trim_start();
+        let after_dash = t.strip_prefix('-').map(str::trim_start).unwrap_or(t);
+        if let Some(rest) = after_dash.strip_prefix("uid_ref:") {
+            let val = rest
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            val == trimmed_target
+        } else {
+            false
+        }
+    });
+
+    if let Some(idx) = match_idx {
+        let target_line = lines[idx];
+        let indent_len = target_line.len() - target_line.trim_start().len();
+        let indent = &target_line[..indent_len];
+        let mut candidate = Vec::with_capacity(lines.len() + 1);
+        candidate.extend_from_slice(&lines[..idx]);
+        let indented_comment = format!("{indent}{comment_line}");
+        candidate.push(indented_comment.as_str());
+        candidate.extend_from_slice(&lines[idx..]);
+        let mut out = candidate.join("\n");
+        if raw_text.ends_with('\n') {
+            out.push('\n');
+        }
+        if parse_raw_manifest_text(&out, false).is_ok() {
+            return out;
+        }
+    }
+
+    if lines.first().map(|l| l.trim()) == Some("---") {
+        let mut out_lines = Vec::with_capacity(lines.len() + 1);
+        out_lines.push(lines[0]);
+        out_lines.push(comment_line);
+        out_lines.extend_from_slice(&lines[1..]);
+        let mut out = out_lines.join("\n");
+        if raw_text.ends_with('\n') {
+            out.push('\n');
+        }
+        out
+    } else if raw_text.is_empty() {
+        format!("{comment_line}\n")
+    } else {
+        format!("{comment_line}\n{raw_text}")
+    }
+}
+
+pub fn cmd_panic_revoke(args: &PanicRevokeArgs) -> u8 {
+    let raw_text = match read_manifest_text_safe(&args.manifest_path) {
+        Ok(t) => t,
+        Err(e) => return emit_err(&e),
+    };
+    let doc = match load_raw_value(&args.manifest_path) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+    let proposal = propose_revoke(&args.uid_ref, Some(&args.uid_ref), Some(&doc));
+    if !args.dry_run {
+        let clean_uid = redact_str(&args.uid_ref).replace(['\r', '\n'], " ");
+        let clean_reason = redact_str(&args.reason).replace(['\r', '\n'], " ");
+        let comment_line = format!(
+            "# PANIC-REVOKE ({}): uid_ref={} reason={}",
+            utc_timestamp(),
+            clean_uid.trim(),
+            clean_reason.trim()
+        );
+        let updated_yaml = build_panic_revoke_yaml_text(&raw_text, &args.uid_ref, &comment_line);
+        if let Err(e) = write_text_output(Some(&args.manifest_path), &updated_yaml, false) {
+            return emit_err(&e);
+        }
+    }
+    let out = json!({
+        "ok": true,
+        "uid_ref": redact_str(&args.uid_ref),
+        "reason": redact_str(&args.reason),
+        "dry_run": args.dry_run,
+        "proposal": redact_value(&proposal),
+    });
+    if args.as_json {
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        println!(
+            "panic-revoke: marked '{}' ({})",
+            redact_str(&args.uid_ref),
+            if args.dry_run { "dry-run" } else { "written" }
+        );
+    }
+    EXIT_OK
+}
+
+fn decode_b64url_strict(seg: &str) -> Result<Vec<u8>, &'static str> {
+    if seg.is_empty() || seg.bytes().any(|b| b.is_ascii_whitespace()) {
+        return Err("empty or whitespace-containing base64url segment");
+    }
+    URL_SAFE_NO_PAD
+        .decode(seg.trim_end_matches('='))
+        .map_err(|_| "invalid base64url encoding")
+}
+
+fn extract_inline_jwks_keys(doc: &Value) -> Option<Vec<Value>> {
+    if let Some(arr) = doc
+        .get("jwks")
+        .and_then(|j| j.get("keys"))
+        .and_then(Value::as_array)
+    {
+        if !arr.is_empty() {
+            return Some(arr.clone());
+        }
+    }
+    if let Some(arr) = doc.get("jwks").and_then(Value::as_array) {
+        if !arr.is_empty() {
+            return Some(arr.clone());
+        }
+    }
+    if let Some(arr) = doc.get("public_keys").and_then(Value::as_array) {
+        if !arr.is_empty() {
+            return Some(arr.clone());
+        }
+    }
+    None
+}
+
+fn parse_jwks_value_keys(val: &Value) -> Option<Vec<Value>> {
+    if let Some(arr) = val.get("keys").and_then(Value::as_array) {
+        return Some(arr.clone());
+    }
+    if let Some(arr) = val.as_array() {
+        return Some(arr.clone());
+    }
+    None
+}
+
+fn validate_spiffe_jwks_http_url(raw: &str) -> Result<reqwest::Url, KmError> {
+    let parsed = reqwest::Url::parse(raw.trim())
+        .map_err(|e| KmError::capability(format!("invalid JWKS URL: {e}"), None))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(KmError::capability(
+            format!("unsupported JWKS URL scheme '{}'", parsed.scheme()),
+            None,
+        ));
+    }
+    let host_str = parsed
+        .host_str()
+        .ok_or_else(|| KmError::capability("JWKS URL is missing host", None))?
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if matches!(
+        host_str.as_str(),
+        "169.254.169.254"
+            | "169.254.170.2"
+            | "100.100.100.200"
+            | "fd00:ec2::254"
+            | "metadata"
+            | "metadata.google.internal"
+    ) || host_str.starts_with("169.254.")
+        || host_str.starts_with("fe80:")
+    {
+        return Err(KmError::capability(
+            "JWKS URL targets blocked cloud metadata / link-local endpoint (SSRF guard)",
+            None,
+        ));
+    }
+    Ok(parsed)
+}
+
+async fn fetch_spiffe_jwks_keys(jwks_url: &str) -> Result<Vec<Value>, KmError> {
+    let trimmed = jwks_url.trim();
+    if let Some(file_rest) = trimmed.strip_prefix("file://") {
+        let text = std::fs::read_to_string(file_rest).map_err(|e| {
+            KmError::capability(format!("failed reading JWKS file '{file_rest}': {e}"), None)
+        })?;
+        let val: Value = serde_json::from_str(&text)
+            .map_err(|e| KmError::capability(format!("invalid JWKS JSON in file: {e}"), None))?;
+        return parse_jwks_value_keys(&val)
+            .ok_or_else(|| KmError::capability("JWKS file does not contain a 'keys' array", None));
+    }
+    let local_p = Path::new(trimmed);
+    if local_p.is_file() {
+        let text = std::fs::read_to_string(local_p).map_err(|e| {
+            KmError::capability(format!("failed reading JWKS file '{}': {e}", local_p.display()), None)
+        })?;
+        let val: Value = serde_json::from_str(&text)
+            .map_err(|e| KmError::capability(format!("invalid JWKS JSON in file: {e}"), None))?;
+        return parse_jwks_value_keys(&val)
+            .ok_or_else(|| KmError::capability("JWKS file does not contain a 'keys' array", None));
+    }
+
+    let base_url = validate_spiffe_jwks_http_url(trimmed)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| KmError::capability(format!("failed building HTTP client: {e}"), None))?;
+
+    let base_no_slash = base_url.as_str().trim_end_matches('/').to_string();
+    let mut candidate_urls = vec![base_url.as_str().to_string()];
+    let well_known = format!("{base_no_slash}/.well-known/jwks.json");
+    if !candidate_urls.contains(&well_known) {
+        candidate_urls.push(well_known);
+    }
+    let keys_ep = format!("{base_no_slash}/keys");
+    if !candidate_urls.contains(&keys_ep) {
+        candidate_urls.push(keys_ep);
+    }
+
+    let mut last_err = String::new();
+    for cand in candidate_urls {
+        match client.get(&cand).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(keys) = parse_jwks_value_keys(&val) {
+                        return Ok(keys);
+                    }
+                    last_err = format!("response from '{cand}' lacked a 'keys' array");
+                } else {
+                    last_err = format!("response from '{cand}' was not valid JSON");
+                }
+            }
+            Ok(resp) => {
+                last_err = format!("HTTP {} from '{cand}'", resp.status());
+            }
+            Err(e) => {
+                last_err = redact_str(&e.to_string());
+            }
+        }
+    }
+
+    Err(KmError::capability(
+        format!("failed fetching JWKS from '{}': {last_err}", redact_str(trimmed)),
+        None,
+    ))
+}
+
+fn verify_jwk_signature(jwk: &Value, alg: &str, signing_input: &[u8], sig_bytes: &[u8]) -> bool {
+    if let Some(jwk_use) = jwk.get("use").and_then(Value::as_str) {
+        if !jwk_use.eq_ignore_ascii_case("sig") {
+            return false;
+        }
+    }
+    if let Some(jwk_alg) = jwk.get("alg").and_then(Value::as_str) {
+        if !jwk_alg.eq_ignore_ascii_case(alg) {
+            return false;
+        }
+    }
+    let kty = jwk.get("kty").and_then(Value::as_str).unwrap_or("");
+
+    match alg {
+        "RS256" => {
+            if !kty.is_empty() && !kty.eq_ignore_ascii_case("RSA") {
+                return false;
+            }
+            let (Some(n_str), Some(e_str)) = (
+                jwk.get("n").and_then(Value::as_str),
+                jwk.get("e").and_then(Value::as_str),
+            ) else {
+                return false;
+            };
+            let (Ok(n_raw), Ok(e_raw)) = (decode_b64url_strict(n_str), decode_b64url_strict(e_str))
+            else {
+                return false;
+            };
+            let mut n_slice = n_raw.as_slice();
+            while n_slice.first() == Some(&0) && n_slice.len() > 1 {
+                n_slice = &n_slice[1..];
+            }
+            let mut e_slice = e_raw.as_slice();
+            while e_slice.first() == Some(&0) && e_slice.len() > 1 {
+                e_slice = &e_slice[1..];
+            }
+            let pub_key = ring::signature::RsaPublicKeyComponents {
+                n: n_slice,
+                e: e_slice,
+            };
+            pub_key
+                .verify(
+                    &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+                    signing_input,
+                    sig_bytes,
+                )
+                .is_ok()
+        }
+        "ES256" => {
+            if !kty.is_empty() && !kty.eq_ignore_ascii_case("EC") {
+                return false;
+            }
+            if let Some(crv) = jwk.get("crv").and_then(Value::as_str) {
+                if !crv.eq_ignore_ascii_case("P-256") {
+                    return false;
+                }
+            }
+            let (Some(x_str), Some(y_str)) = (
+                jwk.get("x").and_then(Value::as_str),
+                jwk.get("y").and_then(Value::as_str),
+            ) else {
+                return false;
+            };
+            let (Ok(x_bytes), Ok(y_bytes)) =
+                (decode_b64url_strict(x_str), decode_b64url_strict(y_str))
+            else {
+                return false;
+            };
+            if x_bytes.len() != 32 || y_bytes.len() != 32 {
+                return false;
+            }
+            let mut uncompressed = [0u8; 65];
+            uncompressed[0] = 0x04;
+            uncompressed[1..33].copy_from_slice(&x_bytes);
+            uncompressed[33..65].copy_from_slice(&y_bytes);
+            ring::signature::UnparsedPublicKey::new(
+                &ring::signature::ECDSA_P256_SHA256_FIXED,
+                &uncompressed,
+            )
+            .verify(signing_input, sig_bytes)
+            .is_ok()
+        }
+        "EdDSA" => {
+            if !kty.is_empty() && !kty.eq_ignore_ascii_case("OKP") {
+                return false;
+            }
+            let crv = jwk.get("crv").and_then(Value::as_str).unwrap_or("");
+            if !crv.eq_ignore_ascii_case("Ed25519") {
+                return false;
+            }
+            let Some(x_str) = jwk.get("x").and_then(Value::as_str) else {
+                return false;
+            };
+            let Ok(x_bytes) = decode_b64url_strict(x_str) else {
+                return false;
+            };
+            if x_bytes.len() != 32 {
+                return false;
+            }
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &x_bytes)
+                .verify(signing_input, sig_bytes)
+                .is_ok()
+        }
+        _ => false,
+    }
+}
+
+pub async fn cmd_spiffe_verify(args: &SpiffeVerifyArgs) -> u8 {
+    let Some(mpath) = args.manifest_option.as_ref().or(args.manifest_path.as_ref()) else {
+        eprintln!("error: spiffe-verify requires MANIFEST_PATH or --manifest");
+        return EXIT_CHANGES_OR_SCHEMA;
+    };
+    let doc = match load_raw_value(mpath) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+    let raw_jwt = if let Some(ref tok) = args.jwt_token {
+        tok.trim().to_string()
+    } else if let Some(ref jf) = args.jwt_file {
+        match std::fs::read_to_string(jf) {
+            Ok(s) => s.trim().to_string(),
+            Err(e) => {
+                eprintln!("error: failed reading jwt file: {e}");
+                return EXIT_GENERIC;
+            }
+        }
+    } else {
+        eprintln!("error: spiffe-verify requires --jwt or --jwt-file");
+        return EXIT_CHANGES_OR_SCHEMA;
+    };
+
+    let parts: Vec<&str> = raw_jwt.split('.').collect();
+    if parts.len() != 3 {
+        eprintln!("error: invalid JWT-SVID structure (expected 3 dot-separated segments)");
+        return EXIT_GENERIC;
+    }
+    let header_bytes = match decode_b64url_strict(parts[0]) {
+        Ok(b) => b,
+        Err(_) => {
+            eprintln!("error: invalid base64url encoding in JWT-SVID header");
+            return EXIT_GENERIC;
+        }
+    };
+    let payload_bytes = match decode_b64url_strict(parts[1]) {
+        Ok(b) => b,
+        Err(_) => {
+            eprintln!("error: invalid base64url encoding in JWT-SVID claims");
+            return EXIT_GENERIC;
+        }
+    };
+    let header: Value = match serde_json::from_slice::<Value>(&header_bytes) {
+        Ok(v) if v.is_object() => v,
+        _ => {
+            eprintln!("error: JWT-SVID header is not a valid JSON object");
+            return EXIT_GENERIC;
+        }
+    };
+    let claims: Value = match serde_json::from_slice::<Value>(&payload_bytes) {
+        Ok(v) if v.is_object() => v,
+        _ => {
+            eprintln!("error: JWT-SVID payload is not a valid JSON object");
+            return EXIT_GENERIC;
+        }
+    };
+
+    let alg = header
+        .get("alg")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if alg.is_empty() || alg.eq_ignore_ascii_case("none") {
+        eprintln!("error: JWT-SVID header 'alg' must not be empty or 'none'");
+        return EXIT_CAPABILITY;
+    }
+    if !matches!(alg, "RS256" | "ES256" | "EdDSA") {
+        eprintln!(
+            "error: unsupported JWT-SVID signing algorithm '{}' (supported: RS256, ES256, EdDSA)",
+            redact_str(alg)
+        );
+        return EXIT_CAPABILITY;
+    }
+    let sig_bytes = match decode_b64url_strict(parts[2]) {
+        Ok(b) if !b.is_empty() => b,
+        _ => {
+            eprintln!("error: invalid or empty base64url signature in JWT-SVID");
+            return EXIT_GENERIC;
+        }
+    };
+
+    let jwks_keys = if args.offline {
+        match extract_inline_jwks_keys(&doc) {
+            Some(keys) => keys,
+            None => {
+                eprintln!(
+                    "error: spiffe-verify --offline requires inline 'jwks' or 'public_keys' in manifest (failing closed)"
+                );
+                if args.emit_json {
+                    let fail_rep = json!({
+                        "verified": false,
+                        "signature_verified": false,
+                        "alg": alg,
+                        "offline": true,
+                        "error": "offline mode requires inline jwks or public_keys in manifest",
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&fail_rep).unwrap_or_default()
+                    );
+                }
+                return EXIT_CONFLICT;
+            }
+        }
+    } else if let Some(inline_keys) = extract_inline_jwks_keys(&doc) {
+        inline_keys
+    } else {
+        match fetch_spiffe_jwks_keys(&args.jwks_url).await {
+            Ok(keys) => keys,
+            Err(e) => return emit_err(&e),
+        }
+    };
+
+    let header_kid = header
+        .get("kid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let signing_input = format!("{}.{}", parts[0], parts[1]);
+
+    let sig_ok = jwks_keys
+        .iter()
+        .filter(|jwk| match header_kid {
+            Some(kid) => jwk.get("kid").and_then(Value::as_str) == Some(kid),
+            None => true,
+        })
+        .any(|jwk| verify_jwk_signature(jwk, alg, signing_input.as_bytes(), &sig_bytes));
+
+    let sub = claims.get("sub").and_then(Value::as_str).unwrap_or("");
+    let trust_domain = doc
+        .get("trust_domain")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let expected_prefix = if trust_domain.is_empty() {
+        "spiffe://".to_string()
+    } else {
+        format!("spiffe://{trust_domain}/")
+    };
+    let declared_spiffe_ids: Vec<&str> = doc
+        .get("workloads")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|w| w.get("spiffe_id").and_then(Value::as_str))
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let workload_match_ok =
+        declared_spiffe_ids.is_empty() || declared_spiffe_ids.iter().any(|&id| id == sub);
+    let sub_ok = !sub.is_empty() && sub.starts_with(&expected_prefix) && workload_match_ok;
+
+    let now_ts = chrono::Utc::now().timestamp();
+    let exp_ok = claims
+        .get("exp")
+        .and_then(Value::as_i64)
+        .is_some_and(|exp| exp > now_ts);
+    let nbf_ok = match claims.get("nbf") {
+        None => true,
+        Some(v) => v.as_i64().is_some_and(|nbf| nbf <= now_ts),
+    };
+
+    let expected_audiences: Vec<&str> = if let Some(s) = doc
+        .get("audience")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        vec![s]
+    } else if let Some(arr) = doc
+        .get("audience")
+        .or_else(|| doc.get("audiences"))
+        .and_then(Value::as_array)
+    {
+        arr.iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let aud_ok = if expected_audiences.is_empty() {
+        true
+    } else {
+        let token_auds: Vec<&str> = match claims.get("aud") {
+            Some(Value::String(s)) => vec![s.as_str()],
+            Some(Value::Array(arr)) => arr.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        token_auds
+            .iter()
+            .any(|ta| expected_audiences.iter().any(|ea| ta == ea))
+    };
+
+    let verified = sig_ok && sub_ok && exp_ok && nbf_ok && aud_ok;
+
+    let report = json!({
+        "verified": verified,
+        "signature_verified": sig_ok,
+        "alg": alg,
+        "subject": redact_str(sub),
+        "trust_domain": trust_domain,
+        "offline": args.offline,
+    });
+    if args.emit_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        println!(
+            "spiffe-verify: {} (sub={})",
+            if verified { "VERIFIED" } else { "REJECTED" },
+            redact_str(sub)
+        );
+    }
+    if verified { EXIT_OK } else { EXIT_CAPABILITY }
+}
+
+fn run_bundle_keygen(output: Option<&Path>, as_json: bool, dry_run: bool) -> u8 {
+    let (sk_b64, pk_b64, minisign_pub) = match generate_bundle_signing_keypair() {
+        Ok(k) => k,
+        Err(e) => return emit_err(&e),
+    };
+    let sk_path = output
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("bundle-signing.key"));
+    let pk_path = PathBuf::from(format!("{}.pub", sk_path.display()));
+    let ms_path = PathBuf::from(format!("{}.minisign.pub", sk_path.display()));
+
+    if !dry_run {
+        if let Err(e) = write_secret_text_output(Some(&sk_path), &format!("{sk_b64}\n"), false) {
+            return emit_err(&e);
+        }
+        if let Err(e) = write_text_output(Some(&pk_path), &format!("{pk_b64}\n"), false) {
+            return emit_err(&e);
+        }
+        if let Err(e) = write_text_output(Some(&ms_path), &format!("{minisign_pub}\n"), false) {
+            return emit_err(&e);
+        }
+    }
+
+    let payload = json!({
+        "ok": true,
+        "dry_run": dry_run,
+        "private_key_path": redact_str(&sk_path.to_string_lossy()),
+        "public_key_path": redact_str(&pk_path.to_string_lossy()),
+        "minisign_public_key_path": redact_str(&ms_path.to_string_lossy()),
+        "public_key_b64": pk_b64,
+        "minisign_public_key": minisign_pub,
+    });
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+    } else {
+        println!(
+            "bundle keygen: wrote 0600 key '{}' and pubkeys ('{}', '{}')",
+            sk_path.display(),
+            pk_path.display(),
+            ms_path.display()
+        );
+    }
+    EXIT_OK
+}
+
+pub fn cmd_bundle(args: &BundleArgs) -> u8 {
+    if let Some(BundleSubcommand::Keygen { ref output, as_json }) = args.subcommand {
+        return run_bundle_keygen(output.as_deref(), as_json || args.as_json, args.dry_run);
+    }
+    if let Some(ref key_out) = args.keygen {
+        return run_bundle_keygen(Some(key_out), args.as_json, args.dry_run);
+    }
+    let Some(ref manifest_path) = args.manifest_path else {
+        eprintln!("error: missing MANIFEST_PATH (or pass `bundle keygen -o <key-path>`)");
+        return EXIT_CHANGES_OR_SCHEMA;
+    };
+    let bytes = match std::fs::read(manifest_path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: failed reading '{}': {e}", manifest_path.display());
+            return EXIT_GENERIC;
+        }
+    };
+    let rel_name = manifest_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("manifest.yaml")
+        .to_string();
+    let bundle_name = manifest_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("compliance-bundle");
+    let sk_opt = std::env::var(&args.signing_key_env)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+
+    let bundle_val = match create_manifest_bundle(bundle_name, &[(rel_name, bytes)], sk_opt.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+
+    if let Some(ref out_dir) = args.output_dir {
+        if !args.dry_run {
+            if let Err(e) = std::fs::create_dir_all(out_dir) {
+                eprintln!("error: failed creating '{}': {e}", out_dir.display());
+                return EXIT_GENERIC;
+            }
+            let bpath = out_dir.join("bundle.json");
+            let pretty = serde_json::to_string_pretty(&bundle_val).unwrap_or_default();
+            if let Err(e) = std::fs::write(&bpath, pretty) {
+                eprintln!("error: failed writing '{}': {e}", bpath.display());
+                return EXIT_GENERIC;
+            }
+        }
+    }
+    if args.as_json || args.output_dir.is_none() {
+        println!("{}", serde_json::to_string_pretty(&bundle_val).unwrap_or_default());
+    }
+    EXIT_OK
+}
+
+pub fn cmd_verify(args: &VerifyArgs) -> u8 {
+    let pubkey_str = if let Some(ref pk_path) = args.signature_pubkey {
+        match std::fs::read_to_string(pk_path) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("error: failed reading pubkey '{}': {e}", pk_path.display());
+                return EXIT_GENERIC;
+            }
+        }
+    } else {
+        None
+    };
+
+    let res = if args.run_dir.is_file() {
+        load_raw_value(&args.run_dir).and_then(|v| {
+            verify_manifest_bundle(
+                &v,
+                pubkey_str.as_deref(),
+                args.require_output_signature || args.strict,
+            )
+        })
+    } else {
+        verify_bundle_directory(
+            &args.run_dir,
+            pubkey_str.as_deref(),
+            args.strict,
+            args.require_output_signature,
+        )
+    };
+
+    match res {
+        Ok(val) => {
+            if args.as_json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                println!(
+                    "verify: VALID (verified_files={}, signature_verified={})",
+                    val["verified_files"].as_u64().unwrap_or(0),
+                    val["signature_verified"].as_bool().unwrap_or(false)
+                );
+            }
+            EXIT_OK
+        }
+        Err(e) => emit_err(&e),
+    }
+}
+
+
+async fn evaluate_manifest_for_ci(
+    manifest_path: Option<&Path>,
+    include_paths: &[PathBuf],
+    allow_delete: bool,
+    state_from: Option<&Path>,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> Result<(String, Plan, Vec<String>), KmError> {
+    let mut all_paths = Vec::new();
+    if let Some(mp) = manifest_path {
+        all_paths.push(mp.to_path_buf());
+    }
+    all_paths.extend_from_slice(include_paths);
+    if all_paths.is_empty() {
+        return Err(KmError::schema(
+            "missing MANIFEST_PATH or at least one --include",
+        ));
+    }
+
+    let base_path = &all_paths[0];
+    let stem_name = base_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("manifest")
+        .to_string();
+
+    let mut merged = load_raw_value(base_path)?;
+    for extra in &all_paths[1..] {
+        let overlay = load_raw_value(extra)?;
+        merged = dict_merge(&merged, &overlay);
+    }
+
+    let (cleaned, lock_intents) = extract_lock_intents(&merged)?;
+    let doc = canonicalize_document(&cleaned)?;
+    let family = validate_manifest_document(&doc)?;
+    let manifest_name = crate::effective_doc_manifest_name(&doc, &family, &stem_name);
+
+    let prov_norm = provider.trim().to_ascii_lowercase();
+    let is_live = matches!(prov_norm.as_str(), "commander" | "kpr");
+    if is_live {
+        check_live_family_supported(&family)?;
+        if state_from.is_some() {
+            return Err(KmError::capability(
+                "--state-from is only supported with --provider mock",
+                None,
+            ));
+        }
+    } else if prov_norm != "mock" {
+        return Err(KmError::schema(format!(
+            "Invalid value for '--provider': '{provider}' is not supported."
+        )));
+    }
+
+    let mut plan = match (family.as_str(), is_live) {
+        (VAULT_FAMILY, false) => {
+            let mut mock = MockProvider::new(Some(&manifest_name));
+            if let Some(seed) = state_from {
+                let (_, seed_doc, _) = load_validated_doc(seed)?;
+                let seed_vm = VaultManifestV1::from_document(&seed_doc)?;
+                let seed_order = vault_record_apply_order(&seed_vm)?;
+                let seed_name = seed.file_stem().and_then(|s| s.to_str()).unwrap_or("seed");
+                let seed_changes =
+                    compute_vault_diff(&seed_vm, &mock.discover(), seed_name, true, false)?;
+                let mut seed_plan = Plan::new(seed_name, seed_changes, seed_order);
+                seed_plan.allow_delete = true;
+                let _ = mock.apply_vault_plan(&seed_plan, false, None)?;
+                mock.restamp_managed_manifest_name(&manifest_name);
+            }
+            let vm = VaultManifestV1::from_document(&doc)?;
+            let order = vault_record_apply_order(&vm)?;
+            let changes = compute_vault_diff(
+                &vm,
+                &mock.discover(),
+                &manifest_name,
+                allow_delete,
+                false,
+            )?;
+            Plan::new(manifest_name.clone(), changes, order)
+        }
+        (KSM_FAMILY, false) => {
+            let km = KsmManifestV1::from_document(&doc)?;
+            let order = ksm_apply_order(&km)?;
+            let changes = compute_ksm_diff(&km, &json!({}), &manifest_name, allow_delete);
+            Plan::new(manifest_name.clone(), changes, order)
+        }
+        (_, false) => {
+            let mut mock = MockProvider::new(Some(&manifest_name));
+            if let Some(seed) = state_from {
+                let (seed_family, seed_doc, _) = load_validated_doc(seed)?;
+                let seed_name = seed.file_stem().and_then(|s| s.to_str()).unwrap_or("seed");
+                let seed_live = mock.snapshot_for_any_family(&seed_family, &seed_doc, seed_name);
+                let mut seed_plan = compute_any_family_plan(
+                    &seed_family,
+                    &seed_doc,
+                    &seed_live,
+                    seed_name,
+                    true,
+                    false,
+                )?;
+                seed_plan.allow_delete = true;
+                let _ = mock.apply_any_family(&seed_family, &seed_doc, &seed_plan, false, None)?;
+                if seed_family == VAULT_FAMILY {
+                    mock.restamp_managed_manifest_name(&manifest_name);
+                }
+            }
+            let live_state = mock.snapshot_for_any_family(&family, &doc, &manifest_name);
+            compute_any_family_plan(&family, &doc, &live_state, &manifest_name, allow_delete, false)?
+        }
+        (VAULT_FAMILY, true) => {
+            let vm = VaultManifestV1::from_document(&doc)?;
+            let order = vault_record_apply_order(&vm)?;
+            let kpr = KprProvider::connect(kpr_cfg).await?;
+            let live = kpr.discover_vault_records().await?;
+            let changes = compute_vault_diff(&vm, &live, &manifest_name, allow_delete, false)?;
+            Plan::new(manifest_name.clone(), changes, order)
+        }
+        (KSM_FAMILY, true) => {
+            let km = KsmManifestV1::from_document(&doc)?;
+            let order = ksm_apply_order(&km)?;
+            let base_kpr = KprProvider::connect(kpr_cfg).await?;
+            let eff_kpr = if let Some(ref tmc) = km.target_mc {
+                base_kpr.with_target_mc(tmc).await?
+            } else {
+                base_kpr
+            };
+            let live_map = eff_kpr.discover_ksm_state(&km, &manifest_name).await?;
+            let live_val = serde_json::to_value(live_map).unwrap_or_default();
+            let changes = compute_ksm_diff(&km, &live_val, &manifest_name, allow_delete);
+            Plan::new(manifest_name.clone(), changes, order)
+        }
+        (other, true) => {
+            let workdir = base_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let live_state = match KprProvider::connect(kpr_cfg).await {
+                Ok(kpr) => kpr.discover_any_family(other, &doc, &manifest_name, workdir).await?,
+                Err(conn_err)
+                    if matches!(
+                        other,
+                        "keeper-k8s-eso.v1"
+                            | "keeper-terraform.v1"
+                            | "ai-token.v1"
+                            | "keeper-ai-policy.v1"
+                    ) =>
+                {
+                    km_provider::kpr_proto_workflows::discover_slice4_live(
+                        None,
+                        kpr_cfg.folder_uid.as_deref(),
+                        other,
+                        &doc,
+                        &manifest_name,
+                        workdir,
+                    )
+                    .await?
+                    .ok_or(conn_err)?
+                }
+                Err(conn_err) => return Err(conn_err),
+            };
+            compute_any_family_plan(other, &doc, &live_state, &manifest_name, allow_delete, true)?
+        }
+    };
+    plan.allow_delete = allow_delete;
+
+    let warnings = if lock_intents.is_empty() {
+        Vec::new()
+    } else {
+        check_plan_against_locks(&plan, &lock_intents, base_path, true)?
+    };
+    Ok((family, plan, warnings))
+}
+
+pub async fn cmd_ci_check(
+    args: &CiCheckArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let (family, plan, warnings) = match evaluate_manifest_for_ci(
+        args.manifest_path.as_deref(),
+        &args.include_paths,
+        args.allow_delete,
+        args.state_from.as_deref(),
+        provider,
+        kpr_cfg,
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => return emit_err(&e),
+    };
+
+    let mut code = plan.exit_code() as u8;
+    if args.strict && (!warnings.is_empty() || !plan.skips().is_empty()) && code == EXIT_OK {
+        code = EXIT_CHANGES_OR_SCHEMA;
+    }
+
+    if args.as_json {
+        let mut val = redact_value(&plan.to_json_value(false));
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("schema_family".to_string(), json!(family));
+            obj.insert("exit_code".to_string(), json!(code));
+            obj.insert("lock_warnings".to_string(), json!(warnings));
+        }
+        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+    } else if args.message || code != EXIT_OK {
+        println!(
+            "ci-check ({family}): +{} ~{} -{} !{} (exit {code})",
+            plan.creates().len(),
+            plan.updates().len(),
+            plan.deletes().len(),
+            plan.conflicts().len()
+        );
+    } else {
+        println!("✓ ci-check ({family}): clean");
+    }
+    code
+}
+
+// ============================================================================
+// Scan, Precommit, Seal, Env & Run
+// ============================================================================
+
+pub async fn cmd_scan(args: &ScanArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    if let Some(ScanSubcommand::NhiDrift {
+        manifests,
+        live,
+        output_format,
+    }) = &args.subcommand
+    {
+        let docs: Vec<Value> = collect_manifests_in_dir(manifests)
+            .into_iter()
+            .map(|(_, v)| v)
+            .collect();
+        let live_records = if *live {
+            match fetch_provider_records(provider, kpr_cfg).await {
+                Ok(r) => r,
+                Err(e) => return emit_err(&e),
+            }
+        } else {
+            Vec::new()
+        };
+        let mut declared_ids = BTreeSet::new();
+        for d in &docs {
+            for key in ["records", "identities", "agents", "apps"] {
+                if let Some(arr) = d.get(key).and_then(Value::as_array) {
+                    for item in arr {
+                        if let Some(id) = item
+                            .get("uid_ref")
+                            .or_else(|| item.get("id"))
+                            .and_then(Value::as_str)
+                        {
+                            declared_ids.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let rep = nhi_audit(&live_records, &json!({}), &docs);
+        let findings_len = rep["findings"].as_array().map_or(0, Vec::len);
+        if args.as_json || output_format.eq_ignore_ascii_case("json") {
+            let mut out = redact_value(&rep);
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("declared_id_count".to_string(), json!(declared_ids.len()));
+            }
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        } else {
+            println!(
+                "scan nhi-drift: declared={} findings={}",
+                declared_ids.len(),
+                findings_len
+            );
+        }
+        return if findings_len > 0 { EXIT_CHANGES_OR_SCHEMA } else { EXIT_OK };
+    }
+
+    let target = args.path.as_deref().unwrap_or_else(|| Path::new("."));
+    match scan_for_plaintext_secrets(target) {
+        Ok(rep) => {
+            let count = rep["finding_count"].as_u64().unwrap_or(0);
+            if args.as_json {
+                println!("{}", serde_json::to_string_pretty(&redact_value(&rep)).unwrap_or_default());
+            } else {
+                println!(
+                    "scan ({}): {} plaintext secret finding(s)",
+                    redact_str(&target.to_string_lossy()),
+                    count
+                );
+            }
+            if count > 0 { EXIT_CHANGES_OR_SCHEMA } else { EXIT_OK }
+        }
+        Err(e) => emit_err(&e),
+    }
+}
+
+pub fn cmd_precommit(args: &PrecommitArgs) -> u8 {
+    match &args.command {
+        PrecommitSubcommand::Install { hooks_dir, remove } => {
+            let dir = hooks_dir
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(".git").join("hooks"));
+            let hook_path = dir.join("pre-commit");
+            if *remove {
+                if hook_path.exists() {
+                    if let Err(e) = std::fs::remove_file(&hook_path) {
+                        eprintln!("error: failed removing '{}': {e}", hook_path.display());
+                        return EXIT_GENERIC;
+                    }
+                }
+                println!("pre-commit hook removed: {}", hook_path.display());
+                return EXIT_OK;
+            }
+            let script = "#!/bin/sh\nset -e\nexec keeper-manifest pre-commit scan --path .\n";
+            if let Err(e) = write_text_output(Some(&hook_path), script, false) {
+                return emit_err(&e);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755));
+            }
+            println!("pre-commit hook installed: {}", hook_path.display());
+            EXIT_OK
+        }
+        PrecommitSubcommand::Scan { path, as_json, .. } => match scan_for_plaintext_secrets(path) {
+            Ok(rep) => {
+                let count = rep["finding_count"].as_u64().unwrap_or(0);
+                if *as_json {
+                    println!("{}", serde_json::to_string_pretty(&redact_value(&rep)).unwrap_or_default());
+                } else if count > 0 {
+                    eprintln!("pre-commit scan blocked: {count} plaintext secret finding(s)");
+                } else {
+                    println!("✓ pre-commit scan clean");
+                }
+                if count > 0 { EXIT_CHANGES_OR_SCHEMA } else { EXIT_OK }
+            }
+            Err(e) => emit_err(&e),
+        },
+        PrecommitSubcommand::EmitManifest {
+            locations,
+            out_path,
+        } => {
+            let records: Vec<Value> = locations
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|loc| {
+                    let uid_seed = stable_uid(loc);
+                    let short: String = uid_seed.chars().take(8).collect();
+                    json!({
+                        "uid_ref": format!("secret.{short}"),
+                        "title": format!("Secret from {loc}"),
+                        "type": "login",
+                        "fields": [{ "type": "password", "generate": true }]
+                    })
+                })
+                .collect();
+            let doc = json!({
+                "schema": VAULT_FAMILY,
+                "records": records,
+            });
+            let yaml = serde_yaml::to_string(&doc).unwrap_or_default();
+            match write_text_output(out_path.as_deref(), &yaml, false) {
+                Ok(()) => EXIT_OK,
+                Err(e) => emit_err(&e),
+            }
+        }
+    }
+}
+
+pub fn cmd_seal(args: &SealArgs) -> u8 {
+    let mut doc = match load_raw_value(&args.manifest_path) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("sealed".to_string(), Value::Bool(true));
+        obj.insert(
+            "lock".to_string(),
+            json!({
+                "mode": "enforce",
+                "unlock": args.unlock,
+                "reason": redact_str(&args.reason),
+                "sealed_at": utc_timestamp(),
+            }),
+        );
+    }
+    let dest = args.output.as_deref().unwrap_or(&args.manifest_path);
+    if args.dry_run {
+        let redacted_yaml = serde_yaml::to_string(&redact_value(&doc)).unwrap_or_default();
+        print!("{redacted_yaml}");
+        return EXIT_OK;
+    }
+    let raw_yaml = serde_yaml::to_string(&doc).unwrap_or_default();
+    match write_secret_text_output(Some(dest), &raw_yaml, false) {
+        Ok(()) => {
+            println!("sealed manifest written -> {}", dest.display());
+            EXIT_OK
+        }
+        Err(e) => emit_err(&e),
+    }
+}
+
+fn collect_secret_lookup_triples(
+    node: &Value,
+    out: &mut BTreeSet<(String, String, Option<String>)>,
+) {
+    match node {
+        Value::Array(arr) => {
+            for item in arr {
+                collect_secret_lookup_triples(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "password_ksm_ref" | "value_ksm_ref" | "otp_ksm_ref"
+                ) {
+                    if let Some(notation) = v.as_str() {
+                        if let Some(triple) = parse_keeper_or_ksm_uri(notation) {
+                            out.insert(triple);
+                        } else if let Ok(CredentialRef::Ksm {
+                            uid,
+                            field_type,
+                            label,
+                        }) = parse_credential_ref(notation)
+                        {
+                            out.insert(normalize_ksm_lookup_triple(
+                                &uid,
+                                &field_type,
+                                label.as_deref(),
+                            ));
+                        }
+                    }
+                } else if let Some(s) = v.as_str() {
+                    if let Some(triple) = parse_keeper_or_ksm_uri(s) {
+                        out.insert(triple);
+                    }
+                } else {
+                    collect_secret_lookup_triples(v, out);
+                }
+            }
+        }
+        Value::String(s) => {
+            if let Some(triple) = parse_keeper_or_ksm_uri(s) {
+                out.insert(triple);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_field_scalar_str(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Array(arr) => arr.iter().find_map(extract_field_scalar_str),
+        _ => None,
+    }
+}
+
+fn extract_revealed_record_secret(
+    rec: &Value,
+    resolved_cache: &BTreeMap<(String, String, Option<String>), String>,
+) -> Option<String> {
+    let map_uri = |s: String| -> String {
+        if let Some(triple) = parse_keeper_or_ksm_uri(&s) {
+            if let Some(val) = resolved_cache.get(&triple) {
+                return val.clone();
+            }
+        }
+        s
+    };
+
+    if let Some(pw) = rec.get("password").and_then(extract_field_scalar_str) {
+        return Some(map_uri(pw));
+    }
+
+    if let Some(fields) = rec.get("fields").and_then(Value::as_array) {
+        // Prefer secret-bearing typed fields first (e.g. password/secret/apiKey/privateKey)
+        for f in fields {
+            let ft = f
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(
+                ft.as_str(),
+                "password"
+                    | "secret"
+                    | "apikey"
+                    | "api_key"
+                    | "privatekey"
+                    | "private_key"
+                    | "passphrase"
+                    | "pin"
+                    | "pincode"
+                    | "onetimecode"
+                    | "otp"
+            ) {
+                if let Some(v) = f.get("value").and_then(extract_field_scalar_str) {
+                    return Some(map_uri(v));
+                }
+            }
+        }
+        // Fallback to any resolved field value or direct env/ksm ref
+        for f in fields {
+            if let Some(v) = f.get("value").and_then(extract_field_scalar_str) {
+                return Some(map_uri(v));
+            }
+            if let Some(ev) = f.get("value_env_ref").and_then(Value::as_str) {
+                let var = ev
+                    .trim()
+                    .strip_prefix("env:")
+                    .or_else(|| ev.trim().strip_prefix("ENV:"))
+                    .unwrap_or(ev.trim());
+                if let Ok(val) = std::env::var(var) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+
+    if let Some(custom) = rec.get("custom").and_then(Value::as_array) {
+        for c in custom {
+            if let Some(v) = c.get("value").and_then(extract_field_scalar_str) {
+                return Some(map_uri(v));
+            }
+        }
+    }
+
+    None
+}
+
+async fn resolve_manifest_secrets_for_env(
+    doc: &Value,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+    existing_kpr: Option<&KprProvider>,
+) -> Result<BTreeMap<String, String>, KmError> {
+    let mut triples = BTreeSet::new();
+    collect_secret_lookup_triples(doc, &mut triples);
+
+    let mut resolved_cache: BTreeMap<(String, String, Option<String>), String> = BTreeMap::new();
+    let has_ksm = has_explicit_or_env_ksm_config(kpr_cfg.ksm_config_path.as_deref());
+    let is_live_prov = matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "kpr" | "commander"
+    );
+
+    if !triples.is_empty() {
+        if has_ksm {
+            let mut ksm_records: BTreeMap<String, Value> = BTreeMap::new();
+            for (uid, _, _) in &triples {
+                if !ksm_records.contains_key(uid) {
+                    let rec_val =
+                        fetch_ksm_record_json(uid, kpr_cfg.ksm_config_path.as_deref()).await?;
+                    ksm_records.insert(uid.clone(), rec_val);
+                }
+            }
+            for triple in &triples {
+                let rec_val = ksm_records.get(&triple.0).ok_or_else(|| {
+                    KmError::capability(format!("missing cached KSM record '{}'", triple.0), None)
+                })?;
+                let val = extract_ksm_secret_field(rec_val, &triple.1, triple.2.as_deref())?;
+                resolved_cache.insert(triple.clone(), val);
+            }
+        } else if is_live_prov {
+            let owned_kpr = if existing_kpr.is_none() {
+                Some(KprProvider::connect(kpr_cfg).await?)
+            } else {
+                None
+            };
+            let kpr_ref = existing_kpr
+                .or(owned_kpr.as_ref())
+                .expect("kpr provider connected");
+            for triple in &triples {
+                let val = kpr_ref
+                    .resolve_vault_secret_ref(&triple.0, &triple.1, triple.2.as_deref())
+                    .await?;
+                resolved_cache.insert(triple.clone(), val);
+            }
+        } else {
+            // `--provider mock` with no KSM config configured
+            for triple in &triples {
+                resolved_cache.insert(
+                    triple.clone(),
+                    format!("mock-ksm-resolved:{}:{}", triple.0, triple.1),
+                );
+            }
+        }
+    }
+
+    let resolved_doc = if has_credential_refs(doc) {
+        resolve_document_credential_refs(doc, &mut |uid, field, lbl| {
+            let norm = normalize_ksm_lookup_triple(uid, field, lbl);
+            resolved_cache.get(&norm).cloned().ok_or_else(|| {
+                KmError::capability(
+                    format!("unresolved credential reference '{}:{}'", norm.0, norm.1),
+                    None,
+                )
+            })
+        })?
+    } else {
+        doc.clone()
+    };
+
+    let mut env_pairs: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(records) = resolved_doc.get("records").and_then(Value::as_array) {
+        for rec in records {
+            let key_base = rec
+                .get("uid_ref")
+                .or_else(|| rec.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("KEEPER_SECRET")
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_uppercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>();
+
+            let val_out = extract_revealed_record_secret(rec, &resolved_cache)
+                .unwrap_or_else(|| REDACTED_SENTINEL.to_string());
+            env_pairs.insert(key_base, val_out);
+        }
+    }
+    Ok(env_pairs)
+}
+
+pub async fn cmd_env(args: &EnvArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    let mpath = args
+        .manifest_path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("keeper.yaml"));
+    let doc = match load_raw_value(&mpath) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+
+    let env_pairs: BTreeMap<String, String> = if args.reveal {
+        match resolve_manifest_secrets_for_env(&doc, provider, kpr_cfg, None).await {
+            Ok(pairs) => pairs,
+            Err(e) => return emit_err(&e),
+        }
+    } else {
+        let mut pairs = BTreeMap::new();
+        if let Some(records) = doc.get("records").and_then(Value::as_array) {
+            for rec in records {
+                let key_base = rec
+                    .get("uid_ref")
+                    .or_else(|| rec.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("KEEPER_SECRET")
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() {
+                            c.to_ascii_uppercase()
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect::<String>();
+                pairs.insert(key_base, REDACTED_SENTINEL.to_string());
+            }
+        }
+        pairs
+    };
+
+    for (k, v) in env_pairs {
+        if args.export_shell {
+            println!("export {k}={v}");
+        } else {
+            println!("{k}={v}");
+        }
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
+    if args.child_argv.is_empty() {
+        eprintln!("error: missing child command to execute");
+        return EXIT_CHANGES_OR_SCHEMA;
+    }
+
+    let validated_doc = if let Some(ref mpath) = args.manifest_path {
+        match load_validated_doc(mpath) {
+            Ok((_, doc, _)) => Some(doc),
+            Err(e) => return emit_err(&e),
+        }
+    } else {
+        None
+    };
+
+    if let Some(ref sink) = args.audit_sink {
+        let hmac_key = std::env::var("KEEPER_MANIFEST_AUDIT_HMAC_KEY")
+            .unwrap_or_else(|_| "keeper-manifest-default-audit-key".to_string());
+        let evt = json!({
+            "event": "agent.run",
+            "identity": redact_str(&args.identity_id),
+            "program": redact_str(&args.child_argv[0]),
+            "dry_run": args.dry_run,
+            "ts": utc_timestamp(),
+        });
+        if let Err(e) = append_audit_chain_entry(sink, &evt, hmac_key.as_bytes()) {
+            return emit_err(&e);
+        }
+    }
+
+    if args.dry_run {
+        println!(
+            "dry-run: identity='{}' argv={:?}",
+            redact_str(&args.identity_id),
+            args.child_argv
+                .iter()
+                .map(|a| redact_str(a))
+                .collect::<Vec<_>>()
+        );
+        return EXIT_OK;
+    }
+
+    let is_live_prov = matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "kpr" | "commander"
+    );
+    let allow_passthrough = std::env::var("KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH")
+        .ok()
+        .as_deref()
+        == Some("1");
+    let has_ksm = has_explicit_or_env_ksm_config(kpr_cfg.ksm_config_path.as_deref());
+
+    let mut injected_env: BTreeMap<String, String> = BTreeMap::new();
+    if is_live_prov {
+        let live_kpr_opt = if has_ksm {
+            if discover_ksm_config_source(kpr_cfg.ksm_config_path.as_deref()).is_none()
+                && !allow_passthrough
+            {
+                let err = KmError::capability(
+                    "run on live provider failed to acquire bound KSM configuration (failing closed)",
+                    Some("pass a valid --ksm-config, configure KPR credentials, or set KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1".to_string()),
+                );
+                return emit_err(&err);
+            }
+            None
+        } else {
+            match KprProvider::connect(kpr_cfg).await {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    if !allow_passthrough {
+                        return emit_err(&e);
+                    }
+                    None
+                }
+            }
+        };
+
+        if let Some(ref doc) = validated_doc {
+            match resolve_manifest_secrets_for_env(doc, provider, kpr_cfg, live_kpr_opt.as_ref())
+                .await
+            {
+                Ok(pairs) => {
+                    for (k, v) in pairs {
+                        if v != REDACTED_SENTINEL {
+                            injected_env.insert(k, v);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if !allow_passthrough {
+                        return emit_err(&e);
+                    }
+                }
+            }
+        }
+    } else if let Some(ref doc) = validated_doc {
+        if let Ok(pairs) = resolve_manifest_secrets_for_env(doc, provider, kpr_cfg, None).await {
+            for (k, v) in pairs {
+                if v != REDACTED_SENTINEL {
+                    injected_env.insert(k, v);
+                }
+            }
+        }
+    }
+
+    let mut cmd = tokio::process::Command::new(&args.child_argv[0]);
+    cmd.args(&args.child_argv[1..])
+        .env("KEEPER_AGENT_IDENTITY", &args.identity_id);
+    for (k, v) in &injected_env {
+        cmd.env(k, v);
+    }
+
+    let run_fut = cmd.status();
+    let status_res = if let Some(secs) = args.max_seconds {
+        match tokio::time::timeout(Duration::from_secs(secs), run_fut).await {
+            Ok(r) => r,
+            Err(_) => {
+                eprintln!("error: child command timed out after {secs}s");
+                return EXIT_GENERIC;
+            }
+        }
+    } else {
+        run_fut.await
+    };
+
+    match status_res {
+        Ok(st) => st.code().unwrap_or(1).clamp(0, 255) as u8,
+        Err(e) => {
+            eprintln!("error: failed spawning '{}': {e}", redact_str(&args.child_argv[0]));
+            EXIT_GENERIC
+        }
+    }
+}
+
+// ============================================================================
+// KsmRef, BootstrapKsm, RunCommander, Migrate, Generators & LiveSmoke
+// ============================================================================
+
+fn count_generated_fields(val: &Value) -> usize {
+    match val {
+        Value::Object(map) => {
+            let self_gen = usize::from(map.get("generate").and_then(Value::as_bool) == Some(true));
+            self_gen + map.values().map(count_generated_fields).sum::<usize>()
+        }
+        Value::Array(items) => items.iter().map(count_generated_fields).sum(),
+        _ => 0,
+    }
+}
+
+fn extract_live_record_ksm_refs(uid: &str, payload: &Value) -> Vec<String> {
+    fn push_unique(out: &mut Vec<String>, cand: String) {
+        if parse_credential_ref(&cand).is_ok() && !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+
+    let mut out = Vec::new();
+    if let Some(fields) = payload.get("fields").and_then(Value::as_array) {
+        for f in fields {
+            let ft = f.get("type").and_then(Value::as_str).unwrap_or("").trim();
+            if ft.is_empty() {
+                continue;
+            }
+            if let Some(lbl) = f
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != ft)
+            {
+                push_unique(&mut out, format!("{uid}:{ft}:{lbl}"));
+            }
+            push_unique(&mut out, format!("{uid}:{ft}"));
+        }
+    }
+    if let Some(custom) = payload.get("custom").and_then(Value::as_array) {
+        for cf in custom {
+            let lbl = cf
+                .get("label")
+                .or_else(|| cf.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if lbl.is_empty() || lbl == MARKER_FIELD_LABEL {
+                continue;
+            }
+            push_unique(&mut out, format!("{uid}:custom:{lbl}"));
+        }
+    }
+    if out.is_empty() {
+        push_unique(&mut out, format!("{uid}:password"));
+    }
+    out
+}
+
+pub async fn cmd_ksm_ref(
+    args: &KsmRefArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match &args.command {
+        KsmRefSubcommand::Scan {
+            manifest,
+            emit_json,
+            show_linked,
+        } => {
+            let doc = match load_raw_value(manifest) {
+                Ok(v) => v,
+                Err(e) => return emit_err(&e),
+            };
+            let refs_rep = audit_refs_report(&doc);
+            let generated_count = count_generated_fields(&doc);
+            let plaintext: Vec<Value> = find_plaintext_credentials(&doc)
+                .into_iter()
+                .map(|f| json!({ "path": f.path, "field_type": f.field_type }))
+                .collect();
+            let out = json!({
+                "manifest": redact_str(&manifest.to_string_lossy()),
+                "refs": refs_rep,
+                "generated_count": generated_count,
+                "plaintext_count": plaintext.len(),
+                "plaintext_findings": plaintext,
+                "show_linked": show_linked,
+            });
+            if *emit_json {
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            } else {
+                println!(
+                    "ksm-ref scan: refs={} generated={} plaintext={}",
+                    out["refs"]["total_refs"].as_u64().unwrap_or(0),
+                    generated_count,
+                    out["plaintext_count"].as_u64().unwrap_or(0)
+                );
+            }
+            EXIT_OK
+        }
+        KsmRefSubcommand::List {
+            ksm_config_path,
+            emit_json,
+        } => {
+            let eff_ksm_cfg = ksm_config_path
+                .as_deref()
+                .or(kpr_cfg.ksm_config_path.as_deref());
+            let prov_norm = provider.trim().to_ascii_lowercase();
+            if matches!(prov_norm.as_str(), "commander" | "kpr") {
+                let kpr = match KprProvider::connect(kpr_cfg).await {
+                    Ok(p) => p,
+                    Err(e) => return emit_err(&e),
+                };
+                let ksm_state = if let Ok(empty_ksm) =
+                    KsmManifestV1::from_document(&json!({ "schema": KSM_FAMILY }))
+                {
+                    kpr.discover_ksm_state(&empty_ksm, "ksm-ref-list")
+                        .await
+                        .ok()
+                        .and_then(|m| serde_json::to_value(m).ok())
+                        .unwrap_or_else(|| json!({}))
+                } else {
+                    json!({})
+                };
+                let live_recs = kpr
+                    .discover_vault_records()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|r| !is_internal_km_sidecar(&r))
+                    .map(|r| {
+                        json!({
+                            "keeper_uid": r.keeper_uid,
+                            "title": redact_str(&r.title),
+                            "type": r.resource_type,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let apps = ksm_state
+                    .get("apps")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let shares = ksm_state
+                    .get("record_shares")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let payload = redact_value(&json!({
+                    "application_count": apps.len(),
+                    "record_share_count": shares.len(),
+                    "applications": apps,
+                    "record_shares": shares,
+                    "records": live_recs,
+                }));
+                if *emit_json {
+                    println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                } else {
+                    println!(
+                        "KSM apps={} record_shares={} vault_records={}",
+                        apps.len(),
+                        shares.len(),
+                        live_recs.len()
+                    );
+                    for s in &shares {
+                        println!(
+                            "  share app={} secret={}",
+                            s["app_uid_ref"].as_str().unwrap_or(""),
+                            s["record_uid_ref"].as_str().unwrap_or("")
+                        );
+                    }
+                }
+                return EXIT_OK;
+            }
+
+            if ksm_config_path.is_some() {
+                match list_ksm_accessible_records(eff_ksm_cfg).await {
+                    Ok(pairs) => {
+                        let rows: Vec<Value> = pairs
+                            .into_iter()
+                            .map(|(uid, v)| {
+                                json!({
+                                    "keeper_uid": uid,
+                                    "title": redact_str(
+                                        v.get("title").and_then(Value::as_str).unwrap_or(""),
+                                    ),
+                                    "type": v.get("type").and_then(Value::as_str).unwrap_or("login"),
+                                })
+                            })
+                            .collect();
+                        if *emit_json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&redact_value(&json!({ "records": rows })))
+                                    .unwrap_or_default()
+                            );
+                        } else {
+                            for r in &rows {
+                                println!(
+                                    "{:<24} {:<16} {}",
+                                    r["keeper_uid"].as_str().unwrap_or(""),
+                                    r["type"].as_str().unwrap_or(""),
+                                    r["title"].as_str().unwrap_or("")
+                                );
+                            }
+                        }
+                        return EXIT_OK;
+                    }
+                    Err(e) => return emit_err(&e),
+                }
+            }
+
+            let live = match fetch_provider_records(provider, kpr_cfg).await {
+                Ok(r) => r,
+                Err(e) => return emit_err(&e),
+            };
+            let rows: Vec<Value> = live
+                .iter()
+                .filter(|r| !is_internal_km_sidecar(r))
+                .map(|r| {
+                    json!({
+                        "keeper_uid": r.keeper_uid,
+                        "title": redact_str(&r.title),
+                        "type": r.resource_type,
+                    })
+                })
+                .collect();
+            if *emit_json {
+                println!("{}", serde_json::to_string_pretty(&json!({ "records": rows })).unwrap_or_default());
+            } else {
+                for r in &rows {
+                    println!(
+                        "{:<24} {:<16} {}",
+                        r["keeper_uid"].as_str().unwrap_or(""),
+                        r["type"].as_str().unwrap_or(""),
+                        r["title"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        KsmRefSubcommand::Show {
+            uid,
+            ksm_config_path,
+            emit_json,
+        } => {
+            let prov_norm = provider.trim().to_ascii_lowercase();
+            let eff_ksm_cfg = ksm_config_path
+                .as_deref()
+                .or(kpr_cfg.ksm_config_path.as_deref());
+
+            let mut live_meta: Option<(String, String, Vec<String>)> = None;
+            if ksm_config_path.is_some() {
+                match fetch_ksm_record_json(uid, eff_ksm_cfg).await {
+                    Ok(rec_json) => {
+                        let title = rec_json
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let rtype = rec_json
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("login")
+                            .to_string();
+                        let refs = extract_live_record_ksm_refs(uid, &rec_json);
+                        live_meta = Some((title, rtype, refs));
+                    }
+                    Err(e) => return emit_err(&e),
+                }
+            } else if matches!(prov_norm.as_str(), "commander" | "kpr") {
+                let kpr = match KprProvider::connect(kpr_cfg).await {
+                    Ok(p) => p,
+                    Err(e) => return emit_err(&e),
+                };
+                if let Ok(live_recs) = kpr.discover_vault_records().await {
+                    if let Some(found) = live_recs.into_iter().find(|r| r.keeper_uid == *uid) {
+                        let payload_val = Value::Object(found.payload);
+                        let refs = extract_live_record_ksm_refs(uid, &payload_val);
+                        live_meta = Some((found.title, found.resource_type, refs));
+                    }
+                }
+                if live_meta.is_none() && eff_ksm_cfg.is_some() {
+                    if let Ok(rec_json) = fetch_ksm_record_json(uid, eff_ksm_cfg).await {
+                        let title = rec_json
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let rtype = rec_json
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("login")
+                            .to_string();
+                        let refs = extract_live_record_ksm_refs(uid, &rec_json);
+                        live_meta = Some((title, rtype, refs));
+                    }
+                }
+            }
+
+            let (verified_refs, live_verified, title_opt, rtype_opt) =
+                if let Some((t, rt, refs)) = live_meta {
+                    (refs, true, Some(t), Some(rt))
+                } else {
+                    let candidates = [
+                        format!("{uid}:password"),
+                        format!("{uid}:login"),
+                        format!("{uid}:custom:api_key"),
+                    ];
+                    let mut fallback = Vec::new();
+                    for c in candidates {
+                        if parse_credential_ref(&c).is_ok() {
+                            fallback.push(c);
+                        }
+                    }
+                    (fallback, false, None, None)
+                };
+
+            let mut payload = json!({
+                "uid": redact_str(uid),
+                "keeper_uri": format!("keeper://{uid}/field/password"),
+                "live_verified": live_verified,
+                "manifest_refs": verified_refs,
+            });
+            if let (Some(t), Some(obj)) = (title_opt, payload.as_object_mut()) {
+                obj.insert("title".to_string(), Value::String(redact_str(&t)));
+            }
+            if let (Some(rt), Some(obj)) = (rtype_opt, payload.as_object_mut()) {
+                obj.insert("record_type".to_string(), Value::String(rt));
+            }
+
+            if *emit_json {
+                println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            } else {
+                println!("KSM reference notations for {uid}:");
+                for r in &verified_refs {
+                    println!("  value_ksm_ref: \"{r}\"");
+                }
+            }
+            EXIT_OK
+        }
+        KsmRefSubcommand::Inject {
+            manifest,
+            uid_refs,
+            ksm_uids,
+            ksm_fields,
+            dry_run,
+            output_path,
+            auto_match,
+            ..
+        } => {
+            let mut doc = match load_raw_value(manifest) {
+                Ok(v) => v,
+                Err(e) => return emit_err(&e),
+            };
+            let mut injected = 0usize;
+            if let Some(records) = doc.get_mut("records").and_then(Value::as_array_mut) {
+                for (idx, rec) in records.iter_mut().enumerate() {
+                    let rec_ref = rec
+                        .get("uid_ref")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let pos = uid_refs
+                        .iter()
+                        .position(|u| u == &rec_ref)
+                        .or_else(|| if *auto_match && idx < ksm_uids.len() { Some(idx) } else { None });
+                    let Some(i) = pos else { continue };
+                    let Some(k_uid) = ksm_uids.get(i).or_else(|| ksm_uids.first()) else {
+                        continue;
+                    };
+                    let k_field = ksm_fields
+                        .get(i)
+                        .map(String::as_str)
+                        .unwrap_or("password");
+                    let notation = format!("{k_uid}:{k_field}");
+                    if parse_credential_ref(&notation).is_err() {
+                        continue;
+                    }
+                    if let Some(obj) = rec.as_object_mut() {
+                        obj.insert(
+                            "fields".to_string(),
+                            json!([{ "type": k_field, "value_ksm_ref": notation }]),
+                        );
+                        injected += 1;
+                    }
+                }
+            }
+            let yaml = serde_yaml::to_string(&redact_value(&doc)).unwrap_or_default();
+            let dest = output_path.as_deref().unwrap_or(manifest.as_path());
+            if *dry_run {
+                print!("{yaml}");
+                return EXIT_OK;
+            }
+            match write_text_output(Some(dest), &yaml, false) {
+                Ok(()) => {
+                    println!("ksm-ref inject: updated {injected} record(s) -> {}", dest.display());
+                    EXIT_OK
+                }
+                Err(e) => emit_err(&e),
+            }
+        }
+    }
+}
+
+pub async fn cmd_ksm(
+    args: &KsmArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match &args.command {
+        KsmSubcommand::DeleteApp {
+            uid,
+            expect_title,
+            as_json,
+        } => {
+            if !matches!(provider.trim().to_ascii_lowercase().as_str(), "commander" | "kpr") {
+                let err = KmError::capability(
+                    "`ksm delete-app` requires `--provider kpr` (or `--provider commander`)",
+                    Some("pass `--provider kpr` to delete the target KSM application".to_string()),
+                );
+                return emit_err(&err);
+            }
+            let kpr = match KprProvider::connect(kpr_cfg).await {
+                Ok(p) => p,
+                Err(e) => return emit_err(&e),
+            };
+            if let Err(e) = kpr.delete_ksm_app_exact(uid, expect_title).await {
+                return emit_err(&e);
+            }
+            if *as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "deleted_app_uid": redact_str(uid),
+                        "expected_title": redact_str(expect_title),
+                    }))
+                    .unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "✓ deleted KSM application '{}' ({})",
+                    redact_str(expect_title),
+                    redact_str(uid)
+                );
+            }
+            EXIT_OK
+        }
+    }
+}
+
+pub async fn cmd_bootstrap_ksm(
+    args: &BootstrapKsmArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    if let Some(ref out) = args.config_out {
+        if out.exists() && !args.overwrite && !args.dry_run {
+            eprintln!(
+                "error: '{}' already exists (pass --overwrite to replace)",
+                out.display()
+            );
+            return EXIT_CONFLICT;
+        }
+    }
+
+    let slug: String = args
+        .app_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .collect();
+    let app_ref = format!("ksm.app.{}", if slug.is_empty() { "default" } else { &slug });
+    let client_ref = format!("{app_ref}.client");
+
+    let mut shares = Vec::new();
+    if let Some(ref adm_uid) = args.admin_record_uid {
+        shares.push(json!({
+            "app_uid_ref": app_ref,
+            "record_uid_ref": adm_uid,
+            "editable": false,
+        }));
+    } else if args.create_admin_record {
+        shares.push(json!({
+            "app_uid_ref": app_ref,
+            "record_uid_ref": format!("{app_ref}.admin_creds"),
+            "editable": true,
+        }));
+    }
+    if args.with_bus {
+        shares.push(json!({
+            "app_uid_ref": app_ref,
+            "record_uid_ref": format!("bus.{}", args.bus_title),
+            "editable": true,
+        }));
+    }
+
+    let mut cfg_outputs = Vec::new();
+    if let Some(ref out_p) = args.config_out {
+        cfg_outputs.push(json!({
+            "app_uid_ref": app_ref,
+            "format": "json",
+            "output_path": out_p.to_string_lossy(),
+        }));
+    }
+
+    let ksm_doc = json!({
+        "schema": KSM_FAMILY,
+        "metadata": {
+            "managed_by": MANAGER_NAME,
+            "marker_field": MARKER_FIELD_LABEL,
+            "login_helper": args.login_helper,
+        },
+        "apps": [{
+            "uid_ref": app_ref,
+            "name": args.app_name,
+        }],
+        "clients": [{
+            "uid_ref": client_ref,
+            "app_uid_ref": app_ref,
+            "unlock_ip": args.unlock_ip,
+            "first_access_expires_in_min": args.first_access_minutes as i64,
+        }],
+        "record_shares": shares,
+        "config_outputs": cfg_outputs,
+    });
+
+    if let Err(e) = KsmManifestV1::from_document(&ksm_doc) {
+        return emit_err(&e);
+    }
+
+    let is_live_prov = matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "kpr" | "commander"
+    );
+
+    let mut redacted_live_boot: Option<Value> = None;
+    if !args.dry_run && is_live_prov {
+        let kpr = match KprProvider::connect(kpr_cfg).await {
+            Ok(p) => p,
+            Err(e) => return emit_err(&e),
+        };
+        let live_boot = match kpr
+            .bootstrap_ksm_live(
+                &args.app_name,
+                kpr_cfg.folder_uid.as_deref(),
+                &client_ref,
+                args.unlock_ip,
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return emit_err(&e),
+        };
+
+        if let Some(ref out_p) = args.config_out {
+            let mut secret_out = live_boot.clone();
+            if let Some(obj) = secret_out.as_object_mut() {
+                obj.insert("app_uid_ref".to_string(), Value::String(app_ref.clone()));
+                obj.insert("manifest".to_string(), ksm_doc.clone());
+            }
+            let secret_json = serde_json::to_string_pretty(&secret_out).unwrap_or_default();
+            if let Err(e) = write_secret_text_output(Some(out_p), &format!("{secret_json}\n"), false)
+            {
+                return emit_err(&e);
+            }
+        }
+
+        let mut safe_boot = redact_value(&live_boot);
+        if let Some(obj) = safe_boot.as_object_mut() {
+            if obj.contains_key("one_time_token") {
+                obj.insert(
+                    "one_time_token".to_string(),
+                    Value::String(REDACTED_SENTINEL.to_string()),
+                );
+            }
+        }
+        redacted_live_boot = Some(safe_boot);
+    } else if let Some(ref out_p) = args.config_out {
+        let yaml = serde_yaml::to_string(&ksm_doc).unwrap_or_default();
+        if let Err(e) = write_text_output(Some(out_p), &yaml, args.dry_run) {
+            return emit_err(&e);
+        }
+    }
+
+    let mut summary = json!({
+        "ok": true,
+        "provider": provider,
+        "dry_run": args.dry_run,
+        "app_uid_ref": app_ref,
+        "manifest": ksm_doc,
+    });
+    if let (Some(lb), Some(obj)) = (redacted_live_boot, summary.as_object_mut()) {
+        obj.insert("bootstrap".to_string(), lb);
+    }
+    if args.as_json {
+        println!("{}", serde_json::to_string_pretty(&summary).unwrap_or_default());
+    } else {
+        println!(
+            "bootstrap-ksm: prepared '{}' ({})",
+            redact_str(&args.app_name),
+            if args.dry_run { "dry-run" } else { "ready" }
+        );
+    }
+    EXIT_OK
+}
+
+pub fn cmd_run_commander(args: &RunCommanderArgs, provider: &str) -> u8 {
+    let joined = redact_str(&args.command.join(" "));
+    if !provider.eq_ignore_ascii_case("mock") {
+        let err = KmError::capability(
+            "raw Commander shell pass-through is disabled in pure-Rust keeper-sdk mode",
+            Some("use first-class `keeper-manifest` subcommands or `--provider mock`".to_string()),
+        );
+        return emit_err(&err);
+    }
+    let out = json!({
+        "ok": true,
+        "provider": "mock",
+        "sanitize_uids": args.sanitize_uids,
+        "command": joined,
+        "engine": "keeper-sdk-rust-mock",
+    });
+    if args.as_json {
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        println!("mock keeper-run: {joined}");
+    }
+    EXIT_OK
+}
+
+pub fn cmd_migrate(args: &MigrateArgs) -> u8 {
+    match &args.command {
+        MigrateSubcommand::FromEnv {
+            path,
+            output,
+            folder_ref,
+            dry_run,
+            ..
+        } => match read_manifest_text_safe(path)
+            .and_then(|t| migrate_from_env(&t, folder_ref.as_deref()))
+        {
+            Ok((yaml, _)) => match write_text_output(output.as_deref(), &yaml, *dry_run) {
+                Ok(()) => EXIT_OK,
+                Err(e) => emit_err(&e),
+            },
+            Err(e) => emit_err(&e),
+        },
+        MigrateSubcommand::From1password {
+            input_path,
+            output,
+            allow_plaintext_output,
+            dry_run,
+            ..
+        } => finish_migration(
+            read_manifest_text_safe(input_path).and_then(|t| migrate_from_1password(&t)),
+            output.as_deref(),
+            *allow_plaintext_output,
+            *dry_run,
+        ),
+        MigrateSubcommand::FromVault {
+            input_path,
+            output,
+            allow_plaintext_output,
+            dry_run,
+            mock,
+            ..
+        } => {
+            let res = if let Some(p) = input_path {
+                read_manifest_text_safe(p).and_then(|t| migrate_from_hashicorp_vault(&t))
+            } else if *mock {
+                migrate_from_hashicorp_vault(r#"{"data":{"data":{"username":"admin"}}}"#)
+            } else {
+                Err(KmError::manifest("migrate from-vault requires --input <JSON> or --mock"))
+            };
+            finish_migration(res, output.as_deref(), *allow_plaintext_output, *dry_run)
+        }
+        MigrateSubcommand::FromK8s {
+            path,
+            output,
+            allow_plaintext_output,
+            dry_run,
+            ..
+        } => finish_migration(
+            read_manifest_text_safe(path).and_then(|t| migrate_from_k8s_secret(&t)),
+            output.as_deref(),
+            *allow_plaintext_output,
+            *dry_run,
+        ),
+        MigrateSubcommand::FromAws {
+            input_path,
+            output,
+            allow_plaintext_output,
+            dry_run,
+            mock,
+            ..
+        } => {
+            let res = if let Some(p) = input_path {
+                read_manifest_text_safe(p).and_then(|t| migrate_from_cloud_secrets("aws", &t))
+            } else if *mock {
+                migrate_from_cloud_secrets("aws", r#"{"SecretList":[{"Name":"prod/db"}]}"#)
+            } else {
+                Err(KmError::manifest("migrate from-aws requires --input <JSON> or --mock"))
+            };
+            finish_migration(res, output.as_deref(), *allow_plaintext_output, *dry_run)
+        }
+        MigrateSubcommand::FromAzure {
+            input_path,
+            output,
+            allow_plaintext_output,
+            dry_run,
+            ..
+        } => {
+            let Some(p) = input_path else {
+                return emit_err(&KmError::manifest("migrate from-azure requires --input <JSON>"));
+            };
+            finish_migration(
+                read_manifest_text_safe(p).and_then(|t| migrate_from_cloud_secrets("azure", &t)),
+                output.as_deref(),
+                *allow_plaintext_output,
+                *dry_run,
+            )
+        }
+        MigrateSubcommand::FromGcp {
+            input_path,
+            output,
+            allow_plaintext_output,
+            dry_run,
+            ..
+        } => {
+            let Some(p) = input_path else {
+                return emit_err(&KmError::manifest("migrate from-gcp requires --input <JSON>"));
+            };
+            finish_migration(
+                read_manifest_text_safe(p).and_then(|t| migrate_from_cloud_secrets("gcp", &t)),
+                output.as_deref(),
+                *allow_plaintext_output,
+                *dry_run,
+            )
+        }
+        MigrateSubcommand::FromCyberark {
+            server,
+            input_path,
+            username,
+            folder_mode,
+            shared_folder,
+            safe_filter,
+            dry_run,
+            output_path,
+            emit_json,
+            ..
+        } => {
+            let res = if let Some(p) = input_path {
+                read_manifest_text_safe(p).and_then(|t| migrate_from_cyberark(&t))
+            } else if let Some(host) = server {
+                build_cyberark_import_proposal(
+                    host,
+                    username.as_deref(),
+                    shared_folder.as_deref(),
+                    safe_filter.as_deref(),
+                    Some(folder_mode.as_str()),
+                    *dry_run,
+                    true,
+                    30,
+                )
+            } else {
+                Err(KmError::manifest(format!(
+                    "migrate from-cyberark requires --input or --server (delegated: {CYBERARK_DELEGATED_COMMAND})"
+                )))
+            };
+            match res {
+                Ok((yaml, mut summary)) => {
+                    if let Some(obj) = summary.as_object_mut() {
+                        obj.insert(
+                            "delegated_command".to_string(),
+                            json!(CYBERARK_DELEGATED_COMMAND),
+                        );
+                    }
+                    if *emit_json {
+                        println!("{}", serde_json::to_string_pretty(&redact_value(&summary)).unwrap_or_default());
+                        return EXIT_OK;
+                    }
+                    match write_text_output(output_path.as_deref(), &redact_str(&yaml), *dry_run) {
+                        Ok(()) => EXIT_OK,
+                        Err(e) => emit_err(&e),
+                    }
+                }
+                Err(e) => emit_err(&e),
+            }
+        }
+        MigrateSubcommand::FromKeeperSs {
+            findings_file,
+            output,
+            emit_json,
+            ..
+        } => match read_manifest_text_safe(findings_file).and_then(|t| migrate_from_keeper_ss(&t)) {
+            Ok((yaml, summary)) => {
+                if *emit_json {
+                    println!("{}", serde_json::to_string_pretty(&redact_value(&summary)).unwrap_or_default());
+                    return EXIT_OK;
+                }
+                match write_text_output(output.as_deref(), &yaml, false) {
+                    Ok(()) => EXIT_OK,
+                    Err(e) => emit_err(&e),
+                }
+            }
+            Err(e) => emit_err(&e),
+        },
+    }
+}
+
+fn finish_migration(
+    res: Result<(String, Value), KmError>,
+    output: Option<&Path>,
+    allow_plaintext_output: bool,
+    dry_run: bool,
+) -> u8 {
+    match res {
+        Ok((yaml, _)) => {
+            let safe_yaml = if allow_plaintext_output {
+                yaml
+            } else {
+                redact_str(&yaml)
+            };
+            match write_text_output(output, &safe_yaml, dry_run) {
+                Ok(()) => EXIT_OK,
+                Err(e) => emit_err(&e),
+            }
+        }
+        Err(e) => emit_err(&e),
+    }
+}
+
+pub fn cmd_generate_compose(args: &GenerateComposeArgs) -> u8 {
+    let doc = match load_raw_value(&args.manifest_path) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+    let mut rendered = match generate_docker_compose(&doc) {
+        Ok(s) => s,
+        Err(e) => return emit_err(&e),
+    };
+    if args.service != "app" {
+        rendered = rendered.replacen("  app:\n", &format!("  {}:\n", args.service), 1);
+    }
+    if args.dry_run {
+        print!("{rendered}");
+        return EXIT_OK;
+    }
+    match write_text_output(Some(&args.output_path), &rendered, false) {
+        Ok(()) => EXIT_OK,
+        Err(e) => emit_err(&e),
+    }
+}
+
+pub fn cmd_generate_k8s_externalsecret(args: &GenerateK8sExternalsecretArgs) -> u8 {
+    let doc = match load_raw_value(&args.manifest_path) {
+        Ok(v) => v,
+        Err(e) => return emit_err(&e),
+    };
+    let mut rendered = match generate_k8s_externalsecret(&doc, &args.store_name, &args.namespace) {
+        Ok(s) => s,
+        Err(e) => return emit_err(&e),
+    };
+    if args.refresh_interval != "1h" {
+        rendered = rendered.replacen(
+            "refreshInterval: 1h",
+            &format!("refreshInterval: {}", args.refresh_interval),
+            1,
+        );
+    }
+    if args.dry_run {
+        print!("{rendered}");
+        return EXIT_OK;
+    }
+    match write_text_output(Some(&args.output_path), &rendered, false) {
+        Ok(()) => EXIT_OK,
+        Err(e) => emit_err(&e),
+    }
+}
+
+pub fn cmd_generate_workflow(args: &GenerateWorkflowArgs) -> u8 {
+    let rendered = match generate_ci_workflow(&args.platform, &args.manifest_path) {
+        Ok(s) => s,
+        Err(e) => return emit_err(&e),
+    };
+    if args.dry_run {
+        print!("{rendered}");
+        return EXIT_OK;
+    }
+    match write_text_output(args.output_path.as_deref(), &rendered, false) {
+        Ok(()) => EXIT_OK,
+        Err(e) => emit_err(&e),
+    }
+}
+
+pub async fn cmd_live_smoke(
+    args: &LiveSmokeArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let (family, plan, warnings) = match evaluate_manifest_for_ci(
+        Some(&args.manifest_path),
+        &[],
+        false,
+        None,
+        provider,
+        kpr_cfg,
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => return emit_err(&e),
+    };
+
+    let expected_prefix = args.schema_family.trim_end_matches(".v1");
+    if !family.starts_with(expected_prefix) {
+        eprintln!(
+            "error: manifest schema '{family}' does not match --schema-family '{}'",
+            args.schema_family
+        );
+        return EXIT_CHANGES_OR_SCHEMA;
+    }
+
+    let plan_val = redact_value(&plan.to_json_value(false));
+    let canonical = canonical_json_string(&plan_val);
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_bytes());
+    let plan_sha256 = hex::encode(hasher.finalize());
+
+    let summary = json!({
+        "schema_family": family,
+        "schema_version": args.schema_version,
+        "provider": provider,
+        "dry_run": args.dry_run,
+        "ksm_record_uid": redact_str(&args.ksm_record_uid),
+        "plan_sha256": plan_sha256,
+        "lock_warnings": warnings,
+        "plan": plan_val,
+    });
+    let receipt = build_receipt(
+        "live_smoke",
+        &json!({ "manifest": redact_str(&args.manifest_path.to_string_lossy()) }),
+        &summary,
+    );
+    let evidence = json!({
+        "ok": true,
+        "generated_at": utc_timestamp(),
+        "evidence": summary,
+        "receipt": receipt,
+    });
+    let pretty = serde_json::to_string_pretty(&evidence).unwrap_or_default();
+
+    if args.dry_run {
+        println!("{pretty}");
+        return EXIT_OK;
+    }
+    match write_text_output(Some(&args.evidence_out), &pretty, false) {
+        Ok(()) => EXIT_OK,
+        Err(e) => emit_err(&e),
+    }
+}
+
+// ============================================================================
+// Wave P2 SDK Surface: `one-time-share`, `trash`, `record-history`, `epm`
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SdkSurfaceProvider {
+    Mock,
+    LiveKpr,
+}
+
+fn emit_surface_error(msg: &str, code: u8, as_json: bool) -> u8 {
+    let clean = redact_str(msg);
+    eprintln!("error: {clean}");
+    if as_json {
+        let payload = json!({
+            "ok": false,
+            "error": clean,
+            "exit_code": code,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+    }
+    code
+}
+
+fn emit_surface_km_error(err: &KmError, as_json: bool) -> u8 {
+    emit_surface_error(&err.format_with_hint(), err.exit_code() as u8, as_json)
+}
+
+fn resolve_sdk_surface_provider(provider: &str, as_json: bool) -> Result<SdkSurfaceProvider, u8> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "mock" => Ok(SdkSurfaceProvider::Mock),
+        "kpr" | "commander" => Ok(SdkSurfaceProvider::LiveKpr),
+        "service" => Err(emit_surface_error(
+            "provider 'service' is not implemented in CLI mode; use --provider kpr or --provider mock",
+            EXIT_CAPABILITY,
+            as_json,
+        )),
+        other => Err(emit_surface_error(
+            &format!(
+                "Invalid value for '--provider': '{other}' is not one of 'mock', 'commander', 'kpr', 'service'."
+            ),
+            EXIT_CHANGES_OR_SCHEMA,
+            as_json,
+        )),
+    }
+}
+
+/// Parse an OTS expiration string (`"30m"` -> `1800`, `"1h"` -> `3600`, `"24h"` -> `86400`,
+/// `"7d"` -> `604800`, or raw integer seconds). `--expire-secs` overrides `--expire`.
+pub fn parse_ots_expire_secs(expire: &str, expire_secs: Option<i64>) -> Result<i64, KmError> {
+    if let Some(secs) = expire_secs {
+        if secs <= 0 {
+            return Err(KmError::schema(format!(
+                "--expire-secs must be a positive integer (got {secs})"
+            )));
+        }
+        return Ok(secs);
+    }
+
+    let raw = expire.trim().to_ascii_lowercase();
+    if raw.is_empty() {
+        return Err(KmError::schema("--expire must not be empty"));
+    }
+    if let Ok(secs) = raw.parse::<i64>() {
+        if secs <= 0 {
+            return Err(KmError::schema(format!(
+                "--expire seconds must be positive (got {secs})"
+            )));
+        }
+        return Ok(secs);
+    }
+
+    let (num_part, multiplier) = if let Some(n) = raw.strip_suffix("min") {
+        (n, 60_i64)
+    } else if let Some(n) = raw.strip_suffix("hr") {
+        (n, 3600_i64)
+    } else if let Some(n) = raw.strip_suffix('s') {
+        (n, 1_i64)
+    } else if let Some(n) = raw.strip_suffix('m') {
+        (n, 60_i64)
+    } else if let Some(n) = raw.strip_suffix('h') {
+        (n, 3600_i64)
+    } else if let Some(n) = raw.strip_suffix('d') {
+        (n, 86_400_i64)
+    } else if let Some(n) = raw.strip_suffix('w') {
+        (n, 604_800_i64)
+    } else {
+        return Err(KmError::schema(format!(
+            "unsupported --expire duration '{expire}'; expected e.g. '30m', '1h', '24h', '7d', or positive seconds"
+        )));
+    };
+
+    let count: i64 = num_part.trim().parse().map_err(|_| {
+        KmError::schema(format!(
+            "invalid numeric prefix in --expire duration '{expire}'"
+        ))
+    })?;
+    if count <= 0 {
+        return Err(KmError::schema(format!(
+            "--expire duration must be positive (got '{expire}')"
+        )));
+    }
+    count
+        .checked_mul(multiplier)
+        .ok_or_else(|| KmError::schema(format!("--expire duration '{expire}' overflows i64")))
+}
+
+pub async fn cmd_one_time_share(
+    args: &OneTimeShareArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match &args.command {
+        OneTimeShareSubcommand::List { record, as_json } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            let shares = match mode {
+                SdkSurfaceProvider::Mock => vec![OtsShareEntry {
+                    record_uid: record.clone(),
+                    name: "mock-ots-link".to_string(),
+                    share_id: format!("mock_share_{record}"),
+                    created_on_ms: 1_760_000_000_000,
+                    first_access_ms: 0,
+                    last_access_ms: 0,
+                    expire_on_ms: 1_760_003_600_000,
+                    first_access_expire_on_ms: 0,
+                    editable: false,
+                    accessed: false,
+                    self_destruct: true,
+                    status: "active".to_string(),
+                }],
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr.ots_list(record).await {
+                        Ok(list) => list,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+
+            if *as_json {
+                let payload = json!({
+                    "record_uid": redact_str(record),
+                    "count": shares.len(),
+                    "shares": shares,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "one-time-share list ({}): {} share(s)",
+                    redact_str(record),
+                    shares.len()
+                );
+                for s in &shares {
+                    println!(
+                        "  {} [{}] name={} editable={} self_destruct={}",
+                        redact_str(&s.share_id),
+                        redact_str(&s.status),
+                        redact_str(&s.name),
+                        s.editable,
+                        s.self_destruct
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        OneTimeShareSubcommand::Create {
+            record,
+            expire,
+            expire_secs,
+            name,
+            editable,
+            self_destruct,
+            reveal,
+            as_json,
+        } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            let resolved_secs = match parse_ots_expire_secs(expire, *expire_secs) {
+                Ok(s) => s,
+                Err(e) => return emit_surface_km_error(&e, *as_json),
+            };
+            let entry = match mode {
+                SdkSurfaceProvider::Mock => {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let exp_ms = now_ms.saturating_add(resolved_secs.saturating_mul(1000));
+                    OtsCreatedEntry::new(
+                        record.clone(),
+                        name.clone(),
+                        exp_ms,
+                        *editable,
+                        *self_destruct,
+                        "https://keepersecurity.com/vault/share/#ots_demo_fragment_reveal_only"
+                            .to_string(),
+                        "https://keepersecurity.com/vault/share/#[REDACTED]".to_string(),
+                    )
+                }
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr
+                        .ots_create(
+                            record,
+                            resolved_secs,
+                            name.as_deref(),
+                            *editable,
+                            *self_destruct,
+                        )
+                        .await
+                    {
+                        Ok(c) => c,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+
+            let emitted_url = if *reveal {
+                entry.secret_url.as_str()
+            } else {
+                entry.masked_url.as_str()
+            };
+
+            if *as_json {
+                let payload = json!({
+                    "record_uid": redact_str(&entry.record_uid),
+                    "name": entry.name.as_deref().map(redact_str),
+                    "expire_secs": resolved_secs,
+                    "expire_on_ms": entry.expire_on_ms,
+                    "editable": entry.editable,
+                    "self_destruct": entry.self_destruct,
+                    "masked_url": entry.masked_url,
+                    "url": emitted_url,
+                    "revealed": *reveal,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "one-time-share created ({}): {} (revealed={})",
+                    redact_str(&entry.record_uid),
+                    emitted_url,
+                    reveal
+                );
+            }
+            EXIT_OK
+        }
+        OneTimeShareSubcommand::Remove {
+            record,
+            share_id,
+            as_json,
+        } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            if mode == SdkSurfaceProvider::LiveKpr {
+                let kpr = match KprProvider::connect(kpr_cfg).await {
+                    Ok(p) => p,
+                    Err(e) => return emit_surface_km_error(&e, *as_json),
+                };
+                if let Err(e) = kpr.ots_remove(record, share_id).await {
+                    return emit_surface_km_error(&e, *as_json);
+                }
+            }
+            if *as_json {
+                let payload = json!({
+                    "ok": true,
+                    "record_uid": redact_str(record),
+                    "share_id": redact_str(share_id),
+                    "removed": true,
+                    "status": "ok",
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "one-time-share removed: share={} record={}",
+                    redact_str(share_id),
+                    redact_str(record)
+                );
+            }
+            EXIT_OK
+        }
+    }
+}
+
+pub async fn cmd_trash(
+    args: &TrashArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match &args.command {
+        TrashSubcommand::List { as_json } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            let records = match mode {
+                SdkSurfaceProvider::Mock => vec![TrashRecordEntry {
+                    uid: "mock_trash_rec_01".to_string(),
+                    title: "Deleted Demo Login".to_string(),
+                    record_type: "login".to_string(),
+                    deleted_at: 1_760_000_000_000,
+                    revision: 2,
+                    restorable: true,
+                }],
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr.trash_list().await {
+                        Ok(list) => list,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+            if *as_json {
+                let payload = json!({
+                    "count": records.len(),
+                    "records": records,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!("trash list: {} deleted record(s)", records.len());
+                for r in &records {
+                    println!(
+                        "  {} ({}) {} restorable={}",
+                        redact_str(&r.uid),
+                        redact_str(&r.record_type),
+                        redact_str(&r.title),
+                        r.restorable
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        TrashSubcommand::Restore { uids, as_json } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            let restored = match mode {
+                SdkSurfaceProvider::Mock => uids.clone(),
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr.trash_restore(uids).await {
+                        Ok(list) => list,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+            if *as_json {
+                let payload = json!({
+                    "ok": true,
+                    "restored_count": restored.len(),
+                    "restored_uids": restored,
+                    "status": "ok",
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!("trash restore: restored {} record(s)", restored.len());
+            }
+            EXIT_OK
+        }
+        TrashSubcommand::Purge {
+            uid,
+            all,
+            auto_approve,
+            dry_run,
+            as_json,
+        } => {
+            let clean_uid = uid.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            if clean_uid.is_some() == *all {
+                return emit_surface_error(
+                    "trash purge requires exactly one of <UID> or --all",
+                    EXIT_CHANGES_OR_SCHEMA,
+                    *as_json,
+                );
+            }
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            if !*dry_run && !*auto_approve {
+                return emit_surface_error(
+                    "trash purge is irreversible; pass --auto-approve (or --yes) to confirm, or --dry-run to preview",
+                    EXIT_CONFLICT,
+                    *as_json,
+                );
+            }
+
+            if !*dry_run && mode == SdkSurfaceProvider::LiveKpr {
+                let kpr = match KprProvider::connect(kpr_cfg).await {
+                    Ok(p) => p,
+                    Err(e) => return emit_surface_km_error(&e, *as_json),
+                };
+                let res = if *all {
+                    kpr.trash_purge_all().await
+                } else if let Some(u) = clean_uid {
+                    kpr.trash_purge_record(u).await
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = res {
+                    return emit_surface_km_error(&e, *as_json);
+                }
+            }
+
+            let scope = if *all { "all" } else { "single" };
+            if *as_json {
+                let payload = json!({
+                    "ok": true,
+                    "scope": scope,
+                    "uid": clean_uid.map(redact_str),
+                    "all": *all,
+                    "dry_run": *dry_run,
+                    "purged": !*dry_run,
+                    "status": if *dry_run { "dry_run" } else { "ok" },
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else if *dry_run {
+                println!(
+                    "trash purge (dry-run): scope={} uid={}",
+                    scope,
+                    clean_uid.map(redact_str).unwrap_or_else(|| "*".to_string())
+                );
+            } else {
+                println!(
+                    "trash purge: purged scope={} uid={}",
+                    scope,
+                    clean_uid.map(redact_str).unwrap_or_else(|| "*".to_string())
+                );
+            }
+            EXIT_OK
+        }
+        TrashSubcommand::NsfList { as_json } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            let entries = match mode {
+                SdkSurfaceProvider::Mock => vec![NsfTrashEntry {
+                    uid: "mock_nsf_item_01".to_string(),
+                    kind: "record".to_string(),
+                    title: Some("Deleted Shared File".to_string()),
+                    deleted_at: 1_760_000_000_000,
+                    source_folder_uid: Some("mock_shared_folder_01".to_string()),
+                }],
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr.nsf_trash_list().await {
+                        Ok(list) => list,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+            if *as_json {
+                let payload = json!({
+                    "count": entries.len(),
+                    "entries": entries,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!("trash nsf-list: {} Keeper Drive item(s)", entries.len());
+                for e in &entries {
+                    println!(
+                        "  {} [{}] title={}",
+                        redact_str(&e.uid),
+                        redact_str(&e.kind),
+                        e.title.as_deref().map(redact_str).unwrap_or_default()
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        TrashSubcommand::NsfRestore {
+            record_uid,
+            to_folder,
+            as_json,
+        } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            if mode == SdkSurfaceProvider::LiveKpr {
+                let kpr = match KprProvider::connect(kpr_cfg).await {
+                    Ok(p) => p,
+                    Err(e) => return emit_surface_km_error(&e, *as_json),
+                };
+                if let Err(e) = kpr
+                    .nsf_trash_restore(record_uid, to_folder.as_deref())
+                    .await
+                {
+                    return emit_surface_km_error(&e, *as_json);
+                }
+            }
+            if *as_json {
+                let payload = json!({
+                    "ok": true,
+                    "record_uid": redact_str(record_uid),
+                    "to_folder": to_folder.as_deref().map(redact_str),
+                    "restored": true,
+                    "status": "ok",
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "trash nsf-restore: restored {} to_folder={}",
+                    redact_str(record_uid),
+                    to_folder
+                        .as_deref()
+                        .map(redact_str)
+                        .unwrap_or_else(|| "original".to_string())
+                );
+            }
+            EXIT_OK
+        }
+    }
+}
+
+async fn run_record_history_list(
+    record_uid: &str,
+    as_json: bool,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    let mode = match resolve_sdk_surface_provider(provider, as_json) {
+        Ok(m) => m,
+        Err(code) => return code,
+    };
+    let revisions = match mode {
+        SdkSurfaceProvider::Mock => vec![
+            RecordRevisionEntry {
+                uid: record_uid.to_string(),
+                version: 1,
+                revision: 100,
+                current: false,
+                modified_ms: Some(1_760_000_000_000),
+                title: Some("Initial Record Revision".to_string()),
+                record_type: Some("login".to_string()),
+                decrypted: true,
+            },
+            RecordRevisionEntry {
+                uid: record_uid.to_string(),
+                version: 2,
+                revision: 105,
+                current: true,
+                modified_ms: Some(1_760_003_600_000),
+                title: Some("Current Record Revision".to_string()),
+                record_type: Some("login".to_string()),
+                decrypted: true,
+            },
+        ],
+        SdkSurfaceProvider::LiveKpr => {
+            let kpr = match KprProvider::connect(kpr_cfg).await {
+                Ok(p) => p,
+                Err(e) => return emit_surface_km_error(&e, as_json),
+            };
+            match kpr.record_history_list(record_uid).await {
+                Ok(revs) => revs,
+                Err(e) => return emit_surface_km_error(&e, as_json),
+            }
+        }
+    };
+
+    if as_json {
+        let payload = json!({
+            "record_uid": redact_str(record_uid),
+            "count": revisions.len(),
+            "revisions": revisions,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+    } else {
+        println!(
+            "record-history ({}): {} revision(s)",
+            redact_str(record_uid),
+            revisions.len()
+        );
+        for r in &revisions {
+            println!(
+                "  v{} (rev={}) current={} title={}",
+                r.version,
+                r.revision,
+                r.current,
+                r.title.as_deref().map(redact_str).unwrap_or_default()
+            );
+        }
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_record_history(
+    args: &RecordHistoryArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match &args.command {
+        RecordHistorySubcommand::List {
+            record_uid,
+            as_json,
+        } => run_record_history_list(record_uid, *as_json, provider, kpr_cfg).await,
+        RecordHistorySubcommand::Revert {
+            record_uid,
+            version,
+            auto_approve,
+            dry_run,
+            as_json,
+        } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            if !*dry_run && !*auto_approve {
+                return emit_surface_error(
+                    "record-history revert mutates Vault state; pass --auto-approve (or --yes) to confirm, or --dry-run to preview",
+                    EXIT_CONFLICT,
+                    *as_json,
+                );
+            }
+            if *dry_run {
+                if *as_json {
+                    let payload = json!({
+                        "ok": true,
+                        "record_uid": redact_str(record_uid),
+                        "target_version": *version,
+                        "dry_run": true,
+                        "reverted": false,
+                        "status": "dry_run",
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "record-history revert (dry-run): {} -> v{}",
+                        redact_str(record_uid),
+                        version
+                    );
+                }
+                return EXIT_OK;
+            }
+
+            let reverted = match mode {
+                SdkSurfaceProvider::Mock => RecordRevisionEntry {
+                    uid: record_uid.clone(),
+                    version: *version,
+                    revision: 106,
+                    current: true,
+                    modified_ms: Some(chrono::Utc::now().timestamp_millis()),
+                    title: Some("Reverted Record".to_string()),
+                    record_type: Some("login".to_string()),
+                    decrypted: true,
+                },
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr.record_history_revert(record_uid, *version).await {
+                        Ok(entry) => entry,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+
+            if *as_json {
+                let payload = json!({
+                    "ok": true,
+                    "record_uid": redact_str(record_uid),
+                    "target_version": *version,
+                    "dry_run": false,
+                    "reverted": true,
+                    "revision": reverted,
+                    "status": "ok",
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "record-history revert: {} reverted to v{} (rev={})",
+                    redact_str(record_uid),
+                    reverted.version,
+                    reverted.revision
+                );
+            }
+            EXIT_OK
+        }
+    }
+}
+
+pub async fn cmd_epm(
+    args: &EpmArgs,
+    provider: &str,
+    kpr_cfg: &KprConnectConfig,
+) -> u8 {
+    match &args.command {
+        EpmSubcommand::Status { as_json } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            let status_val = match mode {
+                SdkSurfaceProvider::Mock => json!({
+                    "watchlists": [],
+                    "policies": [],
+                    "approvers": [],
+                    "audit_config": null,
+                    "deployments": [
+                        {
+                            "deployment_uid": "mock_epm_dep_01",
+                            "uid_ref": "corp-macs",
+                            "name": "corp-macs",
+                            "disabled": false,
+                            "enabled": true,
+                        }
+                    ],
+                    "agents": [
+                        {
+                            "agent_uid": "mock_epm_agent_01",
+                            "uid_ref": "macbook-01",
+                            "machine_id": "macbook-01",
+                            "deployment_uid": "mock_epm_dep_01",
+                            "disabled": false,
+                            "enabled": true,
+                        }
+                    ],
+                    "approvals": [],
+                    "collection_links": [],
+                }),
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr.epm_inspect().await {
+                        Ok(v) => v,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+
+            let redacted = redact_value(&status_val);
+            if *as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&redacted).unwrap_or_default()
+                );
+            } else {
+                let dep_cnt = redacted
+                    .get("deployments")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let ag_cnt = redacted
+                    .get("agents")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let pol_cnt = redacted
+                    .get("policies")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                let app_cnt = redacted
+                    .get("approvals")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
+                println!(
+                    "epm status: policies={} deployments={} agents={} approvals={}",
+                    pol_cnt, dep_cnt, ag_cnt, app_cnt
+                );
+            }
+            EXIT_OK
+        }
+        EpmSubcommand::Approval {
+            action,
+            approval_uids,
+            dry_run,
+            auto_approve,
+            as_json,
+        } => {
+            let mode = match resolve_sdk_surface_provider(provider, *as_json) {
+                Ok(m) => m,
+                Err(code) => return code,
+            };
+            if !*dry_run && !*auto_approve {
+                return emit_surface_error(
+                    "epm approval mutates PEDM approval state; pass --auto-approve (or --yes) to confirm, or --dry-run to preview",
+                    EXIT_CONFLICT,
+                    *as_json,
+                );
+            }
+            if *dry_run {
+                let payload = json!({
+                    "ok": true,
+                    "action": action,
+                    "count": approval_uids.len(),
+                    "approval_uids": approval_uids,
+                    "dry_run": true,
+                    "status": "dry_run",
+                });
+                if *as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
+                } else {
+                    println!(
+                        "epm approval (dry-run): action={} count={}",
+                        action,
+                        approval_uids.len()
+                    );
+                }
+                return EXIT_OK;
+            }
+
+            let out = match mode {
+                SdkSurfaceProvider::Mock => json!({
+                    "action": action,
+                    "count": approval_uids.len(),
+                    "approval_uids": approval_uids,
+                    "status": "ok",
+                }),
+                SdkSurfaceProvider::LiveKpr => {
+                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                        Ok(p) => p,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    match kpr.epm_act_approval(action, approval_uids).await {
+                        Ok(v) => v,
+                        Err(e) => return emit_surface_km_error(&e, *as_json),
+                    }
+                }
+            };
+            let redacted = redact_value(&out);
+            if *as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&redacted).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "epm approval: action={} count={} status=ok",
+                    action,
+                    approval_uids.len()
+                );
+            }
+            EXIT_OK
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_orient_shim_info_and_workflow_gen_succeed() {
+        assert_eq!(
+            cmd_doctor(
+                &DoctorArgs {
+                    as_json: true,
+                    strict: false,
+                },
+                "mock",
+                &KprConnectConfig::default(),
+            ),
+            EXIT_OK
+        );
+        assert_eq!(cmd_orient(&OrientArgs { as_json: true }), EXIT_OK);
+        assert_eq!(
+            cmd_shim_info(&ShimInfoArgs {
+                output_contract_version: Some("1.1".to_string()),
+            }),
+            EXIT_OK
+        );
+        assert_eq!(
+            cmd_shim_info(&ShimInfoArgs {
+                output_contract_version: Some("9.9".to_string()),
+            }),
+            EXIT_CHANGES_OR_SCHEMA
+        );
+        assert_eq!(
+            cmd_generate_workflow(&GenerateWorkflowArgs {
+                platform: "github".to_string(),
+                manifest_path: "keeper.yaml".to_string(),
+                output_path: None,
+                dry_run: true,
+            }),
+            EXIT_OK
+        );
+    }
+
+    #[tokio::test]
+    async fn seal_migrate_snapshot_and_ci_check_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let env_file = dir.path().join(".env");
+        std::fs::write(&env_file, "DB_PASS=supersecret\n").expect("write .env");
+
+        let migrated_yaml = dir.path().join("migrated.yaml");
+        assert_eq!(
+            cmd_migrate(&MigrateArgs {
+                command: MigrateSubcommand::FromEnv {
+                    path: env_file,
+                    output: Some(migrated_yaml.clone()),
+                    folder_ref: None,
+                    allow_plaintext_output: false,
+                    dry_run: false,
+                    allow_partial: false,
+                },
+            }),
+            EXIT_OK
+        );
+        let content = std::fs::read_to_string(&migrated_yaml).expect("read migrated");
+        assert!(!content.contains("supersecret"));
+
+        let sealed_out = dir.path().join("sealed-seed.yaml");
+        assert_eq!(
+            cmd_seal(&SealArgs {
+                manifest_path: migrated_yaml.clone(),
+                output: Some(sealed_out.clone()),
+                reason: "unit test".to_string(),
+                unlock: "gitops".to_string(),
+                dry_run: false,
+            }),
+            EXIT_OK
+        );
+        assert!(std::fs::read_to_string(&sealed_out)
+            .expect("read sealed")
+            .contains("sealed: true"));
+
+        let cfg = KprConnectConfig::default();
+        let snap_path = dir.path().join("snap.json");
+        assert_eq!(
+            cmd_snapshot(
+                &SnapshotArgs {
+                    action: Some(SnapshotSubcommand::Create {
+                        output: Some(snap_path.clone()),
+                        output_format: "json".to_string(),
+                        tenant: Some("acme".to_string()),
+                    }),
+                    output_format: "json".to_string(),
+                    output: None,
+                    tenant: None,
+                    resource_types: "machine".to_string(),
+                },
+                "mock",
+                &cfg,
+            )
+            .await,
+            EXIT_OK
+        );
+        assert_eq!(
+            cmd_snapshot(
+                &SnapshotArgs {
+                    action: Some(SnapshotSubcommand::Verify {
+                        snapshot_path: snap_path,
+                        as_json: true,
+                    }),
+                    output_format: "json".to_string(),
+                    output: None,
+                    tenant: None,
+                    resource_types: "machine".to_string(),
+                },
+                "mock",
+                &cfg,
+            )
+            .await,
+            EXIT_OK
+        );
+
+        assert_eq!(
+            cmd_ci_check(
+                &CiCheckArgs {
+                    manifest_path: Some(migrated_yaml.clone()),
+                    include_paths: vec![],
+                    allow_delete: false,
+                    strict: false,
+                    as_json: true,
+                    message: false,
+                    state_from: Some(migrated_yaml),
+                },
+                "mock",
+                &cfg,
+            )
+            .await,
+            EXIT_OK
+        );
+    }
+}

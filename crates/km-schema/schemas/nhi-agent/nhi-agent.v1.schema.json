@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/nhi-agent/v1.json",
+  "title": "nhi-agent.v1",
+  "description": "Non-human identity (NHI) governance manifests - declare AI agents, automation principals, and service accounts with scoped capabilities. Offline validation and typed models; Commander apply awaits a Keeper NHI lifecycle writer.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": "memo:nhi-agent-v1-schema",
+    "since_pin": "0000000000000000000000000000000000000000",
+    "notes": "Reconciled with Admin Console 17.8.4/17.9.0 NHI Inventory MRD (Confluence 4808736815, KPAM-1776); discover_nhi and apply_nhi_plan wired via KSM client + scope share bridge."
+  },
+  "x-keeper-planned": {
+    "target_release": "TBD",
+    "notes": "NHI PAM identity API GA - declarative apply wires post-GA"
+  },
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "nhi-agent.v1"
+    },
+    "resources": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "uid_ref",
+          "name",
+          "type"
+        ],
+        "properties": {
+          "uid_ref": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "service_account",
+              "ai_agent",
+              "automation",
+              "pam_user",
+              "pam_resource",
+              "gateway",
+              "ksm_device",
+              "oauth_app",
+              "ci_cd_workload"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "default": ""
+          },
+          "scope": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "allowed_tools": {
+            "type": "array",
+            "default": [],
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "expiration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "credential_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {}
+          },
+          "max_rotation_age_days": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "require_expiration": {
+            "type": "boolean",
+            "default": false
+          },
+          "max_scope_count": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "privilege_review_required": {
+            "type": "boolean",
+            "default": false
+          },
+          "caep_enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "nhi_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "service_account",
+              "ai_agent",
+              "automation",
+              "pam_user",
+              "pam_resource",
+              "gateway",
+              "ksm_device",
+              "oauth_app",
+              "ci_cd_workload",
+              null
+            ]
+          },
+          "source_provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret_age_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rotation_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "compliant",
+              "expiring_soon",
+              "overdue",
+              "unmanaged",
+              "never_rotated",
+              null
+            ]
+          },
+          "risk_level": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "critical",
+              null
+            ]
+          },
+          "inventory_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "nhi_report",
+              "pam_dag",
+              "ksm",
+              "manual",
+              null
+            ]
+          },
+          "gateway_uid_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

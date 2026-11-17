@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/keeper-scim/keeper-scim.v1.schema.json",
+  "title": "keeper-scim.v1",
+  "description": "Declarative enterprise SCIM provisioning intent (teams, users, roles, node tree). Offline validation and typed models; plan/apply via Commander enterprise or SCIM API is preview-gated.",
+  "x-keeper-live-proof": {
+    "status": "supported",
+    "evidence": "docs/capabilities/LIVE_TEST_RESULTS.md",
+    "provider": "commander",
+    "tested": "2026-05-17",
+    "test_environment": "lab",
+    "since_pin": "6574827cf2993d2a54484516c2f4cc33238f98c9",
+    "last_verified": "2026-05-17",
+    "notes": "L04 lab plan on 2026-05-17 produced UPDATE for ep.lab-scim-root. Apply reached ScimPushCommand and failed because SCIM endpoint with ID 0 was not found; node_id 0 is the enterprise root, not a SCIM endpoint ID. Keep partial until a valid SCIM endpoint/record is available and re-plan behavior is documented."
+  },
+  "type": "object",
+  "required": [
+    "schema",
+    "name"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "keeper-scim.v1"
+    },
+    "name": {
+      "$ref": "#/$defs/non_empty_string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      },
+      "default": []
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/role"
+      },
+      "default": []
+    },
+    "teams": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/team"
+      },
+      "default": []
+    },
+    "users": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/user"
+      },
+      "default": []
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/endpoint"
+      },
+      "default": []
+    }
+  },
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "non_empty_string": {
+      "type": "string",
+      "minLength": 1
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "parent_uid_ref": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/uid_ref"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "role": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "node_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "enforce_2fa": {
+          "type": "boolean",
+          "default": false
+        },
+        "restrict_vault_ip": {
+          "type": "boolean",
+          "default": false
+        },
+        "disable_offline_mode": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "team": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "name": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "node_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "member_uid_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uid_ref"
+          },
+          "default": []
+        },
+        "restrict_edit": {
+          "type": "boolean",
+          "default": false
+        },
+        "restrict_share": {
+          "type": "boolean",
+          "default": false
+        },
+        "restrict_view": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "user": {
+      "type": "object",
+      "required": [
+        "uid_ref",
+        "email"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "email": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "role_uid_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uid_ref"
+          },
+          "default": []
+        },
+        "team_uid_refs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uid_ref"
+          },
+          "default": []
+        },
+        "node_uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "node_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "node_id": {
+          "$ref": "#/$defs/non_empty_string"
+        },
+        "push_type": {
+          "type": "string",
+          "enum": [
+            "users",
+            "teams",
+            "all"
+          ],
+          "default": "all"
+        },
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uid_ref": {
+          "$ref": "#/$defs/uid_ref"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "google",
+            "ad",
+            "record"
+          ],
+          "default": "record"
+        },
+        "creds_record_uid": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Vault record UID for Commander scim push --record (required for source google|ad)"
+        }
+      }
+    }
+  }
+}
