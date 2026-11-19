@@ -19,6 +19,7 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
+import keeper_manifest._obs as _obs
 from keeper_manifest.core.errors import CapabilityError
 
 _BATCH_CONTROL_CHAR_RE = re.compile(
@@ -90,7 +91,12 @@ def _bounded_subprocess_run(
     effective_timeout = timeout if timeout is not None else timeout_seconds
     effective_env = os.environ.copy() if env is None else env
     runner = run_fn or run_callable or subprocess.run
-    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+    with (
+        _obs.phase_span("transport"),
+        tempfile.TemporaryFile() as stdout_file,
+        tempfile.TemporaryFile() as stderr_file,
+    ):
+        _obs.record_metric("commander_subprocess_calls", 1, stage="transport", outcome="ok")
         result = runner(
             args,
             input=None if input_text is None else input_text.encode("utf-8"),
@@ -106,7 +112,13 @@ def _bounded_subprocess_run(
             handle.flush()
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
+            metric_name = "stdout_bytes" if label == "stdout" else "stderr_bytes"
+            _obs.record_metric(metric_name, size, stage="transport", outcome="ok")
             if size > max_output_bytes:
+                _obs.record_metric(
+                    "output_truncated_count", 1, stage="transport", outcome="truncated"
+                )
+                _obs.record_metric("errors_count", 1, stage="transport", outcome="truncated")
                 raise CapabilityError(
                     reason=f"keeper {label} output exceeded {max_output_bytes} bytes",
                     next_action="reduce Commander output or configure a narrower command",
@@ -114,12 +126,20 @@ def _bounded_subprocess_run(
             handle.seek(0)
             return handle.read(max_output_bytes + 1).decode("utf-8", errors="replace")
 
-        stdout = (
-            result.stdout if isinstance(result.stdout, str) else read_output(stdout_file, "stdout")
-        )
-        stderr = (
-            result.stderr if isinstance(result.stderr, str) else read_output(stderr_file, "stderr")
-        )
+        if isinstance(result.stdout, str):
+            stdout = result.stdout
+            _obs.record_metric(
+                "stdout_bytes", len(stdout.encode("utf-8")), stage="transport", outcome="ok"
+            )
+        else:
+            stdout = read_output(stdout_file, "stdout")
+        if isinstance(result.stderr, str):
+            stderr = result.stderr
+            _obs.record_metric(
+                "stderr_bytes", len(stderr.encode("utf-8")), stage="transport", outcome="ok"
+            )
+        else:
+            stderr = read_output(stderr_file, "stderr")
         return subprocess.CompletedProcess(
             args,
             result.returncode,

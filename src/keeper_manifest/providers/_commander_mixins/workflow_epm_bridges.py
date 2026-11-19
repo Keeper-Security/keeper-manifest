@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -26,7 +27,7 @@ from keeper_manifest.providers.commander_cli import _plan_changes, _ref_leaf, _s
 _WORKFLOW_MOD = "keepercommander.commands.workflow.config_commands"
 _PRIVILEGED_ACCESS_MOD = "keepercommander.commands.pam_cloud.pam_privileged_access"
 _CONNECTION_MOD = "keepercommander.commands.tunnel_and_connections"
-_AUDIT_ALERT_MOD = "keepercommander.commands.enterprise_create_user"
+_AUDIT_ALERT_MOD = "keepercommander.commands.audit_alerts"
 _UPGRADE_MSG = "upgrade keepercommander to 18.1.9+ and verify Commander session permissions"
 
 
@@ -82,6 +83,16 @@ def _config_uid(payload: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _hydrate_cold_vault_params(params: Any) -> None:
+    from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+        _ensure_vault_session_synced,
+        _is_live_commander_params,
+    )
+
+    if _is_live_commander_params(params) and not bool(getattr(params, "record_cache", None)):
+        _ensure_vault_session_synced(params)
+
+
 def discover_ai_policy(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read PAM DAG ``ai_settings`` for resources declared in ``keeper-ai-policy.v1``."""
     data = _source_dict(manifest_source)
@@ -93,6 +104,7 @@ def discover_ai_policy(provider: Any, manifest_source: Any) -> dict[str, Any]:
     except ImportError:
         return {"policies": []}
     params = provider._get_keeper_params()
+    _hydrate_cold_vault_params(params)
     out: list[dict[str, Any]] = []
     for pol in policies:
         if not isinstance(pol, Mapping):
@@ -194,6 +206,7 @@ def apply_ai_policy_plan(
             ai_settings: dict[str, Any] = ai_settings,
         ) -> Any:
             params = provider._get_keeper_params()
+            _hydrate_cold_vault_params(params)
             if change.kind is ChangeKind.DELETE:
                 return ai_mod.remove_resource_keeper_ai_settings(params, res_uid, cfg_uid)
             return ai_mod.set_resource_keeper_ai_settings(params, res_uid, cfg_uid, ai_settings)
@@ -222,25 +235,10 @@ def _discover_from_record_cache(
     collection_key: str,
     uid_keys: tuple[str, ...],
 ) -> dict[str, Any]:
-    """Match declared manifest items against ``params.record_cache`` when available."""
-    data = _source_dict(manifest_source)
-    items = data.get(collection_key) or []
-    params = provider._get_keeper_params()
-    record_cache = getattr(params, "record_cache", None)
-    if not isinstance(items, list) or not isinstance(record_cache, Mapping) or not record_cache:
-        return {}
-    matched: list[dict[str, Any]] = []
-    for item in items:
-        if not isinstance(item, Mapping):
-            continue
-        for key in uid_keys:
-            candidate = _clean_ref(item.get(key))
-            if candidate and candidate in record_cache:
-                row = dict(item)
-                row["record_uid"] = candidate
-                matched.append(row)
-                break
-    return {collection_key: matched} if matched else {}
+    """Read actual owned stored policy payloads; record existence is insufficient."""
+    from keeper_manifest.providers._commander_mixins.policy_artifacts import discover
+
+    return discover(provider, _source_dict(manifest_source), collection_key, uid_keys)
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +499,170 @@ def discover_slack_gate(provider: Any, manifest_source: Any) -> dict[str, Any]:
     )
 
 
+def _reconcile_slack_gate_alert_recipient(
+    provider: Any,
+    alert_mod: Any,
+    *,
+    target_alert_name: str,
+    desired_alert_name: str,
+    old_webhook_url: str,
+    change: Change,
+) -> tuple[str, str | None]:
+    from keeper_manifest.core.redact import redact_command_output  # noqa: PLC0415
+    from keeper_manifest.providers._commander_handlers.compliance import (  # noqa: PLC0415
+        _reconcile_alert_webhook_recipient_dict,
+    )
+    from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+        _ensure_enterprise_session_queried,
+    )
+
+    mixin = getattr(alert_mod, "AuditSettingMixin", None)
+    get_cfg = getattr(mixin, "get_alert_configuration", None) if mixin is not None else None
+    if not callable(get_cfg):
+        raise CapabilityError(
+            reason="slack-approval-gate.v1 audit-alert preflight unavailable: AuditSettingMixin.get_alert_configuration missing",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UPGRADE_MSG,
+        )
+
+    extra_fn = getattr(provider, "_transport_extra_secrets", None)
+    extra_secrets: tuple[str, ...] = (
+        tuple(s for s in extra_fn() if isinstance(s, str) and s) if callable(extra_fn) else ()
+    )
+
+    def _scrub(msg: str) -> str:
+        return redact_command_output(None, msg, extra_secrets=extra_secrets)
+
+    get_params_fn = getattr(provider, "_get_keeper_params", None)
+    if not callable(get_params_fn):
+        raise CapabilityError(
+            reason="slack-approval-gate.v1 audit-alert UPDATE requires an authenticated Keeper Commander session",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UPGRADE_MSG,
+        )
+
+    def _lookup() -> Mapping[str, Any]:
+        try:
+            params = get_params_fn()
+            ensure_ent = getattr(provider, "_ensure_enterprise_queried", None)
+            if callable(ensure_ent):
+                ensure_ent(params)
+            else:
+                _ensure_enterprise_session_queried(params)
+        except CapabilityError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CapabilityError(
+                reason=f"slack-approval-gate.v1 enterprise session failed before UPDATE: {_scrub(str(exc))}",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action=_UPGRADE_MSG,
+            ) from exc
+
+        if params is None or getattr(params, "enterprise", None) is None:
+            raise CapabilityError(
+                reason="slack-approval-gate.v1 audit-alert UPDATE requires hydrated enterprise session",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action=_UPGRADE_MSG,
+            )
+
+        invalidate = getattr(mixin, "invalidate_alerts", None)
+        if callable(invalidate):
+            invalidate()
+
+        try:
+            alert_obj = get_cfg(params, target_alert_name)
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc).lower()
+            if "alerts with name" in msg or "use alert id" in msg or "multiple" in msg:
+                raise CapabilityError(
+                    reason=(
+                        f"ambiguous slack-approval-gate.v1 audit-alert {target_alert_name!r}: "
+                        "multiple alerts share the same name"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="deduplicate audit alerts in Keeper Commander before applying",
+                ) from exc
+            raise CapabilityError(
+                reason=(
+                    f"slack-approval-gate.v1 audit-alert {target_alert_name!r} "
+                    f"lookup failed: {_scrub(str(exc))}"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action=_UPGRADE_MSG,
+            ) from exc
+
+        if not isinstance(alert_obj, Mapping):
+            raise CapabilityError(
+                reason=f"slack-approval-gate.v1 audit-alert {target_alert_name!r} returned invalid state",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action=_UPGRADE_MSG,
+            )
+
+        if (
+            desired_alert_name
+            and desired_alert_name.strip().casefold() != target_alert_name.strip().casefold()
+        ):
+            try:
+                dest_obj = get_cfg(params, desired_alert_name)
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc).lower()
+                if "not found" in msg:
+                    dest_obj = None
+                elif "alerts with name" in msg or "use alert id" in msg or "multiple" in msg:
+                    raise CapabilityError(
+                        reason=(
+                            f"slack-approval-gate.v1 audit-alert rename collision for {desired_alert_name!r}: "
+                            "multiple alerts already exist"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="deduplicate audit alerts in Keeper Commander before applying",
+                    ) from exc
+                else:
+                    raise CapabilityError(
+                        reason=(
+                            f"slack-approval-gate.v1 destination audit-alert {desired_alert_name!r} "
+                            f"lookup failed: {_scrub(str(exc))}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action=_UPGRADE_MSG,
+                    ) from exc
+            if isinstance(dest_obj, Mapping):
+                src_id = alert_obj.get("id")
+                dst_id = dest_obj.get("id")
+                if src_id is None or dst_id is None or src_id != dst_id:
+                    raise CapabilityError(
+                        reason=(
+                            f"slack-approval-gate.v1 audit-alert rename collision: "
+                            f"alert {desired_alert_name!r} already exists"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="choose a unique gate name or remove the conflicting audit alert",
+                    )
+
+        return alert_obj
+
+    refresh_fn = getattr(provider, "_with_keeper_session_refresh", None)
+    alert_obj = refresh_fn(_lookup) if callable(refresh_fn) else _lookup()
+    return _reconcile_alert_webhook_recipient_dict(
+        alert_obj,
+        target_alert_name=target_alert_name,
+        desired_alert_name=desired_alert_name,
+        old_webhook_url=old_webhook_url,
+        family="slack-approval-gate.v1",
+        change=change,
+    )
+
+
 def apply_slack_gate_plan(
     provider: Any,
     plan: Plan,
@@ -548,6 +710,28 @@ def apply_slack_gate_plan(
                 )
             )
             continue
+        alert_mod: Any = None
+        alert_name = ""
+        target_alert_name = ""
+        recip_action = "add"
+        recip_ident: str | None = None
+        if webhook_url and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            alert_name = str(payload.get("name") or change.title or "slack-approval-gate")
+            before_map = change.before if isinstance(change.before, Mapping) else {}
+            target_alert_name = str(before_map.get("name") or alert_name)
+            old_webhook_url = str(
+                before_map.get("webhook_url") or before_map.get("webhook") or ""
+            ).strip()
+            alert_mod = importlib.import_module(_AUDIT_ALERT_MOD)
+            if change.kind is ChangeKind.UPDATE and hasattr(alert_mod, "AuditAlertEdit"):
+                recip_action, recip_ident = _reconcile_slack_gate_alert_recipient(
+                    provider,
+                    alert_mod,
+                    target_alert_name=target_alert_name,
+                    desired_alert_name=alert_name,
+                    old_webhook_url=old_webhook_url,
+                    change=change,
+                )
         if rec_uid:
             cmd_name = (
                 "WorkflowDeleteCommand"
@@ -571,22 +755,61 @@ def apply_slack_gate_plan(
                 failure_label=f"slack-approval-gate.v1 {change.kind.value}",
                 next_action=_UPGRADE_MSG,
             )
-        if webhook_url and change.kind is ChangeKind.CREATE:
-            _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
-                command_module=_AUDIT_ALERT_MOD,
-                command_name="AuditAlertAddCommand",
-                kwargs={
-                    "name": str(payload.get("name") or change.title or "slack-approval-gate"),
+        if (
+            webhook_url
+            and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+            and alert_mod is not None
+        ):
+            if change.kind is ChangeKind.UPDATE and hasattr(alert_mod, "AuditAlertEdit"):
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_AUDIT_ALERT_MOD,
+                    command_name="AuditAlertEdit",
+                    kwargs={"target": target_alert_name, "name": alert_name},
+                    change=change,
+                    cache=cache,
+                    cache_key="AuditAlertEdit",
+                    failure_label="slack-approval-gate.v1 webhook alert",
+                    next_action=_UPGRADE_MSG,
+                )
+            else:
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_AUDIT_ALERT_MOD,
+                    command_name="AuditAlertAdd",
+                    kwargs={"name": alert_name},
+                    change=change,
+                    cache=cache,
+                    cache_key="AuditAlertAdd",
+                    failure_label="slack-approval-gate.v1 webhook alert",
+                    next_action=_UPGRADE_MSG,
+                )
+            if (
+                hasattr(alert_mod, "AuditAlertRecipients")
+                or getattr(alert_mod, "__file__", None) is not None
+            ):
+                recip_kwargs: dict[str, Any] = {
+                    "target": alert_name,
+                    "action": recip_action,
+                    "name": f"{alert_name}-webhook",
                     "webhook": webhook_url,
-                },
-                change=change,
-                cache=cache,
-                cache_key="AuditAlertAddCommand",
-                failure_label="slack-approval-gate.v1 webhook alert",
-                next_action=_UPGRADE_MSG,
-            )
+                }
+                if recip_action == "edit" and recip_ident is not None:
+                    recip_kwargs["recipient"] = recip_ident
+                _run_commander_verb(
+                    provider._with_keeper_session_refresh,
+                    provider._get_keeper_params,
+                    command_module=_AUDIT_ALERT_MOD,
+                    command_name="AuditAlertRecipients",
+                    kwargs=recip_kwargs,
+                    change=change,
+                    cache=cache,
+                    cache_key="AuditAlertRecipients",
+                    failure_label="slack-approval-gate.v1 webhook recipient",
+                    next_action=_UPGRADE_MSG,
+                )
         outcomes.append(
             _outcome(
                 change,
@@ -730,6 +953,11 @@ def apply_pipeline_env_plan(
     dry_run: bool = False,
 ) -> list[ApplyOutcome]:
     """Apply ``pipeline-ephemeral-environment.v1`` via KSM client token + PAM workflow."""
+    if any(change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) for change in plan.changes):
+        raise CapabilityError(
+            reason="bridge UPDATE/DELETE lifecycle has no verified native identity/readback contract",
+            next_action="use keeper-ksm.v1 for managed clients and shares; mock mode supports offline rehearsal",
+        )
     outcomes: list[ApplyOutcome] = []
     for change in _plan_changes(plan):
         if change.kind is ChangeKind.CONFLICT:
@@ -916,6 +1144,11 @@ def apply_spiffe_plan(
     dry_run: bool = False,
 ) -> list[ApplyOutcome]:
     """Apply ``spiffe-binding.v1`` workload bindings via KSM client registration."""
+    if any(change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) for change in plan.changes):
+        raise CapabilityError(
+            reason="bridge UPDATE/DELETE lifecycle has no verified native identity/readback contract",
+            next_action="use keeper-ksm.v1 for managed clients and shares; mock mode supports offline rehearsal",
+        )
     outcomes: list[ApplyOutcome] = []
     for change in _plan_changes(plan):
         if change.kind is ChangeKind.CONFLICT:
@@ -987,22 +1220,33 @@ def discover_nhi(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
     """Read NHI identity resources from KSM/record_cache + Commander 18.1.9 ``NhiReportCommand``."""
     if manifest_source is None:
         return None
-    discovered = _discover_from_record_cache(
-        provider,
-        manifest_source,
-        "resources",
-        ("credential_ref", "ksm_app_uid", "app_uid", "record_uid", "uid_ref"),
-    )
+    discovered: dict[str, Any] = {}
+    verified_report = False
     try:
         nhi_mod: Any = importlib.import_module("keepercommander.commands.nhi_report")
         cmd_cls = getattr(nhi_mod, "NhiReportCommand", None)
         if cmd_cls is not None:
-            params = provider._get_keeper_params()
-            raw = provider._with_keeper_session_refresh(
-                lambda cmd_cls=cmd_cls, params=params: cmd_cls().execute(
-                    params, created="year_to_date", format="json"
+
+            def _run_nhi() -> Any:
+                from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+                    _ensure_enterprise_session_queried,
+                    _ensure_vault_session_synced,
                 )
-            )
+
+                params = provider._get_keeper_params()
+                ensure_ent = getattr(provider, "_ensure_enterprise_queried", None)
+                if callable(ensure_ent):
+                    ensure_ent(params)
+                else:
+                    _ensure_enterprise_session_queried(params)
+                ensure_vault = getattr(provider, "_ensure_vault_synced", None)
+                if callable(ensure_vault):
+                    ensure_vault(params)
+                else:
+                    _ensure_vault_session_synced(params)
+                return cmd_cls().execute(params, created="year_to_date", format="json")
+
+            raw = provider._with_keeper_session_refresh(_run_nhi)
             if isinstance(raw, str) and raw.strip():
                 import json as _json  # noqa: PLC0415
 
@@ -1011,8 +1255,10 @@ def discover_nhi(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
                 parsed = dict(raw)
             else:
                 parsed = {}
-            if isinstance(parsed, Mapping):
+            if isinstance(parsed, Mapping) and isinstance(parsed.get("all"), list):
+                verified_report = True
                 discovered["nhi_report"] = dict(parsed)
+                discovered.setdefault("resources", [])
                 by_id: dict[str, dict[str, Any]] = {}
                 for entry in parsed.get("all") or []:
                     if isinstance(entry, Mapping) and entry.get("identifier"):
@@ -1043,8 +1289,16 @@ def discover_nhi(provider: Any, manifest_source: Any) -> dict[str, Any] | None:
                                     }
                                 )
                                 existing_ids.add(cand)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:
+        raise CapabilityError(
+            reason="NHI inventory live readback failed",
+            next_action="verify native nhi-report access before planning",
+        ) from exc
+    if not verified_report:
+        raise CapabilityError(
+            reason="NHI inventory live readback is unavailable",
+            next_action="use native nhi-report or mock mode",
+        )
     return discovered
 
 
@@ -1086,6 +1340,11 @@ def _apply_agent_identity_plan(
     )
     if not dry_run and not has_real_target:
         return None
+    if any(change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) for change in plan.changes):
+        raise CapabilityError(
+            reason="bridge UPDATE/DELETE lifecycle has no verified native identity/readback contract",
+            next_action="use keeper-ksm.v1 for managed clients and shares; mock mode supports offline rehearsal",
+        )
     outcomes: list[ApplyOutcome] = []
     for change in changes:
         if change.kind is ChangeKind.CONFLICT:
@@ -1200,104 +1459,9 @@ def _apply_generic_bridge_plan(
     family: str,
     dry_run: bool = False,
 ) -> list[ApplyOutcome]:
-    outcomes: list[ApplyOutcome] = []
-    cache: dict[str, Any] = {}
-    for change in _plan_changes(plan):
-        if change.kind is ChangeKind.CONFLICT:
-            outcomes.append(_outcome(change, "conflict", {"reason": change.reason or "blocked"}))
-            continue
-        if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
-            outcomes.append(_outcome(change, "noop", {"dry_run": dry_run}))
-            continue
-        payload = _payload(change)
-        rec_uid = _target_record(change, payload)
-        cfg_uid = _config_uid(payload)
-        app_uid = _clean_ref(
-            payload.get("ksm_app_uid")
-            or payload.get("ksm_app_uid_ref")
-            or payload.get("app_uid")
-            or payload.get("credential_ref")
-        )
-        webhook_url = str(payload.get("webhook_url") or payload.get("webhook") or "").strip()
-        if dry_run:
-            outcomes.append(
-                _outcome(
-                    change,
-                    "would_apply",
-                    {
-                        "dry_run": True,
-                        "family": family,
-                        "would": change.kind.value,
-                        "record_uid": rec_uid,
-                        "ksm_app_uid": app_uid,
-                    },
-                    keeper_uid=rec_uid or app_uid or (change.uid_ref or ""),
-                )
-            )
-            continue
-        if webhook_url and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-            _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
-                command_module=_AUDIT_ALERT_MOD,
-                command_name="AuditAlertAddCommand",
-                kwargs={
-                    "name": str(payload.get("name") or change.title or family),
-                    "webhook": webhook_url,
-                },
-                change=change,
-                cache=cache,
-                cache_key="AuditAlertAddCommand",
-                failure_label=f"{family} webhook",
-                next_action=_UPGRADE_MSG,
-            )
-        if app_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
-            params = provider._get_keeper_params()
-            client_name = str(payload.get("name") or change.title or change.uid_ref or family)
-            ttl_min = max(1, int(payload.get("ttl_seconds", 3600)) // 60)
-            provider._with_keeper_session_refresh(
-                lambda params=params, app_uid=app_uid, client_name=client_name, ttl_min=ttl_min: (
-                    ksm_mod.KSMCommand.add_client(
-                        params,
-                        app_name_or_uid=app_uid,
-                        client_name=client_name,
-                        unlock_ip=False,
-                        first_access_expire_on=ttl_min,
-                        access_expire_in_min=ttl_min,
-                        count=1,
-                    )
-                )
-            )
-        if rec_uid and cfg_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-            try:
-                ai_mod = importlib.import_module(
-                    "keepercommander.commands.pam_import.keeper_ai_settings"
-                )
-                params = provider._get_keeper_params()
-                provider._with_keeper_session_refresh(
-                    lambda ai_mod=ai_mod, params=params, rec_uid=rec_uid, cfg_uid=cfg_uid, payload=payload: (
-                        ai_mod.set_resource_keeper_ai_settings(
-                            params, rec_uid, cfg_uid, dict(payload)
-                        )
-                    )
-                )
-            except ImportError:
-                pass
-        outcomes.append(
-            _outcome(
-                change,
-                change.kind.value,
-                {
-                    "dry_run": False,
-                    "family": family,
-                    "record_uid": rec_uid,
-                    "ksm_app_uid": app_uid,
-                },
-                keeper_uid=rec_uid or app_uid or (change.uid_ref or ""),
-            )
-        )
-    return outcomes
+    from keeper_manifest.providers._commander_mixins.policy_artifacts import apply
+
+    return apply(provider, plan, family, dry_run)
 
 
 def discover_ai_token(provider: Any, manifest_source: Any) -> dict[str, Any]:
@@ -1361,13 +1525,16 @@ _CNAPP_MOD = "keepercommander.commands.pam.cnapp_commands"
 
 def discover_cspm(provider: Any, manifest_source: Any) -> dict[str, Any]:
     """Read CSPM/CNAPP configuration and queue state via Commander 18.1.9 ``pam cnapp``."""
-    discovered = _discover_from_record_cache(
-        provider,
-        manifest_source,
-        "policies",
-        ("record_uid", "uid_ref", "cnapp_config_record_uid", "network_uid"),
-    )
     src = _source_dict(manifest_source)
+    webhook = src.get("webhook")
+    needs_artifact = not src.get("cnapp") or (
+        isinstance(webhook, Mapping) and bool(webhook.get("finding_rules"))
+    )
+    discovered = (
+        _discover_from_record_cache(provider, manifest_source, "webhook", ("record_uid", "uid_ref"))
+        if needs_artifact
+        else {}
+    )
     cnapp_block = src.get("cnapp") if isinstance(src, Mapping) else None
     network_uid = ""
     provider_name = "wiz"
@@ -1547,6 +1714,20 @@ def apply_cspm_plan(
             provider, plan, family="cspm-remediation.v1", dry_run=dry_run
         )
 
+    artifact_changes = [
+        change
+        for change in changes
+        if change.resource_type in {"cspm_webhook", "cspm_remediation_policy"}
+    ]
+    artifact_plan = replace(plan, changes=artifact_changes)
+    if artifact_changes and not dry_run:
+        from keeper_manifest.providers._commander_mixins.policy_artifacts import (
+            apply as apply_artifacts,
+        )
+
+        apply_artifacts(provider, artifact_plan, "cspm-remediation.v1", True, validate_only=True)
+    changes = [change for change in changes if change not in artifact_changes]
+
     import os as _os  # noqa: PLC0415
 
     outcomes: list[ApplyOutcome] = []
@@ -1682,6 +1863,12 @@ def apply_cspm_plan(
                     "remediated_queue_ids": remediated_queue_ids,
                 },
                 keeper_uid=network_uid or cfg_record_uid or (change.uid_ref or ""),
+            )
+        )
+    if artifact_changes:
+        outcomes.extend(
+            _apply_generic_bridge_plan(
+                provider, artifact_plan, family="cspm-remediation.v1", dry_run=dry_run
             )
         )
     return outcomes

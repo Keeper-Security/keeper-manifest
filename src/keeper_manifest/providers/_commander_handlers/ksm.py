@@ -330,7 +330,7 @@ class KsmHandler:
                 "keeper_uid": f"{app_uid}|{secret_uid}",
             }
             if "FOLDER" in share_type or share_type == "1":
-                row["shared_folder_uid_ref"] = f"keeper-vault:shared-folders:{secret_uid}"
+                row["shared_folder_uid_ref"] = f"keeper-vault:shared_folders:{secret_uid}"
             else:
                 row["record_uid_ref"] = self._vault_record_ref_for_uid(secret_uid)
             record_shares.append(row)

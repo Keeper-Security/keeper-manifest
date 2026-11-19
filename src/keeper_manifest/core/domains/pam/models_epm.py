@@ -13,10 +13,12 @@ tenant writer and readback path are proven through an MSP managed company.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
 from typing import Annotated, Any, Literal, TypeAlias
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -187,47 +189,86 @@ class EpmApplicationRule(BaseModel):
     )
 
 
+EpmControlLiteral: TypeAlias = Literal[
+    "allow",
+    "deny",
+    "audit",
+    "notify",
+    "mfa",
+    "justify",
+    "approval",
+]
+
+
 class EpmPolicy(BaseModel):
-    """Grouped EPM rules and defaults for ``epm-policy.v1``."""
+    """Commander-backed PEDM policy definition for ``epm-policy.v1``."""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    name: str
+    uid_ref: UidRef | None = None
+    name: NonEmptyString
     description: str | None = None
-    # Commander PedmPolicyAddCommand fields (previously dropped by extra="ignore").
     policy_type: Literal["elevation", "file_access", "command", "least_privilege"] = "elevation"
     status: Literal["enforce", "monitor", "monitor_and_notify"] | None = None
-    control: list[str] = Field(default_factory=lambda: list())
+    control: list[EpmControlLiteral] = Field(default_factory=lambda: list())
     enable: Literal["on", "off"] | None = None
-    default_policy_category: DefaultPolicyCategory | None = None
-    applies_to_groups: list[str] = Field(
-        default_factory=list,
-        description="Keeper group names or UIDs this policy applies to",
+    default_effect: Literal["allow", "deny", "audit"] | None = Field(
+        None,
+        description="Effective PEDM control when an explicit control list is omitted (defaults to audit)",
     )
-    rules: list[EpmApplicationRule] = Field(default_factory=lambda: list())
-    default_effect: EpmRuleEffect = Field(
-        EpmRuleEffect.audit,
-        description="Effect for applications not matched by any rule",
-    )
-    audit_log: bool = Field(True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _preserve_omitted_audit_default(cls, data: Any) -> Any:
+        if isinstance(data, Mapping) and not data.get("control") and "default_effect" not in data:
+            return {**data, "default_effect": "audit"}
+        return data
+
+    @model_validator(mode="after")
+    def _validate_control_and_default_effect_consistency(self) -> EpmPolicy:
+        if (
+            self.control
+            and self.default_effect is not None
+            and list(self.control) != [str(self.default_effect)]
+        ):
+            raise ValueError(
+                "cannot set both control and a conflicting default_effect on the same EPM policy"
+            )
+        return self
 
 
 class EpmPolicyManifestV1(BaseModel):
     """Root model for an epm-policy.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    schema_: str = Field("epm-policy.v1", alias="schema")
-    name: str
+    schema_: str = Field(
+        "epm-policy.v1",
+        validation_alias=AliasChoices("schema", "family"),
+        serialization_alias="schema",
+    )
+    name: NonEmptyString
     version: str = "1"
     manager: str = "keeper_manifest"
-    default_policies: list[DefaultPolicyCategory] = Field(
-        default_factory=list,
-        description=(
-            "Admin Console default policy categories to enable in bulk (17.8.1 built-ins)"
-        ),
-    )
     policies: list[EpmPolicy] = Field(default_factory=lambda: list())
+
+    @property
+    def default_policies(self) -> tuple[DefaultPolicyCategory, ...]:
+        """Read-only empty tuple preserved for plan-context compatibility."""
+        return ()
+
+    @model_validator(mode="after")
+    def _unique_policy_uid_refs(self) -> EpmPolicyManifestV1:
+        seen: set[str] = set()
+        dups: set[str] = set()
+        for policy in self.policies:
+            if policy.uid_ref is not None:
+                if policy.uid_ref in seen:
+                    dups.add(policy.uid_ref)
+                seen.add(policy.uid_ref)
+        if dups:
+            raise ValueError(f"duplicate policy uid_ref values: {sorted(dups)}")
+        return self
 
 
 def load_epm_policy_manifest(document: dict[str, Any]) -> EpmPolicyManifestV1:

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from keeper_manifest.core.outcome_helpers import (
     reason_conflict_outcome as _reason_conflict_outcome,
 )
 from keeper_manifest.core.planner import Plan
-from keeper_manifest.core.redact import redact
+from keeper_manifest.core.redact import redact, redact_command_output
 from keeper_manifest.core.report_args import ReportArgsError, validate_report_args
 
 _COMPLIANCE_FAMILY = "compliance-bundle.v1"
@@ -37,9 +38,17 @@ class ComplianceHandler:
         *,
         run_cmd: RunCommander,
         apply_manifest_path: str | None,
+        get_keeper_params: Callable[[], Any] | None = None,
+        with_keeper_session_refresh: Callable[[Callable[[], Any]], Any] | None = None,
+        ensure_enterprise_queried: Callable[[Any], Any] | None = None,
+        extra_secrets_fn: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         self._run_cmd = run_cmd
         self._apply_manifest_path = apply_manifest_path
+        self._get_keeper_params = get_keeper_params
+        self._with_keeper_session_refresh = with_keeper_session_refresh
+        self._ensure_enterprise_queried = ensure_enterprise_queried
+        self._extra_secrets_fn = extra_secrets_fn
 
     def discover_compliance_m(self, manifest_source: Any) -> dict[str, Any]:
         """Discover compliance bundle profiles once Commander exposes an API."""
@@ -188,9 +197,70 @@ class ComplianceHandler:
                         or change.uid_ref
                         or "evidence-stream"
                     ).strip()
-                    raw = self._run_cmd(
-                        ["audit-alert", "add", "--name", name, "--webhook", webhook_url]
-                    )
+                    if change.kind is ChangeKind.CREATE:
+                        raw = self._run_cmd(["audit-alert", "add", "--name", name])
+                        self._run_cmd(
+                            [
+                                "audit-alert",
+                                "recipient",
+                                name,
+                                "add",
+                                "--name",
+                                f"{name}-webhook",
+                                "--webhook",
+                                webhook_url,
+                            ]
+                        )
+                    else:
+                        before_map = change.before if isinstance(change.before, Mapping) else {}
+                        target_name = str(
+                            change.keeper_uid or before_map.get("title") or name
+                        ).strip()
+                        old_webhook_url = str(
+                            before_map.get("webhook_url") or before_map.get("webhook") or ""
+                        ).strip()
+                        recip_action, recip_ident = _reconcile_evidence_stream_recipient(
+                            target_alert_name=target_name,
+                            desired_alert_name=name,
+                            old_webhook_url=old_webhook_url,
+                            change=change,
+                            get_keeper_params=self._get_keeper_params,
+                            with_keeper_session_refresh=self._with_keeper_session_refresh,
+                            ensure_enterprise_queried=self._ensure_enterprise_queried,
+                            extra_secrets=(
+                                self._extra_secrets_fn()
+                                if self._extra_secrets_fn is not None
+                                else ()
+                            ),
+                        )
+                        raw = self._run_cmd(["audit-alert", "edit", target_name, "--name", name])
+                        if recip_action == "edit" and recip_ident is not None:
+                            self._run_cmd(
+                                [
+                                    "audit-alert",
+                                    "recipient",
+                                    name,
+                                    "edit",
+                                    recip_ident,
+                                    "--name",
+                                    f"{name}-webhook",
+                                    "--webhook",
+                                    webhook_url,
+                                ]
+                            )
+                        else:
+                            self._run_cmd(
+                                [
+                                    "audit-alert",
+                                    "recipient",
+                                    name,
+                                    "add",
+                                    "--name",
+                                    f"{name}-webhook",
+                                    "--webhook",
+                                    webhook_url,
+                                ]
+                            )
                     outcomes.append(
                         ApplyOutcome(
                             uid_ref=change.uid_ref or "",
@@ -332,6 +402,310 @@ class ComplianceHandler:
             action="generate",
             details=details,
         )
+
+
+def _reconcile_alert_webhook_recipient_dict(
+    alert: Mapping[str, Any],
+    *,
+    target_alert_name: str,
+    desired_alert_name: str,
+    old_webhook_url: str,
+    family: str,
+    change: Change,
+) -> tuple[str, str | None]:
+    raw_recipients = alert.get("recipients")
+    recipients = (
+        [r for r in raw_recipients if isinstance(r, Mapping)]
+        if isinstance(raw_recipients, list)
+        else []
+    )
+    owned_names = {
+        f"{target_alert_name}-webhook".casefold(),
+        f"{desired_alert_name}-webhook".casefold(),
+    }
+    named_matches = [
+        r for r in recipients if str(r.get("name") or "").strip().casefold() in owned_names
+    ]
+    if len(named_matches) > 1:
+        raise CapabilityError.from_command(
+            family=family,
+            reason=(
+                f"ambiguous audit-alert webhook recipient state on {target_alert_name!r}: "
+                f"multiple ({len(named_matches)}) duplicate recipients match owned webhook name"
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=(
+                "deduplicate the audit-alert webhook recipients in Keeper Commander "
+                "before re-running apply"
+            ),
+        )
+    if len(named_matches) == 1:
+        owned = named_matches[0]
+        raw_id = owned.get("id")
+        ident = (
+            str(raw_id)
+            if raw_id is not None and str(raw_id).strip() != ""
+            else str(owned.get("name") or f"{target_alert_name}-webhook")
+        )
+        return ("edit", ident)
+
+    if old_webhook_url:
+        url_matches = [
+            r
+            for r in recipients
+            if isinstance(r.get("webhook"), Mapping)
+            and str(r["webhook"].get("url") or "").strip() == old_webhook_url
+        ]
+        if len(url_matches) > 1:
+            raise CapabilityError.from_command(
+                family=family,
+                reason=(
+                    f"ambiguous audit-alert webhook recipient state on {target_alert_name!r}: "
+                    f"multiple ({len(url_matches)}) recipients match previous webhook URL"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action=(
+                    "deduplicate the audit-alert webhook recipients in Keeper Commander "
+                    "before re-running apply"
+                ),
+            )
+        if len(url_matches) == 1:
+            owned = url_matches[0]
+            raw_id = owned.get("id")
+            ident = (
+                str(raw_id)
+                if raw_id is not None and str(raw_id).strip() != ""
+                else str(owned.get("name") or "")
+            )
+            if ident:
+                return ("edit", ident)
+
+    return ("add", None)
+
+
+def _reconcile_evidence_stream_recipient(
+    *,
+    target_alert_name: str,
+    desired_alert_name: str,
+    old_webhook_url: str,
+    change: Change,
+    get_keeper_params: Callable[[], Any] | None = None,
+    with_keeper_session_refresh: Callable[[Callable[[], Any]], Any] | None = None,
+    ensure_enterprise_queried: Callable[[Any], Any] | None = None,
+    extra_secrets: tuple[str, ...] = (),
+) -> tuple[str, str | None]:
+    try:
+        alert_mod = importlib.import_module("keepercommander.commands.audit_alerts")
+    except ImportError as exc:
+        raise CapabilityError.from_command(
+            family=_EVIDENCE_STREAM_FAMILY,
+            reason="audit-alert UPDATE requires keepercommander.commands.audit_alerts",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="upgrade keepercommander to 18.1.9+ before running apply",
+        ) from exc
+
+    mixin = getattr(alert_mod, "AuditSettingMixin", None)
+    get_cfg = getattr(mixin, "get_alert_configuration", None) if mixin is not None else None
+    if not callable(get_cfg):
+        raise CapabilityError.from_command(
+            family=_EVIDENCE_STREAM_FAMILY,
+            reason=(
+                "audit-alert UPDATE requires AuditSettingMixin.get_alert_configuration "
+                "for recipient reconciliation"
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="upgrade keepercommander to 18.1.9+ before running apply",
+        )
+
+    def _lookup() -> Mapping[str, Any]:
+        params: Any = None
+        if get_keeper_params is not None:
+            try:
+                params = get_keeper_params()
+            except CapabilityError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                safe_msg = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
+                raise CapabilityError.from_command(
+                    family=_EVIDENCE_STREAM_FAMILY,
+                    reason=(
+                        f"failed to acquire Keeper Commander session before audit-alert UPDATE: "
+                        f"{safe_msg}"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        "verify Keeper Commander login credentials and session configuration"
+                    ),
+                ) from exc
+
+            try:
+                if ensure_enterprise_queried is not None:
+                    ensure_enterprise_queried(params)
+                else:
+                    from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+                        _ensure_enterprise_session_queried,
+                    )
+
+                    _ensure_enterprise_session_queried(params)
+            except CapabilityError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                safe_msg = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
+                raise CapabilityError.from_command(
+                    family=_EVIDENCE_STREAM_FAMILY,
+                    reason=(
+                        f"Keeper Commander enterprise query failed before audit-alert UPDATE: "
+                        f"{safe_msg}"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        "verify Keeper Commander enterprise session permissions before running apply"
+                    ),
+                ) from exc
+
+            if params is None or getattr(params, "enterprise", None) is None:
+                raise CapabilityError.from_command(
+                    family=_EVIDENCE_STREAM_FAMILY,
+                    reason=(
+                        "Keeper Commander enterprise session is unavailable before "
+                        "audit-alert UPDATE"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=(
+                        "ensure Keeper Commander enterprise data is loaded before running apply"
+                    ),
+                )
+
+        invalidate = getattr(mixin, "invalidate_alerts", None)
+        if callable(invalidate):
+            invalidate()
+
+        alert_obj: Any = None
+        resolved_name = ""
+        lookup_names = [target_alert_name]
+        if desired_alert_name and desired_alert_name != target_alert_name:
+            lookup_names.append(desired_alert_name)
+        last_exc: Exception | None = None
+        for candidate_name in lookup_names:
+            try:
+                alert_obj = get_cfg(params, candidate_name)
+                resolved_name = candidate_name
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                msg = str(exc).lower()
+                if "alerts with name" in msg or "use alert id" in msg or "multiple" in msg:
+                    raise CapabilityError.from_command(
+                        family=_EVIDENCE_STREAM_FAMILY,
+                        reason=(
+                            f"ambiguous audit-alert target {candidate_name!r}: "
+                            "multiple alerts share the same name"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="deduplicate audit alerts or specify a unique alert ID",
+                    ) from exc
+                if "not found" not in msg:
+                    break
+
+        if last_exc is not None:
+            safe_msg = redact_command_output(None, str(last_exc), extra_secrets=extra_secrets)
+            raise CapabilityError.from_command(
+                family=_EVIDENCE_STREAM_FAMILY,
+                reason=(
+                    f"audit-alert {target_alert_name!r} lookup failed before UPDATE: {safe_msg}"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="verify the existing audit-alert exists in Keeper Commander before updating",
+            ) from last_exc
+
+        if not isinstance(alert_obj, Mapping):
+            raise CapabilityError.from_command(
+                family=_EVIDENCE_STREAM_FAMILY,
+                reason=(
+                    f"audit-alert {target_alert_name!r} lookup returned non-mapping configuration "
+                    "before UPDATE"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="verify Keeper Commander audit-alert settings format before updating",
+            )
+
+        if (
+            resolved_name == target_alert_name
+            and desired_alert_name
+            and desired_alert_name.strip().casefold() != target_alert_name.strip().casefold()
+        ):
+            dest_obj: Any = None
+            try:
+                dest_obj = get_cfg(params, desired_alert_name)
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc).lower()
+                if "alerts with name" in msg or "use alert id" in msg or "multiple" in msg:
+                    raise CapabilityError.from_command(
+                        family=_EVIDENCE_STREAM_FAMILY,
+                        reason=(
+                            f"audit-alert rename collision on {desired_alert_name!r}: "
+                            "multiple alerts share the same name at destination"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="deduplicate destination audit alerts before renaming",
+                    ) from exc
+                if "not found" not in msg:
+                    safe_msg = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
+                    raise CapabilityError.from_command(
+                        family=_EVIDENCE_STREAM_FAMILY,
+                        reason=(
+                            f"audit-alert destination {desired_alert_name!r} lookup failed "
+                            f"before UPDATE: {safe_msg}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="verify Keeper Commander audit-alert settings before renaming",
+                    ) from exc
+            if dest_obj is not None:
+                src_id = alert_obj.get("id")
+                dest_id = dest_obj.get("id") if isinstance(dest_obj, Mapping) else None
+                if not isinstance(dest_obj, Mapping) or src_id is None or dest_id != src_id:
+                    raise CapabilityError.from_command(
+                        family=_EVIDENCE_STREAM_FAMILY,
+                        reason=(
+                            f"audit-alert rename collision: alert {desired_alert_name!r} "
+                            f"already exists while renaming {target_alert_name!r}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action=(
+                            "choose a unique destination alert name or remove the conflicting "
+                            "audit-alert in Keeper Commander"
+                        ),
+                    )
+
+        return alert_obj
+
+    resolved_alert = (
+        with_keeper_session_refresh(_lookup)
+        if with_keeper_session_refresh is not None
+        else _lookup()
+    )
+    return _reconcile_alert_webhook_recipient_dict(
+        resolved_alert,
+        target_alert_name=target_alert_name,
+        desired_alert_name=desired_alert_name,
+        old_webhook_url=old_webhook_url,
+        family=_EVIDENCE_STREAM_FAMILY,
+        change=change,
+    )
 
 
 def _plan_changes(plan: Plan) -> list[Change]:

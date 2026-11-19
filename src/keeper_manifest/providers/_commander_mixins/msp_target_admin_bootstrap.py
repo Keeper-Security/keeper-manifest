@@ -18,6 +18,7 @@ from keeper_manifest.core.models_msp_target_admin_bootstrap import (
     MspTargetAdminBootstrapManifestV1,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander_handlers.msp_target_admin_bootstrap import (
     LOGGER,
     MspTargetAdminBootstrapHandler,
@@ -62,31 +63,33 @@ class _MspTargetAdminBootstrapMixin:
         """
         import keeper_manifest.providers._commander_mixins.msp_target_admin_bootstrap as _self_module  # noqa: PLC0415
 
-        return MspTargetAdminBootstrapHandler(
-            get_keeper_params=lambda: self._get_keeper_params(),
-            with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
-            discover_enterprise_for_target_mc=(
-                lambda target_mc, *, dry_run=False: self.discover_enterprise_for_target_mc(
-                    target_mc, dry_run=dry_run
-                )
+        return bind_provider_overrides(
+            MspTargetAdminBootstrapHandler(
+                get_keeper_params=lambda: self._get_keeper_params(),
+                with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
+                discover_enterprise_for_target_mc=(
+                    lambda target_mc, *, dry_run=False: self.discover_enterprise_for_target_mc(
+                        target_mc, dry_run=dry_run
+                    )
+                ),
+                import_create_enterprise_user_command=lambda: (
+                    _self_module._import_create_enterprise_user_command()
+                ),
+                import_commander_api=lambda: _self_module._import_commander_api(),
+                import_commander_vault=lambda: _self_module._import_commander_vault(),
+                import_commander_record_management=lambda: (
+                    _self_module._import_commander_record_management()
+                ),
+                import_pyotp=lambda: _self_module._import_pyotp(),
+                import_authenticate_as_bootstrapped_user=lambda: (
+                    _self_module._import_authenticate_as_bootstrapped_user()
+                ),
+                import_enterprise_user_command=lambda: (
+                    _self_module._import_enterprise_user_command()
+                ),
             ),
-            import_create_enterprise_user_command=lambda: (
-                _self_module._import_create_enterprise_user_command()
-            ),
-            import_commander_api=lambda: _self_module._import_commander_api(),
-            import_commander_vault=lambda: _self_module._import_commander_vault(),
-            import_commander_record_management=lambda: (
-                _self_module._import_commander_record_management()
-            ),
-            import_pyotp=lambda: _self_module._import_pyotp(),
-            import_authenticate_as_bootstrapped_user=lambda: (
-                _self_module._import_authenticate_as_bootstrapped_user()
-            ),
-            import_enterprise_user_command=lambda: _self_module._import_enterprise_user_command(),
-            try_enrol_totp_via_auth_as_user_route=(
-                lambda **kw: self._try_enrol_totp_via_auth_as_user(**kw)
-            ),
-            write_totp_to_stash_record_route=(lambda **kw: self._write_totp_to_stash_record(**kw)),
+            self,
+            _MspTargetAdminBootstrapMixin,
         )
 
     # ------------------------------------------------------------------

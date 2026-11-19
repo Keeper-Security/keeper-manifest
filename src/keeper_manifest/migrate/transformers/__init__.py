@@ -15,6 +15,7 @@ from keeper_manifest.migrate.transformers.docker_compose import DockerComposeTra
 from keeper_manifest.migrate.transformers.dotenv import DotenvTransformer
 from keeper_manifest.migrate.transformers.generic import GenericTransformer
 from keeper_manifest.migrate.transformers.github_actions import GitHubActionsTransformer
+from keeper_manifest.migrate.transformers.json_config import JsonTransformer
 from keeper_manifest.migrate.transformers.kubernetes import KubernetesTransformer
 from keeper_manifest.migrate.transformers.python_code import PythonTransformer
 from keeper_manifest.migrate.transformers.shell import ShellTransformer
@@ -26,7 +27,7 @@ _REGISTRY: dict[str, BaseTransformer] = {
     "shell": ShellTransformer(),
     "python": PythonTransformer(),
     "yaml": YamlTransformer(),
-    "json": YamlTransformer(),  # reuse YAML for JSON (key-value detection)
+    "json": JsonTransformer(),
     "toml": GenericTransformer("toml"),
     "ini": GenericTransformer("ini"),
     "properties": GenericTransformer("properties"),

@@ -39,6 +39,7 @@ def generate_external_secret(es: ExternalSecret) -> dict[str, Any]:
         "kind": "ExternalSecret",
         "metadata": {
             "name": es.name,
+            **({"namespace": es.namespace} if es.namespace is not None else {}),
         },
         "spec": {
             "secretStoreRef": {

@@ -1012,13 +1012,27 @@ class KeeperDriveHandler:
             if not keeper_uid:
                 continue
             _remember_created_uid(uid_to_keeper_uid, _FOLDER_TYPE, uid_ref, keeper_uid)
+            actual = getattr(params, "nested_share_folders", {}).get(keeper_uid)
+            if not isinstance(actual, Mapping) or not actual.get("name"):
+                raise CapabilityError(
+                    reason="Keeper Drive folder detail readback is unavailable", uid_ref=uid_ref
+                )
             live_folders.append(
                 {
                     "uid_ref": uid_ref,
                     "keeper_uid": keeper_uid,
-                    "name": name,
-                    "parent_folder_uid_ref": _item_value(folder, "parent_folder_uid_ref"),
+                    "name": actual["name"],
+                    "parent_folder_uid_ref": str(actual.get("parent_uid") or ""),
                 }
+            )
+
+        folder_refs = {
+            row["keeper_uid"]: _namespaced_ref("folders", row["uid_ref"]) for row in live_folders
+        }
+        for row in live_folders:
+            parent = row["parent_folder_uid_ref"]
+            row["parent_folder_uid_ref"] = folder_refs.get(
+                parent, _namespaced_ref("folders", parent) if parent else ""
             )
 
         record_uids: list[str] = []
@@ -1030,12 +1044,38 @@ class KeeperDriveHandler:
                 continue
             _remember_created_uid(uid_to_keeper_uid, _FILE_TYPE, uid_ref, keeper_uid)
             record_uids.append(keeper_uid)
+            actual = (
+                getattr(params, "nested_share_record_data", {}).get(keeper_uid, {}).get("data_json")
+            )
+            memberships = getattr(params, "nested_share_folder_records", None)
+            if (
+                not isinstance(actual, Mapping)
+                or not actual.get("title")
+                or not isinstance(memberships, Mapping)
+            ):
+                raise CapabilityError(
+                    reason="Keeper Drive file detail or location readback is unavailable",
+                    uid_ref=uid_ref,
+                )
+            locations = [
+                str(folder_uid)
+                for folder_uid, record_uids_in_folder in memberships.items()
+                if keeper_uid in record_uids_in_folder
+            ]
+            if len(locations) > 1:
+                raise CapabilityError(
+                    reason="Keeper Drive file has multiple folder locations; manifest supports one",
+                    uid_ref=uid_ref,
+                )
+            location = locations[0] if locations else ""
             live_files.append(
                 {
                     "uid_ref": uid_ref,
                     "keeper_uid": keeper_uid,
-                    "name": name,
-                    "folder_uid_ref": _item_value(file, "folder_uid_ref"),
+                    "name": actual["title"],
+                    "folder_uid_ref": folder_refs.get(
+                        location, _namespaced_ref("folders", location) if location else ""
+                    ),
                 }
             )
 
@@ -1049,8 +1089,8 @@ class KeeperDriveHandler:
                 record_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref)
                 if not record_uid:
                     continue
-                row = _matching_record_access(access_by_record.get(record_uid, []), grantee)
-                if row is None:
+                access_row = _matching_record_access(access_by_record.get(record_uid, []), grantee)
+                if access_row is None:
                     continue
                 live_shares.append(
                     {
@@ -1058,7 +1098,9 @@ class KeeperDriveHandler:
                         "keeper_uid": record_uid,
                         "file_uid_ref": file_ref,
                         "grantee": grantee,
-                        "permission": _permission_from_access_role(row.get("access_role_type")),
+                        "permission": _permission_from_access_role(
+                            access_row.get("access_role_type")
+                        ),
                     }
                 )
 

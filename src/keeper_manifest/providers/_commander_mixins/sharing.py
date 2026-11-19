@@ -26,12 +26,15 @@ Private implementation module. Not a public API.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal
 
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
+from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_handlers.sharing import (
     SharingHandler,
@@ -61,6 +64,8 @@ class _SharingMixin:
     if TYPE_CHECKING:
         # Instance attrs
         _folder_uid: str | None
+        _manifest_name: str | None
+        _manifest_source: dict[str, Any]
         _sharing_sidecars_cache: list[LiveRecord] | None
 
         # Cross-mixin methods (transport)
@@ -71,6 +76,7 @@ class _SharingMixin:
         def _delete_folder(self, *a: Any, **kw: Any) -> Any: ...
         def _discover_marker_records(self, *a: Any, **kw: Any) -> Any: ...
         def _ensure_operator_project_folder(self) -> str | None: ...
+        def _resolve_folder_uid_by_path(self, path: str) -> str: ...
         def _vault_add_login_record(self, *a: Any, **kw: Any) -> Any: ...
         def _write_marker(self, *a: Any, **kw: Any) -> Any: ...
 
@@ -88,6 +94,11 @@ class _SharingMixin:
         return SharingHandler(
             run_cmd=lambda args: self._run_cmd(args),
             get_folder_uid=lambda: self._folder_uid,
+            set_folder_uid=lambda uid: setattr(self, "_folder_uid", uid),
+            resolve_folder_uid_by_path=lambda path: self._resolve_folder_uid_by_path(path),
+            get_manifest_name=lambda: getattr(self, "_manifest_name", None),
+            get_manifest_source=lambda: getattr(self, "_manifest_source", None),
+            state_owner=self,
             ensure_operator_project_folder=lambda: self._ensure_operator_project_folder(),
             create_user_folder=lambda **kw: self._create_user_folder(**kw),
             create_shared_folder=lambda **kw: self._create_shared_folder(**kw),
@@ -166,6 +177,14 @@ class _SharingMixin:
             )
         finally:
             self._sharing_sidecars_cache = None
+            for attr in (
+                "_sharing_journal_manifest_name",
+                "_sharing_journal_prior",
+                "_sharing_journal_native_defaults",
+                "_sharing_journal_record_uid",
+            ):
+                if hasattr(self, attr):
+                    delattr(self, attr)
         return result
 
     def _apply_sharing_plan_paced(
@@ -176,13 +195,43 @@ class _SharingMixin:
         checkpoint: ApplyCheckpoint | None = None,
     ) -> list[ApplyOutcome]:
         handler = self._sharing_handler()
-        return handler._apply_sharing_plan_paced(plan, dry_run=dry_run, checkpoint=checkpoint)
+        try:
+            handler._journal_manifest_name = handler._initial_plan_manifest(plan)
+            return handler._apply_sharing_plan_paced(plan, dry_run=dry_run, checkpoint=checkpoint)
+        finally:
+            for attr in (
+                "_sharing_journal_manifest_name",
+                "_sharing_journal_prior",
+                "_sharing_journal_native_defaults",
+                "_sharing_journal_record_uid",
+            ):
+                if hasattr(self, attr):
+                    delattr(self, attr)
+
+    @contextmanager
+    def _sharing_change_manifest_scope(self, change: Change) -> Iterator[None]:
+        if not change.manifest_name and hasattr(self, "_sharing_journal_manifest_name"):
+            yield
+            return
+        active = self._sharing_handler()._active_sharing_manifest(change, "")
+        had_attr = hasattr(self, "_sharing_journal_manifest_name")
+        prev_val = getattr(self, "_sharing_journal_manifest_name", None)
+        setattr(self, "_sharing_journal_manifest_name", active)
+        try:
+            yield
+        finally:
+            if had_attr:
+                setattr(self, "_sharing_journal_manifest_name", prev_val)
+            elif hasattr(self, "_sharing_journal_manifest_name"):
+                delattr(self, "_sharing_journal_manifest_name")
 
     def _sharing_apply_create_or_update(self, change: Change) -> str:
-        return self._sharing_handler()._sharing_apply_create_or_update(change)
+        with self._sharing_change_manifest_scope(change):
+            return self._sharing_handler()._sharing_apply_create_or_update(change)
 
     def _sharing_apply_delete(self, change: Change) -> None:
-        return self._sharing_handler()._sharing_apply_delete(change)
+        with self._sharing_change_manifest_scope(change):
+            return self._sharing_handler()._sharing_apply_delete(change)
 
     def _discover_sharing_rows(self) -> list[LiveRecord]:
         return self._sharing_handler().discover_sharing_rows()
@@ -212,6 +261,64 @@ class _SharingMixin:
             self._sharing_sidecars_cache = cache
         return cache
 
+    def _sharing_explicit_manifest(self) -> str | None:
+        for candidate in (
+            getattr(self, "_sharing_journal_manifest_name", None),
+            getattr(self, "_journal_manifest_name", None),
+            getattr(self, "_manifest_name", None),
+        ):
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+        source = getattr(self, "_manifest_source", None)
+        if isinstance(source, Mapping):
+            meta = source.get("metadata")
+            meta_name = meta.get("name") if isinstance(meta, Mapping) else None
+            for candidate in (meta_name, source.get("name"), source.get("project")):
+                if isinstance(candidate, str) and candidate.strip():
+                    return candidate.strip()
+        return None
+
+    def _sharing_expected_manifest(self) -> str:
+        return self._sharing_explicit_manifest() or "vault-sharing"
+
+    def _sharing_sidecar_matches_scope(
+        self,
+        sidecar: LiveRecord,
+        uid_ref: str,
+        resource_type: str,
+        *,
+        manifest_override: str | None = None,
+    ) -> bool:
+        marker = sidecar.marker or {}
+        if marker.get("uid_ref") != uid_ref or marker.get("resource_type") != resource_type:
+            return False
+        session = getattr(self, "_apply_run_session", None)
+        explicit_manifest = manifest_override or self._sharing_explicit_manifest()
+        expected_manifest = explicit_manifest or "vault-sharing"
+        expected_folder = getattr(self, "_folder_uid", None)
+        if session is not None:
+            if marker.get("manager") != MANAGER_NAME or marker.get("version") != MARKER_VERSION:
+                return False
+            if expected_manifest and marker.get("manifest") != expected_manifest:
+                return False
+            if expected_folder and sidecar.folder_uid != expected_folder:
+                return False
+            return True
+        if "manager" in marker and marker.get("manager") != MANAGER_NAME:
+            return False
+        if "version" in marker and marker.get("version") != MARKER_VERSION:
+            return False
+        if "manifest" in marker or (explicit_manifest and "manager" in marker):
+            if marker.get("manifest") != expected_manifest:
+                return False
+        if (
+            expected_folder
+            and sidecar.folder_uid is not None
+            and sidecar.folder_uid != expected_folder
+        ):
+            return False
+        return True
+
     def _sharing_upsert_sidecar(
         self,
         *,
@@ -219,12 +326,24 @@ class _SharingMixin:
         marker: dict[str, Any],
         title: str,
     ) -> str:
-        self._sharing_delete_sidecar(
-            str(marker.get("uid_ref") or ""),
-            str(marker.get("resource_type") or ""),
-        )
+        marker_manifest = marker.get("manifest")
+        had_active = hasattr(self, "_sharing_journal_manifest_name")
+        prev_active = getattr(self, "_sharing_journal_manifest_name", None)
+        try:
+            if isinstance(marker_manifest, str) and marker_manifest.strip():
+                setattr(self, "_sharing_journal_manifest_name", marker_manifest.strip())
+            self._sharing_delete_sidecar(
+                str(marker.get("uid_ref") or ""),
+                str(marker.get("resource_type") or ""),
+            )
+        finally:
+            if had_active:
+                setattr(self, "_sharing_journal_manifest_name", prev_active)
+            elif hasattr(self, "_sharing_journal_manifest_name"):
+                delattr(self, "_sharing_journal_manifest_name")
         payload_for_record = dict(payload)
         payload_for_record.pop("marker", None)
+        payload_for_record.pop("_sidecar_uid", None)
         sidecar_title = _sharing_sidecar_title(marker, title)
         payload_json = json.dumps(payload_for_record, separators=(",", ":"), sort_keys=True)
         sidecar_uid = self._vault_add_login_record(
@@ -253,11 +372,11 @@ class _SharingMixin:
             from keeper_manifest.core.interfaces import LiveRecord as _LR  # noqa: PLC0415
 
             new_sidecar = _LR(
-                keeper_uid=sidecar_uid,
+                keeper_uid=str(payload_for_record.get("keeper_uid") or sidecar_uid),
                 title=sidecar_title,
                 resource_type=str(marker.get("resource_type")),
                 folder_uid=self._folder_uid,
-                payload={_SHARING_PAYLOAD_FIELD_LABEL: [payload_json]},
+                payload={**payload_for_record, "_sidecar_uid": sidecar_uid},
                 marker=marker,
             )
             cache.append(new_sidecar)
@@ -267,15 +386,37 @@ class _SharingMixin:
         if not uid_ref or not resource_type:
             return
         sidecars = self._discover_sharing_sidecars_cached()
-        for sidecar in list(sidecars):
-            marker = sidecar.marker or {}
-            if marker.get("uid_ref") != uid_ref or marker.get("resource_type") != resource_type:
-                continue
-            sidecar_uid = str(sidecar.payload.get("_sidecar_uid") or "")
-            if sidecar_uid:
-                self._run_cmd(["rm", "--force", sidecar_uid])
-                sidecars.remove(sidecar)
+        prior = getattr(self, "_sharing_journal_prior", None) or getattr(
+            self, "_journal_prior", None
+        )
+        if isinstance(prior, LiveRecord) and self._sharing_sidecar_matches_scope(
+            prior, uid_ref, resource_type
+        ):
+            prior_sidecar_uid = str((prior.payload or {}).get("_sidecar_uid") or "")
+            if prior_sidecar_uid:
+                self._run_cmd(["rm", "--force", prior_sidecar_uid])
+                for cached_row in list(sidecars):
+                    if (
+                        str((cached_row.payload or {}).get("_sidecar_uid") or "")
+                        == prior_sidecar_uid
+                    ):
+                        sidecars.remove(cached_row)
+                return
+        matches = [
+            sidecar
+            for sidecar in list(sidecars)
+            if self._sharing_sidecar_matches_scope(sidecar, uid_ref, resource_type)
+        ]
+        if not matches:
             return
+        if len(matches) > 1:
+            raise CapabilityError(reason="ambiguous sharing folder reference", uid_ref=uid_ref)
+        target_sidecar = matches[0]
+        sidecar_uid = str(target_sidecar.payload.get("_sidecar_uid") or "")
+        if sidecar_uid:
+            self._run_cmd(["rm", "--force", sidecar_uid])
+            if target_sidecar in sidecars:
+                sidecars.remove(target_sidecar)
 
     def _sharing_sidecar_for(
         self,
@@ -284,11 +425,14 @@ class _SharingMixin:
     ) -> LiveRecord | None:
         if not uid_ref or not resource_type:
             return None
-        for sidecar in self._discover_sharing_sidecars_cached():
-            marker = sidecar.marker or {}
-            if marker.get("uid_ref") == uid_ref and marker.get("resource_type") == resource_type:
-                return sidecar
-        return None
+        matches = [
+            sidecar
+            for sidecar in self._discover_sharing_sidecars_cached()
+            if self._sharing_sidecar_matches_scope(sidecar, uid_ref, resource_type)
+        ]
+        if len(matches) > 1:
+            raise CapabilityError(reason="ambiguous sharing folder reference", uid_ref=uid_ref)
+        return matches[0] if matches else None
 
     # ------------------------------------------------------------------
     # Commander share/revoke primitives (delegated to handler)
@@ -393,7 +537,8 @@ class _SharingMixin:
         )
 
     def _sharing_apply_share_folder_acl(self, payload: dict[str, Any], *, change: Change) -> None:
-        return self._sharing_handler()._sharing_apply_share_folder_acl(payload, change=change)
+        with self._sharing_change_manifest_scope(change):
+            return self._sharing_handler()._sharing_apply_share_folder_acl(payload, change=change)
 
     def _sharing_resolve_ref(self, ref: str, *, expected_resource_type: str) -> str:
         return self._sharing_handler()._sharing_resolve_ref(

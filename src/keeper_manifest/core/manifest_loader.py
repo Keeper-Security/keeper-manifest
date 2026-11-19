@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.errors import ManifestError, SchemaError
-from keeper_manifest.core.manifest_alias import _check_alias_bomb
+from keeper_manifest.core.manifest_alias import _YAML_ALIAS_RE, _check_alias_bomb, _max_yaml_aliases
 from keeper_manifest.core.manifest_validate import (
     _max_parse_depth,
     _validate_parse_depth,
@@ -18,13 +20,72 @@ from keeper_manifest.core.manifest_validate import (
 from keeper_manifest.core.normalize import canonicalize
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
+    CheckedInput,
+    InputBudget,
     ResourceLimitError,
-    read_text_limited,
+    check_yaml_alias_budget,
+    expanded_node_count,
     serialized_nesting_depth,
 )
 from keeper_manifest.core.schema import validate_manifest
 
 DEFAULT_MAX_MANIFEST_BYTES = 20 * 1024 * 1024
+
+
+class _ManifestInputs:
+    def __init__(self) -> None:
+        self.budget = InputBudget(_max_manifest_bytes(), _max_yaml_aliases())
+        self.parsed: dict[Path, tuple[CheckedInput, dict[str, Any], int, int]] = {}
+        self.merged: dict[tuple[Path, ...], dict[str, Any]] = {}
+
+    def merge(self, paths: Sequence[str | Path]) -> dict[str, Any]:
+        keys = tuple(path.absolute() for path in _normalise_manifest_paths(paths))
+        if keys in self.merged:
+            return self.merged[keys]
+        merged: dict[str, Any] = {}
+        try:
+            for path in keys:
+                if path not in self.parsed:
+                    if not path.is_file():
+                        raise ManifestError(
+                            reason=f"manifest not found: {path}", next_action="check the path"
+                        )
+                    checked = CheckedInput.read(
+                        path,
+                        max_bytes=self.budget.max_bytes,
+                        label="manifest",
+                        limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                    )
+                    raw = checked.text()
+                    document = _parse(raw, path.suffix)
+                    if not isinstance(document, dict):
+                        raise SchemaError(reason="manifest must be a JSON object / YAML mapping")
+                    yaml_input = path.suffix.lower() in (".yaml", ".yml") or (
+                        path.suffix.lower() != ".json" and not raw.lstrip().startswith("{")
+                    )
+                    aliases = len(_YAML_ALIAS_RE.findall(raw)) if yaml_input else 0
+                    self.parsed[path] = checked, document, expanded_node_count(document), aliases
+                checked, document, nodes, aliases = self.parsed[path]
+                self.budget.charge(checked, nodes=nodes, aliases=aliases)
+                merged = dict_merge(merged, document)
+        except ResourceLimitError as exc:
+            raise ManifestError(
+                reason=str(exc), next_action="reduce cumulative manifest inputs"
+            ) from exc
+        self.merged[keys] = merged
+        return merged
+
+
+_MANIFEST_INPUTS: ContextVar[_ManifestInputs | None] = ContextVar("manifest_inputs", default=None)
+
+
+@contextmanager
+def manifest_input_operation() -> Iterator[None]:
+    token = _MANIFEST_INPUTS.set(_ManifestInputs())
+    try:
+        yield
+    finally:
+        _MANIFEST_INPUTS.reset(token)
 
 
 def _max_manifest_bytes() -> int:
@@ -49,12 +110,12 @@ def _max_manifest_bytes() -> int:
 def _read_manifest_text(path: Path) -> str:
     max_bytes = _max_manifest_bytes()
     try:
-        return read_text_limited(
+        return CheckedInput.read(
             path,
             max_bytes=max_bytes,
             label="manifest",
             limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
-        )
+        ).text()
     except ResourceLimitError as exc:
         raise ManifestError(
             reason=str(exc),
@@ -113,10 +174,8 @@ def _normalise_manifest_paths(paths: Sequence[str | Path]) -> list[Path]:
 
 def merge_manifest_documents(paths: Sequence[str | Path]) -> dict[str, Any]:
     """Load raw manifest documents and deep-merge them in order."""
-    merged: dict[str, Any] = {}
-    for path in _normalise_manifest_paths(paths):
-        merged = dict_merge(merged, _read_raw_manifest_document(path))
-    return merged
+    operation = _MANIFEST_INPUTS.get()
+    return (operation or _ManifestInputs()).merge(paths)
 
 
 def read_and_merge_manifest_documents_with_locks(
@@ -224,15 +283,24 @@ def _parse_yaml_bounded(raw: str, yaml: Any) -> Any:
     `except yaml.YAMLError` clause -- an unhandled traceback in the CLI and an
     unhandled operator-facing error.
     """
-    if serialized_nesting_depth(raw) > _max_parse_depth():
-        limit = _max_parse_depth()
+    limit = _max_parse_depth()
+    if serialized_nesting_depth(raw) > limit:
         raise ManifestError(
             reason=f"manifest YAML parse depth exceeds KEEPER_MANIFEST_MAX_PARSE_DEPTH={limit}",
             next_action="reduce nesting or raise KEEPER_MANIFEST_MAX_PARSE_DEPTH explicitly",
         )
     try:
         _check_alias_bomb(raw)
+        check_yaml_alias_budget(raw, max_depth=limit)
         return yaml.safe_load(raw)
+    except ResourceLimitError as exc:
+        msg = str(exc)
+        if "cyclic" in msg.lower():
+            raise SchemaError(reason=f"YAML parse failed: {redact(msg)}") from exc
+        raise ManifestError(
+            reason=f"manifest YAML parse depth exceeds KEEPER_MANIFEST_MAX_PARSE_DEPTH={limit}: {redact(msg)}",
+            next_action="reduce YAML alias expansion or raise KEEPER_MANIFEST_MAX_PARSE_DEPTH explicitly",
+        ) from exc
     except yaml.YAMLError as exc:
         raise SchemaError(reason=f"YAML parse failed: {redact(str(exc))}") from exc
     except RecursionError as exc:

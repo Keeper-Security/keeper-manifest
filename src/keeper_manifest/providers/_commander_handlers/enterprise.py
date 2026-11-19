@@ -69,6 +69,9 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _team_create_execute_kwargs,
     _team_update_execute_kwargs,
 )
+from keeper_manifest.providers._commander_handlers._enterprise_mutations import (
+    EnterpriseMutationMixin,
+)
 from keeper_manifest.providers.commander_cli import (
     _ENTERPRISE_CONFIG_RESOURCE_TYPES,
     _ENTERPRISE_CONFIG_UNSUPPORTED_REASON,
@@ -141,7 +144,7 @@ ApplyRoleEnforcements = Callable[[str, list[str]], None]
 EnsureCommanderVersion = Callable[[], None]
 
 
-class EnterpriseHandler:
+class EnterpriseHandler(EnterpriseMutationMixin):
     """Commander apply/discover for the enterprise resource families.
 
     Cross-method dispatch (e.g. ``apply_role_enforcements`` from
@@ -436,7 +439,9 @@ class EnterpriseHandler:
         def _run_scim_team_op() -> Any:
             _params = self._get_keeper_params()
             _cmd = enterprise_team_command_cls()
-            return _cmd.execute(_params, **team_exec_kwargs)
+            return self._execute_enterprise_checked(
+                _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
+            )
 
         try:
             self._with_keeper_session_refresh(_run_scim_team_op)
@@ -687,6 +692,8 @@ class EnterpriseHandler:
         ctx: _EnterpriseApplyCtx,
         payload_after: dict[str, Any],
     ) -> ApplyOutcome:
+        if change.kind is ChangeKind.DELETE:
+            return self._apply_enterprise_delete(change, ctx)
         rt = change.resource_type
         team_name = str(payload_after.get("name") or change.uid_ref or change.title or "")
         if ctx.dry_run:
@@ -723,7 +730,9 @@ class EnterpriseHandler:
         def _run_team_op() -> Any:
             _params = ctx.active_params()
             _cmd = enterprise_team_command_cls()
-            return _cmd.execute(_params, **team_exec_kwargs)
+            return self._execute_enterprise_checked(
+                _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
+            )
 
         try:
             self._with_keeper_session_refresh(_run_team_op)
@@ -807,7 +816,9 @@ class EnterpriseHandler:
         ) -> Any:
             _params = ctx.active_params()
             _cmd = enterprise_user_command_cls()
-            return _cmd.execute(_params, **_user_create_kwargs)
+            return self._execute_enterprise_checked(
+                _params, lambda: _cmd.execute(_params, **_user_create_kwargs)
+            )
 
         try:
             self._with_keeper_session_refresh(_run_user_create)
@@ -913,7 +924,9 @@ class EnterpriseHandler:
         ) -> Any:
             _params = ctx.active_params()
             _cmd = enterprise_user_command_cls()
-            return _cmd.execute(_params, **_user_update_kwargs)
+            return self._execute_enterprise_checked(
+                _params, lambda: _cmd.execute(_params, **_user_update_kwargs)
+            )
 
         try:
             self._with_keeper_session_refresh(_run_user_update)
@@ -948,6 +961,8 @@ class EnterpriseHandler:
         ctx: _EnterpriseApplyCtx,
         payload_after: dict[str, Any],
     ) -> ApplyOutcome:
+        if change.kind is ChangeKind.DELETE:
+            return self._apply_enterprise_delete(change, ctx)
         rt = change.resource_type
         payload_before = dict(change.before) if change.before else {}
         # ``change.title`` carries the user's full email for enterprise_user changes
@@ -1069,6 +1084,8 @@ class EnterpriseHandler:
         ctx: _EnterpriseApplyCtx,
         payload_after: dict[str, Any],
     ) -> ApplyOutcome:
+        if change.kind is ChangeKind.DELETE:
+            return self._apply_enterprise_delete(change, ctx)
         rt = change.resource_type
         is_external_role = (
             bool(payload_after.get("external")) or (change.uid_ref or "") in ctx.external_role_uids
@@ -1123,7 +1140,9 @@ class EnterpriseHandler:
         ) -> Any:
             _params = ctx.active_params()
             _cmd = enterprise_role_command_cls()
-            return _cmd.execute(_params, **_role_kwargs)
+            return self._execute_enterprise_checked(
+                _params, lambda: _cmd.execute(_params, **_role_kwargs)
+            )
 
         try:
             self._with_keeper_session_refresh(_run_role_op)
@@ -1160,6 +1179,8 @@ class EnterpriseHandler:
         ctx: _EnterpriseApplyCtx,
         payload_after: dict[str, Any],
     ) -> ApplyOutcome:
+        if change.kind is ChangeKind.DELETE:
+            return self._apply_enterprise_delete(change, ctx)
         rt = change.resource_type
         node_name = str(payload_after.get("name") or change.uid_ref or "")
         if change.uid_ref and node_name:
@@ -1186,18 +1207,6 @@ class EnterpriseHandler:
                 "create" if change.kind is ChangeKind.CREATE else "update",
                 {"dry_run": True, "node_name": node_name},
             )
-        if change.kind is not ChangeKind.CREATE:
-            raise CapabilityError.from_command(
-                family="keeper-enterprise.v1",
-                command="enterprise-node",
-                reason="keeper-enterprise.v1 node update is not wired to Commander yet",
-                uid_ref=change.uid_ref or "",
-                resource_type=rt,
-                next_action=(
-                    "manage node renames/moves via Keeper Admin Console or "
-                    "Commander enterprise-node verbs"
-                ),
-            )
         try:
             enterprise_node_command_cls = enterprise_node_command_class()
         except CapabilityError as exc:
@@ -1216,14 +1225,34 @@ class EnterpriseHandler:
                 ),
             ) from exc
         self._ensure_keepercommander_version_for_apply()
-        node_kwargs: dict[str, Any] = {
-            "node": [node_name],
-            "add": True,
-            "name": node_name,
-            "force": True,
-        }
+        node_kwargs: dict[str, Any] = (
+            {"node": [node_name], "add": True, "force": True}
+            if change.kind is ChangeKind.CREATE
+            else {
+                "node": [
+                    str(change.keeper_uid or (change.before or {}).get("name") or change.title)
+                ],
+                "force": True,
+            }
+        )
+        if "name" in payload_after:
+            node_kwargs["displayname"] = str(payload_after["name"])
         if parent_ref:
             node_kwargs["parent"] = parent_ref
+        if "isolated" in payload_after:
+            old = (change.before or {}).get("isolated")
+            if old is None and change.kind is not ChangeKind.CREATE:
+                raise CapabilityError(
+                    reason="node isolation update requires verified prior isolation state",
+                    uid_ref=change.uid_ref,
+                )
+            if bool(payload_after["isolated"]) != bool(old):
+                node_kwargs["toggle_isolated"] = True
+        if "invite_email" in payload_after:
+            raise CapabilityError(
+                reason="node invite_email is an address but Commander expects a template file; unsupported mapping",
+                uid_ref=change.uid_ref,
+            )
 
         def _run_node_op(
             _node_kwargs: Any = node_kwargs,
@@ -1231,7 +1260,9 @@ class EnterpriseHandler:
         ) -> Any:
             _params = ctx.active_params()
             _cmd = enterprise_node_command_cls()
-            res = _cmd.execute(_params, **_node_kwargs)
+            res = self._execute_enterprise_checked(
+                _params, lambda: _cmd.execute(_params, **_node_kwargs)
+            )
             if isinstance(getattr(_params, "enterprise", None), dict):
                 try:
                     keeper_api_module().query_enterprise(_params)
@@ -1252,7 +1283,11 @@ class EnterpriseHandler:
                 uid_ref=change.uid_ref or "",
                 next_action="verify Commander enterprise admin permissions, then retry",
             ) from exc
-        return outcome(change, "create", {"node_name": node_name})
+        return outcome(
+            change,
+            "create" if change.kind is ChangeKind.CREATE else "update",
+            {"node_name": node_name},
+        )
 
     def _apply_enterprise_alias_change(
         self,
@@ -1452,6 +1487,16 @@ class EnterpriseHandler:
         their display ``name`` is forwarded to ``EnterpriseUserCommand
         --add-role/--remove-role`` instead of the stripped uid_ref slug.
         """
+        if plan.conflicts:
+            raise CapabilityError(
+                reason="enterprise plan has unresolved conflicts",
+                next_action="resolve conflicts before applying",
+            )
+        if plan.deletes and plan.allow_delete is not True:
+            raise CapabilityError(
+                reason="enterprise deletion requires explicit allow-delete",
+                next_action="replan with allow-delete",
+            )
         external_role_uids = _resolve_external_role_uid_refs(manifest)
         external_node_uids = _resolve_external_node_uid_refs(manifest)
         node_uid_to_name: dict[str, str] = {}
@@ -1503,6 +1548,19 @@ class EnterpriseHandler:
                 outcomes.append(handler(change, payload_after))
                 continue
             outcomes.append(self._apply_enterprise_fallback_change(change, ctx, rt))
+
+        # Resolve membership IDs only after all creates in this plan have
+        # completed and enterprise discovery has refreshed their real IDs.
+        for change in plan.ordered():
+            if change.resource_type == "enterprise_team" and change.kind in (
+                ChangeKind.CREATE,
+                ChangeKind.UPDATE,
+            ):
+
+                def reconcile_team(current_change: Change = change) -> None:
+                    self._reconcile_enterprise_team_memberships(current_change, ctx)
+
+                self._with_keeper_session_refresh(reconcile_team)
 
         return outcomes
 

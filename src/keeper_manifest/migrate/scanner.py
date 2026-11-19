@@ -15,9 +15,10 @@ Public API
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 # ── Key-name heuristics ────────────────────────────────────────────────────────
@@ -319,16 +320,35 @@ class CredentialCandidate:
     suggested_uid_ref: str = ""  # e.g. "vault.migrated.database-password"
     suggested_title: str = ""  # e.g. "My App / Database Password"
     suggested_env_var: str = ""  # e.g. "DATABASE_PASSWORD"
+    _explicit_uid_ref: bool = field(default=False, init=False, repr=False, compare=False)
+    _explicit_env_var: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not self.suggested_uid_ref:
-            slug = re.sub(r"[^a-z0-9]+", "-", self.key_name.lower()).strip("-")
-            self.suggested_uid_ref = f"vault.migrated.{slug}"
+        if any(character in self.key_name for character in ("\n", "\r", "\x00")):
+            raise ValueError("source key contains unsupported control characters")
+        had_uid_ref = bool(self.suggested_uid_ref)
+        had_env_var = bool(self.suggested_env_var)
+        if not had_uid_ref:
+            slug = re.sub(r"[^a-z0-9]+", "-", self.key_name.lower()).strip("-") or "secret"
+            base_ref = f"vault.migrated.{slug}"
+            if len(base_ref) > 128:
+                suffix = hashlib.sha256(self.key_name.encode("utf-8")).hexdigest()[:12]
+                prefix = base_ref[: 128 - 1 - len(suffix)].rstrip("._:-") or "vault.migrated"
+                base_ref = f"{prefix}.{suffix}"
+            self.suggested_uid_ref = base_ref
         if not self.suggested_title:
             title_name = re.sub(r"[_\-]+", " ", self.key_name).title()
             self.suggested_title = f"Migrated / {title_name}"
-        if not self.suggested_env_var:
-            self.suggested_env_var = self.key_name.upper()
+        if not had_env_var:
+            self.suggested_env_var = re.sub(r"[^A-Za-z0-9_]", "_", self.key_name.upper())
+            if not self.suggested_env_var or self.suggested_env_var[0].isdigit():
+                self.suggested_env_var = "_" + self.suggested_env_var
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.suggested_env_var) is None:
+            raise ValueError("suggested environment variable name is not a valid identifier")
+        if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", self.suggested_uid_ref) is None:
+            raise ValueError("suggested uid reference is not a safe identifier")
+        self._explicit_uid_ref = had_uid_ref
+        self._explicit_env_var = had_env_var
         if not self.remediation:
             self.remediation = _remediation_for(
                 self.pattern_type,
@@ -382,127 +402,190 @@ class _FileScanner:
         if stripped.startswith("-- ") or stripped == "--":  # SQL comment only
             return
 
-        # Try each scanner strategy
+        collected: list[tuple[CredentialCandidate, str, tuple[int, int]]] = []
+        covered_spans: list[tuple[int, int]] = []
+
+        def _overlaps(span: tuple[int, int]) -> bool:
+            return any(not (span[1] <= s[0] or span[0] >= s[1]) for s in covered_spans)
+
         for fn in (
-            self._try_env_assignment,
-            self._try_dict_key,
-            self._try_yaml_key,
-            self._try_ini_key,
-            self._try_high_confidence_pattern,
+            self._find_env_assignments,
+            self._find_dict_keys,
+            self._find_yaml_key,
+            self._find_ini_key,
+            self._find_high_confidence_patterns,
         ):
-            result = fn(line, lineno)
-            if result and result.confidence >= self.min_confidence:
-                self.results.append(result)
-                return  # one candidate per line is enough
+            for cand, raw_secret, span in fn(line, lineno):
+                if _overlaps(span):
+                    continue
+                covered_spans.append(span)
+                collected.append((cand, raw_secret, span))
+
+        if not collected:
+            return
+
+        # Redact EVERY detected secret on this line before storing context on any candidate.
+        redacted_line = line
+        secrets_by_len = sorted(
+            {secret for _cand, secret, _span in collected if secret},
+            key=len,
+            reverse=True,
+        )
+        for secret in secrets_by_len:
+            preview = (secret[:4] + "***") if len(secret) > 4 else "***"
+            redacted_line = redacted_line.replace(secret, preview)
+        clean_context = redacted_line.strip()
+
+        for cand, _secret, _span in sorted(collected, key=lambda item: item[0].col):
+            cand.context = clean_context
+            if cand.confidence >= self.min_confidence:
+                self.results.append(cand)
 
     # ── Strategies ────────────────────────────────────────────────────────────
 
-    # Matches: KEY=VALUE or export KEY=VALUE or KEY="VALUE"
+    # Matches: KEY=VALUE or export KEY=VALUE or KEY="VALUE" without clipping dotted/dashed keys
     _ENV_RE = re.compile(
-        r"(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*=\s*)"
-        r"""(?:"([^"\\]{4,}(?:\\.[^"\\]*)*)"|'([^']{4,})'|([^\s#'"]{4,}))"""
+        r"(?<![A-Za-z0-9_.\-])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*=\s*)"
+        r"""(?:"([^"\\]{4,}(?:\\.[^"\\]*)*)"|'([^']{4,})'|([^\s#'";]{4,}))"""
     )
 
-    def _try_env_assignment(self, line: str, lineno: int) -> CredentialCandidate | None:
-        m = self._ENV_RE.search(line)
-        if not m:
-            return None
-        key = m.group(1)
-        value = m.group(2) or m.group(3) or m.group(4) or ""
-        return self._evaluate(key, value, lineno, "env_var", line, col=m.start(1))
+    def _find_env_assignments(
+        self, line: str, lineno: int
+    ) -> list[tuple[CredentialCandidate, str, tuple[int, int]]]:
+        found: list[tuple[CredentialCandidate, str, tuple[int, int]]] = []
+        for m in self._ENV_RE.finditer(line):
+            key = m.group(1)
+            value = m.group(2) or m.group(3) or m.group(4) or ""
+            cand = self._evaluate(key, value, lineno, "env_var", line, col=m.start(1))
+            if cand is not None:
+                found.append((cand, value.strip(), (m.start(1), m.end())))
+        return found
 
     # Matches: "key": "value" (JSON / Python dict)
     _DICT_RE = re.compile(
         r"""['"]([\w_\-]+)['"]\s*:\s*(?:"([^"\\]{4,}(?:\\.[^"\\]*)*)"|'([^']{4,})')"""
     )
 
-    def _try_dict_key(self, line: str, lineno: int) -> CredentialCandidate | None:
-        m = self._DICT_RE.search(line)
-        if not m:
-            return None
-        key = m.group(1)
-        value = m.group(2) or m.group(3) or ""
-        return self._evaluate(key, value, lineno, "dict_value", line, col=m.start(1))
+    def _find_dict_keys(
+        self, line: str, lineno: int
+    ) -> list[tuple[CredentialCandidate, str, tuple[int, int]]]:
+        found: list[tuple[CredentialCandidate, str, tuple[int, int]]] = []
+        for m in self._DICT_RE.finditer(line):
+            key = m.group(1)
+            value = m.group(2) or m.group(3) or ""
+            cand = self._evaluate(key, value, lineno, "dict_value", line, col=m.start(1))
+            if cand is not None:
+                found.append((cand, value.strip(), (m.start(1), m.end())))
+        return found
 
     # Matches: key: value (YAML)
     _YAML_RE = re.compile(r"^(\s*)([\w_\-]+)\s*:\s+(.{4,})$")
 
-    def _try_yaml_key(self, line: str, lineno: int) -> CredentialCandidate | None:
+    def _find_yaml_key(
+        self, line: str, lineno: int
+    ) -> list[tuple[CredentialCandidate, str, tuple[int, int]]]:
         m = self._YAML_RE.match(line)
         if not m:
-            return None
+            return []
         key = m.group(2)
         raw_val = m.group(3).strip().strip("\"'")
         if raw_val.startswith(("{", "[", "|", ">")):
-            return None
-        return self._evaluate(key, raw_val, lineno, "yaml_value", line, col=m.start(2))
+            return []
+        cand = self._evaluate(key, raw_val, lineno, "yaml_value", line, col=m.start(2))
+        if cand is None:
+            return []
+        return [(cand, raw_val.strip(), (m.start(2), m.end()))]
 
     # Matches: key = value (INI / properties)
     _INI_RE = re.compile(r"^([A-Za-z_][\w_\.\-]*)\s*=\s*(.{4,})$")
 
-    def _try_ini_key(self, line: str, lineno: int) -> CredentialCandidate | None:
+    def _find_ini_key(
+        self, line: str, lineno: int
+    ) -> list[tuple[CredentialCandidate, str, tuple[int, int]]]:
         m = self._INI_RE.match(line)
         if not m:
-            return None
+            return []
         key = m.group(1)
         value = m.group(2).strip().strip("\"'")
-        return self._evaluate(key, value, lineno, "ini_value", line, col=m.start(1))
+        cand = self._evaluate(key, value, lineno, "ini_value", line, col=m.start(1))
+        if cand is None:
+            return []
+        return [(cand, value.strip(), (m.start(1), m.end()))]
 
     _HIGH_CONF_INLINE_RE = re.compile(r"""(?:"|')([A-Za-z0-9+/=_\-\.]{20,})(?:"|')""")
 
-    def _try_high_confidence_pattern(self, line: str, lineno: int) -> CredentialCandidate | None:
+    def _find_high_confidence_patterns(
+        self, line: str, lineno: int
+    ) -> list[tuple[CredentialCandidate, str, tuple[int, int]]]:
         """Detect known API-key / token patterns regardless of key name."""
+        found: list[tuple[CredentialCandidate, str, tuple[int, int]]] = []
+        used_spans: list[tuple[int, int]] = []
         for pattern_name, pattern in _HIGH_CONFIDENCE_PATTERNS:
             if pattern_name == "vercel_token" and "vercel" not in line.lower():
                 continue
-            m = pattern.search(line)
-            if not m:
-                continue
+            for m in pattern.finditer(line):
+                span = (m.start(), m.end())
+                if any(not (span[1] <= s[0] or span[0] >= s[1]) for s in used_spans):
+                    continue
+                if pattern_name == "pem_private_key":
+                    cand = CredentialCandidate(
+                        file=self.path,
+                        line_number=lineno,
+                        key_name="private_key",
+                        value_preview="-----***",
+                        confidence=0.99,
+                        pattern_type=pattern_name,
+                        file_type=self.file_type,
+                        context=line.strip(),
+                        severity="CRITICAL",
+                        col=m.start(),
+                    )
+                    used_spans.append(span)
+                    found.append((cand, "", span))
+                    continue
 
-            # PEM / private key header - the line itself is the credential indicator.
-            if pattern_name == "pem_private_key":
-                return CredentialCandidate(
-                    file=self.path,
-                    line_number=lineno,
-                    key_name="private_key",
-                    value_preview="-----***",
-                    confidence=0.99,
-                    pattern_type=pattern_name,
-                    file_type=self.file_type,
-                    context=line.strip(),
-                    severity="CRITICAL",
-                    col=m.start(),
-                )
-
-            # For other patterns, extract the matched value for preview
-            matched_value = m.group(0)
-            m2 = self._HIGH_CONF_INLINE_RE.search(line)
-            value = m2.group(1) if m2 else matched_value
-            if len(value) < 8:
+                matched_value = m.group(0)
                 value = matched_value
+                for qm in self._HIGH_CONF_INLINE_RE.finditer(line):
+                    if qm.start() <= m.start() and qm.end() >= m.end() and len(qm.group(1)) >= 8:
+                        value = qm.group(1)
+                        span = (qm.start(), qm.end())
+                        break
 
-            # Synthesize a key name from context
-            key_m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|:)\s*", line)
-            key = key_m.group(1) if key_m else pattern_name.upper()
-            col = key_m.start(1) if key_m else m.start()
-            candidate = self._evaluate(key, value, lineno, pattern_name, line, col=col)
-            if candidate:
-                candidate = CredentialCandidate(
-                    **{
-                        **candidate.__dict__,
-                        "confidence": min(1.0, candidate.confidence + 0.2),
-                        "severity": "CRITICAL",
-                        "pattern_type": pattern_name,
-                        "remediation": _remediation_for(
+                prefix = line[: span[0]]
+                key_matches = list(re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|:)\s*$", prefix))
+                if key_matches:
+                    km = key_matches[-1]
+                    key = km.group(1)
+                    col = km.start(1)
+                    span = (col, span[1])
+                else:
+                    key = (
+                        f"{pattern_name.upper()}_{m.start() + 1}"
+                        if len(found) > 0
+                        else pattern_name.upper()
+                    )
+                    col = m.start()
+
+                candidate = self._evaluate(key, value, lineno, pattern_name, line, col=col)
+                if candidate:
+                    boosted = replace(
+                        candidate,
+                        confidence=min(1.0, candidate.confidence + 0.2),
+                        severity="CRITICAL",
+                        pattern_type=pattern_name,
+                        remediation=_remediation_for(
                             pattern_name,
                             candidate.key_name,
                             candidate.file_type,
                             candidate.suggested_env_var,
                         ),
-                    }
-                )
-                return candidate
-        return None
+                    )
+                    boosted._explicit_uid_ref = False
+                    boosted._explicit_env_var = False
+                    used_spans.append(span)
+                    found.append((boosted, value.strip(), span))
+        return found
 
     # ── Evaluation ────────────────────────────────────────────────────────────
 
@@ -767,7 +850,7 @@ def scan_path(
                 candidates.extend(
                     scan_file(child, min_confidence=min_confidence, _context_path=context_path)
                 )
-    return sorted(candidates, key=lambda c: (str(c.file), c.line_number))
+    return sorted(candidates, key=lambda c: (str(c.file), c.line_number, c.col))
 
 
 def scan_file(

@@ -8,11 +8,20 @@ for ``CommanderCliProvider`` MRO dispatch, cross-mixin callers, and tests.
 
 from __future__ import annotations
 
+import contextlib
+import importlib
+import io
+import logging
+import shlex
 import time
 from typing import TYPE_CHECKING, Any
 
+from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import redact
+from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander_handlers.ksm import (
     _KSM_APP_LIST_AUTH_TOKENS,
     _KSM_DISCOVER_BLOCKS,
@@ -73,6 +82,8 @@ class _KsmMixin:
         # Cross-mixin methods (transport)
         def _get_keeper_params(self) -> Any: ...
         def _run_cmd(self, args: list[str]) -> str: ...
+        def _run_record_get_in_process(self, args: list[str]) -> str: ...
+        def _run_ls_in_process(self, args: list[str]) -> str: ...
         def _with_keeper_session_refresh(self, fn: Any, *a: Any, **kw: Any) -> Any: ...
         # Cross-mixin methods (vault)
         def _vault_record_ref_for_uid(self, uid: str) -> Any: ...
@@ -88,35 +99,175 @@ class _KsmMixin:
         # monkeypatching (e.g. ``provider._ksm_app_rows = ...``) and partial
         # test stand-ins (providers lacking some cross-mixin attrs) working
         # exactly as they did when this code lived on the mixin.
-        return KsmHandler(
-            run_cmd=lambda args: self._run_cmd(args),
-            get_keeper_params=lambda: self._get_keeper_params(),
-            with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
-            with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
-            vault_record_ref_for_uid=lambda uid: self._vault_record_ref_for_uid(uid),
-            write_marker=lambda uid, marker: self._write_marker(uid, marker),
-            sharing_resolve_record_ref=lambda ref: self._sharing_resolve_record_ref(ref),
-            get_manifest_source=lambda: getattr(self, "_manifest_source", None),
-            get_manifest_name=lambda: getattr(self, "_manifest_name", None),
-            get_app_rows_cache=lambda: self._ksm_app_rows_cache,
-            set_app_rows_cache=lambda rows: setattr(self, "_ksm_app_rows_cache", rows),
-            has_app_rows_cache=lambda: hasattr(self, "_ksm_app_rows_cache"),
-            app_rows=lambda: self._ksm_app_rows(),
-            app_share_rows=lambda app_uid, app_uid_ref: self._ksm_app_share_rows(
-                app_uid, app_uid_ref=app_uid_ref
+        return bind_provider_overrides(
+            KsmHandler(
+                run_cmd=lambda args: self._run_cmd(args),
+                get_keeper_params=lambda: self._get_keeper_params(),
+                with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
+                with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
+                vault_record_ref_for_uid=lambda uid: self._vault_record_ref_for_uid(uid),
+                write_marker=lambda uid, marker: self._write_marker(uid, marker),
+                sharing_resolve_record_ref=lambda ref: self._sharing_resolve_record_ref(ref),
+                get_manifest_source=lambda: getattr(self, "_manifest_source", None),
+                get_manifest_name=lambda: getattr(self, "_manifest_name", None),
+                get_app_rows_cache=lambda: self._ksm_app_rows_cache,
+                set_app_rows_cache=lambda rows: setattr(self, "_ksm_app_rows_cache", rows),
+                has_app_rows_cache=lambda: hasattr(self, "_ksm_app_rows_cache"),
+                app_rows=lambda: self._ksm_app_rows(),
+                app_share_rows=lambda app_uid, app_uid_ref: self._ksm_app_share_rows(
+                    app_uid, app_uid_ref=app_uid_ref
+                ),
+                ensure_keepercommander_version_for_apply=(
+                    lambda: _ensure_keepercommander_version_for_apply()
+                ),
+                throttle_otat_request_rate=lambda: _throttle_otat_request_rate(),
+                supports_secrets_manager_token_add=lambda: (
+                    bool(getattr(self, "_ksm_native_mc_active", False))
+                    or _supports_secrets_manager_token_add()
+                ),
+                utc_timestamp=lambda: utc_timestamp(),
             ),
-            ensure_keepercommander_version_for_apply=(
-                lambda: _ensure_keepercommander_version_for_apply()
-            ),
-            throttle_otat_request_rate=lambda: _throttle_otat_request_rate(),
-            supports_secrets_manager_token_add=lambda: _supports_secrets_manager_token_add(),
-            utc_timestamp=lambda: utc_timestamp(),
+            self,
+            _KsmMixin,
         )
 
     # -- discover ----------------------------------------------------------
 
     def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
+        source = getattr(self, "_manifest_source", {}) or {}
+        target = (
+            source.get("target_mc")
+            if isinstance(source, dict)
+            else getattr(source, "target_mc", None)
+        )
+        if target is not None:
+            return self._with_mc_context(
+                target,
+                lambda params: self._ksm_call_in_target_session(
+                    params, lambda: self._ksm_handler().discover_ksm_state()
+                ),
+            )
         return self._ksm_handler().discover_ksm_state()
+
+    def _ksm_call_in_target_session(self, params: Any, callback: Any) -> Any:
+        command_class = getattr(
+            importlib.import_module("keepercommander.commands.ksm"), "KSMCommand", None
+        )
+        if command_class is None or not callable(getattr(command_class, "execute_args", None)):
+            raise CapabilityError(
+                reason="target_mc KSM native command transport is unavailable",
+                next_action="use a Commander release with params-bound KSMCommand.execute_args",
+            )
+        missing = object()
+        keys = (
+            "_get_keeper_params",
+            "_keeper_params",
+            "_ksm_app_rows_cache",
+            "_run_cmd",
+            "_ksm_native_mc_active",
+        )
+        previous = {key: self.__dict__.get(key, missing) for key in keys}
+        self.__dict__["_ksm_native_mc_active"] = True
+        self.__dict__["_get_keeper_params"] = lambda: params
+        self.__dict__["_keeper_params"] = params
+        self.__dict__["_ksm_app_rows_cache"] = None
+        self.__dict__["_run_cmd"] = lambda args: self._run_ksm_mc_command(args, params)
+        try:
+            return callback()
+        finally:
+            for key, value in previous.items():
+                if value is missing:
+                    self.__dict__.pop(key, None)
+                else:
+                    self.__dict__[key] = value
+
+    def _run_ksm_mc_command(self, args: list[str], params: Any) -> str:
+        if not args or args[0] not in {"secrets-manager", "ksm"}:
+            # Marker reads and shares use the same params-bound Vault transport.
+            if args and args[0] == "get":
+                return self._run_record_get_in_process(args)
+            if args and args[0] == "ls":
+                return self._run_ls_in_process(args)
+            native_vault = getattr(self, "_run_vault_command_in_process", None)
+            if (
+                native_vault is None
+                or not args
+                or args[0]
+                not in {
+                    "get",
+                    "ls",
+                    "rm",
+                    "share-record",
+                    "share-folder",
+                    "record-update",
+                    "record-add",
+                }
+            ):
+                raise CapabilityError(
+                    reason="unsupported target_mc KSM transport command",
+                    next_action="use a params-bound native command",
+                )
+            return native_vault(args)
+        command_class = getattr(
+            importlib.import_module("keepercommander.commands.ksm"), "KSMCommand"
+        )
+        output, errors = io.StringIO(), io.StringIO()
+        root = logging.getLogger()
+        previous_handlers = root.handlers[:]
+        log_output = io.StringIO()
+        error_records: list[logging.LogRecord] = []
+        handler = logging.StreamHandler(log_output)
+
+        def capture_error(record: logging.LogRecord) -> bool:
+            if record.levelno >= logging.ERROR:
+                error_records.append(record)
+            return True
+
+        handler.addFilter(capture_error)
+        root.handlers = [handler]
+        try:
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                native_args = list(args[1:])
+                token_create = args[1:3] == ["token", "add"]
+                if token_create:
+                    native_args.append("--return-tokens")
+                result = command_class().execute_args(params, shlex.join(native_args))
+                if token_create and not result:
+                    raise CapabilityError(
+                        reason="target_mc native token create returned no issuance proof",
+                        next_action="inspect target client state before retrying",
+                    )
+            text = output.getvalue()
+            if isinstance(result, str):
+                text += result
+            elif result is not None:
+                import json
+
+                text += json.dumps(result)
+            diagnostic = errors.getvalue() + log_output.getvalue()
+            if (
+                error_records
+                or errors.getvalue().strip()
+                or "Unknown combination of KSM commands." in text
+            ):
+                raise CapabilityError(
+                    reason="target_mc native KSM command did not apply",
+                    context={"stdout": redact(text)[-400:], "stderr": redact(diagnostic)[-400:]},
+                )
+            return text
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError(
+                reason="target_mc native KSM command failed",
+                context={
+                    "stdout": redact(output.getvalue())[-400:],
+                    "stderr": redact(str(exc) + errors.getvalue() + log_output.getvalue())[-400:],
+                },
+                next_action="verify target tenant permissions before retrying",
+            ) from None
+        finally:
+            root.handlers = previous_handlers
 
     # -- apply -------------------------------------------------------------
 
@@ -127,6 +278,27 @@ class _KsmMixin:
         dry_run: bool = False,
         manifest: KsmManifestV1 | None = None,
     ) -> list[ApplyOutcome]:
+        if any(
+            change.resource_type == "ksm_client" and change.kind is ChangeKind.UPDATE
+            for change in plan.changes
+        ):
+            raise CapabilityError(
+                reason="KSM client update/edit is unsupported by the pinned native Commander command",
+                next_action="create a replacement client explicitly; use supported keeper-ksm.v1 lifecycle operations",
+            )
+        target_mc = getattr(manifest, "target_mc", None)
+        if manifest is not None and target_mc is not None and not dry_run:
+            scoped_manifest = manifest.model_copy(update={"target_mc": None})
+            return self._with_mc_context(
+                target_mc,
+                lambda params: self._ksm_call_in_target_session(
+                    params,
+                    lambda: self._ksm_handler().apply_ksm_plan(
+                        plan, dry_run=False, manifest=scoped_manifest
+                    ),
+                ),
+            )
+
         return self._ksm_handler().apply_ksm_plan(plan, dry_run=dry_run, manifest=manifest)
 
     def adopt_managed_companies(

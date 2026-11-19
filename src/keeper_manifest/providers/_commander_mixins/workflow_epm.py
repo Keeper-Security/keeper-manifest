@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander_handlers.workflow_epm import (
     WorkflowEpmHandler,
 )
@@ -65,17 +66,37 @@ class _WorkflowEpmMixin:
         """
         import keeper_manifest.providers._commander_mixins.workflow_epm as _self_module  # noqa: PLC0415
 
-        return WorkflowEpmHandler(
-            get_keeper_params=lambda: self._get_keeper_params(),
-            with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
-            get_manifest_source=lambda: self._manifest_source,
-            get_workflow_apply_result=lambda: getattr(self, "_workflow_apply_result", None),
-            set_workflow_apply_result=lambda cache: setattr(self, "_workflow_apply_result", cache),
-            discover=lambda: self.discover(),
-            apply_role_enforcements=lambda *a, **kw: self._apply_role_enforcements(*a, **kw),
-            ensure_commander_version=(
-                lambda: _self_module._ensure_keepercommander_version_for_apply()
+        return bind_provider_overrides(
+            WorkflowEpmHandler(
+                get_keeper_params=lambda: self._get_keeper_params(),
+                with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
+                get_manifest_source=lambda: self._manifest_source,
+                get_workflow_apply_result=lambda: getattr(self, "_workflow_apply_result", None),
+                set_workflow_apply_result=lambda cache: setattr(
+                    self, "_workflow_apply_result", cache
+                ),
+                discover=lambda: self.discover(),
+                apply_role_enforcements=lambda *a, **kw: self._apply_role_enforcements(*a, **kw),
+                ensure_commander_version=(
+                    lambda: _self_module._ensure_keepercommander_version_for_apply()
+                ),
+                get_folder_uid=lambda: getattr(self, "_folder_uid", None),
+                get_policy_manifest_name=lambda: getattr(self, "_policy_manifest_name", None),
+                get_manifest_name=lambda: getattr(self, "_manifest_name", None),
+                run_cmd=lambda args: self._run_cmd(args),  # type: ignore[attr-defined]
+                ensure_vault_synced=lambda params=None, force=False: (
+                    self._ensure_vault_synced(params, force=force)  # type: ignore[attr-defined]
+                    if hasattr(self, "_ensure_vault_synced")
+                    else None
+                ),
+                ensure_enterprise_queried=lambda params=None, force=False: (
+                    self._ensure_enterprise_queried(params, force=force)  # type: ignore[attr-defined]
+                    if hasattr(self, "_ensure_enterprise_queried")
+                    else None
+                ),
             ),
+            self,
+            _WorkflowEpmMixin,
         )
 
     # ------------------------------------------------------------------
@@ -296,6 +317,10 @@ class _WorkflowEpmMixin:
         """Read PAM DAG ``ai_settings`` for resources declared in ``keeper-ai-policy.v1``."""
         return self._workflow_epm_handler().discover_ai_policy(manifest_source)
 
+    def discover_ai_policy_configuration(self, manifest_source: Any = None) -> dict[str, Any]:
+        """Read PAM DAG ``ai_settings`` for ``live_state`` discovery."""
+        return self._workflow_epm_handler().discover_ai_policy_configuration(manifest_source)
+
     def apply_ai_policy_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply ``keeper-ai-policy.v1`` rows to PAM DAG via ``keeper_ai_settings``."""
         return self._workflow_epm_handler().apply_ai_policy_plan(plan, dry_run=dry_run)
@@ -359,6 +384,10 @@ class _WorkflowEpmMixin:
     def discover_ai_token(self, manifest_source: Any) -> dict[str, Any]:
         """Read AI tokens from KSM/record_cache."""
         return self._workflow_epm_handler().discover_ai_token(manifest_source)
+
+    def discover_ai_token_configuration(self, manifest_source: Any = None) -> dict[str, Any]:
+        """Read AI tokens for ``live_state`` discovery."""
+        return self._workflow_epm_handler().discover_ai_token_configuration(manifest_source)
 
     def apply_ai_token_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply ``ai-token.v1`` via KSM client token registration."""

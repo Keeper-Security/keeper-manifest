@@ -65,10 +65,26 @@ def _desired_readback(payload: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     protocol = payload.get("protocol")
     if protocol not in (None, ""):
-        out["protocol"] = str(protocol)
+        out["protocol"] = {"postgres": "postgresql", "mssql": "sql-server"}.get(
+            str(protocol), str(protocol)
+        )
     port = _profile_port(payload)
     if port not in (None, ""):
         out["port"] = int(str(port))
+    if payload.get("recording_quality") == "off":
+        out["recording"] = False
+    for key in ("recording", "typescript_recording", "connections_enabled", "key_events"):
+        if key in payload:
+            out[key] = payload[key]
+    for key in ("pam_config_uid_ref", "admin_user_uid_ref", "launch_user_uid_ref"):
+        if payload.get(key):
+            out[key] = (
+                str(payload[key]).split(":", 2)[2]
+                if str(payload[key]).startswith(("keeper-vault:", "pam-environment:"))
+                else str(payload[key])
+            )
+    if payload.get("launch_credentials"):
+        out["launch_user_uid_ref"] = _ref_leaf(payload["launch_credentials"])
     return out
 
 
@@ -85,6 +101,9 @@ def _live_readback_subset(
             port = live_row.get("connections_override_port")
         if port not in (None, ""):
             before["port"] = int(str(port))
+    for key in desired:
+        if key not in {"port", "protocol"} and key in live_row:
+            before[key] = live_row[key]
     return before
 
 
@@ -101,7 +120,7 @@ def compute_connection_profile_diff(
     by_uid = _index_live_rows(live)
 
     for idx, profile in enumerate(manifest.profiles):
-        payload = profile.model_dump(mode="python", exclude_none=True)
+        payload = profile.model_dump(mode="python", exclude_none=True, exclude_unset=True)
         uid_ref_value = getattr(profile, "uid_ref", None)
         uid_ref = str(uid_ref_value) if uid_ref_value is not None else f"{name}.profiles.{idx}"
         title_value = getattr(profile, "name", None)

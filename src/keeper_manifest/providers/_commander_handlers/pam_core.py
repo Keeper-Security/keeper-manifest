@@ -11,10 +11,11 @@ Private implementation module. Not a public API.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from keeper_manifest.core.errors import (
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.outcome_helpers import (
+    assert_outcomes_postconditions,
     noop_outcome,
     outcome,
     reason_conflict_outcome,
@@ -39,6 +41,12 @@ from keeper_manifest.core.vault_models import (
 )
 from keeper_manifest.providers._commander.enterprise import (
     _enterprise_manifest_from_commander_rows,
+)
+from keeper_manifest.providers._commander.provider_helpers import (
+    _pilot_observation,
+    _pilot_project_batch,
+    _pilot_row,
+    _pilot_session,
 )
 from keeper_manifest.providers._commander.rotation import (
     _rotation_settings_from_readback,
@@ -61,6 +69,7 @@ from keeper_manifest.providers._commander_facade import (
     tunnel_dag_class,
     tunnel_get_keeper_tokens,
 )
+from keeper_manifest.providers._commander_pace import pace_before_commander_api
 from keeper_manifest.providers.commander_cli import (
     _KSM_APP_RESOURCE_TYPE,
     _KSM_BLOCKS,
@@ -312,85 +321,153 @@ class PamCoreHandler:
         self._supports_rotation_info_json = supports_rotation_info_json
 
     # ── DISCOVERY ───────────────────────────────────────────────────────────────
+    @staticmethod
+    @contextlib.contextmanager
+    def _discover_phase_span() -> Iterator[None]:
+        span_cm: Any = None
+        try:
+            from keeper_manifest import _obs  # noqa: PLC0415
+
+            span_fn = getattr(_obs, "phase_span", None)
+            if callable(span_fn):
+                span_cm = span_fn("discover")
+        except Exception:  # noqa: BLE001
+            span_cm = None
+        if span_cm is None:
+            yield
+            return
+        with span_cm:
+            yield
+
     def discover(self) -> list[LiveRecord]:
         """Discover live records in the configured Commander folder scope."""
-        if _manifest_source_is_sharing(self._get_manifest_source()):
-            return self._discover_sharing_rows()
+        with self._discover_phase_span():
+            if _manifest_source_is_sharing(self._get_manifest_source()):
+                return self._discover_sharing_rows()
 
-        folder_uids = self._discover_folder_uids()
-        if not folder_uids:
-            raise CapabilityError.from_command(
-                family="pam-environment.v1",
-                reason=(
-                    "CommanderCliProvider has no folder_uid for discover(); "
-                    "pass an explicit folder_uid or run apply_plan() first so "
-                    "the provider can resolve the project Resources folder"
-                ),
-                next_action="pass --folder-uid (or KEEPER_DECLARATIVE_FOLDER), or call apply_plan() first",
-            )
-
-        records: list[LiveRecord] = []
-        seen_uids: set[str] = set()
-        for folder_uid in folder_uids:
-            payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
-            entries = _load_json(payload, command="ls --format json")
-            if not isinstance(entries, list):
+            folder_uids = self._discover_folder_uids()
+            if not folder_uids:
                 raise CapabilityError.from_command(
                     family="pam-environment.v1",
-                    command="ls --format json",
-                    reason="Commander returned non-array JSON from `ls --format json`",
-                    next_action=(
-                        "upgrade Commander to >= 18.0 or verify the folder UID is accessible"
+                    reason=(
+                        "CommanderCliProvider has no folder_uid for discover(); "
+                        "pass an explicit folder_uid or run apply_plan() first so "
+                        "the provider can resolve the project Resources folder"
                     ),
+                    next_action="pass --folder-uid (or KEEPER_DECLARATIVE_FOLDER), or call apply_plan() first",
                 )
-            for entry in entries:
-                if not isinstance(entry, dict) or entry.get("type") != "record":
-                    continue
-                keeper_uid = entry.get("uid")
-                if not keeper_uid:
-                    continue
-                keeper_uid = str(keeper_uid)
-                if keeper_uid in seen_uids:
-                    continue
-                seen_uids.add(keeper_uid)
-                listing_entry = dict(entry)
-                listing_entry.setdefault("folder_uid", folder_uid)
-                item_payload = self._run_cmd(["get", keeper_uid, "--format", "json"])
-                item = _load_json(item_payload, command="get --format json")
-                if not isinstance(item, dict):
+
+            records: list[LiveRecord] = []
+            seen_uids: set[str] = set()
+            for folder_uid in folder_uids:
+                payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
+                entries = _load_json(payload, command="ls --format json")
+                if not isinstance(entries, list):
                     raise CapabilityError.from_command(
                         family="pam-environment.v1",
-                        command="get --format json",
-                        reason="Commander returned non-object JSON from `get --format json`",
+                        command="ls --format json",
+                        reason="Commander returned non-array JSON from `ls --format json`",
                         next_action=(
-                            "upgrade Commander to >= 18.0 or check that the record UID is correct"
+                            "upgrade Commander to >= 18.0 or verify the folder UID is accessible"
                         ),
                     )
-                record = _record_from_get(item, listing_entry=listing_entry)
-                if record is not None:
-                    records.append(record)
-        if _manifest_source_is_vault(self._get_manifest_source()):
-            records = [
-                r
-                for r in records
-                if normalize_vault_record_type(r.resource_type) in VAULT_SUPPORTED_RECORD_TYPES
-            ]
-        elif (config_record := self._synthetic_reference_configuration_record()) is not None:
-            records.append(config_record)
-        # Inject LiveRecords for pam_configurations with mode=reference_existing + keeper_uid.
-        # These do not require a gateway scaffolding pass - the UID is provided directly.
-        records.extend(self._keeper_uid_reference_pam_config_records())
-        if any(r.resource_type == "pamRemoteBrowser" for r in records):
-            if self._get_cached_keeper_params() is None and self._manifest_has_resource_entries():
+                folder_records: list[tuple[str, dict[str, Any]]] = []
+                for entry in entries:
+                    if not isinstance(entry, dict) or entry.get("type") != "record":
+                        continue
+                    keeper_uid = entry.get("uid")
+                    if not keeper_uid:
+                        continue
+                    keeper_uid = str(keeper_uid)
+                    if keeper_uid in seen_uids:
+                        continue
+                    seen_uids.add(keeper_uid)
+                    listing_entry = dict(entry)
+                    listing_entry.setdefault("folder_uid", folder_uid)
+                    folder_records.append((keeper_uid, listing_entry))
+
+                prebatched_for_folder: frozenset[str] = frozenset()
+                active_params = self._get_cached_keeper_params() or self._get_provider_attr(
+                    "_last_in_process_params"
+                )
+                if (
+                    folder_records
+                    and active_params is not None
+                    and not bool(self._get_provider_attr("_service_mode"))
+                ):
+                    rec_cache = getattr(active_params, "record_cache", None)
+                    if isinstance(rec_cache, dict):
+                        uids_missing_shares = [
+                            uid
+                            for uid, _ in folder_records
+                            if isinstance(rec_cache.get(uid), dict)
+                            and "shares" not in rec_cache[uid]
+                        ]
+                        if uids_missing_shares:
+                            try:
+                                api = keeper_api_module()
+                                get_shares_fn = getattr(api, "get_record_shares", None)
+                                if callable(get_shares_fn):
+                                    pace_before_commander_api()
+                                    get_shares_fn(active_params, uids_missing_shares)
+                                    prebatched_for_folder = frozenset(uids_missing_shares)
+                            except CapabilityError:
+                                raise
+                            except Exception as exc:
+                                raise CapabilityError.from_command(
+                                    family="pam-environment.v1",
+                                    command="get --format json",
+                                    exc=exc,
+                                    reason=(
+                                        f"in-process keeper get failed: {type(exc).__name__}: {exc}"
+                                    ),
+                                    next_action="inspect the Commander output above and retry",
+                                ) from exc
+
+                self._set_provider_attr("_active_prebatched_share_uids", prebatched_for_folder)
                 try:
-                    self._get_keeper_params()
-                except CapabilityError:
-                    # Subprocess-only discover remains valid; TunnelDAG merge is best-effort.
-                    pass
-        if self._get_cached_keeper_params() is not None:
-            self._enrich_pam_remote_browser_dag_options(records)
-        self._enrich_pam_user_rotation_settings(records)
-        return records
+                    for keeper_uid, listing_entry in folder_records:
+                        item_payload = self._run_cmd(["get", keeper_uid, "--format", "json"])
+                        item = _load_json(item_payload, command="get --format json")
+                        if not isinstance(item, dict):
+                            raise CapabilityError.from_command(
+                                family="pam-environment.v1",
+                                command="get --format json",
+                                reason="Commander returned non-object JSON from `get --format json`",
+                                next_action=(
+                                    "upgrade Commander to >= 18.0 or check that the record UID is correct"
+                                ),
+                            )
+                        record = _record_from_get(item, listing_entry=listing_entry)
+                        if record is not None:
+                            records.append(record)
+                finally:
+                    self._set_provider_attr("_active_prebatched_share_uids", frozenset())
+            if _manifest_source_is_vault(self._get_manifest_source()):
+                records = [
+                    r
+                    for r in records
+                    if normalize_vault_record_type(r.resource_type) in VAULT_SUPPORTED_RECORD_TYPES
+                ]
+            elif (config_record := self._synthetic_reference_configuration_record()) is not None:
+                records.append(config_record)
+            # Inject LiveRecords for pam_configurations with mode=reference_existing + keeper_uid.
+            # These do not require a gateway scaffolding pass - the UID is provided directly.
+            records.extend(self._keeper_uid_reference_pam_config_records())
+            if any(r.resource_type == "pamRemoteBrowser" for r in records):
+                if (
+                    self._get_cached_keeper_params() is None
+                    and self._manifest_has_resource_entries()
+                ):
+                    try:
+                        self._get_keeper_params()
+                    except CapabilityError:
+                        # Subprocess-only discover remains valid; TunnelDAG merge is best-effort.
+                        pass
+            if self._get_cached_keeper_params() is not None:
+                self._enrich_pam_remote_browser_dag_options(records)
+            self._enrich_pam_user_rotation_settings(records)
+            return records
 
     def discover_managed_companies(self) -> list[dict[str, Any]]:
         """Load managed companies via in-process ``api.query_enterprise`` (MSP admin)."""
@@ -853,153 +930,501 @@ class PamCoreHandler:
         checkpoint: ApplyCheckpoint | None = None,
     ) -> list[ApplyOutcome]:
         """Apply gateway create/update/delete changes outside PAM project import."""
+        session = _pilot_session(self)
+        if session is not None and not dry_run:
+            checkpoint = session.checkpoint
         outcomes: list[ApplyOutcome] = []
         for change in changes:
-            payload = change.after if change.kind is not ChangeKind.DELETE else change.before
-            name = str(payload.get("name") or change.title or change.uid_ref or "")
-            ck_uid = str(change.uid_ref or name)
-            if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
-                LOGGER.info("apply checkpoint: skipping gateway uid_ref=%s", ck_uid)
-                outcomes.append(
-                    outcome(change, change.kind.value, {"checkpoint_skipped": True}, uid_ref=ck_uid)
-                )
-                continue
-            if change.kind is ChangeKind.CREATE:
-                ksm_app_name = str(payload.get("ksm_application_name") or "")
-                if not ksm_app_name:
-                    raise CapabilityError.from_command(
-                        family="pam-environment.v1",
-                        command="PAMCreateGatewayCommand",
-                        reason="gateway mode:create requires ksm_application_name",
-                        uid_ref=change.uid_ref,
-                        resource_type=change.resource_type,
-                        next_action="set gateways[].ksm_application_name before apply",
+            if session is not None and not dry_run:
+                if change.kind is ChangeKind.CREATE:
+                    raise CapabilityError(
+                        reason="token/config-only gateway creation lacks a scoped stable UID ownership contract (no native controller UID binding); refusing before app/gateway effects"
                     )
-                if dry_run:
+                if change.kind is ChangeKind.UPDATE and not any(
+                    (change.after or {}).get(k) for k in ("name", "node_id")
+                ):
+                    outcomes.append(
+                        noop_outcome(change, {"reason": "no gateway edit fields changed"})
+                    )
+                    continue
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                payload = change.after if change.kind is not ChangeKind.DELETE else change.before
+                name = str(payload.get("name") or change.title or change.uid_ref or "")
+                ck_uid = str(change.uid_ref or name)
+                if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
+                    LOGGER.info("apply checkpoint: skipping gateway uid_ref=%s", ck_uid)
+                    outcomes.append(
+                        outcome(
+                            change, change.kind.value, {"checkpoint_skipped": True}, uid_ref=ck_uid
+                        )
+                    )
+                    continue
+                if change.kind is ChangeKind.CREATE:
+                    ksm_app_name = str(payload.get("ksm_application_name") or "")
+                    if not ksm_app_name:
+                        raise CapabilityError.from_command(
+                            family="pam-environment.v1",
+                            command="PAMCreateGatewayCommand",
+                            reason="gateway mode:create requires ksm_application_name",
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="set gateways[].ksm_application_name before apply",
+                        )
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "create",
+                                {
+                                    "dry_run": True,
+                                    "commander_argv": [
+                                        "pam",
+                                        "gateway",
+                                        "new",
+                                        "--name",
+                                        name,
+                                        "--application",
+                                        ksm_app_name,
+                                        "--return_value",
+                                    ],
+                                    "marker_written": False,
+                                },
+                            )
+                        )
+                        continue
+                    existing_ksm_app = next(
+                        (
+                            row
+                            for row in self._ksm_app_rows()
+                            if str(row.get("app_title") or "").casefold() == ksm_app_name.casefold()
+                        ),
+                        None,
+                    )
+                    if existing_ksm_app is None:
+                        LOGGER.info(
+                            "Auto-creating KSM application '%s' for gateway '%s'",
+                            ksm_app_name,
+                            name,
+                        )
+                        self._create_ksm_app(ksm_app_name)
+                    self._pam_gateway_new(
+                        name,
+                        ksm_app_name,
+                        node_id=payload.get("node_id"),
+                    )
+                    self._invalidate_pam_gateway_rows_cache()
                     outcomes.append(
                         outcome(
                             change,
                             "create",
                             {
-                                "dry_run": True,
-                                "commander_argv": [
-                                    "pam",
-                                    "gateway",
-                                    "new",
-                                    "--name",
-                                    name,
-                                    "--application",
-                                    ksm_app_name,
-                                    "--return_value",
-                                ],
-                                "marker_written": False,
+                                "dry_run": False,
+                                "manager_marker": "not-applicable",
+                                "one_time_token_returned": True,  # nosec B105
+                                "manifest": plan.manifest_name,
                             },
                         )
                     )
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        assert_outcomes_postconditions(outcomes, dry_run=dry_run)
+                        checkpoint.record_outcome(outcomes[-1])
                     continue
-                existing_ksm_app = next(
-                    (
-                        row
-                        for row in self._ksm_app_rows()
-                        if str(row.get("app_title") or "").casefold() == ksm_app_name.casefold()
-                    ),
-                    None,
-                )
-                if existing_ksm_app is None:
-                    LOGGER.info(
-                        "Auto-creating KSM application '%s' for gateway '%s'",
-                        ksm_app_name,
-                        name,
+
+                if change.kind is ChangeKind.UPDATE:
+                    gateway = change.keeper_uid or name
+                    new_name = change.after.get("name")
+                    node_id = change.after.get("node_id")
+                    if dry_run:
+                        details: dict[str, Any] = {"dry_run": True}
+                        argv = ["pam", "gateway", "edit", "--gateway", gateway]
+                        if new_name:
+                            argv += ["--name", str(new_name)]
+                        if node_id:
+                            argv += ["--node-id", str(node_id)]
+                        details["commander_argv"] = argv
+                        outcomes.append(outcome(change, "update", details))
+                        continue
+                    if not new_name and not node_id:
+                        outcomes.append(
+                            noop_outcome(change, {"reason": "no gateway edit fields changed"})
+                        )
+                        continue
+                    self._pam_gateway_edit(
+                        gateway=gateway,
+                        name=str(new_name) if new_name else None,
+                        node_id=str(node_id) if node_id else None,
                     )
-                    self._create_ksm_app(ksm_app_name)
-                self._pam_gateway_new(
-                    name,
-                    ksm_app_name,
-                    node_id=payload.get("node_id"),
-                )
-                self._invalidate_pam_gateway_rows_cache()
+                    outcomes.append(outcome(change, "update", {"dry_run": False}))
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        assert_outcomes_postconditions(outcomes, dry_run=dry_run)
+                        checkpoint.record_outcome(outcomes[-1])
+                    continue
+
+                if change.kind is ChangeKind.DELETE:
+                    gateway = change.keeper_uid or name
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {
+                                    "dry_run": True,
+                                    "commander_argv": [
+                                        "pam",
+                                        "gateway",
+                                        "remove",
+                                        "--gateway",
+                                        gateway,
+                                    ],
+                                },
+                            )
+                        )
+                        continue
+                    self._pam_gateway_remove(gateway)
+                    outcomes.append(outcome(change, "delete", {"dry_run": False, "removed": True}))
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        assert_outcomes_postconditions(outcomes, dry_run=dry_run)
+                        checkpoint.record_outcome(outcomes[-1])
+                    continue
+
                 outcomes.append(
-                    outcome(
-                        change,
-                        "create",
-                        {
-                            "dry_run": False,
-                            "manager_marker": "not-applicable",
-                            "one_time_token_returned": True,  # nosec B105
-                            "manifest": plan.manifest_name,
-                        },
-                    )
+                    noop_outcome(change, {"reason": change.reason or "non-actionable gateway row"})
                 )
-                if checkpoint and ck_uid:
-                    checkpoint.mark_applied(ck_uid, "create")
-                continue
-
-            if change.kind is ChangeKind.UPDATE:
-                gateway = change.keeper_uid or name
-                new_name = change.after.get("name")
-                node_id = change.after.get("node_id")
-                if dry_run:
-                    details: dict[str, Any] = {"dry_run": True}
-                    argv = ["pam", "gateway", "edit", "--gateway", gateway]
-                    if new_name:
-                        argv += ["--name", str(new_name)]
-                    if node_id:
-                        argv += ["--node-id", str(node_id)]
-                    details["commander_argv"] = argv
-                    outcomes.append(outcome(change, "update", details))
-                    continue
-                if not new_name and not node_id:
-                    outcomes.append(
-                        noop_outcome(change, {"reason": "no gateway edit fields changed"})
-                    )
-                    continue
-                self._pam_gateway_edit(
-                    gateway=gateway,
-                    name=str(new_name) if new_name else None,
-                    node_id=str(node_id) if node_id else None,
-                )
-                outcomes.append(outcome(change, "update", {"dry_run": False}))
-                if checkpoint and ck_uid:
-                    checkpoint.mark_applied(ck_uid, "update")
-                continue
-
-            if change.kind is ChangeKind.DELETE:
-                gateway = change.keeper_uid or name
-                if dry_run:
-                    outcomes.append(
-                        outcome(
-                            change,
-                            "delete",
-                            {
-                                "dry_run": True,
-                                "commander_argv": [
-                                    "pam",
-                                    "gateway",
-                                    "remove",
-                                    "--gateway",
-                                    gateway,
-                                ],
-                            },
-                        )
-                    )
-                    continue
-                self._pam_gateway_remove(gateway)
-                outcomes.append(outcome(change, "delete", {"dry_run": False, "removed": True}))
-                if checkpoint and ck_uid:
-                    checkpoint.mark_applied(ck_uid, "delete")
-                continue
-
-            outcomes.append(
-                noop_outcome(change, {"reason": change.reason or "non-actionable gateway row"})
-            )
         return outcomes
+
+    def _fresh_gateway_rows(self) -> list[dict[str, str]]:
+        """Expire both observation caches while retaining provider/MC forwarding."""
+        self._invalidate_pam_gateway_rows_cache()
+        helper = commander_module("keepercommander.commands.pam.gateway_helper")
+        helper.invalidate_gateway_cache()
+        return self._pam_gateway_rows()
+
+    @staticmethod
+    def _relation_uid(value: Any) -> str:
+        utils = commander_module("keepercommander.utils")
+        try:
+            raw = value if isinstance(value, bytes) else utils.base64_url_decode(value)
+            if not isinstance(raw, bytes) or len(raw) != 16:
+                raise ValueError("UID must contain 16 bytes")
+            canonical = str(utils.base64_url_encode(raw))
+            if isinstance(value, str) and value != canonical:
+                raise ValueError("UID is not canonical")
+            return canonical
+        except Exception as exc:
+            raise CapabilityError(reason="PAM relationship lacks a valid exact native UID") from exc
+
+    def _relation_target(self, ref: str, namespace: str, *, preflight: bool) -> str | None:
+        session = _pilot_session(self)
+        prefix = namespace + ":"
+        from keeper_manifest.core.apply_state import KNOWN_REF_PREFIXES
+
+        local_ref = ref.removeprefix(prefix)
+        if not ref.startswith(prefix) and any(
+            ref.startswith(known) for known in KNOWN_REF_PREFIXES
+        ):
+            raise CapabilityError(reason="PAM relationship reference has an unadmitted namespace")
+        if session is not None and session.registry is not None:
+            view = session.registry.for_scope(session.context, namespace)
+            resolved = view.resolve_ref(ref)
+            if resolved != ref:
+                return self._relation_uid(resolved)
+        block = "pam_configurations" if namespace == "keeper-pam:configs" else "gateways"
+        declarations = [
+            row
+            for row in self._get_manifest_source().get(block, [])
+            if row.get("uid_ref") == local_ref
+        ]
+        if len(declarations) != 1:
+            raise CapabilityError(reason="PAM relationship reference is unresolved or ambiguous")
+        declaration = declarations[0]
+        if declaration.get("mode") == "reference_existing" and declaration.get("keeper_uid"):
+            return self._relation_uid(declaration["keeper_uid"])
+        plan = getattr(self, "_relationship_plan", None)
+        changes = [
+            row
+            for row in (plan.changes if plan is not None else [])
+            if row.uid_ref == local_ref
+            and row.resource_type
+            == ("pam_configuration" if block == "pam_configurations" else "gateway")
+        ]
+        if len(changes) == 1:
+            if changes[0].keeper_uid:
+                return self._relation_uid(changes[0].keeper_uid)
+            if preflight and changes[0].kind is ChangeKind.CREATE:
+                return None  # A same-batch producer is verified before its consumers.
+        raise CapabilityError(reason="PAM relationship has no verified scoped target UID")
+
+    def _configuration_controller(self, params: Any, config_uid: str) -> str:
+        """Read the exact synced config facade, or its native controller endpoint."""
+        keeper_api_module().sync_down(params)
+        try:
+            vault = commander_module("keepercommander.vault")
+            record = vault.KeeperRecord.load(params, config_uid)
+            if isinstance(record, vault.TypedRecord) and record.record_uid == config_uid:
+                facade_module = commander_module("keepercommander.commands.pam.config_facades")
+                facade = facade_module.PamConfigurationRecordFacade()
+                facade.record = record
+                if facade.controller_uid:
+                    return self._relation_uid(facade.controller_uid)
+        except Exception:
+            # An unavailable record read is not authority; try the exact native endpoint.
+            pass
+        try:
+            helper = commander_module("keepercommander.commands.pam.config_helper")
+            utils = commander_module("keepercommander.utils")
+            response = helper.configuration_controller_get(
+                params, utils.base64_url_decode(config_uid)
+            )
+            return self._relation_uid(response.controllerUid)
+        except Exception as exc:
+            raise CapabilityError(
+                reason="authoritative PAM configuration controller is unavailable"
+            ) from exc
+
+    def _project_relationships(
+        self, change: Any, uid: str, *, session: Any, preflight: bool = False
+    ) -> tuple[bool, dict[str, Any]]:
+        payload = change.after or {}
+        config_ref = payload.get("pam_configuration_uid_ref")
+        gateway_ref = (
+            payload.get("gateway_uid_ref") if change.resource_type == "pam_configuration" else None
+        )
+        if (
+            not config_ref
+            and not gateway_ref
+            and change.kind is ChangeKind.UPDATE
+            and change.uid_ref
+        ):
+            fn = getattr(self, "_get_manifest_source", None)
+            raw_src = fn() if callable(fn) else None
+            src = raw_src if isinstance(raw_src, Mapping) else {}
+            local_uid_ref = (
+                str(change.uid_ref)
+                .removeprefix("keeper-pam:configs:")
+                .removeprefix("keeper-pam:resources:")
+            )
+            block = (
+                "pam_configurations" if change.resource_type == "pam_configuration" else "resources"
+            )
+            matches = [
+                row
+                for row in (src.get(block) or [])
+                if isinstance(row, Mapping)
+                and row.get("uid_ref") in {change.uid_ref, local_uid_ref}
+            ]
+            if len(matches) == 1:
+                if change.resource_type == "pam_configuration":
+                    gateway_ref = matches[0].get("gateway_uid_ref")
+                else:
+                    config_ref = matches[0].get("pam_configuration_uid_ref")
+        if not config_ref and not gateway_ref:
+            return True, {}
+        if session is not None:
+            session._assert_identity()
+            if callable(session._runtime_resolver) and session.runtime_context is not None:
+                if session._runtime_resolver() != session.runtime_context:
+                    raise CapabilityError(reason="PAM relationship preparation context changed")
+        params = self._get_keeper_params()
+        proof: dict[str, Any] = {}
+        desired = True
+        if config_ref:
+            expected_config = self._relation_target(
+                str(config_ref), "keeper-pam:configs", preflight=preflight
+            )
+            dag_class = tunnel_dag_class()
+            tokens = tunnel_get_keeper_tokens()(params)
+            if expected_config is not None:
+                try:
+                    dag = dag_class(
+                        params,
+                        tokens[0],
+                        tokens[1],
+                        expected_config,
+                        is_config=True,
+                        transmission_key=tokens[2],
+                    )
+                    graph = dag.linking_dag
+                    if not graph.has_graph:
+                        graph.load()  # Constructor logs load errors; a direct read must surface them.
+                    config_vertex = graph.get_vertex_by_uid(expected_config)
+                    graph_available = bool(
+                        graph.has_graph
+                        and config_vertex
+                        and dag.record.record_uid == expected_config
+                    )
+                    if not graph_available and not (preflight and change.kind is ChangeKind.CREATE):
+                        raise CapabilityError(
+                            reason="authoritative expected PAM configuration graph is unavailable"
+                        )
+                    if not preflight:
+                        resource_uid = self._relation_uid(uid)
+                        member = bool(
+                            graph_available
+                            and graph.get_vertex_by_uid(resource_uid)
+                            and dag.resource_belongs_to_config(resource_uid)
+                        )
+                        proof["resource_to_configuration"] = {
+                            "configuration_uid": expected_config,
+                            "resource_uid": resource_uid,
+                            "member": member,
+                        }
+                        desired = desired and member
+                except Exception as exc:
+                    raise CapabilityError(
+                        reason="authoritative PAM resource membership is unavailable"
+                    ) from exc
+            elif not preflight:
+                raise CapabilityError(reason="new PAM configuration has not been verified")
+        if gateway_ref:
+            expected_gateway = self._relation_target(
+                str(gateway_ref), "keeper-pam:gateways", preflight=preflight
+            )
+            if uid:
+                config_uid = self._relation_uid(uid)
+                controller = self._configuration_controller(params, config_uid)
+                if not preflight:
+                    proof["configuration_to_gateway"] = {
+                        "configuration_uid": config_uid,
+                        "controller_uid": controller,
+                    }
+                    desired = desired and expected_gateway == controller
+            elif not preflight:
+                raise CapabilityError(reason="PAM configuration returned no stable UID")
+            else:
+                # A new configuration need not exist yet, but its native read capability must.
+                helper = commander_module("keepercommander.commands.pam.config_helper")
+                if not callable(helper.configuration_controller_get):
+                    raise CapabilityError(
+                        reason="native PAM controller read capability is unavailable"
+                    )
+        return desired, proof
+
+    def _journal_preobserve(self, change: Any) -> Any:
+        self._journal_prior: Any = None
+        if change.resource_type != "gateway":
+            if change.kind is ChangeKind.DELETE:
+                params = self._get_keeper_params()
+                keeper_api_module().sync_down(params)
+                cache = getattr(params, "record_cache", None)
+                if not isinstance(cache, dict) or change.keeper_uid not in cache:
+                    raise CapabilityError(
+                        reason="PAM delete lacks authoritative exact UID cache readback; refusing before effects"
+                    )
+            matches = [
+                r
+                for r in self._discover()
+                if r.keeper_uid == change.keeper_uid
+                and r.marker
+                and r.marker.get("uid_ref") == change.uid_ref
+                and r.marker.get("manifest") == getattr(self, "_journal_manifest_name", "")
+            ]
+            if len(matches) != 1:
+                raise CapabilityError(reason="PAM resource lacks fresh exact scoped ownership")
+            self._journal_prior = matches[0]
+            return
+        if change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
+            gateway_matches = [
+                r
+                for r in self._fresh_gateway_rows()
+                if str(r.get("gateway_uid") or "") == str(change.keeper_uid or "")
+            ]
+            if len(gateway_matches) != 1:
+                raise CapabilityError(reason="PAM gateway journal target lacks a fresh stable UID")
+            self._journal_prior = gateway_matches[0]
+
+    def _observe_journal_row(self, change: Any, result: Any) -> Any:
+        if change.resource_type != "gateway":
+            return self._observe_project_row(change, result, session=_pilot_session(self))
+        uid = result.keeper_uid or change.keeper_uid or ""
+        if not uid:
+            raise CapabilityError(
+                reason="PAM lifecycle returned no stable UID; manual verification required"
+            )
+        rows = self._fresh_gateway_rows()
+        matches = [r for r in rows if str(r.get("gateway_uid") or "") == uid]
+        prior = getattr(self, "_journal_prior", None)
+        owned = bool(prior and str(prior.get("gateway_uid")) == uid)
+        if change.kind is ChangeKind.DELETE:
+            desired = not matches
+        else:
+            row = matches[0] if len(matches) == 1 else None
+            desired = bool(
+                row
+                and all(
+                    row.get({"name": "gateway_name"}.get(k, k)) == v
+                    for k, v in (change.after or {}).items()
+                    if k not in {"uid_ref", "mode"}
+                )
+            )
+        from dataclasses import replace
+
+        result = replace(result, keeper_uid=uid)
+        return _pilot_observation(
+            _pilot_session(self), change, result, rows, owned=owned, desired=desired
+        )
+
+    def _observe_project_row(self, change: Any, result: Any, *, session: Any) -> Any:
+        if change.kind is ChangeKind.DELETE:
+            params = self._get_keeper_params()
+            keeper_api_module().sync_down(params)
+            cache = getattr(params, "record_cache", None)
+            prior = getattr(self, "_journal_prior", None)
+            owned = bool(prior and prior.keeper_uid == result.keeper_uid)
+            return _pilot_observation(
+                session,
+                change,
+                result,
+                list(cache or {}),
+                owned=owned,
+                desired=isinstance(cache, dict) and result.keeper_uid not in cache,
+            )
+        keeper_api_module().sync_down(self._get_keeper_params())
+        rows = self._discover()
+        matches = [r for r in rows if r.keeper_uid == result.keeper_uid]
+        row = matches[0] if len(matches) == 1 else None
+        owned = bool(
+            row
+            and row.marker
+            and row.marker.get("uid_ref") == change.uid_ref
+            and row.marker.get("manifest") == getattr(self, "_journal_manifest_name", "")
+        )
+        payload = change.after or {}
+        desired = bool(
+            row
+            and row.title == payload.get("title", row.title)
+            and row.resource_type == payload.get("type", change.resource_type)
+            and row.payload.get("type", row.resource_type)
+            == payload.get("type", change.resource_type)
+            and not _field_drift(payload, row.payload)
+        )
+        relationships_match, relationship_proof = self._project_relationships(
+            change, result.keeper_uid, session=session
+        )
+        evidence_rows: list[Any] = list(rows)
+        if relationship_proof:
+            evidence_rows.append({"native_relationships": relationship_proof})
+        return _pilot_observation(
+            session,
+            change,
+            result,
+            evidence_rows,
+            owned=owned,
+            desired=desired and relationships_match,
+        )
 
     # ── APPLY: TOP-LEVEL DISPATCH ────────────────────────────────────────────────
     def apply_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply a plan through the manifest-family-specific Commander path."""
-        checkpoint: ApplyCheckpoint | None = None
+        self._journal_manifest_name = plan.manifest_name
+        self._relationship_plan = plan
+        session = _pilot_session(self)
+        checkpoint: ApplyCheckpoint | None = (
+            session.checkpoint if session is not None and not dry_run else None
+        )
         manifest_apply_path = self._get_apply_manifest_path()
-        if not dry_run and manifest_apply_path:
+        if checkpoint is None and not dry_run and manifest_apply_path:
             checkpoint = ApplyCheckpoint.load_or_create(
                 manifest_apply_path, _checkpoint_manifest_hash(manifest_apply_path)
             )
@@ -1007,12 +1432,14 @@ class PamCoreHandler:
         # ── VAULT AND SHARING DISPATCH ─────────────────────────────────
         if _manifest_source_is_vault(self._get_manifest_source()):
             applied = self._apply_vault_plan(plan, dry_run=dry_run, checkpoint=checkpoint)
-            if checkpoint:
+            assert_outcomes_postconditions(applied, dry_run=dry_run)
+            if checkpoint and not dry_run:
                 checkpoint.clear()
             return applied
         if _manifest_source_is_sharing(self._get_manifest_source()):
             applied = self._apply_sharing_plan(plan, dry_run=dry_run, checkpoint=checkpoint)
-            if checkpoint:
+            assert_outcomes_postconditions(applied, dry_run=dry_run)
+            if checkpoint and not dry_run:
                 checkpoint.clear()
             return applied
 
@@ -1098,13 +1525,19 @@ class PamCoreHandler:
             )
 
         if pam_creates_updates:
-            self._apply_pam_import_or_extend(
-                plan,
-                pam_creates_updates,
-                dry_run=dry_run,
-                checkpoint=checkpoint,
-                outcomes=outcomes,
-            )
+            if not dry_run:
+                for change in pam_creates_updates:
+                    self._project_relationships(
+                        change, change.keeper_uid or "", session=session, preflight=True
+                    )
+            with _pilot_project_batch(self, plan, pam_creates_updates, outcomes, dry_run=dry_run):
+                self._apply_pam_import_or_extend(
+                    plan,
+                    pam_creates_updates,
+                    dry_run=dry_run,
+                    checkpoint=checkpoint,
+                    outcomes=outcomes,
+                )
 
         if gateway_deletes:
             outcomes.extend(
@@ -1117,67 +1550,72 @@ class PamCoreHandler:
             )
 
         for change in deletes:
-            ck_uid = _checkpoint_uid(change)
-            if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
-                LOGGER.info("apply checkpoint: skipping delete uid_ref=%s", ck_uid)
-                outcomes.append(
-                    outcome(change, "delete", {"checkpoint_skipped": True}, uid_ref=ck_uid)
-                )
-                continue
-            if not change.keeper_uid:
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
-                        {
-                            "skipped": True,
-                            "reason": "no keeper_uid on delete change",
-                            "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
-                        },
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                ck_uid = _checkpoint_uid(change)
+                if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
+                    LOGGER.info("apply checkpoint: skipping delete uid_ref=%s", ck_uid)
+                    outcomes.append(
+                        outcome(change, "delete", {"checkpoint_skipped": True}, uid_ref=ck_uid)
                     )
-                )
-                continue
-
-            if dry_run:
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
-                        {
-                            "dry_run": True,
-                            "keeper_uid": change.keeper_uid,
-                            "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
-                        },
-                        keeper_uid=change.keeper_uid,
+                    continue
+                if not change.keeper_uid:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {
+                                "skipped": True,
+                                "reason": "no keeper_uid on delete change",
+                                "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
+                            },
+                        )
                     )
-                )
-                continue
+                    continue
 
-            del_outcome = ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid,
-                action="delete",
-                details={
-                    "keeper_uid": change.keeper_uid,
-                    "removed": False,
-                    "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
-                },
-            )
-            outcomes.append(del_outcome)
-            try:
-                self._run_cmd(["rm", "--force", change.keeper_uid])
-            except CapabilityError:
-                raise
-            del_outcome.details["removed"] = True
-            if checkpoint and ck_uid:
-                checkpoint.mark_applied(ck_uid, "delete")
+                if dry_run:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {
+                                "dry_run": True,
+                                "keeper_uid": change.keeper_uid,
+                                "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
+                            },
+                            keeper_uid=change.keeper_uid,
+                        )
+                    )
+                    continue
+
+                del_outcome = ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid=change.keeper_uid,
+                    action="delete",
+                    details={
+                        "keeper_uid": change.keeper_uid,
+                        "removed": False,
+                        "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
+                    },
+                )
+                outcomes.append(del_outcome)
+                try:
+                    self._run_cmd(["rm", "--force", change.keeper_uid])
+                except CapabilityError:
+                    raise
+                del_outcome.details["removed"] = True
+                if checkpoint and ck_uid:
+                    assert_outcomes_postconditions(outcomes, dry_run=dry_run)
+                    checkpoint.record_outcome(del_outcome)
 
         # ── FALLTHROUGH ────────────────────────────────────────────────
         for change in plan.conflicts:
             outcomes.append(reason_conflict_outcome(change))
         for change in plan.noops:
             outcomes.append(noop_outcome(change, {}))
-        if checkpoint:
+        assert_outcomes_postconditions(outcomes, dry_run=dry_run)
+        if checkpoint and not dry_run:
             checkpoint.clear()
         return outcomes
 

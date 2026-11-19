@@ -14,6 +14,7 @@ from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.providers._commander.uss import (
     _uss_add_kwargs,
     _uss_dry_run_outcome,
@@ -23,6 +24,8 @@ from keeper_manifest.providers._commander.uss import (
 )
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
+    _ensure_vault_session_synced,
+    _is_live_commander_params,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
@@ -253,6 +256,8 @@ def discover_secrets_sync(provider: Any, manifest_source: Any) -> dict[str, Any]
 
     def _run() -> dict[str, Any]:
         params = provider._get_keeper_params()
+        if _is_live_commander_params(params) and not bool(getattr(params, "record_cache", None)):
+            _ensure_vault_session_synced(params)
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             result = cls().execute(params, format="json")
@@ -266,8 +271,9 @@ def discover_secrets_sync(provider: Any, manifest_source: Any) -> dict[str, Any]
     except CapabilityError:
         raise
     except Exception as exc:
+        clean_exc = redact_command_output(None, str(exc))
         raise CapabilityError(
-            reason=f"Commander USS discovery failed: {type(exc).__name__}: {exc}",
+            reason=f"Commander USS discovery failed: {type(exc).__name__}: {clean_exc}",
             next_action="verify Commander can list universal sync configs",
         ) from exc
 

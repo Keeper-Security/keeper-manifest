@@ -71,7 +71,14 @@ def _ksm_app_list_error_is_empty_inventory(exc: CapabilityError) -> bool:
     stderr_lower = stderr.casefold()
     if any(token in stderr_lower for token in _KSM_APP_LIST_AUTH_TOKENS):
         return False
-    return True
+    return any(
+        message in stderr_lower
+        for message in (
+            "no secrets manager applications found in the vault",
+            "no applications found",
+            "no apps found",
+        )
+    )
 
 
 def _ksm_secret_uid_from_share(share: Mapping[str, Any]) -> str:

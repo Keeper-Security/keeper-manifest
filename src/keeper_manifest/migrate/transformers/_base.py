@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -38,20 +37,9 @@ class BaseTransformer(ABC):
 
         Writes a backup to <file_path>.ksm-backup before modifying.
         """
-        if backup:
-            shutil.copy2(file_path, str(file_path) + ".ksm-backup")
+        from keeper_manifest.migrate.rewriter import _apply_file_rewrites  # noqa: PLC0415
 
-        lines = file_path.read_text(encoding="utf-8").splitlines(keepends=True)
-        rewrite_map = {r["line_number"]: r["replacement"] for r in line_rewrites}
-
-        new_lines: list[str] = []
-        for i, line in enumerate(lines, start=1):
-            if i in rewrite_map:
-                new_lines.append(rewrite_map[i] + "\n")
-            else:
-                new_lines.append(line)
-
-        file_path.write_text("".join(new_lines), encoding="utf-8")
+        _apply_file_rewrites(file_path, line_rewrites, backup=backup)
 
     def sdk_snippet(self, env_vars: list[str], *, config_path: str = "ksm-config.json") -> str:
         return ""

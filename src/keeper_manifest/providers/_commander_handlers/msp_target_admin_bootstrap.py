@@ -356,7 +356,11 @@ class MspTargetAdminBootstrapHandler:
 
     def discover_msp_target_admin_bootstrap(self, manifest_source: Any) -> list[dict[str, Any]]:
         """Return live bootstrap admin users for a target managed company."""
-        target_mc = getattr(manifest_source, "target_mc", manifest_source)
+        target_mc = (
+            manifest_source.get("target_mc")
+            if isinstance(manifest_source, Mapping)
+            else getattr(manifest_source, "target_mc", manifest_source)
+        )
         return self.discover_target_admin_bootstrap_users(target_mc)
 
     # ── ADMIN BOOTSTRAP APPLY ──────────────────────────────────────────

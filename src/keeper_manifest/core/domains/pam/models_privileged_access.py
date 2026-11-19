@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal, TypeAlias
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -73,14 +74,12 @@ class PrivilegedGroupMembership(_PrivilegedAccessModel):
 class PrivilegedAccessManifestV1(_PrivilegedAccessModel):
     """Top-level ``keeper-privileged-access.v1`` manifest."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore", str_strip_whitespace=True)
     privileged_access_schema: Literal["keeper-privileged-access.v1"] = Field(
         default=PRIVILEGED_ACCESS_FAMILY,
-        alias="schema",
+        validation_alias=AliasChoices("schema", "family"),
+        serialization_alias="schema",
     )
     name: str = ""
-    version: str = "1"
-    manager: str = "keeper_manifest"
     pam_configuration_uid_ref: str | None = Field(
         default=None,
         description="Default PAM config UID for all privileged users; canonical alias for pam_config_uid",

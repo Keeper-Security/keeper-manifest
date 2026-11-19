@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import re
-from collections.abc import Callable, Iterable, Iterator
+import shlex
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Generic, TypeAlias, TypeVar
 
 T = TypeVar("T")
@@ -337,6 +340,14 @@ def _redact_base32(match: re.Match[str]) -> str:
 _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
     (
         re.compile(
+            r"(?i)(--(?:access-secret-key|client-secret|oci-admin-private-key|"
+            r"service-account-key|personal-access-token|vault-token)(?:=|\s+))"
+            r"""(?:"[^\"]*"|'[^']*'|[^\s]+)"""
+        ),
+        lambda match: f"{match.group(1)}{_INLINE_REDACTED}",
+    ),
+    (
+        re.compile(
             r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE|ENCRYPTED) KEY-----.*",
             re.IGNORECASE | re.DOTALL,
         ),
@@ -499,12 +510,177 @@ def _redact_string(value: str) -> str:
     return value
 
 
+_JSON_PAYLOAD_ARG_FLAGS: frozenset[str] = frozenset({"--data", "--json"})
+_COMMANDER_FIELD_PREFIXES: frozenset[str] = frozenset({"f", "c", "field", "custom"})
+
+
 def _is_sensitive_arg_flag(flag: str) -> bool:
     if flag in _NON_SECRET_ARG_FLAGS:
         return False
     return flag in _SENSITIVE_ARG_FLAGS or any(
         flag.endswith(suffix) for suffix in _SENSITIVE_ARG_FLAG_SUFFIXES
     )
+
+
+def _is_commander_secret_field_lhs(lhs: str) -> bool:
+    """Return True when a CLI `<lhs>=<rhs>` token assigns a secret record field."""
+    cleaned = lhs.strip()
+    if not cleaned or cleaned.startswith("-"):
+        return False
+    if _is_secret(cleaned):
+        return True
+    stripped = cleaned.lstrip("$")
+    if "." not in stripped and not cleaned.startswith("$"):
+        return False
+    parts = [part for part in stripped.split(".") if part]
+    if not parts:
+        return False
+    if parts[0].lower() in _COMMANDER_FIELD_PREFIXES:
+        parts = parts[1:]
+    if not parts:
+        return False
+    field_type = parts[0]
+    if field_type.lower() == "hidden" or is_secret_field_type(field_type):
+        return True
+    return any(_is_secret(segment) for segment in parts[1:])
+
+
+def _collect_leaf_strings(value: Any, out: set[str]) -> None:
+    if isinstance(value, str):
+        if value and value not in {_ARGV_REDACTED, REDACTED, _INLINE_REDACTED}:
+            out.add(value)
+    elif isinstance(value, Mapping):
+        for nested in value.values():
+            _collect_leaf_strings(nested, out)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            _collect_leaf_strings(item, out)
+
+
+def _try_extract_json_or_b64_secrets(raw: str, out: set[str]) -> None:
+    text = raw.strip()
+    if not text:
+        return
+    if text.startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            out.update(extract_structured_secrets(parsed))
+            return
+    if len(text) >= 16 and re.fullmatch(r"[A-Za-z0-9+/=_-]+", text):
+        padded = text + "=" * (-len(text) % 4)
+        for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+            try:
+                decoded = decoder(padded).decode("utf-8")
+            except Exception:  # noqa: BLE001
+                continue
+            if decoded.lstrip().startswith(("{", "[")):
+                try:
+                    parsed_b64 = json.loads(decoded)
+                except ValueError:
+                    continue
+                out.update(extract_structured_secrets(parsed_b64))
+                break
+
+
+def extract_structured_secrets(value: Any) -> set[str]:
+    """Extract known secret string values structurally from dicts/lists (no entropy guessing)."""
+    secrets: set[str] = set()
+    if isinstance(value, Mapping):
+        as_dict = dict(value)
+        if _is_secret_typed_field(as_dict) and "value" in as_dict:
+            _collect_leaf_strings(as_dict["value"], secrets)
+        for k, v in as_dict.items():
+            if isinstance(k, str) and _is_secret(k) and not isinstance(v, bool):
+                _collect_leaf_strings(v, secrets)
+                if isinstance(v, str):
+                    _try_extract_json_or_b64_secrets(v, secrets)
+            else:
+                secrets.update(extract_structured_secrets(v))
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            secrets.update(extract_structured_secrets(item))
+    return secrets
+
+
+def _redact_json_arg(raw: str) -> str:
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return _redact_string(raw)
+    return json.dumps(redact(parsed))
+
+
+def _split_command_tokens(command: Sequence[str] | str | None) -> list[str]:
+    if command is None:
+        return []
+    if isinstance(command, str):
+        try:
+            return shlex.split(command)
+        except ValueError:
+            return command.split()
+    return [str(item) for item in command]
+
+
+def extract_command_secrets(command: Sequence[str] | str | None) -> set[str]:
+    """Extract known secret values structurally from CLI argv or command strings."""
+    tokens = _split_command_tokens(command)
+    secret_values: set[str] = set()
+    redact_next = False
+    json_next = False
+    for arg in tokens:
+        if redact_next:
+            if arg:
+                secret_values.add(arg)
+                _try_extract_json_or_b64_secrets(arg, secret_values)
+            redact_next = False
+            continue
+        if json_next:
+            _try_extract_json_or_b64_secrets(arg, secret_values)
+            json_next = False
+            continue
+
+        flag, separator, value = arg.partition("=")
+        if flag in _JSON_PAYLOAD_ARG_FLAGS:
+            if separator:
+                _try_extract_json_or_b64_secrets(value, secret_values)
+            else:
+                json_next = True
+            continue
+
+        if _is_sensitive_arg_flag(flag):
+            if separator and value:
+                secret_values.add(value)
+                _try_extract_json_or_b64_secrets(value, secret_values)
+            elif not separator:
+                redact_next = True
+            continue
+
+        if (
+            len(arg) > 2
+            and arg[0] == "-"
+            and arg[1] != "-"
+            and arg[:2] in _SENSITIVE_SHORT_ARG_FLAG_PREFIXES
+        ):
+            secret_values.add(arg[2:])
+            continue
+
+        if separator and _is_commander_secret_field_lhs(flag) and value:
+            secret_values.add(value)
+            if value.startswith("$JSON:"):
+                _collect_leaf_strings(_safe_json_loads(value[6:]), secret_values)
+            else:
+                _try_extract_json_or_b64_secrets(value, secret_values)
+    return secret_values
+
+
+def _safe_json_loads(raw: str) -> Any:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
 
 
 def _redact_argv(argv: list[str]) -> list[str]:
@@ -516,17 +692,33 @@ def _redact_argv(argv: list[str]) -> list[str]:
     """
     result: list[str] = []
     redact_next = False
+    json_next = False
     for arg in argv:
         if redact_next:
             result.append(_ARGV_REDACTED)
             redact_next = False
             continue
+        if json_next:
+            result.append(_redact_json_arg(arg))
+            json_next = False
+            continue
 
         if "=" in arg:
-            flag, _, _ = arg.partition("=")
+            flag, _, rhs = arg.partition("=")
+            if flag in _JSON_PAYLOAD_ARG_FLAGS:
+                result.append(f"{flag}={_redact_json_arg(rhs)}")
+                continue
             if _is_sensitive_arg_flag(flag):
                 result.append(f"{flag}={_ARGV_REDACTED}")
                 continue
+            if _is_commander_secret_field_lhs(flag):
+                result.append(f"{flag}={_INLINE_REDACTED}" if rhs else arg)
+                continue
+
+        if arg in _JSON_PAYLOAD_ARG_FLAGS:
+            result.append(arg)
+            json_next = True
+            continue
 
         if _is_sensitive_arg_flag(arg):
             result.append(arg)
@@ -546,6 +738,61 @@ def _redact_argv(argv: list[str]) -> list[str]:
 
         result.append(_redact_string(arg))
     return result
+
+
+def redact_command_output(
+    argv: Sequence[str] | str | None,
+    text: str,
+    *,
+    extra_secrets: Iterable[str | None] = (),
+) -> str:
+    """Scrub diagnostics, including unlabelled echoes of known secret arguments."""
+    secret_values = extract_command_secrets(argv)
+    for item in extra_secrets:
+        if isinstance(item, str) and item:
+            secret_values.add(item)
+            _try_extract_json_or_b64_secrets(item, secret_values)
+    for secret in sorted(secret_values, key=len, reverse=True):
+        if len(secret) < MIN_SECRET_LENGTH or secret in {
+            _ARGV_REDACTED,
+            REDACTED,
+            _INLINE_REDACTED,
+        }:
+            continue
+        text = text.replace(secret, _ARGV_REDACTED)
+    return _redact_string(text)
+
+
+def scrub_diagnostic_context(
+    value: Any,
+    *,
+    command: Sequence[str] | str | None = None,
+    extra_secrets: Iterable[str | None] = (),
+) -> Any:
+    """Recursively redact structured keys and scrub known command/credential secrets."""
+    extras = tuple(s for s in extra_secrets if isinstance(s, str) and s)
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, Mapping):
+            as_dict = dict(node)
+            if _is_secret_typed_field(as_dict) and "value" in as_dict:
+                return {
+                    k: (_redact_field_value(v) if k == "value" else _walk(v))
+                    for k, v in as_dict.items()
+                }
+            return {
+                k: (_redact_secret_value(v) if isinstance(k, str) and _is_secret(k) else _walk(v))
+                for k, v in as_dict.items()
+            }
+        if isinstance(node, list):
+            return [_walk(item) for item in node]
+        if isinstance(node, tuple):
+            return tuple(_walk(item) for item in node)
+        if isinstance(node, str):
+            return redact_command_output(command, node, extra_secrets=extras)
+        return node
+
+    return _walk(value)
 
 
 def _redact_secret_value(value: Any) -> Any:

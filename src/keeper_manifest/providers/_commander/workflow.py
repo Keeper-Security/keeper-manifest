@@ -107,6 +107,14 @@ def _workflow_command_kwargs(
     change: Change, source: Any, *, include_defaults: bool
 ) -> dict[str, Any]:
     after = change.after
+    for bad_key in ("timeout_minutes", "auto_deny_on_timeout", "notify", "fallback_email"):
+        if bad_key in after:
+            raise CapabilityError(
+                reason=f"unsupported workflow setting {bad_key!r} for Keeper Commander PAM workflow",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="remove unsupported timeout/notification/fallback fields",
+            )
     approvers = _workflow_approvers(change, source)
     kwargs: dict[str, Any] = {"record": _workflow_record(change)}
 
@@ -114,7 +122,17 @@ def _workflow_command_kwargs(
     if approvals is None and include_defaults:
         approvals = len(approvers) if approvers else 0
     if approvals is not None:
-        kwargs["approvals_needed"] = int(approvals)
+        if isinstance(approvals, bool) or not isinstance(approvals, int) or approvals < 0:
+            raise CapabilityError(
+                reason=(
+                    f"invalid workflow approvals_needed value {approvals!r}; "
+                    "expected non-negative integer"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="set approvals_needed to a non-negative integer",
+            )
+        kwargs["approvals_needed"] = approvals
 
     if approvers:
         kwargs["approver"] = approvers

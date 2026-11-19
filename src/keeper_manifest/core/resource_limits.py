@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,82 @@ from keeper_manifest.core.redact import redact
 
 class ResourceLimitError(ValueError):
     """Raised when external input exceeds a configured resource limit."""
+
+
+@dataclass(frozen=True)
+class CheckedInput:
+    """The bounded bytes that a parser actually consumes."""
+
+    raw: bytes
+
+    @classmethod
+    def read(cls, path: Path, *, max_bytes: int, label: str, limit_name: str) -> CheckedInput:
+        return cls(
+            read_bytes_limited(path, max_bytes=max_bytes, label=label, limit_name=limit_name)
+        )
+
+    def text(self, encoding: str = "utf-8") -> str:
+        return self.raw.decode(encoding)
+
+
+@dataclass
+class InputBudget:
+    """Cumulative work for logical inputs in one operation."""
+
+    max_bytes: int
+    max_aliases: int
+    max_nodes: int = 100_000
+    bytes_used: int = 0
+    nodes_used: int = 0
+    aliases_used: int = 0
+    documents_used: int = 0
+
+    def charge(self, checked: CheckedInput, *, nodes: int, aliases: int) -> None:
+        self.bytes_used += len(checked.raw)
+        self.nodes_used += nodes
+        self.aliases_used += aliases
+        self.documents_used += 1
+        if self.bytes_used > self.max_bytes:
+            raise ResourceLimitError(
+                f"manifest inputs exceed KEEPER_MANIFEST_MAX_MANIFEST_BYTES={self.max_bytes}"
+            )
+        if self.nodes_used > self.max_nodes or self.documents_used > self.max_nodes:
+            raise ResourceLimitError("manifest inputs exceed the cumulative node/document budget")
+        if self.aliases_used > self.max_aliases:
+            raise ResourceLimitError(
+                f"manifest inputs exceed KEEPER_MANIFEST_MAX_YAML_ALIASES={self.max_aliases}"
+            )
+
+
+def expanded_node_count(value: Any, *, max_nodes: int = 100_000) -> int:
+    """Count logical nodes, including each occurrence of a shared subtree."""
+    memo: dict[int, int] = {}
+    active: set[int] = set()
+    stack = [(value, False)]
+    while stack:
+        current, finished = stack.pop()
+        if not isinstance(current, (dict, list)):
+            continue
+        identity = id(current)
+        if identity in memo:
+            continue
+        children = list(current.values()) if isinstance(current, dict) else current
+        if finished:
+            weight = 1 + (len(current) if isinstance(current, dict) else 0)
+            weight += sum(
+                memo[id(item)] if isinstance(item, (dict, list)) else 1 for item in children
+            )
+            if weight > max_nodes:
+                raise ResourceLimitError("structured input exceeds the expanded node budget")
+            memo[identity] = weight
+            active.remove(identity)
+        else:
+            if identity in active:
+                raise ResourceLimitError("cyclic structured input is not supported")
+            active.add(identity)
+            stack.append((current, True))
+            stack.extend((item, False) for item in children if isinstance(item, (dict, list)))
+    return memo.get(id(value), 1)
 
 
 def positive_int_env(name: str, default: int) -> int:
@@ -110,29 +187,40 @@ def structural_depth(value: Any, _seen: set[int] | None = None) -> int:
     YAML aliases can create both cycles and very wide shared graphs.  The
     previous recursive implementation could revisit the same object through
     every parent and exhaust the Python call stack before the configured depth
-    limit was reached.  A visited set and an explicit work budget keep this
-    check bounded while retaining the public helper's old signature.
+    limit was reached. Memoized subtree depths and an explicit work budget keep
+    the longest path accurate without repeatedly expanding shared nodes.
     """
-    seen = _seen if _seen is not None else set()
-    stack: list[tuple[Any, int]] = [(value, 0)]
-    maximum = 0
-    visited = 0
+    memo = dict.fromkeys(_seen or (), 0)
+    active: set[int] = set()
+    stack: list[tuple[Any, bool]] = [(value, False)]
+
+    def is_container(item: Any) -> bool:
+        return isinstance(item, Mapping) or (
+            isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray))
+        )
+
     while stack:
-        current, depth = stack.pop()
-        if isinstance(current, Mapping) or (
-            isinstance(current, Sequence) and not isinstance(current, (str, bytes, bytearray))
-        ):
-            identity = id(current)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            visited += 1
-            if visited > 100_000:
-                raise ResourceLimitError("structured input exceeds the structural traversal limit")
-            maximum = max(maximum, depth + 1)
-            children = current.values() if isinstance(current, Mapping) else current
-            stack.extend((item, depth + 1) for item in children)
-    return maximum
+        current, finished = stack.pop()
+        if not is_container(current) or id(current) in memo:
+            continue
+        identity = id(current)
+        children = current.values() if isinstance(current, Mapping) else current
+        if finished:
+            memo[identity] = 1 + max(
+                (memo[id(item)] for item in children if is_container(item)), default=0
+            )
+            active.remove(identity)
+            if _seen is not None:
+                _seen.add(identity)
+            continue
+        if identity in active:
+            raise ResourceLimitError("cyclic structured input is not supported")
+        active.add(identity)
+        if len(active) + len(memo) > 100_000:
+            raise ResourceLimitError("structured input exceeds the structural traversal limit")
+        stack.append((current, True))
+        stack.extend((item, False) for item in children if is_container(item))
+    return memo.get(id(value), 0)
 
 
 def serialized_nesting_depth(raw: str | bytes | bytearray) -> int:
@@ -224,6 +312,7 @@ def yaml_loads_limited(
     )
     yaml_raw: str | bytes = bytes(raw) if isinstance(raw, bytearray) else raw
     try:
+        check_yaml_alias_budget(yaml_raw, max_depth=max_depth)
         parsed = yaml.safe_load(yaml_raw)
     except (yaml.YAMLError, RecursionError) as exc:
         raise ResourceLimitError(f"{label} YAML parse failed: {redact(str(exc))}") from exc
@@ -234,6 +323,69 @@ def yaml_loads_limited(
         limit_name=depth_limit_name,
     )
     return parsed
+
+
+def check_yaml_alias_budget(
+    raw: str | bytes, *, max_depth: int = 64, max_nodes: int = 100_000
+) -> None:
+    """Bound the expanded alias graph before constructors or serializers visit it.
+
+    SafeLoader preserves shared references, but downstream JSON serialization
+    and model validation can repeatedly expand them. Event weights account for
+    that work without actually allocating the expanded graph.
+    """
+    import yaml
+
+    anchors: dict[str, tuple[int, int]] = {}
+    active: set[str] = set()
+    stack: list[tuple[str | None, int, int]] = []
+    total = 0
+    events = 0
+
+    def add(weight: int, depth: int) -> None:
+        nonlocal total
+        if stack:
+            anchor, previous, previous_depth = stack[-1]
+            expanded_depth = max(previous_depth, depth + 1)
+            stack[-1] = (anchor, previous + weight, expanded_depth)
+            if expanded_depth + len(stack) - 1 > max_depth:
+                raise ResourceLimitError("YAML alias expansion exceeds the nesting depth limit")
+            if previous + weight > max_nodes:
+                raise ResourceLimitError("YAML alias expansion exceeds the node budget")
+        else:
+            total += weight
+            if total > max_nodes:
+                raise ResourceLimitError("YAML exceeds the node budget")
+
+    try:
+        for event in yaml.parse(raw):
+            events += 1
+            if events > max_nodes * 2:
+                raise ResourceLimitError("YAML exceeds the parser event budget")
+            if isinstance(event, yaml.events.DocumentStartEvent):
+                anchors.clear()
+            elif isinstance(event, (yaml.events.SequenceStartEvent, yaml.events.MappingStartEvent)):
+                if event.anchor:
+                    active.add(event.anchor)
+                stack.append((event.anchor, 1, 1))
+                if len(stack) > max_depth:
+                    raise ResourceLimitError("YAML exceeds the nesting depth limit")
+            elif isinstance(event, (yaml.events.SequenceEndEvent, yaml.events.MappingEndEvent)):
+                anchor, weight, depth = stack.pop()
+                if anchor:
+                    active.discard(anchor)
+                    anchors[anchor] = (weight, depth)
+                add(weight, depth)
+            elif isinstance(event, yaml.events.ScalarEvent):
+                if event.anchor:
+                    anchors[event.anchor] = (1, 0)
+                add(1, 0)
+            elif isinstance(event, yaml.events.AliasEvent):
+                if event.anchor in active:
+                    raise ResourceLimitError("cyclic YAML aliases are not supported")
+                add(*anchors.get(event.anchor, (1, 0)))
+    except RecursionError as exc:
+        raise ResourceLimitError("YAML exceeds the parser nesting limit") from exc
 
 
 def read_json_file_limited(

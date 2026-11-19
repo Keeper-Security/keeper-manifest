@@ -103,8 +103,34 @@ def _rename(mapping: dict[str, Any]) -> dict[str, Any]:
     return renamed
 
 
+def _assert_profile_reference_aliases_unique(document: dict[str, Any]) -> None:
+    """Reject profile reference aliases before renaming can discard intent."""
+    if document.get("schema") != "pam-connection-profile.v1":
+        return
+    profiles = document.get("profiles")
+    if not isinstance(profiles, list):
+        return
+    for index, profile in enumerate(profiles):
+        if not isinstance(profile, dict):
+            continue
+        seen: set[str] = set()
+        for field in profile:
+            canonical = _FIELD_ALIASES.get(field, field)
+            if canonical not in {"pam_configuration_uid_ref", "launch_credentials_uid_ref"}:
+                continue
+            if canonical in seen:
+                from keeper_manifest.core.errors import SchemaError
+
+                raise SchemaError(
+                    reason=f"profile reference alias collision at profiles/{index}: {canonical}",
+                    next_action="keep exactly one spelling of each profile reference field",
+                )
+            seen.add(canonical)
+
+
 def canonicalize(document: dict[str, Any]) -> dict[str, Any]:
     """Apply alias rewrites on a manifest dict, returning a new dict."""
+    _assert_profile_reference_aliases_unique(document)
     return _rename(copy.deepcopy(document))
 
 

@@ -646,3 +646,330 @@ def _argv_value(argv: list[str], flag: str) -> str | None:
     if index + 1 >= len(argv):
         return None
     return argv[index + 1]
+
+
+def _durable_context_for_provider(provider: Any, provider_name: str = "commander") -> Any:
+    """Only an authenticated account UID establishes durable account admission."""
+    import base64
+
+    from keeper_manifest.core.apply_state import DurableContextIdentity
+
+    own = getattr(provider, "_durable_context_identity", None)
+    if callable(own):
+        return own()
+    runtime_fn = getattr(provider, "_context_identity_for_params", None)
+    params = None
+    getter = getattr(provider, "_get_keeper_params", None)
+    if callable(getter) and provider_name == "commander":
+        params = getter()
+    runtime = None
+    if callable(runtime_fn):
+        import inspect
+
+        try:
+            inspect.signature(runtime_fn).bind(params)
+        except TypeError:
+            runtime = runtime_fn()
+        else:
+            runtime = runtime_fn(params)
+    account = getattr(params, "account_uid", None) or getattr(params, "account_uid_bytes", None)
+    if isinstance(account, bytes):
+        account = base64.urlsafe_b64encode(account).decode().rstrip("=")
+    server = str(getattr(getattr(params, "rest_context", None), "server_base", "") or "")
+    return DurableContextIdentity(
+        provider=provider_name,
+        principal=str(account or ""),
+        tenant_id=str(getattr(runtime, "tenant_id", "") or ""),
+        target_mc=str(getattr(runtime, "target_mc", "") or ""),
+        folder_uid=str(
+            getattr(runtime, "folder_uid", None) or getattr(provider, "_folder_uid", "") or ""
+        ),
+        provider_scope=hashlib.sha256(server.encode()).hexdigest() if server else "",
+        account_binding_verified=bool(account and server),
+    )
+
+
+def _bind_pilot_handler(handler: Any, provider: Any) -> Any:
+    """Attach an explicit instance session at existing provider factory boundaries."""
+    handler._apply_run_session = getattr(provider, "_apply_run_session", None)
+    return handler
+
+
+def _pilot_session(owner: Any) -> Any:
+    return getattr(owner, "_apply_run_session", None)
+
+
+def _pilot_begin_bootstrap(owner: Any, plan: Any) -> None:
+    """Cover a pre-loop folder bootstrap with the first logical row's intent."""
+    from keeper_manifest.core.diff import ChangeKind
+
+    session = _pilot_session(owner)
+    if session is None:
+        return
+    first = next(
+        (
+            c
+            for c in plan.ordered()
+            if c.kind in {ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE}
+        ),
+        None,
+    )
+    if first is None:
+        raise CapabilityError(reason="folder initialization requires an actionable journalled row")
+    operation = session.begin(first)
+    owner._bootstrap_operation = (first.uid_ref, operation)
+
+
+def _pilot_bootstrap(owner: Any, plan: Any) -> Any:
+    """Retain uncertainty whenever a bootstrap call may have reached a mutation."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def boundary() -> Any:
+        _pilot_begin_bootstrap(owner, plan)
+        try:
+            yield
+        except BaseException:
+            session = _pilot_session(owner)
+            pending = getattr(owner, "_bootstrap_operation", None)
+            if session is not None and pending is not None:
+                session.journal.record_uncertain(
+                    pending[1], reason="interrupted folder initialization"
+                )
+            raise
+
+    return boundary()
+
+
+def _pilot_runtime_context(session: Any) -> Any:
+    from keeper_manifest.core.interfaces import ContextIdentity
+
+    if callable(session._runtime_resolver):
+        return session._runtime_resolver()
+    return session.runtime_context or ContextIdentity(
+        provider=session.context.provider,
+        principal=session.context.principal,
+        tenant_id=session.context.tenant_id,
+        target_mc=session.context.target_mc,
+        folder_uid=session.context.folder_uid,
+    )
+
+
+def _pilot_observation(
+    session: Any, change: Any, outcome: Any, rows: Any, *, owned: bool, desired: bool
+) -> Any:
+    import time
+
+    from keeper_manifest.core.interfaces import (
+        ObservedSnapshot,
+        RecoveryObservation,
+        VerifiedOutcome,
+    )
+
+    candidate = VerifiedOutcome(
+        outcome.uid_ref, outcome.keeper_uid, outcome.action, {**outcome.details, "dry_run": False}
+    )
+    snapshot = ObservedSnapshot(
+        rows,
+        "complete",
+        verified_empty=not rows,
+        context=_pilot_runtime_context(session),
+        observed_at_monotonic=time.monotonic(),
+        ttl_seconds=30,
+    )
+    return RecoveryObservation(
+        session.context.key(),
+        session.family,
+        snapshot,
+        outcome.keeper_uid,
+        owned,
+        desired,
+        candidate,
+    )
+
+
+def _pilot_row(owner: Any, change: Any, outcomes: list, *, dry_run: bool, observer: Any) -> Any:
+    """An explicit logical-row boundary, never an RPC or SDK interceptor."""
+    from contextlib import contextmanager
+
+    from keeper_manifest.core.diff import ChangeKind
+
+    @contextmanager
+    def boundary() -> Any:
+        session = _pilot_session(owner)
+        if (
+            session is None
+            or dry_run
+            or change.kind not in {ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE}
+        ):
+            yield
+            return
+        bootstrap = getattr(owner, "_bootstrap_operation", None)
+        before = getattr(owner, "_journal_preobserve", None)
+        if bootstrap is not None and bootstrap[0] == change.uid_ref:
+            operation = bootstrap[1]
+            owner._bootstrap_operation = None
+        else:
+            if callable(before):
+                before(change)
+            operation = session.begin(change)
+        count = len(outcomes)
+        try:
+            if bootstrap is not None and bootstrap[0] == change.uid_ref and callable(before):
+                before(change)
+            yield
+            if len(outcomes) != count + 1:
+                raise CapabilityError(reason="journalled row lacks a complete outcome")
+            from dataclasses import replace
+
+            result = replace(outcomes[-1], verification_state="accepted_unverified", observed=False)
+            outcomes[-1] = result
+            session.journal.record_returned(
+                operation, keeper_uid=result.keeper_uid or change.keeper_uid
+            )
+            evidence = observer(change, result)
+            if not evidence.ownership_matches or not evidence.desired_state_matches:
+                raise CapabilityError(
+                    reason="row readback does not prove complete owned desired state; manual reconciliation required"
+                )
+            session.complete(operation, evidence.outcome, evidence)
+            outcomes[-1] = evidence.outcome
+        except BaseException:
+            session.journal.record_uncertain(operation, reason="interrupted logical row")
+            raise
+
+    return boundary()
+
+
+def _pilot_project_batch(
+    owner: Any, plan: Any, changes: Any, outcomes: list, *, dry_run: bool
+) -> Any:
+    """Publish every row's intent before a logical multi-row project RPC."""
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from keeper_manifest.core.checkpoint import ApplyRunSession
+    from keeper_manifest.core.diff import ChangeKind
+
+    @contextmanager
+    def boundary() -> Any:
+        session = _pilot_session(owner)
+        if session is None or dry_run:
+            yield
+            return
+        session._assert_identity()
+        if session.journal.unresolved:
+            raise CapabilityError(
+                reason="unresolved project operations require manual reconciliation"
+            )
+        operations: list[tuple[Any, Any, str]] = []
+        for change in changes:
+            namespace = (
+                "keeper-pam:configs"
+                if change.resource_type == "pam_configuration"
+                else "keeper-pam:resources"
+            )
+            view = (
+                session.registry.for_scope(session.context, namespace)
+                if session.registry is not None
+                else None
+            )
+            child = ApplyRunSession(
+                session.journal,
+                view,
+                session.source_path,
+                session.source_digest,
+                session.context,
+                namespace,
+                runtime_context=session.runtime_context,
+                _identity_resolver=session._identity_resolver,
+                _runtime_resolver=session._runtime_resolver,
+            )
+            consumed = {
+                "kind": change.kind.value,
+                "target_uid": change.keeper_uid,
+                "before": change.before,
+                "after": change.after,
+                "manifest": owner._get_manifest_source(),
+            }
+            digest = hashlib.sha256(
+                json.dumps(consumed, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            operation = session.journal.begin_operation(
+                session.context, namespace, change, ordinal=session._ordinal, intent_digest=digest
+            )
+            session._ordinal += 1
+            if session.runtime_context is not None:
+                session.journal._runtime_contexts[operation] = session.runtime_context
+            operations.append((child, change, operation))
+        start = len(outcomes)
+        try:
+            yield
+            rows = outcomes[start:]
+            returned = []
+            for child, change, operation in operations:
+                matched = [
+                    r for r in rows if r.uid_ref == change.uid_ref and r.action == change.kind.value
+                ]
+                if len(matched) != 1:
+                    raise CapabilityError(reason="project row lacks a complete returned outcome")
+                result = matched[0]
+                uid = result.keeper_uid or change.keeper_uid or ""
+                # A title-selected UID in details is not a returned creation UID.
+                if change.kind is ChangeKind.CREATE and not result.keeper_uid:
+                    uid = ""
+                result = replace(result, keeper_uid=uid)
+                session.journal.record_returned(operation, keeper_uid=uid)
+                returned.append((child, change, operation, result))
+            for child, change, operation, result in returned:
+                if not result.keeper_uid:
+                    raise CapabilityError(
+                        reason="project create has no returned stable UID; manual reconciliation required"
+                    )
+                evidence = owner._observe_project_row(change, result, session=child)
+                if not evidence.ownership_matches or not evidence.desired_state_matches:
+                    raise CapabilityError(
+                        reason="project row requires fresh complete owned desired-state verification"
+                    )
+                child.complete(operation, evidence.outcome, evidence)
+                for index in range(start, len(outcomes)):
+                    if (
+                        outcomes[index].uid_ref == change.uid_ref
+                        and outcomes[index].action == change.kind.value
+                    ):
+                        outcomes[index] = evidence.outcome
+                        break
+        except BaseException:
+            for _child, _change, operation in operations:
+                session.journal.record_uncertain(operation, reason="interrupted project operation")
+            raise
+
+    return boundary()
+
+
+def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation: Any) -> Any:
+    from keeper_manifest.core.capabilities import DISPATCH_ATTR_TO_FAMILY
+
+    target = next(
+        (
+            getattr(getattr(bundle, key, None), "target_mc", None)
+            for key in DISPATCH_ATTR_TO_FAMILY
+            if getattr(getattr(bundle, key, None), "target_mc", None)
+        ),
+        None,
+    )
+    switch = getattr(provider, "_with_mc_context", None)
+    if provider_name == "commander" and target is not None:
+        if not callable(switch):
+            raise CapabilityError(reason="provider cannot establish the requested MC context")
+        return switch(target, operation)
+    return operation()
+
+
+def _durable_context_for_bundle(provider: Any, bundle: Any, provider_name: str) -> Any:
+    return _with_resolved_mc(
+        provider,
+        bundle,
+        provider_name,
+        lambda: _durable_context_for_provider(provider, provider_name),
+    )

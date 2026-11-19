@@ -7,16 +7,25 @@ without scanning (every explicit value is imported).
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import click
 import yaml
 
+from keeper_manifest.core.errors import ManifestError
 from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
-from keeper_manifest.migrate.output import prepare_plaintext_output, write_private_text
+from keeper_manifest.core.schema import validate_manifest
+from keeper_manifest.migrate.output import (
+    publish_migration_bundle,
+    reject_symlink_path,
+    scrub_migration_text,
+)
 
 _PASTE_UID = "PASTE_UID_HERE"
 _COMMENT_RE = re.compile(r"^\s*#")
@@ -27,6 +36,10 @@ _PLACEHOLDER_RE = re.compile(
 )
 
 
+_MAX_ENV_FILES = 1000
+_MAX_ENV_FILE_BYTES = 10 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class EnvEntry:
     source: str
@@ -34,11 +47,94 @@ class EnvEntry:
     value: str
 
 
-def discover_env_entries(path: Path) -> list[EnvEntry]:
-    """Read .env files from path. Skip comments, blanks, and placeholders."""
+@dataclass(frozen=True)
+class EnvDiscoverySummary:
+    selected: int
+    processed: int
+    skipped: int
+    failed: int
+
+
+def _parse_env_values(text: str) -> list[tuple[str, str]]:
+    """Parse dotenv assignments without executing or interpolating anything.
+
+    Single/double quoted values may span lines. Quoting is removed only as
+    one matching pair; recognized escapes match dotenv quoting conventions.
+    Malformed or unsupported syntax fails the whole inventory before output.
+    """
+    assignments: list[tuple[str, str]] = []
+    index = 0
+    key_pattern = re.compile(r"(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*")
+    while index < len(text):
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index == len(text):
+            break
+        if text[index] == "#":
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end + 1
+            continue
+        match = key_pattern.match(text, index)
+        if match is None:
+            raise ValueError("unsupported .env assignment syntax (no values retained)")
+        key = match.group(1)
+        index = match.end()
+        value_parts: list[str] = []
+        if index < len(text) and text[index] in {"'", '"'}:
+            quote = text[index]
+            index += 1
+            escapes = (
+                {
+                    "n": "\n",
+                    "r": "\r",
+                    "t": "\t",
+                    "b": "\b",
+                    "f": "\f",
+                    "v": "\v",
+                    "a": "\a",
+                    '"': '"',
+                    "\\": "\\",
+                }
+                if quote == '"'
+                else {"'": "'", "\\": "\\"}
+            )
+            while index < len(text) and text[index] != quote:
+                if text[index] == "\\" and index + 1 < len(text) and text[index + 1] in escapes:
+                    value_parts.append(escapes[text[index + 1]])
+                    index += 2
+                else:
+                    value_parts.append(text[index])
+                    index += 1
+            if index >= len(text):
+                raise ValueError("unterminated .env quoted value (no values retained)")
+            index += 1
+            while index < len(text) and text[index] in " \t\r":
+                index += 1
+            if index < len(text) and text[index] not in "#\n":
+                raise ValueError("unsupported .env syntax after closing quote (no values retained)")
+            if index < len(text) and text[index] == "#":
+                end = text.find("\n", index)
+                index = len(text) if end < 0 else end
+            value = "".join(value_parts)
+        else:
+            end = text.find("\n", index)
+            end = len(text) if end < 0 else end
+            raw = text[index:end].rstrip("\r")
+            # Unquoted comments start after whitespace; '#' inside a token is literal.
+            value = re.split(r"[ \t]+#", raw, maxsplit=1)[0].rstrip(" \t")
+            index = end
+        if not _PLACEHOLDER_RE.match(value):
+            assignments.append((key, value))
+    return assignments
+
+
+def discover_env_entries_with_summary(
+    path: Path, *, allow_partial: bool = False
+) -> tuple[list[EnvEntry], EnvDiscoverySummary]:
+    """Read .env files from path with explicit fail-closed or partial-summary accounting."""
     files: list[Path] = []
     if path.is_symlink():
-        return []
+        return [], EnvDiscoverySummary(selected=0, processed=0, skipped=0, failed=0)
     if path.is_file():
         files = [path]
     else:
@@ -53,69 +149,136 @@ def discover_env_entries(path: Path) -> list[EnvEntry]:
                     candidate = Path(root) / name
                     if not candidate.is_symlink():
                         files.append(candidate)
-                    if len(files) >= 1000:
-                        break
-            if len(files) >= 1000:
-                break
         files.sort()
 
+    total_selected = len(files)
+    processed = 0
+    skipped = 0
+    failed = 0
+    if total_selected > _MAX_ENV_FILES:
+        if not allow_partial:
+            raise ValueError(
+                f"cannot read .env input safely: {total_selected} files exceed {_MAX_ENV_FILES}-file cap"
+            )
+        skipped += total_selected - _MAX_ENV_FILES
+        files = files[:_MAX_ENV_FILES]
+
     entries: list[EnvEntry] = []
-    for file_path in files[:1000]:
+    for file_path in files:
         if file_path.is_symlink():
-            continue
-        try:
-            if file_path.stat().st_size > 10 * 1024 * 1024:
-                continue
-        except OSError:
+            skipped += 1
             continue
         try:
             text = read_text_limited(
                 file_path,
-                max_bytes=10 * 1024 * 1024,
+                max_bytes=_MAX_ENV_FILE_BYTES,
                 label=str(file_path),
                 limit_name="KEEPER_MANIFEST_MIGRATE_MAX_FILE_BYTES",
             )
-        except (OSError, ResourceLimitError, UnicodeError):
+        except ResourceLimitError as exc:
+            # ResourceLimitError wraps both size-cap violations and unreadable descriptors.
+            if not allow_partial:
+                raise ValueError(
+                    "cannot read .env input safely: encoding or input limit rejected"
+                ) from None
+            if "exceed" in str(exc).lower():
+                skipped += 1
+            else:
+                failed += 1
             continue
-        for line in text.splitlines():
-            if _COMMENT_RE.match(line) or _BLANK_RE.match(line):
-                continue
-            if "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip().strip("'\"")
-            if not key or not value:
-                continue
-            if _PLACEHOLDER_RE.match(value):
-                continue
-            entries.append(EnvEntry(source=str(file_path), key=key, value=value))
+        except (OSError, UnicodeError):
+            if not allow_partial:
+                raise ValueError(
+                    "cannot read .env input safely: encoding or input limit rejected"
+                ) from None
+            failed += 1
+            continue
+
+        try:
+            parsed_pairs = _parse_env_values(text)
+        except ValueError:
+            if not allow_partial:
+                raise
+            failed += 1
+            continue
+
+        entries.extend(
+            EnvEntry(source=str(file_path), key=key, value=value) for key, value in parsed_pairs
+        )
+        processed += 1
+
+    return entries, EnvDiscoverySummary(
+        selected=total_selected,
+        processed=processed,
+        skipped=skipped,
+        failed=failed,
+    )
+
+
+def discover_env_entries(path: Path) -> list[EnvEntry]:
+    """Read .env files from path. Skip comments, blanks, and placeholders."""
+    entries, _summary = discover_env_entries_with_summary(path, allow_partial=False)
     return entries
 
 
 def write_env_migration(
     entries: list[EnvEntry], output_dir: Path, *, allow_plaintext: bool = False
 ) -> None:
-    """Write vault manifest, UID map template, and guide."""
-    prepare_plaintext_output(output_dir, allow_plaintext=allow_plaintext)
+    """Write vault manifest, UID map template, guide, and receipt."""
+    if not allow_plaintext:
+        raise ValueError(
+            "refusing to write plaintext migration artifacts; rerun with "
+            "--allow-plaintext-output after reviewing the destination"
+        )
+    reject_symlink_path(output_dir, check_children=True)
     manifest = _build_manifest(entries)
-    write_private_text(
-        output_dir / "vault-import.yaml",
-        "# Generated by keeper-manifest migrate from-env\n"
-        + yaml.safe_dump(manifest, sort_keys=False),
+    validate_manifest(manifest)
+    records = manifest["records"]
+    uid_map = {record["uid_ref"]: _PASTE_UID for record in records}
+    artifacts = {
+        "vault-import.yaml": (
+            "# Generated by keeper-manifest migrate from-env\n"
+            + yaml.safe_dump(manifest, sort_keys=False)
+        ),
+        "uid-map.yaml": (
+            "# Fill in the UIDs after applying vault-import.yaml\n"
+            + yaml.safe_dump(uid_map, sort_keys=False)
+        ),
+        "MIGRATION-GUIDE.md": _guide(len(entries)),
+    }
+    publish_migration_bundle(
+        output_dir,
+        artifacts,
+        converter="from-env",
+        record_count=len(records),
+        requires_plaintext_consent=True,
+        allow_plaintext=allow_plaintext,
     )
-    _write_uid_map(output_dir, [record["uid_ref"] for record in manifest["records"]])
-    write_private_text(output_dir / "MIGRATION-GUIDE.md", _guide(len(entries)))
 
 
-def _build_manifest(entries: list[EnvEntry]) -> dict:
-    records = []
-    seen: set[str] = set()
-    for entry in entries:
-        uid_ref = f"ksm.env.{entry.key.lower().replace('_', '-')}"
-        if uid_ref in seen:
+def _resolve_env_uid_refs(entries: list[EnvEntry]) -> list[str]:
+    raw_bases = [
+        f"ksm.env.{re.sub(r'[^a-z0-9_.-]+', '-', e.key.lower().replace('_', '-')).strip('-') or 'var'}"
+        for e in entries
+    ]
+    base_counts = Counter(raw_bases)
+    resolved: list[str] = []
+    for entry, base in zip(entries, raw_bases, strict=True):
+        if base_counts[base] == 1 and len(base) <= 128:
+            resolved.append(base)
             continue
-        seen.add(uid_ref)
+        suffix = hashlib.sha256((entry.source + "\0" + entry.key).encode("utf-8")).hexdigest()[:12]
+        max_prefix_len = 128 - 1 - len(suffix)
+        prefix = base[:max_prefix_len].rstrip("._:-") or "ksm.env"
+        resolved.append(f"{prefix}.{suffix}")
+    return resolved
+
+
+def _build_manifest(entries: list[EnvEntry]) -> dict[str, Any]:
+    records = []
+    deduped = list({(entry.source, entry.key): entry for entry in entries}.values())
+    uid_refs = _resolve_env_uid_refs(deduped)
+    for entry, uid_ref in zip(deduped, uid_refs, strict=True):
         records.append(
             {
                 "uid_ref": uid_ref,
@@ -135,15 +298,6 @@ def _build_manifest(entries: list[EnvEntry]) -> dict:
         "schema": "keeper-vault.v1",
         "records": records,
     }
-
-
-def _write_uid_map(output_dir: Path, uid_refs: list[str]) -> None:
-    uid_map = {ref: _PASTE_UID for ref in uid_refs}
-    write_private_text(
-        output_dir / "uid-map.yaml",
-        "# Fill in the UIDs after applying vault-import.yaml\n"
-        + yaml.safe_dump(uid_map, sort_keys=False),
-    )
 
 
 def _guide(count: int) -> str:
@@ -168,9 +322,32 @@ def _guide(count: int) -> str:
     "--allow-plaintext-output", is_flag=True, help="Allow writing value-bearing artifacts."
 )
 @click.option("--dry-run", is_flag=True, default=False)
-def from_env_cmd(path: str, output_dir: str, allow_plaintext_output: bool, dry_run: bool) -> None:
+@click.option(
+    "--allow-partial",
+    is_flag=True,
+    default=False,
+    help="Skip oversized or unreadable/malformed .env files and report counts.",
+)
+def from_env_cmd(
+    path: str,
+    output_dir: str,
+    allow_plaintext_output: bool,
+    dry_run: bool,
+    allow_partial: bool = False,
+) -> None:
     """Import .env file(s) directly into a KSM vault manifest."""
-    entries = discover_env_entries(Path(path))
+    try:
+        entries, summary = discover_env_entries_with_summary(
+            Path(path), allow_partial=allow_partial
+        )
+    except ValueError as exc:
+        raise click.ClickException(scrub_migration_text(str(exc))) from None
+    if allow_partial:
+        click.echo(
+            f"Discovery summary: selected={summary.selected} processed={summary.processed} "
+            f"skipped={summary.skipped} failed={summary.failed}",
+            err=True,
+        )
     if not entries:
         click.echo("No .env entries found.", err=True)
         return
@@ -182,6 +359,6 @@ def from_env_cmd(path: str, output_dir: str, allow_plaintext_output: bool, dry_r
     out = Path(output_dir)
     try:
         write_env_migration(entries, out, allow_plaintext=allow_plaintext_output)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
+    except (ValueError, ManifestError, OSError) as exc:
+        raise click.ClickException(scrub_migration_text(str(exc))) from exc
     click.echo(f"Migration artifacts written to {out}", err=True)

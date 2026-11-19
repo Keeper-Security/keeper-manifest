@@ -211,8 +211,27 @@ def _index_live(
     return live, duplicate
 
 
+_LEGACY_SHARED_FOLDER_REF_PREFIX = "keeper-vault:shared-folders:"
+_CANONICAL_SHARED_FOLDER_REF_PREFIX = "keeper-vault:shared_folders:"
+
+
+def _canonicalise_ksm_value(value: Any) -> Any:
+    if isinstance(value, str) and value.startswith(_LEGACY_SHARED_FOLDER_REF_PREFIX):
+        suffix = value[len(_LEGACY_SHARED_FOLDER_REF_PREFIX) :]
+        return f"{_CANONICAL_SHARED_FOLDER_REF_PREFIX}{suffix}"
+    if isinstance(value, list):
+        return [_canonicalise_ksm_value(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _canonicalise_ksm_value(v) for k, v in value.items()}
+    return value
+
+
 def _normalise_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    out = {key: _normalise_value(value) for key, value in payload.items() if value is not None}
+    out = {
+        key: _canonicalise_ksm_value(_normalise_value(value))
+        for key, value in payload.items()
+        if value is not None
+    }
     out.pop("keeper_uid", None)
     return out
 

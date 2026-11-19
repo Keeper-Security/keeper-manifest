@@ -34,6 +34,7 @@ class RecordingQuality(StrEnum):
 
 
 class ProxyConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     type: str = Field("socks5", description="Proxy type: socks5, http, https")
     host: str = Field(..., description="Proxy host (no credentials - use uid_ref)")
     port: int = Field(1080, ge=1, le=65535)
@@ -44,6 +45,7 @@ class ProxyConfig(BaseModel):
 
 
 class SshConnectionOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     port: int = Field(22, ge=1, le=65535)
     host_key_checking: bool = Field(True)
     compression: bool = Field(False)
@@ -54,6 +56,7 @@ class SshConnectionOptions(BaseModel):
 
 
 class RdpConnectionOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     port: int = Field(3389, ge=1, le=65535)
     color_depth: int = Field(16, description="Color depth: 8, 16, 24, 32")
     width: int = Field(1920)
@@ -67,6 +70,7 @@ class RdpConnectionOptions(BaseModel):
 
 
 class DatabaseConnectionOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     port: int | None = Field(
         None,
         description=("Override default port. Defaults: MySQL=3306, Postgres=5432, MSSQL=1433"),
@@ -80,11 +84,19 @@ class DatabaseConnectionOptions(BaseModel):
 
 
 class PamConnectionProfile(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
     uid_ref: str | None = Field(default=None, description="Manifest uid_ref for this profile entry")
     name: str
     description: str | None = None
     protocol: ConnectionProtocol
+    port: int | None = Field(None, ge=1, le=65535)
+    recording: bool | None = None
+    typescript_recording: bool | None = None
+    connections_enabled: bool | None = None
+    pam_config_uid_ref: str | None = Field(None, alias="pam_configuration_uid_ref")
+    admin_user_uid_ref: str | None = None
+    launch_user_uid_ref: str | None = None
+    key_events: bool | None = None
     recording_quality: RecordingQuality = RecordingQuality.medium
     proxy: ProxyConfig | None = None
     ssh: SshConnectionOptions | None = None
@@ -95,6 +107,7 @@ class PamConnectionProfile(BaseModel):
     max_concurrent_sessions: int = Field(5, ge=1)
     launch_credentials: str | None = Field(
         None,
+        alias="launch_credentials_uid_ref",
         description=(
             "UID ref of a pamUser record to use as launch credentials (Commander 17.2.8+)"
         ),
@@ -108,7 +121,7 @@ class PamConnectionProfile(BaseModel):
 class PamConnectionProfileManifestV1(BaseModel):
     """Root model for a pam-connection-profile.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("pam-connection-profile.v1", alias="schema")
     name: str

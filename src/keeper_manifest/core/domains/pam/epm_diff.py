@@ -234,6 +234,60 @@ def _change_sort_key(change: Change) -> tuple[int, int, str]:
     return (_KIND_ORDER[change.kind], block_rank, change.uid_ref or change.title)
 
 
+_EPM_POLICY_DOC_KEYS = frozenset(
+    {"uid_ref", "keeper_uid", "policy_uid", "policy", "id", "description"}
+)
+_EPM_POLICY_CONTROL_KEYS = frozenset({"control", "controls", "default_effect"})
+_EPM_POLICY_IMPLICIT_DEFAULTS: dict[str, Any] = {
+    "policy_type": "elevation",
+    "status": "enforce",
+    "enable": "on",
+}
+
+
+def _epm_policy_desired_payload(policy: Any) -> dict[str, Any]:
+    desired = dict(policy.model_dump(mode="json", exclude_unset=True))
+    if "control" not in desired and "default_effect" not in desired:
+        desired["default_effect"] = str(getattr(policy, "default_effect", "audit") or "audit")
+    return desired
+
+
+def _effective_epm_policy_controls(entry: Mapping[str, Any]) -> list[str] | None:
+    raw_ctrl = entry.get("control", entry.get("controls"))
+    if isinstance(raw_ctrl, list) and raw_ctrl:
+        vals = [str(x).strip().replace("-", "_").lower() for x in raw_ctrl if str(x).strip()]
+        if vals:
+            return vals
+    elif isinstance(raw_ctrl, str) and raw_ctrl.strip():
+        vals = [x.strip().replace("-", "_").lower() for x in raw_ctrl.split(",") if x.strip()]
+        if vals:
+            return vals
+    eff = entry.get("default_effect")
+    if eff not in (None, ""):
+        return [str(eff).strip().lower()]
+    return None
+
+
+def _epm_policy_live_matches(desired: Mapping[str, Any], live_entry: Mapping[str, Any]) -> bool:
+    if _effective_epm_policy_controls(desired) != _effective_epm_policy_controls(live_entry):
+        return False
+    skip_keys = _EPM_POLICY_DOC_KEYS | _EPM_POLICY_CONTROL_KEYS
+    for key, value in desired.items():
+        if key in skip_keys:
+            continue
+        if live_entry.get(key) != value:
+            return False
+    for key, live_val in live_entry.items():
+        if key in skip_keys or key in desired:
+            continue
+        if key in _EPM_POLICY_IMPLICIT_DEFAULTS:
+            if live_val != _EPM_POLICY_IMPLICIT_DEFAULTS[key]:
+                return False
+            continue
+        return False
+    return True
+
+
 def compute_epm_policy_diff(
     manifest: EpmPolicyManifestV1,
     live: Mapping[str, Any] | None,
@@ -241,85 +295,51 @@ def compute_epm_policy_diff(
     manifest_name: str = EPM_POLICY_FAMILY,
     allow_delete: bool = False,
 ) -> list[Change]:
-    """Desired-vs-live diff for ``epm-policy.v1`` offline manifests."""
+    """Desired-vs-live diff for ``epm-policy.v1`` manifests."""
     if live is None:
         live = {}
     changes: list[Change] = []
     seen: set[str] = set()
 
-    for category in manifest.default_policies or []:
-        category_name = str(category)
-        uid_ref = f"default_policies:{category_name}"
-        seen.add(uid_ref)
-        desired = {"category": category_name}
-        live_entry = live.get(uid_ref)
-        if live_entry is None:
-            changes.append(
-                Change(
-                    kind=ChangeKind.CREATE,
-                    uid_ref=uid_ref,
-                    resource_type="epm_default_policy",
-                    title=category_name,
-                    before={},
-                    after=desired,
-                    reason=None,
-                    manifest_name=manifest_name,
-                )
-            )
-        elif desired != live_entry:
-            changes.append(
-                Change(
-                    kind=ChangeKind.UPDATE,
-                    uid_ref=uid_ref,
-                    resource_type="epm_default_policy",
-                    title=category_name,
-                    before=dict(live_entry),
-                    after=desired,
-                    reason=None,
-                    manifest_name=manifest_name,
-                )
-            )
-        else:
-            changes.append(
-                Change(
-                    kind=ChangeKind.NOOP,
-                    uid_ref=uid_ref,
-                    resource_type="epm_default_policy",
-                    title=category_name,
-                    before=dict(live_entry),
-                    after=desired,
-                    reason=None,
-                    manifest_name=manifest_name,
-                )
-            )
-
     for policy in manifest.policies or []:
-        uid_ref = str(getattr(policy, "uid_ref", None) or getattr(policy, "name", ""))
+        policy_name = str(getattr(policy, "name", "") or "")
+        uid_ref = str(getattr(policy, "uid_ref", None) or policy_name)
         seen.add(uid_ref)
         live_entry = live.get(uid_ref)
+        if live_entry is None and policy_name and policy_name in live:
+            live_entry = live.get(policy_name)
+            seen.add(policy_name)
+        desired = _epm_policy_desired_payload(policy)
         if live_entry is None:
             changes.append(
                 Change(
                     kind=ChangeKind.CREATE,
                     uid_ref=uid_ref,
                     resource_type="epm_policy_rule",
-                    title=getattr(policy, "name", uid_ref),
+                    title=policy_name or uid_ref,
                     before={},
-                    after=policy.model_dump(exclude_unset=True),
+                    after=desired,
                     reason=None,
                     manifest_name=manifest_name,
                 )
             )
         else:
-            desired = policy.model_dump(exclude_unset=True)
-            if desired != live_entry:
+            keeper_uid_raw = (
+                live_entry.get("keeper_uid") or live_entry.get("policy_uid")
+                if isinstance(live_entry, Mapping)
+                else None
+            )
+            keeper_uid = str(keeper_uid_raw) if keeper_uid_raw not in (None, "") else None
+            live_dict = dict(live_entry) if isinstance(live_entry, Mapping) else {}
+            if not _epm_policy_live_matches(desired, live_dict):
                 changes.append(
                     Change(
                         kind=ChangeKind.UPDATE,
                         uid_ref=uid_ref,
                         resource_type="epm_policy_rule",
-                        title=getattr(policy, "name", uid_ref),
-                        before=dict(live_entry),
+                        title=policy_name or uid_ref,
+                        keeper_uid=keeper_uid,
+                        before=live_dict,
                         after=desired,
                         reason=None,
                         manifest_name=manifest_name,
@@ -331,8 +351,9 @@ def compute_epm_policy_diff(
                         kind=ChangeKind.NOOP,
                         uid_ref=uid_ref,
                         resource_type="epm_policy_rule",
-                        title=getattr(policy, "name", uid_ref),
-                        before=dict(live_entry),
+                        title=policy_name or uid_ref,
+                        keeper_uid=keeper_uid,
+                        before=live_dict,
                         after=desired,
                         reason=None,
                         manifest_name=manifest_name,
@@ -341,13 +362,18 @@ def compute_epm_policy_diff(
     if allow_delete:
         for uid_ref, live_entry in live.items():
             if uid_ref not in seen:
+                live_dict = dict(live_entry) if isinstance(live_entry, Mapping) else {}
+                keeper_uid_raw = live_dict.get("keeper_uid") or live_dict.get("policy_uid")
                 changes.append(
                     Change(
                         kind=ChangeKind.DELETE,
                         uid_ref=uid_ref,
                         resource_type="epm_policy_rule",
                         title=uid_ref,
-                        before=dict(live_entry),
+                        keeper_uid=str(keeper_uid_raw)
+                        if keeper_uid_raw not in (None, "")
+                        else None,
+                        before=live_dict,
                         after={},
                         reason=None,
                         manifest_name=manifest_name,

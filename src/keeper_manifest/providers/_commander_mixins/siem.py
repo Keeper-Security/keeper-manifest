@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander_handlers.siem import (
     _AUDIT_ALERTS_MODULE,
     _NEXT_ACTION,
@@ -44,7 +45,9 @@ class _SiemMixin:
         def _with_keeper_session_refresh(self, fn: Any) -> Any: ...
 
     def _siem_handler(self) -> SiemHandler:
-        return SiemHandler(get_keeper_params=lambda: self._get_keeper_params())
+        return bind_provider_overrides(
+            SiemHandler(get_keeper_params=lambda: self._get_keeper_params()), self, _SiemMixin
+        )
 
     def apply_siem_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         return self._siem_handler().apply_siem_plan(plan, dry_run=dry_run)

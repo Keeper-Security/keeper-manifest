@@ -29,10 +29,9 @@ from typing import Any
 from keeper_manifest.core.diff import (
     Change,
     ChangeKind,
-    _classify_desired,
+    _classify_desired_records,
     _classify_orphans,
     _field_diff,
-    _index_live,
     _raise_live_record_collisions,
 )
 from keeper_manifest.core.domains.vault._diff_helpers import (
@@ -785,26 +784,13 @@ def compute_vault_diff(
     """
     live_records = _normalise_live_vault_record_types(live_records)
     _raise_live_record_collisions(live_records)
-    by_uid_ref, by_title = _index_live(live_records)
-
-    changes: list[Change] = []
-    matched: set[str] = set()
-
-    for uid_ref, resource_type, title, payload in _desired_vault_records(manifest):
-        live = by_uid_ref.get(uid_ref) or by_title.get((resource_type, title))
-        change = _classify_desired(
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            title=title,
-            payload=payload,
-            live=live,
-            by_title=by_title,
-            adopt=adopt,
-            vault_login_diff=True,
-        )
-        changes.append(change)
-        if change.kind in (ChangeKind.UPDATE, ChangeKind.NOOP) and live is not None:
-            matched.add(live.keeper_uid)
+    changes, matched = _classify_desired_records(
+        _desired_vault_records(manifest),
+        live_records,
+        manifest_name=manifest_name,
+        adopt=adopt,
+        vault_login_diff=True,
+    )
 
     changes.extend(
         _classify_orphans(

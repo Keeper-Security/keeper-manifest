@@ -42,9 +42,12 @@ class SiemHandler:
 
         params = self._get_keeper_params()
         _ensure_enterprise_loaded(params)
+        ordered_changes = _plan_changes(plan)
+        for change in ordered_changes:
+            _preflight_validate_siem_change(change)
         outcomes: list[ApplyOutcome] = []
 
-        for change in _plan_changes(plan):
+        for change in ordered_changes:
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(reason_conflict_outcome(change))
                 continue
@@ -84,6 +87,7 @@ class SiemHandler:
         uid_ref = change.uid_ref or ""
         desired_name = _desired_alert_name(change)
 
+        command_name = "AuditAlertAdd"
         try:
             existing = _list_existing_alerts(mod, params)
             existing_alert = _find_existing_alert(existing, change, desired_name)
@@ -93,6 +97,7 @@ class SiemHandler:
                 mod.AuditAlertAdd().execute(params, **kwargs)
                 action = "created"
             else:
+                command_name = "AuditAlertEdit"
                 keeper_uid = _alert_target(existing_alert)
                 kwargs = _alert_update_kwargs(change, keeper_uid)
                 mod.AuditAlertEdit().execute(params, **kwargs)
@@ -131,7 +136,7 @@ class SiemHandler:
         except Exception as exc:  # noqa: BLE001
             raise CapabilityError.from_command(
                 family="keeper-siem.v1",
-                command="AuditAlertAddCommand",
+                command=command_name,
                 reason=f"audit-alert apply failed: {type(exc).__name__}: {exc}",
                 next_action=_NEXT_ACTION,
                 context={"uid_ref": uid_ref, "name": desired_name},
@@ -146,7 +151,7 @@ class SiemHandler:
         except Exception as exc:  # noqa: BLE001
             raise CapabilityError.from_command(
                 family="keeper-siem.v1",
-                command="AuditAlertDeleteCommand",
+                command="AuditAlertDelete",
                 reason=f"audit-alert delete failed: {type(exc).__name__}: {exc}",
                 next_action=_NEXT_ACTION,
                 context={"uid_ref": uid_ref, "target": target},
@@ -235,20 +240,232 @@ def _ensure_enterprise_loaded(params: Any) -> None:
         ) from exc
 
 
+_FREQUENCY_UNIT_MAP: dict[str, str] = {
+    "event": "event",
+    "events": "event",
+    "e": "event",
+    "minute": "minute",
+    "minutes": "minute",
+    "m": "minute",
+    "hour": "hour",
+    "hours": "hour",
+    "h": "hour",
+    "day": "day",
+    "days": "day",
+    "d": "day",
+}
+_DEFAULT_SINK_BATCH_SIZE = 500
+_DEFAULT_SINK_FLUSH_INTERVAL_SEC = 30
+
+
+def _siem_refuse(change: Change, reason: str) -> CapabilityError:
+    return CapabilityError.from_command(
+        family="keeper-siem.v1",
+        command="AuditAlertAdd",
+        reason=reason,
+        uid_ref=change.uid_ref or "",
+        resource_type=change.resource_type,
+        next_action=(
+            "remove unsupported SIEM controls or use declaration-only non-webhook sinks / "
+            "--provider mock until Keeper Commander adds native support"
+        ),
+    )
+
+
+def _normalise_commander_frequency(raw: Any, *, change: Change | None = None) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return "1:event"
+    if ":" in text:
+        count_part, unit_part = text.split(":", 1)
+        count_text = count_part.strip()
+        unit_text = unit_part.strip().lower()
+        if not count_text.isdigit() or int(count_text) <= 0:
+            err_msg = (
+                f"unsupported SIEM frequency {raw!r}: count must be a positive integer "
+                "(expected [N:]event|minute|hour|day)"
+            )
+            if change is not None:
+                raise _siem_refuse(change, err_msg)
+            raise CapabilityError(reason=err_msg, next_action=_NEXT_ACTION)
+        count = int(count_text)
+    else:
+        count = 1
+        unit_text = text.lower()
+
+    norm_unit = _FREQUENCY_UNIT_MAP.get(unit_text)
+    if norm_unit is None:
+        err_msg = (
+            f"unsupported SIEM frequency {raw!r}: unit {unit_text!r} is not supported by "
+            "Commander AuditAlertAdd/AuditAlertEdit (expected [N:]event|minute|hour|day)"
+        )
+        if change is not None:
+            raise _siem_refuse(change, err_msg)
+        raise CapabilityError(reason=err_msg, next_action=_NEXT_ACTION)
+    return f"{count}:{norm_unit}"
+
+
+def _collect_event_list(payload: Mapping[str, Any]) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    sources: list[Any] = [
+        payload.get("audit_events"),
+        payload.get("include_events"),
+    ]
+    filter_block = payload.get("filter")
+    if isinstance(filter_block, Mapping):
+        sources.append(filter_block.get("event_types"))
+        sources.append(filter_block.get("include_events"))
+    for src in sources:
+        if not isinstance(src, list | tuple | set):
+            continue
+        for item in src:
+            ev = str(item or "").strip()
+            if ev and ev not in seen:
+                seen.add(ev)
+                ordered.append(ev)
+    return ordered
+
+
+def _preflight_validate_siem_change(change: Change) -> None:
+    """Fail closed before any writes when a SIEM change declares unpersisted controls."""
+    if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
+        return
+    if change.resource_type not in ("siem_sink", "siem_alert"):
+        return
+
+    payload = change.after or {}
+    merged = {**(change.before or {}), **payload}
+    if change.resource_type == "siem_sink":
+        sink_type = str(merged.get("type") or "").strip().lower()
+        if sink_type != "webhook":
+            # Non-webhook sinks are explicit declaration-only catalogue no-ops.
+            return
+
+    uid_label = change.uid_ref or change.title or change.resource_type
+
+    for auth_key in ("token", "auth_header", "headers"):
+        if payload.get(auth_key) not in (None, "", {}, []):
+            raise _siem_refuse(
+                change,
+                f"{uid_label}: custom webhook {auth_key!r} cannot be persisted by Commander "
+                "AuditAlertRecipients (only server-generated tokens via generate_token are supported)",
+            )
+
+    filter_block = payload.get("filter")
+    filter_map = filter_block if isinstance(filter_block, Mapping) else {}
+
+    for sev_key in ("severity", "severity_min"):
+        if payload.get(sev_key) not in (None, "") or filter_map.get(sev_key) not in (None, ""):
+            raise _siem_refuse(
+                change,
+                f"{uid_label}: {sev_key!r} filtering is not supported by Commander audit-alert rules",
+            )
+
+    if payload.get("exclude_events") or filter_map.get("exclude_events"):
+        raise _siem_refuse(
+            change,
+            f"{uid_label}: 'exclude_events' is not supported by Commander audit-alert rules "
+            "(use 'audit_events' / 'include_events' allowlists instead)",
+        )
+
+    if payload.get("tls_verify") is False:
+        raise _siem_refuse(
+            change,
+            f"{uid_label}: 'tls_verify=False' is not supported directly; use recipient "
+            "'cert_errors: ignore' if unverified TLS certificates must be permitted",
+        )
+    if payload.get("tls_verify") is True and payload.get("cert_errors") == "ignore":
+        raise _siem_refuse(
+            change,
+            f"{uid_label}: conflicting TLS settings ('tls_verify=True' with 'cert_errors=ignore')",
+        )
+
+    if change.resource_type == "siem_sink":
+        if "batch_size" in payload and (
+            change.kind is ChangeKind.UPDATE or payload["batch_size"] != _DEFAULT_SINK_BATCH_SIZE
+        ):
+            raise _siem_refuse(
+                change,
+                f"{uid_label}: custom 'batch_size' ({payload['batch_size']}) cannot be enforced by "
+                "Commander audit-alert webhooks",
+            )
+        if "flush_interval_sec" in payload and (
+            change.kind is ChangeKind.UPDATE
+            or payload["flush_interval_sec"] != _DEFAULT_SINK_FLUSH_INTERVAL_SEC
+        ):
+            raise _siem_refuse(
+                change,
+                f"{uid_label}: custom 'flush_interval_sec' ({payload['flush_interval_sec']}) cannot "
+                "be enforced by Commander audit-alert webhooks",
+            )
+    else:
+        if payload.get("batch_size") is not None:
+            raise _siem_refuse(
+                change,
+                f"{uid_label}: 'batch_size' cannot be enforced by Commander audit-alert rules",
+            )
+        if payload.get("flush_interval_sec") is not None:
+            raise _siem_refuse(
+                change,
+                f"{uid_label}: 'flush_interval_sec' cannot be enforced by Commander audit-alert rules",
+            )
+
+    if payload.get("flush_interval_seconds") is not None:
+        raise _siem_refuse(
+            change,
+            f"{uid_label}: 'flush_interval_seconds' cannot be enforced by Commander audit-alert rules",
+        )
+
+    if "frequency" in payload and payload["frequency"] is not None:
+        _normalise_commander_frequency(payload["frequency"], change=change)
+
+    recipients = payload.get("recipients")
+    if isinstance(recipients, list):
+        for rec in recipients:
+            if not isinstance(rec, Mapping):
+                continue
+            for auth_key in ("token", "auth_header", "headers"):
+                if rec.get(auth_key) not in (None, "", {}, []):
+                    raise _siem_refuse(
+                        change,
+                        f"{uid_label}: recipient {auth_key!r} cannot be persisted by Commander "
+                        "AuditAlertRecipients",
+                    )
+            if rec.get("tls_verify") is False:
+                raise _siem_refuse(
+                    change,
+                    f"{uid_label}: recipient 'tls_verify=False' is not supported; use "
+                    "'cert_errors: ignore' on the webhook recipient",
+                )
+
+
 def _sink_to_alert_change(change: Change) -> Change:
     """Translate a webhook ``siem_sink`` change into an audit-alert change."""
     source = change.before if change.kind is ChangeKind.DELETE else change.after
     name = str(source.get("name") or change.title or change.uid_ref or "")
-    alert_payload: dict[str, Any] = {"name": name}
+    alert_payload: dict[str, Any] = {}
+    if change.kind is ChangeKind.CREATE or "name" in source:
+        alert_payload["name"] = name
+    if "frequency" in source and source["frequency"] is not None:
+        alert_payload["frequency"] = _normalise_commander_frequency(
+            source["frequency"], change=change
+        )
+    if "active" in source and source["active"] is not None:
+        alert_payload["active"] = bool(source["active"])
     endpoint = source.get("endpoint")
     if endpoint:
         recipient: dict[str, Any] = {"type": "webhook", "endpoint": str(endpoint)}
+        if source.get("http_body"):
+            recipient["http_body"] = source["http_body"]
+        if source.get("cert_errors"):
+            recipient["cert_errors"] = source["cert_errors"]
+        if source.get("generate_token"):
+            recipient["generate_token"] = bool(source["generate_token"])
         alert_payload["recipients"] = [recipient]
-    filter_block = source.get("filter")
-    if isinstance(filter_block, Mapping):
-        events = [str(event) for event in filter_block.get("event_types") or [] if event]
-        if events:
-            alert_payload["audit_events"] = events
+    events = _collect_event_list(source)
+    if events:
+        alert_payload["audit_events"] = events
     before_payload = {"name": name} if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) else {}
     return Change(
         kind=change.kind,
@@ -318,12 +535,13 @@ def _alert_target(row: dict[str, Any]) -> str:
 
 def _alert_create_kwargs(change: Change, desired_name: str) -> dict[str, Any]:
     payload = change.after
+    raw_freq = payload.get("frequency", "1:event")
     kwargs: dict[str, Any] = {
         "name": desired_name,
-        "frequency": payload.get("frequency", "1:event"),
+        "frequency": _normalise_commander_frequency(raw_freq, change=change),
         "active": "on" if payload.get("active", True) else "off",
     }
-    events = payload.get("audit_events") or []
+    events = _collect_event_list(payload)
     if events:
         kwargs["audit_event"] = list(events)
     return kwargs
@@ -335,9 +553,16 @@ def _alert_update_kwargs(change: Change, target: str) -> dict[str, Any]:
     if "name" in payload:
         kwargs["name"] = payload["name"]
     if "frequency" in payload:
-        kwargs["frequency"] = payload["frequency"]
-    if "audit_events" in payload:
-        kwargs["audit_event"] = list(payload.get("audit_events") or [])
+        kwargs["frequency"] = _normalise_commander_frequency(payload["frequency"], change=change)
+    if (
+        "audit_events" in payload
+        or "include_events" in payload
+        or (
+            isinstance(payload.get("filter"), Mapping)
+            and ("event_types" in payload["filter"] or "include_events" in payload["filter"])
+        )
+    ):
+        kwargs["audit_event"] = _collect_event_list(payload)
     if "active" in payload:
         kwargs["active"] = "on" if payload["active"] else "off"
     return kwargs

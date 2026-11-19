@@ -122,6 +122,21 @@ class IntegrationsHandler:
                 "integration",
             ),
         )
+        mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+        settings = getattr(mod, "AuditSettingMixin", None)
+        if settings is not None:
+            enriched = []
+            for row in alert_rows:
+                target = str(row.get("id") or row.get("alertUid") or row.get("name") or "")
+
+                def read_detail(selected_target: str = target) -> Any:
+                    return settings.get_alert_configuration(
+                        self._get_keeper_params(), selected_target
+                    )
+
+                detail = self._with_keeper_session_refresh(read_detail)
+                enriched.append({**row, "recipients": detail.get("recipients", [])})
+            alert_rows = enriched
         desired = _manifest_rows(manifest_source)
         return {
             "audit_alerts": _index_rows(
@@ -315,6 +330,58 @@ class IntegrationsHandler:
     # Private apply helpers
     # ------------------------------------------------------------------
 
+    def _email_recipient_updates(
+        self, change: Change, payload: Mapping[str, Any], alert_name: str
+    ) -> list[dict[str, Any]]:
+        if change.kind is not ChangeKind.UPDATE or "notify_emails" not in payload:
+            return []
+        mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+        alert = mod.AuditSettingMixin.get_alert_configuration(self._get_keeper_params(), alert_name)
+        current = {
+            str(row.get("email")): row
+            for row in alert.get("recipients", [])
+            if row.get("email") and row.get("name") == row.get("email")
+        }
+        desired = set(payload.get("notify_emails") or [])
+        operations = [
+            {"target": alert_name, "action": "delete", "recipient": str(row["id"])}
+            for email, row in current.items()
+            if email not in desired
+        ]
+        operations.extend(
+            {"target": alert_name, "action": "add", "name": email, "email": email}
+            for email in sorted(desired - current.keys())
+        )
+        return operations
+
+    def _webhook_recipient_updates(
+        self, change: Change, payload: Mapping[str, Any], target: str
+    ) -> list[dict[str, Any]]:
+        if change.kind is not ChangeKind.UPDATE or not {"webhook_url", "cert_errors"}.intersection(
+            change.after or {}
+        ):
+            return []
+        mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+        alert = mod.AuditSettingMixin.get_alert_configuration(self._get_keeper_params(), target)
+        matches = [
+            row
+            for row in alert.get("recipients", [])
+            if row.get("name") == alert.get("name") and isinstance(row.get("webhook"), Mapping)
+        ]
+        if len(matches) > 1:
+            raise CapabilityError(
+                reason="alert webhook recipient identity is ambiguous", uid_ref=change.uid_ref
+            )
+        kwargs = {"target": target, "action": "edit" if matches else "add"}
+        if matches:
+            kwargs["recipient"] = str(matches[0]["id"])
+        else:
+            kwargs["name"] = str(alert.get("name") or change.title)
+        for source, dest in (("webhook_url", "webhook"), ("cert_errors", "cert_errors")):
+            if source in change.after:
+                kwargs[dest] = change.after[source]
+        return [kwargs]
+
     def _apply_event_route(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         payload = _payload_for(change)
         alert_name = _alert_name(change, payload)
@@ -332,11 +399,15 @@ class IntegrationsHandler:
             )
             return _applied(change, "delete", alert_name, kwargs)
 
+        recipient_updates = (
+            [] if dry_run else self._webhook_recipient_updates(change, payload, alert_name)
+        )
         kwargs = _audit_alert_kwargs(change, payload)
         command_name = "AuditAlertAdd" if change.kind is ChangeKind.CREATE else "AuditAlertEdit"
         if command_name == "AuditAlertEdit":
             kwargs["target"] = alert_name
-            kwargs.pop("name", None)
+            if "name" not in (change.after or {}):
+                kwargs.pop("name", None)
         if dry_run:
             return _would(
                 change,
@@ -367,6 +438,15 @@ class IntegrationsHandler:
                 failure_label="keeper-integrations-events.v1 recipient add",
                 next_action="upgrade keepercommander to a version that ships audit-alert commands",
             )
+        for recip_kwargs in recipient_updates:
+            self._run_command(
+                module_name=_AUDIT_ALERTS_MODULE,
+                command_name="AuditAlertRecipients",
+                kwargs=recip_kwargs,
+                change=change,
+                failure_label="webhook recipient reconciliation",
+                next_action="verify the alert recipient configuration",
+            )
         return _applied(
             change, "create" if change.kind is ChangeKind.CREATE else "update", alert_name, kwargs
         )
@@ -388,12 +468,29 @@ class IntegrationsHandler:
             )
             return _applied(change, "delete", alert_name, kwargs)
 
-        kwargs = {
-            "name": alert_name,
-            "frequency": "1:event",
-            "audit_event": list(payload.get("event_types") or []),
-            "active": "on",
-        }
+        recipient_updates = (
+            [] if dry_run else self._email_recipient_updates(change, payload, alert_name)
+        )
+        kwargs = (
+            {
+                "name": alert_name,
+                "frequency": str(payload.get("frequency") or "1:event"),
+                "audit_event": list(payload.get("event_types") or []),
+                "active": "on" if payload.get("active", True) else "off",
+            }
+            if change.kind is ChangeKind.CREATE
+            else {"target": alert_name}
+        )
+        if change.kind is ChangeKind.UPDATE:
+            for source, dest in (
+                ("name", "name"),
+                ("event_types", "audit_event"),
+                ("frequency", "frequency"),
+            ):
+                if source in (change.after or {}):
+                    kwargs[dest] = change.after[source]
+            if "active" in (change.after or {}):
+                kwargs["active"] = "on" if change.after["active"] else "off"
         command_name = "AuditAlertAdd" if change.kind is ChangeKind.CREATE else "AuditAlertEdit"
         if command_name == "AuditAlertEdit":
             kwargs["target"] = alert_name
@@ -428,6 +525,15 @@ class IntegrationsHandler:
                     failure_label="keeper-integrations-events.v1 recipient add",
                     next_action="upgrade keepercommander to a version that ships audit-alert commands",
                 )
+        for recip_kwargs in recipient_updates:
+            self._run_command(
+                module_name=_AUDIT_ALERTS_MODULE,
+                command_name="AuditAlertRecipients",
+                kwargs=recip_kwargs,
+                change=change,
+                failure_label="recipient reconciliation",
+                next_action="verify the alert recipient configuration",
+            )
         return _applied(
             change, "create" if change.kind is ChangeKind.CREATE else "update", alert_name, kwargs
         )
@@ -592,16 +698,15 @@ class IntegrationsHandler:
 
         if change.kind is ChangeKind.CREATE:
             automator_name = str(payload.get("name") or change.title)
-            kwargs = {
-                "name": automator_name,
-                "node": str(payload["node_id"]),
-            }
+            create_kwargs: dict[str, Any] = {"name": automator_name}
+            if payload.get("node_id") is not None:
+                create_kwargs["node"] = str(payload["node_id"])
             if dry_run:
-                return _would(change, "automator_create", kwargs)
+                return _would(change, "automator_create", create_kwargs)
             self._run_command(
                 module_name=_AUTOMATOR_MODULE,
                 command_name="AutomatorCreateCommand",
-                kwargs=kwargs,
+                kwargs=create_kwargs,
                 change=change,
                 failure_label="keeper-integrations-identity.v1 automator create",
                 next_action="upgrade keepercommander to a version that ships automator commands",
@@ -616,7 +721,7 @@ class IntegrationsHandler:
                     failure_label="keeper-integrations-identity.v1 automator edit",
                     next_action="upgrade keepercommander to a version that ships automator commands",
                 )
-            return _applied(change, "create", automator_name, kwargs)
+            return _applied(change, "create", automator_name, create_kwargs)
 
         kwargs = _automator_edit_kwargs(target=target, payload=payload)
         if dry_run:
@@ -1011,11 +1116,19 @@ def _payload_for(change: Change) -> dict[str, Any]:
 
 
 def _alert_name(change: Change, payload: Mapping[str, Any]) -> str:
-    return str(payload.get("name") or change.uid_ref or change.keeper_uid or change.title)
+    if change.kind is not ChangeKind.CREATE:
+        return str(
+            change.keeper_uid
+            or (change.before or {}).get("name")
+            or change.title
+            or payload.get("name")
+            or change.uid_ref
+        )
+    return str(payload.get("name") or change.title or change.uid_ref)
 
 
 def _audit_alert_kwargs(change: Change, payload: Mapping[str, Any]) -> dict[str, Any]:
-    kwargs: dict[str, Any] = {"name": _alert_name(change, payload)}
+    kwargs: dict[str, Any] = {"name": str(payload.get("name") or _alert_name(change, payload))}
     frequency = payload.get("frequency")
     if frequency:
         kwargs["frequency"] = str(frequency)
@@ -1321,8 +1434,27 @@ def _normalise_events_alert_row(
     desired_row = _find_desired_by_name(desired.get("event_routes") or [], name)
     if desired_row is None:
         desired_row = _find_desired_by_name(desired.get("audit_alerts") or [], name)
-    out = dict(desired_row or {})
-    out.setdefault("uid_ref", name or str(row.get("id") or ""))
+    out: dict[str, Any] = {
+        "uid_ref": str((desired_row or {}).get("uid_ref") or name or row.get("id") or "")
+    }
+    if isinstance(row.get("recipients"), list):
+        out["notify_emails"] = sorted(
+            str(recipient["email"])
+            for recipient in row["recipients"]
+            if isinstance(recipient, Mapping) and recipient.get("email")
+        )
+        webhooks = [
+            recipient
+            for recipient in row["recipients"]
+            if isinstance(recipient, Mapping)
+            and recipient.get("name") == name
+            and isinstance(recipient.get("webhook"), Mapping)
+        ]
+        if len(webhooks) == 1:
+            out["webhook_url"] = webhooks[0]["webhook"].get("url")
+            out["cert_errors"] = (
+                "ignore" if webhooks[0]["webhook"].get("allowUnverifiedCertificate") else "enforce"
+            )
     out["name"] = name or str(out.get("name") or out.get("uid_ref") or "")
     keeper_uid = _first_present(row, "keeper_uid", "id", "alert_id", "alertUid", "alert_uid")
     if keeper_uid is not None:
