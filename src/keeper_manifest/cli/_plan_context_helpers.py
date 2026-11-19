@@ -35,7 +35,7 @@ from keeper_manifest.core import (
     vault_record_apply_order,
 )
 from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
-from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.interfaces import LiveRecord, ObservedSnapshot
 from keeper_manifest.core.ksm_graph import ksm_apply_order
 from keeper_manifest.core.manifest import load_declarative_manifest_document, read_manifest_document
 from keeper_manifest.core.models_agent_kit import AgentKitManifestV1
@@ -307,7 +307,8 @@ class _PlanLiveState:
     live_scim_endpoints: dict[str, Any] = field(default_factory=dict)
     live_tunnel_configs: dict[str, Any] = field(default_factory=dict)
     live_connection_profiles: dict[str, Any] = field(default_factory=dict)
-    live_gateway_ha: dict[str, Any] = field(default_factory=dict)
+    live_gateway_ha: dict[str, Any] | None = None
+    live_gateway_ha_observation: ObservedSnapshot[Any] | None = None
     live_privileged_access: dict[str, Any] = field(default_factory=dict)
     live_pam_extended: dict[str, Any] = field(default_factory=dict)
     live_keeper_drive: dict[str, Any] = field(default_factory=dict)
@@ -793,6 +794,7 @@ _PLAN_ORDER_BUILDERS: list[tuple[str, Callable[[click.Context, _PlanManifestSlot
     ("terraform", _plan_order_terraform),
     ("k8s_eso", _plan_order_k8s_eso),
     ("siem", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "siem")),
+    ("email", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "email")),
     ("privileged_access", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "privileged_access")),
     ("nhi", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "nhi")),
     ("ai_agent", lambda ctx, s: _plan_order_uid_ref_iter(ctx, s, "ai_agent")),
@@ -1143,6 +1145,55 @@ def _live_discover_siem(
     state.live_siem_alerts = _discover_plan_siem_alerts(ctx, provider, slots)
 
 
+def _live_discover_gateway_ha(
+    _ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    state: _PlanLiveState,
+    _manifest_name: str,
+) -> None:
+    assert slots.gateway_ha is not None
+    discover = getattr(provider, "discover_gateway_ha", None)
+    if discover is None:
+        state.live_gateway_ha = None
+        state.live_gateway_ha_observation = None
+        return
+    try:
+        setattr(provider, "_last_gateway_ha_observation", None)
+    except (AttributeError, TypeError):
+        pass
+    try:
+        snapshot = discover(slots.gateway_ha)
+    except CapabilityError as exc:
+        _echo_capability_error("discovery failed", exc)
+        sys.exit(EXIT_CAPABILITY)
+    if not isinstance(snapshot, Mapping):
+        bad_state_err = CapabilityError.from_command(
+            family="gateway-ha.v1",
+            command="pam gateway list",
+            reason=(
+                "gateway-ha.v1 live discovery returned malformed state "
+                f"(expected mapping, got {type(snapshot).__name__})"
+            ),
+            resource_type="gateway_ha_cluster",
+            next_action="verify Keeper Commander gateway discovery support and retry",
+        )
+        _echo_capability_error("discovery failed", bad_state_err)
+        sys.exit(EXIT_CAPABILITY)
+    normalized = dict(snapshot)
+    state.live_gateway_ha = normalized
+    obs = getattr(provider, "_last_gateway_ha_observation", None)
+    if isinstance(obs, ObservedSnapshot):
+        state.live_gateway_ha_observation = obs
+    else:
+        state.live_gateway_ha_observation = ObservedSnapshot(
+            items=normalized,
+            status="complete",
+            verified_empty=(len(normalized) == 0),
+            source="provider:discover_gateway_ha",
+        )
+
+
 def _live_discover_generic(
     ctx: click.Context,
     provider: Any,
@@ -1232,10 +1283,7 @@ _PLAN_LIVE_DISCOVERY_BUILDERS: list[tuple[str, _PlanLiveDiscoveryHandler]] = [
             "discover_connection_profile_m",
         ),
     ),
-    (
-        "gateway_ha",
-        _plan_live_optional_handler("gateway_ha", "live_gateway_ha", "discover_gateway_ha"),
-    ),
+    ("gateway_ha", _live_discover_gateway_ha),
     (
         "privileged_access",
         _plan_live_optional_handler(

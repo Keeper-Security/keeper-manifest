@@ -85,3 +85,67 @@ def test_list_records_inline_yaml(tmp_path, monkeypatch) -> None:
     assert payload["redacted"] is True
     assert len(payload["records"]) == 1
     assert payload["records"][0]["uid"] == "rec.test"
+
+
+def test_b2_07_declarative_uid_ref_and_keeper_uid_records_do_not_collapse(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """B2-07: keeper-vault.v1 records with uid_ref/keeper_uid must resolve distinct IDs across MCP tools."""
+    import yaml
+
+    manifest = {
+        "schema": "keeper-vault.v1",
+        "principals": [{"uid": "p.ops", "name": "Ops Engineer", "kind": "user"}],
+        "records": [
+            {
+                "uid_ref": "db.primary",
+                "title": "Primary DB",
+                "type": "login",
+                "grants": {"users": ["p.ops"]},
+            },
+            {
+                "keeper_uid": "KeeperUidSecondary0001",
+                "title": "Secondary API",
+                "type": "login",
+                "grants": {"users": ["p.ops"]},
+            },
+        ],
+    }
+    manifest_path = tmp_path / "vault.yaml"
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(tmp_path))
+
+    listed = call_tool("keeper-manifest.list_records", {"manifest_path": str(manifest_path)})
+    assert [r["uid"] for r in listed["records"]] == ["db.primary", "KeeperUidSecondary0001"]
+
+    inspected_a = call_tool(
+        "keeper-manifest.inspect_record",
+        {"manifest_path": str(manifest_path), "record_uid": "db.primary"},
+    )
+    assert inspected_a["uid"] == "db.primary"
+    assert inspected_a["title"] == "Primary DB"
+
+    inspected_b = call_tool(
+        "keeper-manifest.inspect_record",
+        {"manifest_path": str(manifest_path), "record_uid": "KeeperUidSecondary0001"},
+    )
+    assert inspected_b["uid"] == "KeeperUidSecondary0001"
+    assert inspected_b["title"] == "Secondary API"
+
+    blast = call_tool(
+        "keeper-manifest.blast_radius",
+        {"manifest_path": str(manifest_path), "record_uid": "db.primary"},
+    )
+    assert blast["record"]["uid"] == "db.primary"
+
+    rotated = call_tool(
+        "keeper-manifest.propose_rotation",
+        {
+            "manifest_path": str(manifest_path),
+            "record_uid": "KeeperUidSecondary0001",
+            "reason": "scheduled",
+        },
+    )
+    assert rotated["applied"] is False
+    assert rotated["plan_object"]["record_uid"] == "KeeperUidSecondary0001"

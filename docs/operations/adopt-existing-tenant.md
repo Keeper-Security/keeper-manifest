@@ -55,18 +55,17 @@ keeper-manifest --provider commander import manifests/prod-pam.yaml
 
 ### Finding what is not managed yet
 
-`discover` scans the live tenant for unmanaged PAM resources and emits ready-to-edit manifest stubs.
+`discover` converts a previously exported, live-shaped PAM JSON file into manifest stubs. It runs offline with the mock provider; it does not scan a live tenant. Export your PAM project first using the Commander export workflow.
 
 ```bash
-keeper-manifest discover -o manifests/unmanaged-stubs.yaml
-keeper-manifest discover --resource-types pamMachine,pamDatabase --json
+keeper-manifest --provider mock discover --input project.json --output manifests/unmanaged-stubs.yaml
 ```
 
 ### The whole flow
 
 ```bash
 keeper-manifest export project.json -o manifests/prod-pam.yaml
-keeper-manifest discover -o manifests/unmanaged-stubs.yaml
+keeper-manifest --provider mock discover --input project.json --output manifests/unmanaged-stubs.yaml
 keeper-manifest --provider commander import manifests/prod-pam.yaml --dry-run
 keeper-manifest --provider commander import manifests/prod-pam.yaml
 keeper-manifest --provider commander plan manifests/prod-pam.yaml

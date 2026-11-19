@@ -5,9 +5,11 @@ See :mod:`keeper_manifest.auth` for the module-level rationale.
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import logging
 import os
+import stat
 import time
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
@@ -405,6 +407,19 @@ class EnvLoginHelper:
             )
 
         if has_pre_auth:
+            requested_email = os.environ.get("KEEPER_EMAIL", "").strip()
+            cached_email = str(config_dict["user"])
+            if requested_email and requested_email.casefold() != cached_email.casefold():
+                raise CapabilityError(
+                    reason=(
+                        f"KEEPER_EMAIL requests {requested_email!r}, but the Commander "
+                        f"config is authorized for {cached_email!r}"
+                    ),
+                    next_action=(
+                        "select a Commander config for the requested account with KEEPER_CONFIG, "
+                        "or unset KEEPER_EMAIL only when the cached account is intended"
+                    ),
+                )
             creds = {
                 "email": config_dict["user"],
                 "password": config_dict.get("password") or os.environ.get("KEEPER_PASSWORD") or "",
@@ -648,25 +663,56 @@ def load_helper_from_path(path: str | Path) -> LoginHelper:
     either as module-level functions or on an instance named ``helper``.
     """
     candidate = Path(path)
+    if not hasattr(os, "getuid") or not hasattr(os, "O_NOFOLLOW"):
+        raise CapabilityError(
+            reason="login helper file trust checks are unsupported on this platform",
+            next_action="use the built-in login helper instead",
+        )
     if not candidate.is_file():
         raise CapabilityError(
             reason=f"login helper path not found: {candidate}",
             next_action="correct KEEPER_MANIFEST_LOGIN_HELPER or drop it to use EnvLoginHelper",
         )
-    stat_result = candidate.stat()
-    if stat_result.st_mode & 0o022:
-        raise CapabilityError(
-            reason=f"login helper {candidate} is group/world-writable; refusing to execute",
-            next_action="chmod go-w the helper file",
-        )
-    spec = importlib.util.spec_from_file_location("_keeper_manifest_user_helper", candidate)
+    allowed_owners = {0, os.getuid()}
+    if candidate.is_symlink() and candidate.lstat().st_uid not in allowed_owners:
+        raise CapabilityError(reason="login helper symlink has an untrusted owner")
+    resolved = candidate.resolve(strict=True)
+    try:
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if info.st_uid not in allowed_owners:
+                raise CapabilityError(
+                    reason="login helper is not owned by the current user or root"
+                )
+            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+                raise CapabilityError(
+                    reason=f"login helper {candidate} is group/world-writable or not a regular file; refusing to execute",
+                    next_action="chmod go-w the helper file",
+                )
+            source_bytes = handle.read(1_048_577)
+            if len(source_bytes) > 1_048_576:
+                raise CapabilityError(reason="login helper exceeds the 1 MiB limit")
+    except OSError as exc:
+        raise CapabilityError(reason="login helper could not be read safely") from exc
+
+    class CheckedHelperLoader(importlib.machinery.SourceFileLoader):
+        def get_code(self, fullname: str) -> Any:
+            # Never reopen the path or a bytecode cache after descriptor checks.
+            return self.source_to_code(source_bytes, str(resolved))
+
+    loader = CheckedHelperLoader("_keeper_manifest_user_helper", str(resolved))
+    spec = importlib.util.spec_from_file_location(
+        "_keeper_manifest_user_helper", resolved, loader=loader
+    )
     if spec is None or spec.loader is None:
         raise CapabilityError(
             reason=f"cannot load login helper from {candidate}",
             next_action="ensure the file is a valid importable Python module",
         )
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Standard import machinery executes only the descriptor-validated source.
+    loader.exec_module(module)
 
     helper = getattr(module, "helper", module)
     if not (hasattr(helper, "load_keeper_creds") and hasattr(helper, "keeper_login")):

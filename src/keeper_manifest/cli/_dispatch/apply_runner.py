@@ -6,12 +6,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core import CapabilityError
+from keeper_manifest.core.capabilities import (
+    DISPATCH_ATTR_TO_FAMILY,
+    get_family_descriptor,
+    require_static_family_support,
+)
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.models_enterprise_api_key import ENTERPRISE_API_KEY_FAMILY
 from keeper_manifest.core.models_msp_target_admin_bootstrap import (
     MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY,
 )
-from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.outcome_helpers import assert_outcomes_postconditions
+from keeper_manifest.core.planner import Plan, PreparedPlan
 from keeper_manifest.providers.k8s_eso_provider import K8sEsoProvider
 from keeper_manifest.providers.terraform_provider import TerraformProvider
 
@@ -121,17 +127,70 @@ def _missing_apply_method_error(
     *,
     provider_name: str,
 ) -> CapabilityError:
-    capability_name, next_action = _APPLY_REQUIRED_CAPABILITIES[attr]
+    if attr in _APPLY_REQUIRED_CAPABILITIES:
+        capability_name, next_action = _APPLY_REQUIRED_CAPABILITIES[attr]
+        return CapabilityError(
+            reason=f"provider {provider_name!r} has no {capability_name} apply support",
+            next_action=next_action,
+        )
+    family_id = DISPATCH_ATTR_TO_FAMILY.get(attr, attr)
+    desc = get_family_descriptor(family_id)
     return CapabilityError(
-        reason=f"provider {provider_name!r} has no {capability_name} apply support",
-        next_action=next_action,
+        reason=f"provider {provider_name!r} has no {family_id} apply support",
+        next_action=(
+            (desc.refusal_next_action if desc is not None else None)
+            or f"use `--provider commander` for {family_id} apply or `--provider mock` for offline simulation"
+        ),
     )
 
 
-def _dispatch_apply_plan(
+def _dispatch_apply_plan_bound(
     bundle: PlanLoadBundle,
     provider: Any,
-    plan_obj: Plan,
+    plan_obj: Plan | PreparedPlan,
+    *,
+    provider_name: str,
+    manifest_path: Path,
+    dry_run: bool,
+    manifest_workdir: Path | None = None,
+) -> list[ApplyOutcome]:
+    if isinstance(plan_obj, PreparedPlan):
+        context_fn = getattr(provider, "_context_identity_for_params", None)
+        plan_obj.assert_ready_for_apply(
+            dry_run=dry_run,
+            expected_manifest_name=bundle.manifest_name,
+            expected_context=context_fn() if callable(context_fn) else None,
+        )
+    if isinstance(plan_obj, PreparedPlan):
+        from keeper_manifest.providers.mock import MockProvider
+
+        if isinstance(provider, MockProvider) or (
+            getattr(bundle, "gateway_ha", None) is None and provider_name != "service"
+        ):
+            if any(step.bound_target_uid for step in plan_obj.steps):
+                raise CapabilityError(
+                    reason="native Plan bridge cannot enforce prepared bound target UIDs; refusing before effects"
+                )
+            # Nonremote compatibility adapter. Native prepared pilots retain
+            # the original PreparedPlan and its bound target guards.
+            plan_obj = plan_obj.to_plan()
+    outcomes = _dispatch_apply_plan_unchecked(
+        bundle,
+        provider,
+        plan_obj,
+        provider_name=provider_name,
+        manifest_path=manifest_path,
+        dry_run=dry_run,
+        manifest_workdir=manifest_workdir,
+    )
+    assert_outcomes_postconditions(outcomes, dry_run=dry_run)
+    return outcomes
+
+
+def _dispatch_apply_plan_unchecked(
+    bundle: PlanLoadBundle,
+    provider: Any,
+    plan_obj: Plan | PreparedPlan,
     *,
     provider_name: str,
     manifest_path: Path,
@@ -140,6 +199,29 @@ def _dispatch_apply_plan(
 ) -> list[ApplyOutcome]:
     # manifest_workdir is the source manifest's directory; manifest_path may point to a
     # resolved temp file (SEC-002) in the OS temp dir when credential refs were present.
+    if provider_name != "mock":
+        runtime_profile = (
+            provider.commander_capability_profile()
+            if (provider_name == "commander" and hasattr(provider, "commander_capability_profile"))
+            else None
+        )
+        for slot_attr, family_id in DISPATCH_ATTR_TO_FAMILY.items():
+            slot_val = getattr(bundle, slot_attr, None)
+            if slot_val is None:
+                continue
+            require_static_family_support(provider_name, family_id, "apply")
+            if runtime_profile is not None:
+                decision = runtime_profile.evaluate_family(
+                    family_id,
+                    "apply",
+                    manifest=slot_val,
+                )
+                if not decision.supported:
+                    raise CapabilityError(
+                        reason=decision.reason or f"provider 'commander' cannot apply {family_id}",
+                        next_action=decision.next_action or "install keepercommander>=18.0.0,<19",
+                    )
+
     workdir = manifest_workdir or manifest_path.parent
     registry = DispatchRegistry()
     for attr in registry.apply_order:
@@ -149,15 +231,20 @@ def _dispatch_apply_plan(
         if attr == "k8s_eso":
             if provider_name == "mock":
                 return provider.apply_plan(plan_obj, dry_run=dry_run)
-            return K8sEsoProvider().apply_plan(plan_obj, dry_run=dry_run)
+            return K8sEsoProvider().apply_plan(
+                plan_obj.to_plan() if isinstance(plan_obj, PreparedPlan) else plan_obj,
+                dry_run=dry_run,
+            )
         if attr == "terraform":
             if provider_name == "mock":
                 return provider.apply_plan(plan_obj, dry_run=dry_run)
             return TerraformProvider(workdir=workdir).apply_plan(
-                plan_obj,
+                plan_obj.to_plan() if isinstance(plan_obj, PreparedPlan) else plan_obj,
                 dry_run=dry_run,
             )
 
+        if isinstance(plan_obj, Plan):
+            plan_obj._mock_target_mc = getattr(manifest, "target_mc", None) or ""  # type: ignore[attr-defined]
         method_name = registry.apply_dispatch[attr]
         if attr in _APPLY_REQUIRED_CAPABILITIES and not hasattr(provider, method_name):
             raise _missing_apply_method_error(attr, provider_name=provider_name)
@@ -174,3 +261,117 @@ def _dispatch_apply_plan(
             return method(plan_obj, manifest, dry_run=dry_run)
         return method(plan_obj, dry_run=dry_run)
     return provider.apply_plan(plan_obj, dry_run=dry_run)
+
+
+def _dispatch_apply_plan_for_context(
+    bundle: Any,
+    provider: Any,
+    plan_obj: Any,
+    *,
+    provider_name: Any,
+    manifest_path: Any,
+    dry_run: Any,
+    manifest_workdir: Any = None,
+) -> Any:
+    import click
+
+    from keeper_manifest.core.checkpoint import ApplyRunSession
+    from keeper_manifest.providers._commander.provider_helpers import _durable_context_for_provider
+
+    ctx = click.get_current_context(silent=True)
+    parent = (
+        ctx.obj.get("_apply_run_session") if ctx is not None and isinstance(ctx.obj, dict) else None
+    )
+    previous = {
+        name: (hasattr(provider, name), getattr(provider, name, None))
+        for name in ("_apply_run_session", "_apply_manifest_path")
+    }
+    try:
+        if parent is not None and not dry_run:
+            assert ctx is not None
+            from keeper_manifest.core.apply_state import _apply_namespace
+
+            fallback = next(
+                (
+                    key
+                    for key in DispatchRegistry().apply_order
+                    if getattr(bundle, key, None) is not None
+                ),
+                "pam",
+            )
+            namespace = _apply_namespace(bundle, fallback)
+            identity = _durable_context_for_provider(provider, provider_name)
+            admitted = ctx.obj.get("_apply_plan_context_identity")
+            if admitted is not None and admitted.key() != identity.key():
+                raise CapabilityError(reason="apply account/context changed after planning")
+            view = parent.registry.for_scope(identity, namespace)
+            context_fn = getattr(provider, "_context_identity_for_params", None)
+            if provider_name == "service":
+                from keeper_manifest.core.interfaces import ContextIdentity
+
+                def context_fn() -> Any:
+                    return ContextIdentity(
+                        provider="service", folder_uid=provider._require_folder()
+                    )
+
+            current_runtime = context_fn() if callable(context_fn) else None
+            session = ApplyRunSession(
+                parent.journal,
+                view,
+                parent.source_path,
+                parent.source_digest,
+                identity,
+                namespace,
+                runtime_context=current_runtime,
+                _identity_resolver=lambda: _durable_context_for_provider(provider, provider_name),
+                _runtime_resolver=context_fn if callable(context_fn) else None,
+            )
+            provider._apply_run_session = session
+            provider._apply_manifest_path = str(parent.source_path)
+            if provider_name == "service":
+                return provider._apply_plan_with_run_session(
+                    plan_obj, dry_run=dry_run, run_session=session
+                )
+        return _dispatch_apply_plan_bound(
+            bundle,
+            provider,
+            plan_obj,
+            provider_name=provider_name,
+            manifest_path=manifest_path,
+            dry_run=dry_run,
+            manifest_workdir=manifest_workdir,
+        )
+    finally:
+        for name, (existed, value) in previous.items():
+            if existed:
+                setattr(provider, name, value)
+            elif hasattr(provider, name):
+                delattr(provider, name)
+
+
+def _dispatch_apply_plan(
+    bundle: Any,
+    provider: Any,
+    plan_obj: Any,
+    *,
+    provider_name: str,
+    manifest_path: Path,
+    dry_run: bool,
+    manifest_workdir: Path | None = None,
+) -> Any:
+    from keeper_manifest.providers._commander.provider_helpers import _with_resolved_mc
+
+    return _with_resolved_mc(
+        provider,
+        bundle,
+        provider_name,
+        lambda: _dispatch_apply_plan_for_context(
+            bundle,
+            provider,
+            plan_obj,
+            provider_name=provider_name,
+            manifest_path=manifest_path,
+            dry_run=dry_run,
+            manifest_workdir=manifest_workdir,
+        ),
+    )

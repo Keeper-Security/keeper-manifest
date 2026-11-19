@@ -51,6 +51,8 @@ class _WatchConfigKwargs(TypedDict):
     git_poll: bool
     auto_apply: bool
     require_clean_git: bool
+    state_file: str | None
+    dedup_ttl_seconds: int
 
 
 def _preview_enabled(value: str | None) -> bool:
@@ -98,6 +100,8 @@ def _watch_config_kwargs(
     git_poll: bool = False,
     auto_apply: bool = False,
     require_clean_git: bool = False,
+    state_file: str | None = None,
+    dedup_ttl_seconds: int = 86400,
 ) -> _WatchConfigKwargs:
     return {
         "manifest_paths": list(manifest_paths),
@@ -113,6 +117,8 @@ def _watch_config_kwargs(
         "git_poll": git_poll,
         "auto_apply": auto_apply,
         "require_clean_git": require_clean_git,
+        "state_file": state_file,
+        "dedup_ttl_seconds": dedup_ttl_seconds,
     }
 
 
@@ -123,8 +129,11 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
     module_name = "keeper_manifest_drift_watch.drift_watch"
     if module_name in sys.modules and sys.modules[module_name] is None:
         raise ImportError(module_name)
+    drift_watch_pkg: Any = None
     try:
-        import keeper_manifest_drift_watch as drift_watch_pkg
+        import keeper_manifest_drift_watch as _drift_watch_pkg
+
+        drift_watch_pkg = _drift_watch_pkg
     except ImportError:
         drift_watch_pkg = None
     if drift_watch_pkg is not None and module_name not in sys.modules:
@@ -212,6 +221,23 @@ def _load_drift_watch() -> tuple[type[Any], Callable[[Any], None]]:
         "Has no effect unless --auto-apply is also set."
     ),
 )
+@click.option(
+    "--state-file",
+    default=None,
+    envvar="KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE",
+    help=(
+        "Path to the 0600 JSON health and delivery-deduplication state file "
+        "(schema keeper-drift-watch-state.v1)."
+    ),
+)
+@click.option(
+    "--dedup-ttl-seconds",
+    default=86400,
+    show_default=True,
+    type=click.IntRange(min=0),
+    envvar="KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS",
+    help="Per-destination notification deduplication window in seconds.",
+)
 @click.option("--verbose", "-v", is_flag=True, default=False)
 def drift_watch_cmd(
     manifest_paths: tuple[str, ...],
@@ -227,6 +253,8 @@ def drift_watch_cmd(
     git_poll: bool,
     auto_apply: bool,
     require_clean_git: bool,
+    state_file: str | None,
+    dedup_ttl_seconds: int,
     verbose: bool,
 ) -> None:
     """
@@ -274,11 +302,19 @@ def drift_watch_cmd(
         git_poll=git_poll,
         auto_apply=auto_apply,
         require_clean_git=require_clean_git,
+        state_file=state_file,
+        dedup_ttl_seconds=dedup_ttl_seconds,
     )
     config_data: dict[str, Any] = dict(config_kwargs)
     # Degrade gracefully: older keeper-manifest-drift-watch distributions may not
     # accept all kwargs. Strip unknown keys one by one until WatchConfig accepts.
-    _optional_keys = ("auto_apply", "require_clean_git", "git_poll")
+    _optional_keys = (
+        "state_file",
+        "dedup_ttl_seconds",
+        "auto_apply",
+        "require_clean_git",
+        "git_poll",
+    )
     for _attempt in range(len(_optional_keys) + 1):
         try:
             cfg = WatchConfig(**config_data)

@@ -179,25 +179,12 @@ def compute_diff(
     manifest_data = manifest.model_dump(mode="python", exclude_none=True)
     _raise_live_record_collisions(live_records)
 
-    by_uid_ref, by_title = _index_live(live_records)
-
-    changes: list[Change] = []
-    matched: set[str] = set()
-
-    for uid_ref, resource_type, title, payload in _desired_objects(manifest_data):
-        live = by_uid_ref.get(uid_ref) or by_title.get((resource_type, title))
-        change = _classify_desired(
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            title=title,
-            payload=payload,
-            live=live,
-            by_title=by_title,
-            adopt=adopt,
-        )
-        changes.append(change)
-        if change.kind in (ChangeKind.UPDATE, ChangeKind.NOOP) and live is not None:
-            matched.add(live.keeper_uid)
+    changes, matched = _classify_desired_records(
+        _desired_objects(manifest_data),
+        live_records,
+        manifest_name=manifest_name,
+        adopt=adopt,
+    )
 
     # Emit a NOOP warning row for every desired pamUser that carries rotation_scripts
     # so the plan surface notes that script attachment cannot be verified (no readback).
@@ -250,16 +237,98 @@ def compute_diff(
 
 def _index_live(
     live_records: list[LiveRecord],
-) -> tuple[dict[str, LiveRecord], dict[tuple[str, str], LiveRecord]]:
+) -> tuple[dict[str, LiveRecord], dict[tuple[str, str], list[LiveRecord]]]:
     """Return two lookup dicts over live records: by marker uid_ref, by (type, title)."""
     by_uid_ref: dict[str, LiveRecord] = {}
-    by_title: dict[tuple[str, str], LiveRecord] = {}
+    by_title: dict[tuple[str, str], list[LiveRecord]] = {}
     for live in live_records:
         marker_uid_ref = (live.marker or {}).get("uid_ref") if live.marker else None
         if marker_uid_ref:
             by_uid_ref[marker_uid_ref] = live
-        by_title[(live.resource_type, live.title)] = live
+        by_title.setdefault((live.resource_type, live.title), []).append(live)
     return by_uid_ref, by_title
+
+
+def _classify_desired_records(
+    desired: list[tuple[str, str, str, dict[str, Any]]],
+    live_records: list[LiveRecord],
+    *,
+    manifest_name: str,
+    adopt: bool,
+    vault_login_diff: bool = False,
+) -> tuple[list[Change], set[str]]:
+    """Match the whole desired set before classifying, with one live UID per row.
+
+    Title fallback may rename an old handle, but cannot claim a record whose
+    handle is still declared elsewhere in this manifest. Ambiguous candidates
+    and competing claims remain protected from orphan deletion.
+    """
+    by_uid_ref, by_title = _index_live(live_records)
+    desired_refs = {row[0] for row in desired}
+    matches: list[LiveRecord | None] = []
+    conflicts: dict[int, str] = {}
+    protected: set[str] = set()
+    claims: dict[str, list[int]] = {}
+    for index, (uid_ref, resource_type, title, _payload) in enumerate(desired):
+        live = by_uid_ref.get(uid_ref)
+        if live is None:
+            candidates = [
+                candidate
+                for candidate in by_title.get((resource_type, title), [])
+                if not (
+                    (candidate_ref := (candidate.marker or {}).get("uid_ref"))
+                    and candidate_ref != uid_ref
+                    and candidate_ref in desired_refs
+                )
+            ]
+            if len(candidates) > 1:
+                uids = sorted(candidate.keeper_uid for candidate in candidates)
+                conflicts[index] = f"ambiguous title match for '{title}': {', '.join(uids)}"
+                protected.update(uids)
+            elif candidates:
+                live = candidates[0]
+        matches.append(live)
+        if live is not None:
+            claims.setdefault(live.keeper_uid, []).append(index)
+
+    for keeper_uid, indices in claims.items():
+        if len(indices) > 1:
+            refs = sorted(desired[index][0] for index in indices)
+            reason = (
+                f"live record {keeper_uid} matches multiple desired uid_refs: {', '.join(refs)}"
+            )
+            for index in indices:
+                conflicts[index] = reason
+            protected.add(keeper_uid)
+
+    changes: list[Change] = []
+    for index, (uid_ref, resource_type, title, payload) in enumerate(desired):
+        live = matches[index]
+        if index in conflicts:
+            change = Change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=uid_ref or None,
+                resource_type=resource_type,
+                title=title,
+                keeper_uid=live.keeper_uid if live is not None else None,
+                reason=conflicts[index],
+            )
+        else:
+            change = _classify_desired(
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                title=title,
+                payload=payload,
+                live=live,
+                by_title=by_title,
+                adopt=adopt,
+                vault_login_diff=vault_login_diff,
+                manifest_name=manifest_name,
+            )
+        changes.append(change)
+        if live is not None:
+            protected.add(live.keeper_uid)
+    return changes, protected
 
 
 def compute_overlay_diff(
@@ -1087,11 +1156,13 @@ def _classify_adoption_or_title_conflict(
     title: str,
     payload: dict[str, Any],
     live: LiveRecord,
-    by_title: dict[tuple[str, str], LiveRecord],
+    by_title: dict[tuple[str, str], list[LiveRecord]],
     adopt: bool,
     marker: Mapping[str, Any],
 ) -> Change | None:
-    if not marker and by_title.get((resource_type, title)) is live:
+    if not marker and any(
+        candidate is live for candidate in by_title.get((resource_type, title), [])
+    ):
         if not adopt:
             return Change(
                 kind=ChangeKind.CONFLICT,
@@ -1205,9 +1276,10 @@ def _classify_desired(
     title: str,
     payload: dict[str, Any],
     live: LiveRecord | None,
-    by_title: dict[tuple[str, str], LiveRecord],
+    by_title: dict[tuple[str, str], list[LiveRecord]],
     adopt: bool,
     vault_login_diff: bool = False,
+    manifest_name: str | None = None,
 ) -> Change:
     """Classify ONE desired resource against its best live match.
 
@@ -1243,6 +1315,16 @@ def _classify_desired(
         resource_type=resource_type,
         live=live,
     )
+    owner_manifest = marker.get("manifest")
+    if owner_manifest and manifest_name and owner_manifest != manifest_name:
+        return Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=uid_ref or None,
+            resource_type=resource_type,
+            title=title,
+            keeper_uid=live.keeper_uid,
+            reason=f"record owned by manifest '{owner_manifest}', refusing to claim it for '{manifest_name}'",
+        )
     adoption = _classify_adoption_or_title_conflict(
         uid_ref=uid_ref,
         resource_type=resource_type,
@@ -1318,6 +1400,12 @@ def _classify_orphans(
             continue
         if marker.get("manifest") and manifest_name and marker.get("manifest") != manifest_name:
             continue
+        _raise_unsupported_marker_version(
+            marker=marker,
+            uid_ref=str(marker.get("uid_ref") or ""),
+            resource_type=live.resource_type,
+            live=live,
+        )
         # Never delete or flag as conflict records that are now reference_existing
         # (e.g. when a pam_configuration migrates from mode: create → mode: reference_existing).
         if marker.get("uid_ref") in ref_only:
@@ -1497,6 +1585,48 @@ def extract_live_collection(
                 elif isinstance(item, str) and item:
                     indexed[item] = {"value": item, "repo": item, "framework": item}
     return indexed
+
+
+def owned_artifact_orphan_changes(
+    changes: list[Change],
+    live_index: Mapping[str, dict[str, Any]],
+    *,
+    manifest_name: str,
+    allow_delete: bool,
+) -> list[Change]:
+    """Remove only scoped provider-verified policy artifacts absent from desired rows."""
+    desired_refs = {change.uid_ref for change in changes}
+    seen: set[str] = set()
+    result: list[Change] = []
+    for row in live_index.values():
+        uid = str(row.get("keeper_uid") or "")
+        ref = row.get("uid_ref")
+        resource_type = row.get("_artifact_resource_type")
+        if (
+            not row.get("_policy_artifact")
+            or not uid
+            or not ref
+            or not resource_type
+            or uid in seen
+            or ref in desired_refs
+        ):
+            continue
+        seen.add(uid)
+        result.append(
+            Change(
+                kind=ChangeKind.DELETE if allow_delete else ChangeKind.SKIP,
+                uid_ref=str(ref),
+                resource_type=str(resource_type),
+                title=str(row.get("name") or row.get("repo") or ref),
+                keeper_uid=uid,
+                before=dict(row),
+                manifest_name=manifest_name,
+                reason=None
+                if allow_delete
+                else "owned policy artifact absent from desired state; allow-delete required",
+            )
+        )
+    return result
 
 
 def classify_live_item_change(

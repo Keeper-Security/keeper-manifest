@@ -52,7 +52,9 @@ task gates
 ```
 
 This runs ruff (lint + format), mypy, the full pytest suite (root config - all
-sibling suites), the capability drift audit, and a strict mkdocs build. It must
+sibling suites in separate processes), the capability drift audit, and a strict mkdocs build. MCP tests
+must run separately because the server rejects processes that import Commander.
+The gate installs all workspace packages so sibling dependencies are available. It must
 exit 0 before a change is considered safe to land.
 
 > **Narrow selectors are for debugging only, never for landing.**
@@ -129,3 +131,5 @@ Do not open public issues for vulnerabilities. Follow [`SECURITY.md`](./SECURITY
 ## Code of Conduct
 
 Participation is governed by [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
+
+The full canonical gate type-checks the root, MCP server, and drift-watch packages and runs their test suites in separate processes. MCP intentionally rejects any process that has imported Commander, so a single combined pytest invocation is not equivalent. Plain root pytest covers root tests only.

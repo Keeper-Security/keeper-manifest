@@ -85,14 +85,15 @@ See `docs/capabilities/COMMANDER.md` for the complete gap table and Commander pi
 
 ## 4. MCP server compatibility
 
-`keeper-manifest-mcp` (`keeper-manifest-mcp-server:main`) exposes a standard MCP stdio server.
+`keeper-manifest-mcp-server` (`keeper_manifest_mcp_server.server:main`, also launched via `keeper-manifest mcp serve`) exposes the single Keeper Manifest MCP stdio server (17 read-only and propose-only tools, `APPLY_BLOCKED = True`).
 
 | Dimension | Details |
 |-----------|---------|
-| Transport | `stdio` (default for `keeper-manifest-mcp`) |
+| Transport | `stdio` (default for `keeper-manifest-mcp-server` and `keeper-manifest mcp serve`) |
 | Protocol | MCP (Model Context Protocol) |
-| Compatible clients | Any MCP-compliant client: Claude Desktop, AI assistant, custom MCP harnesses |
-| Package | `mcp[cli]` - install separately if using the MCP server (not listed in default `pyproject.toml` dependencies); see `docs/mcp/MCP_SERVER.md` |
+| Safety boundary | `APPLY_BLOCKED = True`; `assert_no_apply()` blocks `keepercommander` imports in the MCP parent process |
+| Compatible clients | Any MCP-compliant client: Claude Desktop, Cursor, AI assistants, custom MCP harnesses |
+| Package | `keeper-manifest-mcp-server` (`mcp>=1.0`) - install alongside `keeper-manifest`; see [`MCP_SERVER.md`](../mcp/MCP_SERVER.md) |
 
 ---
 

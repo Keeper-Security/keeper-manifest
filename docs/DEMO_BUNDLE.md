@@ -73,7 +73,7 @@ Captured from the `chore/initial-drop` release snapshot. Run `git log` for exact
 |--------|-------|
 | Tests | **4,441 non-live tests passing** |
 | Live tests | Opt-in lab PAM smoke: **7/7** scenarios (create/verify/NOOP re-plan/destroy) |
-| Manifest families | **58** registered (see matrix) - 21 Commander-backed, 17 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap |
+| Manifest families | Current registry; see the canonical capability matrix for per-family behavior |
 | Commander pin | `keepercommander==18.1.9` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
 | Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes + WebUI migrate ack) |
 | CLI commands | **28** |
@@ -163,7 +163,7 @@ Covers: MSP topology manifests under `examples/msp-demo/`.
 ```bash
 keeper-manifest mcp serve
 # Register with Claude Desktop or Cursor via mcp.json
-# 14 read/propose-only tools; apply is structurally blocked
+# Current read/propose-only tool registry; apply is structurally blocked
 ```
 
 **What to look for:** `assert_no_apply()` in `src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/server.py` - verify `keepercommander` is not even imported in the MCP process. The block is structural, not conditional.
@@ -185,7 +185,7 @@ Three modes share one `Provider` protocol:
 
 | Mode | When | Notes |
 |------|------|-------|
-| `mock` | Default (safe) | In-memory; full plan/diff/validate offline; 3,313-line mock covers all 55 families |
+| `mock` | Default (safe) | In-memory; full plan/diff/validate offline; mock behavior varies by family; see the canonical matrix |
 | `commander` | Live writes | Imports `keepercommander` in-process; pin `>=18.0,<19`. **High-scale applies** coalesce mutation verbs into stdin-fed `keeper --batch-mode`, apply ~1.1 s bucket pacing (10 mutations / 10 s), reuse MC contexts, and obey the Enforcement API envelopes described above. |
 | `service` | Remote daemon | HTTPS to a hosted Commander daemon |
 
@@ -265,23 +265,9 @@ Security posture is summarized in [`SECURITY.md`](https://github.com/Keeper-Secu
 
 Run `python3 scripts/coverage/capability_audit.py` for the authoritative current state.
 
-### Commander-backed apply (21 families)
+### Current capability posture
 
-See `docs/capabilities/CAPABILITY_STATUS.md` / capability audit for the live list
-(PAM, vault, sharing, KSM, enterprise, MSP, workflow, rotation, SIEM, EPM, etc.).
-
-### Partial - apply path exists, field limits apply (17 families)
-
-Connection profiles, Drive, privileged access, PAM extended, JIT, Gateway HA,
-integrations, compliance evidence, scanner/CSPM bridges, and related rows retain
-explicit field or readback limits. See `docs/capabilities/CAPABILITY_STATUS.md`.
-
-### Upstream-gap - validate and mock-plan only (16 families)
-
-NHI agent, AI agent, cloud-JIT, DB access policy, MCP allowlist, MCP secrets binding,
-PQC policy, CSPM, CSPM remediation, secret scanner bridge, Keeper Bridge, ARAM, and others.
-Schemas ship today as forward-compatible declarations. Apply paths land when Commander APIs land.
-See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency per family.
+Use [CAPABILITY_STATUS.md](capabilities/CAPABILITY_STATUS.md) and the generated capability matrix for the current family registry and operation-level support. Command-backed operations require a real session and explicit scope. Policy artifact persistence/readback does not imply native enforcement. Schema-only or roadmap operations fail closed for live apply. Offline tests and mock convergence do not establish current live-tenant proof.
 
 ---
 

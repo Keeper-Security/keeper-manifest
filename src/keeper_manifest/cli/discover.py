@@ -159,16 +159,18 @@ def discover_cmd(
     obj = ctx.obj if ctx.obj is not None else {}
     effective = (provider or obj.get("provider") or "mock").strip()
 
-    if effective == "commander":
+    if effective == "commander" and input_path is None:
         exc = CapabilityError(
             reason="keeper-manifest discover does not query Commander directly; use an exported PAM JSON file",
             next_action=(
-                "run: keeper pam project export --output project.json; then keeper-manifest export project.json"
+                "run: keeper pam project export --project-uid <UID> --output project.json; "
+                "then keeper-manifest discover --input project.json -o manifest.yaml"
             ),
         )
         click.echo(f"capability error: {redact(str(exc))}", err=True)
         sys.exit(_EXIT_CAPABILITY)
-    warn_if_mock_provider_skips_discovery(effective)
+    if effective != "commander":
+        warn_if_mock_provider_skips_discovery(effective)
 
     if input_path is None:
         click.echo("discover: --input is required for mock provider", err=True)

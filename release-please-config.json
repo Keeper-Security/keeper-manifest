@@ -15,7 +15,9 @@
           "type": "toml",
           "path": "src/keeper-manifest-drift-watch/pyproject.toml",
           "jsonpath": "$.project.version"
-        }
+        },
+        "src/keeper_manifest/__init__.py",
+        "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/__init__.py"
       ]
     }
   }

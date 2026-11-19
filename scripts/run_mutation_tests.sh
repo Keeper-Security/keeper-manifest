@@ -122,13 +122,13 @@ has_mp_context_error() {
 run_sampled_baseline() {
   echo "[mutmut] running deterministic sampled baseline for configured critical modules"
   python3 -m pytest \
-    tests/test_adopt.py \
-    tests/test_audit_explain.py \
-    tests/security/test_adversarial_audit_crypto.py \
-    tests/test_verify_cmd.py \
-    tests/test_obs.py \
-    tests/security/test_log_redaction.py \
-    tests/properties/test_manifest_parsing.py \
+    src/tests/test_adopt.py \
+    src/tests/test_audit_explain.py \
+    src/tests/security/test_adversarial_audit_crypto.py \
+    src/tests/test_verify_cmd.py \
+    src/tests/test_obs.py \
+    src/tests/security/test_log_redaction.py \
+    src/tests/properties/test_manifest_parsing.py \
     -q --benchmark-disable
 }
 

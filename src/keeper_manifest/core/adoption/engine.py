@@ -32,10 +32,13 @@ from rich.console import Console
 
 from keeper_manifest._obs import get_logger
 from keeper_manifest.core.adoption.integrity import (
+    _artifact_is_dir,
     _max_manifest_csv_rows,
     _read_json_artifact,
     _read_text_artifact,
     _safe_open,
+    artifact_exists,
+    artifact_path,
 )
 from keeper_manifest.core.field_names import field_name_matches
 from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker
@@ -85,12 +88,12 @@ def _validate_source_uid(source_uid: str) -> str:
 def _safe_export_path(records_export_dir: Path, source_uid: str) -> Path:
     """Build the records-export path with traversal-resistance.
 
-    Validates source_uid format, then resolves the joined path and asserts
-    it remains inside records_export_dir (prevents symlink-following escape).
+    Validates source_uid and confinement. Captured operations retain the
+    logical name; standalone reads resolve it to prevent symlink escape.
     """
     validated = _validate_source_uid(source_uid)
-    candidate = (records_export_dir / f"{validated}.json").resolve()
-    base = records_export_dir.resolve()
+    candidate = artifact_path(records_export_dir / f"{validated}.json")
+    base = artifact_path(records_export_dir)
     if not candidate.is_relative_to(base):
         raise ImportError(
             f"refusing path traversal: {validated!r} resolves outside records-export dir"
@@ -176,8 +179,8 @@ def _parse_manifest_csv(csv_path: Path) -> list[dict[str, str]]:
 def _records_export_dirname(run_dir: Path) -> str | None:
     """Return the migration per-record export dirname when one is present."""
     canonical, deprecated = _RECORDS_EXPORT_DIR_NAMES
-    canonical_exists = (run_dir / canonical).is_dir()
-    deprecated_exists = (run_dir / deprecated).is_dir()
+    canonical_exists = _artifact_is_dir(run_dir / canonical)
+    deprecated_exists = _artifact_is_dir(run_dir / deprecated)
     if canonical_exists:
         if deprecated_exists:
             _LOG.warning(
@@ -285,7 +288,7 @@ def _collect_rows(
                 console.print(f"  skip [{status}]: {source_uid or '(no source_uid)'}")
             continue
         export_path = _safe_export_path(records_export_dir, source_uid)
-        if not source_uid or not export_path.is_file():
+        if not source_uid or not artifact_exists(export_path):
             unpaired_count += 1
             if verbose:
                 console.print(

@@ -82,7 +82,7 @@ def live_smoke(
     from keeper_manifest.cli._live.transcript import Transcript, secret_leak_check
 
     if commander_pin is None:
-        pin_path = Path(__file__).resolve().parents[2] / ".commander-pin"
+        pin_path = Path(__file__).resolve().parents[3] / ".commander-pin"
         commander_pin = pin_path.read_text().strip() if pin_path.exists() else "unknown"
 
     workdir.mkdir(parents=True, exist_ok=True)

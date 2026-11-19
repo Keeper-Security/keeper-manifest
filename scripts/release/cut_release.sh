@@ -20,10 +20,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-VERSION_FILES=(
+MANIFEST_VERSION_FILES=(
   "pyproject.toml"
   "src/keeper-manifest-mcp-server/pyproject.toml"
   "src/keeper-manifest-drift-watch/pyproject.toml"
+)
+
+VERSION_FILES=(
+  "${MANIFEST_VERSION_FILES[@]}"
+  "src/keeper_manifest/__init__.py"
+  "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/__init__.py"
 )
 
 die() {
@@ -35,7 +41,7 @@ die() {
 # never the `keepercommander==X.Y.Z` runtime pin.
 set_version() {
   local new_version="$1" f
-  for f in "${VERSION_FILES[@]}"; do
+  for f in "${MANIFEST_VERSION_FILES[@]}"; do
     [[ -f "$f" ]] || die "missing $f"
     python3 - "$f" "$new_version" <<'PY'
 import re
@@ -51,9 +57,32 @@ new_text, n = re.subn(
 )
 if n != 1:
     raise SystemExit(f"could not find a top-level version = \"...\" line in {path}")
+# All three distributions are released together. Keep internal compatibility
+# windows on that release line, including release-candidate lower bounds.
+match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:rc\d+)?", new_version)
+if match is None:
+    raise SystemExit("unsupported release version")
+upper = f"{match[1]}.{int(match[2]) + 1}.0"
+new_text = re.sub(
+    r'"(keeper-manifest(?:-mcp-server|-drift-watch)?)[><=!~][^"\n]*"',
+    lambda item: f'"{item[1]}>={new_version},<{upper}"',
+    new_text,
+)
 open(path, "w", encoding="utf-8").write(new_text)
 PY
   done
+  python3 - "$new_version" <<'PYVERSION'
+from pathlib import Path
+import re
+import sys
+for filename in ("src/keeper_manifest/__init__.py", "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/__init__.py"):
+    path = Path(filename)
+    source, count = re.subn(r'return "[^"]+"  # x-release-please-version', f'return "{sys.argv[1]}"  # x-release-please-version', path.read_text())
+    if count != 1:
+        raise SystemExit(f"expected one fallback version in {filename}")
+    path.write_text(source)
+PYVERSION
+
 }
 
 current_release_branch() {

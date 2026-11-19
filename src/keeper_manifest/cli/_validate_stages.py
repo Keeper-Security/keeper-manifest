@@ -763,8 +763,15 @@ def _validate_jit_access_family(inputs: _ValidateInputs) -> None:
 
 
 def _validate_schema_only_family(inputs: _ValidateInputs) -> None:
+    from keeper_manifest.core.manifest import load_declarative_manifest_document
+
     document = inputs.document
     family = inputs.family
+    try:
+        load_declarative_manifest_document(document)
+    except SchemaError as exc:
+        click.echo(f"validation failed: {exc}", err=True)
+        sys.exit(EXIT_SCHEMA)
     _emit_canonical_text(
         document,
         emit_canonical=inputs.emit_canonical,
@@ -776,7 +783,7 @@ def _validate_schema_only_family(inputs: _ValidateInputs) -> None:
             "family": family,
             "mode": "schema_only",
             "manifest_path": str(inputs.manifest_path.resolve()),
-            "stages_completed": ["json_schema", "semantic_rules"],
+            "stages_completed": ["json_schema", "semantic_rules", "typed_model"],
         }
         if inputs.emit_canonical:
             _attach_canonical_yaml(payload, document)

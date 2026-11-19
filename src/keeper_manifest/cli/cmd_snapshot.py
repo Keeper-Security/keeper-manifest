@@ -16,7 +16,6 @@ Exit codes:
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 from datetime import UTC, datetime
 from typing import Any
@@ -25,6 +24,8 @@ import click
 import yaml
 
 import keeper_manifest
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION
 from keeper_manifest.core.sbom import build_cyclonedx_bom, build_spdx_document
 
 _RESOURCE_TYPES = ("machine", "database", "directory", "remote_browser")
@@ -40,40 +41,49 @@ _SARIF_RULE_NAME = "UnmanagedPamResource"
 # ---------------------------------------------------------------------------
 
 
-def _run_discover(resource_type: str, *, timeout: int = 8) -> list[dict[str, Any]]:
-    """Run ``keeper pam <type> list --json`` and return parsed rows.
+def _snapshot_rows() -> list[Any]:
+    """Discover once through the same explicitly configured provider as plan."""
+    from pathlib import Path
 
-    The default timeout is intentionally short (8 s) so that ``snapshot``
-    fails fast when no live Commander session is active rather than hanging
-    for 30 s × N resource types.  Pass a larger value only when a live
-    authenticated session is confirmed.
-    """
-    try:
-        result = subprocess.run(
-            ["keeper", "pam", resource_type, "list", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        if result.returncode != 0:
-            return []
-        parsed = json.loads(result.stdout or "[]")
-        if not isinstance(parsed, list):
-            return []
-        return [r for r in parsed if isinstance(r, dict)]
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError):
-        return []
+    from keeper_manifest.cli.main import _make_provider
+
+    ctx = click.get_current_context(silent=True)
+    if ctx is None:
+        raise CapabilityError(reason="snapshot discovery requires a configured CLI context")
+    return list(_make_provider(ctx, Path("snapshot.yaml")).discover())
+
+
+def _resource_kind(value: str) -> str:
+    return {
+        "pamMachine": "machine",
+        "pamDatabase": "database",
+        "pamDirectory": "directory",
+        "pamRemoteBrowser": "remote_browser",
+    }.get(value, value)
+
+
+def _unmanaged_rows(
+    rows: list[Any], resource_types: tuple[str, ...]
+) -> dict[str, list[dict[str, Any]]]:
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        marker = row.marker or {}
+        if marker.get("manager") == MANAGER_NAME and str(marker.get("version")) == MARKER_VERSION:
+            continue
+        kind = _resource_kind(row.resource_type)
+        if kind in resource_types:
+            # Snapshot evidence never includes value-bearing record payloads.
+            by_type.setdefault(kind, []).append({"uid": row.keeper_uid, "title": row.title})
+    return by_type
+
+
+def _run_discover(resource_type: str, *, timeout: int = 8) -> list[dict[str, Any]]:
+    """Discover unmanaged rows using provider scope; failures remain visible."""
+    return _unmanaged_rows(_snapshot_rows(), (resource_type,)).get(resource_type, [])
 
 
 def _collect_unmanaged(resource_types: tuple[str, ...]) -> dict[str, list[dict[str, Any]]]:
-    """Return per-type lists of discovered resources."""
-    by_type: dict[str, list[dict[str, Any]]] = {}
-    for rtype in resource_types:
-        records = _run_discover(rtype)
-        if records:
-            by_type[rtype] = records
-    return by_type
+    return _unmanaged_rows(_snapshot_rows(), resource_types)
 
 
 # ---------------------------------------------------------------------------
@@ -248,7 +258,10 @@ def snapshot_cmd(
       1 = error
     """
     types = tuple(t.strip() for t in resource_types.split(",") if t.strip())
-    unmanaged = _collect_unmanaged(types)
+    try:
+        unmanaged = _collect_unmanaged(types)
+    except CapabilityError as exc:
+        raise click.ClickException(str(exc)) from None
     metadata = _build_metadata(tenant)
 
     normalized_format = output_format.lower()

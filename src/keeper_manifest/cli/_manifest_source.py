@@ -14,6 +14,8 @@ from typing import Any
 import click
 import yaml
 
+from keeper_manifest.core.manifest_loader import manifest_input_operation
+
 
 def clear_merged_manifest_context(ctx: click.Context) -> None:
     if ctx.obj is None:
@@ -71,12 +73,14 @@ def prepare_manifest_source(
     else:
         raise click.UsageError("missing MANIFEST_PATH or at least one --include")
 
-    document, lock_intents = runtime.read_and_merge_manifest_documents_with_locks(paths)
+    with manifest_input_operation():
+        document, lock_intents = runtime.read_and_merge_manifest_documents_with_locks(paths)
+        raw_document = runtime.merge_manifest_documents(paths) if materialize else None
     base_path = paths[0]
     ctx.obj["_manifest_include_paths"] = paths
     ctx.obj["_manifest_workdir"] = base_path.parent
     if materialize:
-        raw_document = runtime.merge_manifest_documents(paths)
+        assert raw_document is not None
         temp_path = runtime._write_manifest_document_tmp(
             raw_document,
             suffix=base_path.suffix or ".yaml",

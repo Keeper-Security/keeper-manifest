@@ -33,7 +33,7 @@ inputs:
   keeper-manifest-version:
     description: 'Keeper Manifest version to install (immutable tag or commit; never use latest)'
     required: false
-    default: 'v0.1.0'
+    default: 'keeper-manifest-v0.2.0'
 
 outputs:
   plan-summary:
@@ -59,7 +59,7 @@ runs:
         if [[ -n "$INPUT_KEEPER_MANIFEST_VERSION" ]]; then
           pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@${INPUT_KEEPER_MANIFEST_VERSION}"
         else
-          pip install --quiet "keeper-manifest==0.1.0"
+          pip install --quiet "keeper-manifest==0.2.0"
         fi
         keeper-manifest --version
 

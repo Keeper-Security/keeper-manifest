@@ -223,6 +223,17 @@ before invoking the CLI. The flag uses `setdefault` semantics so an operator who
 
 ---
 
+## Ephemeral Workload Brokering - `keeper-manifest run`
+
+When running automation or AI workloads under [`docs/families/KEEPER_MANIFEST_RUN.md`](../families/KEEPER_MANIFEST_RUN.md) (`ai-token.v1`), the broker enforces four credential-isolation boundaries:
+
+1. **Ambient credential stripping:** `build_child_env` removes all ambient `KEEPER_*`, `KSM_*`, `KEEPER_CREDENTIAL`, `KSM_CONFIG_FILE`, and `TF_VAR_ksm_config` variables from the inherited environment before overlaying granted broker variables, while preserving benign runtime settings (`PATH`, `HOME`, `LANG`, `LC_*`) and leaving the caller's `os.environ` unmutated.
+2. **Fail-closed acquisition & explicit passthrough honesty:** Production runs refuse to execute when scoped per-invocation KSM minting is unavailable (`exit 2`). Opting into `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1` emits a `stderr` warning explicitly labeling the forwarded KSM config **unscoped** and manifest scope/TTL **unenforced**.
+3. **Truthful pre-exec intent audit:** Because `os.execvpe` replaces the broker process image, audit rows record `"audit_phase": "pre_exec_intent"` with `"exit_code": null` and `"duration_seconds": null` before child launch. Explicit `--audit-sink` files are opened `0600` without following symlinks and fail closed with exit code `5` (zero child executions) if the sink write fails; default `stderr` audit remains best-effort.
+4. **Provenance-bounded redaction:** Only actual secret values granted during acquisition (`acquired_secret_values`, excluding non-secret broker metadata `KEEPER_MANIFEST_IDENTITY`, `KEEPER_MANIFEST_SCOPE`, `KEEPER_MANIFEST_TTL_SECONDS`, and `KEEPER_MANIFEST_KSM_CONFIG`) are fed into `extra_secrets` redaction across pre-exec audit `child_argv`, `AuditSinkError` messages, `exec_child` launch diagnostics, and CLI `stderr` - scrubbing both high-entropy tokens and low-entropy passphrases while keeping `PATH` and `HOME` diagnostics readable.
+
+---
+
 ## Snapshot an Existing Environment
 
 When exporting an existing tenant to manifests, use `--split-sealed` to separate credential-containing content from the commit-safe skeleton:

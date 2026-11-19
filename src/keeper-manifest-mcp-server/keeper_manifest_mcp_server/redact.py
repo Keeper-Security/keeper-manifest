@@ -16,6 +16,9 @@ from keeper_manifest.core.redact import (
     REDACTED as CORE_REDACTED,
 )
 from keeper_manifest.core.redact import (
+    _is_secret_typed_field as _core_is_secret_typed_field,
+)
+from keeper_manifest.core.redact import (
     _redact_string as _core_redact_string,
 )
 from keeper_manifest.core.redact import (
@@ -81,7 +84,9 @@ def _should_redact_field_type(field_type: str) -> bool:
 def redact(value: Any, *, _path: str = "") -> Any:
     """Return a deep copy of *value* with every secret-like field replaced by REDACTION."""
     if isinstance(value, dict):
-        if _is_keeper_record_field(value) and _should_redact_field_type(str(value.get("type") or "")):
+        if "value" in value and (
+            _core_is_secret_typed_field(value) or _should_redact_field_type(str(value.get("type") or ""))
+        ):
             return {k: (REDACTION if k == "value" else redact(v, _path=f"{_path}.{k}")) for k, v in value.items()}
         result: dict[Any, Any] = {}
         for k, v in value.items():

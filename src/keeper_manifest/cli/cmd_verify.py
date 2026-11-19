@@ -24,6 +24,7 @@ from keeper_manifest.cli.cmd_adopt import (
     _verify_sha256sums,
     _verify_signed_inventory_hash,
 )
+from keeper_manifest.core.adoption.integrity import verified_artifact_operation
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
@@ -77,6 +78,7 @@ def _missing_required(run_dir: Path, names: tuple[str, ...]) -> list[str]:
         "Current offline CLI sessions should use --signature-pubkey FILE."
     ),
 )
+@verified_artifact_operation
 def verify_cmd(
     run_dir: Path,
     strict: bool,

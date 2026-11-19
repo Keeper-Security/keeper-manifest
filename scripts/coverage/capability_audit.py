@@ -9,15 +9,24 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import os
 import re
+import subprocess
 import sys
 import textwrap
 from collections import Counter, defaultdict
+from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from keeper_manifest.core.capabilities import (
+    DISPATCH_ATTR_TO_FAMILY,
+    FAMILY_DESCRIPTORS,
+    family_lane_counts,
+)
 from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -50,66 +59,140 @@ _GAP_LABELS = {
     "Upstream gap": "upstream_gap",
 }
 
-_DISPATCH_ATTR_FAMILIES: dict[str, str] = {
-    "admin_bootstrap": "msp-target-admin-bootstrap.v1",
-    "agent_kit_m": "keeper-agent-kit.v1",
-    "agent_memory_policy": "agent-memory-policy.v1",
-    "agentic_skill_policy": "agentic-skill-policy.v1",
-    "ai_act": "ai-act-profile.v1",
-    "ai_agent": "ai-agent.v1",
-    "ai_policy": "keeper-ai-policy.v1",
-    "ai_token": "ai-token.v1",
-    "apply_envelope": "keeper-manifest-apply-envelope.v1",
-    "automator": "keeper-automator.v1",
-    "cloud_jit": "cloud-jit.v1",
-    "cmmc": "cmmc-profile.v1",
-    "compliance_m": "compliance-bundle.v1",
-    "connection_profile_m": "pam-connection-profile.v1",
-    "cspm": "cspm-remediation.v1",
-    "db_access": "db-access-policy.v1",
-    "device_approval": "device-approval.v1",
-    "dora": "dora-profile.v1",
-    "email": "keeper-email.v1",
-    "enterprise": "keeper-enterprise.v1",
-    "enterprise_api_key": "keeper-enterprise-api-key.v1",
-    "epm": "keeper-epm.v1",
-    "epm_policy": "epm-policy.v1",
-    "events": "keeper-integrations-events.v1",
-    "evidence_stream": "continuous-evidence-stream.v1",
-    "gateway_ha": "gateway-ha.v1",
-    "identity": "keeper-integrations-identity.v1",
-    "itsm_gate": "itsm-approval-gate.v1",
-    "jit": "jit-access.v1",
-    "k8s_eso": "keeper-k8s-eso.v1",
-    "keeper_drive_m": "keeper-drive.v1",
-    "ksm": "keeper-ksm.v1",
-    "manifest_spec_m": "keeper-manifest-spec.v1",
-    "mcp_allowlist": "mcp-server-allowlist.v1",
-    "mcp_binding": "mcp-secrets-binding.v1",
-    "msp": "msp-environment.v1",
-    "nhi": "nhi-agent.v1",
-    "pam": "pam-environment.v1",
-    "pam_extended": "keeper-pam-extended.v1",
-    "pipeline_env": "pipeline-ephemeral-environment.v1",
-    "policy": "keeper-policy.v1",
-    "pqc": "pqc-policy.v1",
-    "privileged_access": "keeper-privileged-access.v1",
-    "rotation": "rotation-policy.v1",
-    "saas_rotation": "keeper-saas-rotation.v1",
-    "scim": "keeper-scim.v1",
-    "secret_scanner": "secret-scanner-bridge.v1",
-    "secrets_sync": "keeper-secrets-sync.v1",
-    "sharing": "keeper-vault-sharing.v1",
-    "siem": "keeper-siem.v1",
-    "slack_gate": "slack-approval-gate.v1",
-    "spiffe": "spiffe-binding.v1",
-    "terraform": "keeper-terraform.v1",
-    "trust_chain": "ai-agent-trust-chain.v1",
-    "tunnel_m": "keeper-tunnel.v1",
-    "vault": "keeper-vault.v1",
-    "workflow": "keeper-workflow.v1",
-    "workflow_gate": "workflow-gate.v1",
-}
+_DISPATCH_ATTR_FAMILIES: dict[str, str] = dict(DISPATCH_ATTR_TO_FAMILY)
+
+SCOPED_MCP_AND_CAPABILITY_DOCS: tuple[Path, ...] = (
+    REPO_ROOT / "docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md",
+    REPO_ROOT / "docs/capabilities/CAPABILITY_STATUS.md",
+    REPO_ROOT / "docs/capabilities/COMPATIBILITY.md",
+    REPO_ROOT / "docs/architecture/overview.md",
+    REPO_ROOT / "docs/mcp/MCP_SERVER.md",
+    REPO_ROOT / "docs/ai-assistant/overview.md",
+    REPO_ROOT / "docs/capabilities/TOUR.md",
+    REPO_ROOT / "docs/start/MODES.md",
+    REPO_ROOT / "src/keeper-manifest-mcp-server/README.md",
+)
+
+_FORBIDDEN_MCP_DOC_MARKERS: tuple[str, ...] = (
+    "keeper_manifest_validate",
+    "keeper_manifest_plan",
+    "keeper_manifest_apply",
+    "keeper_manifest_diff",
+    "keeper_manifest_export",
+    "keeper_manifest_report",
+    "keeper_manifest_bus_",
+    "propose_cyberark_migration",
+    "trusted MCP",
+    "trusted apply-capable tools",
+    "in-repo MCP server",
+    "fourteen FastMCP tools",
+    "fourteen tools",
+)
+
+_STALE_COUNT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "stale 14-tool MCP count",
+        re.compile(r"\b14\s+(?:read-only\s+|supported\s+MCP\s+|stdio\s+|MCP\s+)?tools\b", re.I),
+    ),
+    (
+        "stale 55-family count",
+        re.compile(
+            r"(?:\*\*55\*\*|\b55)\s+(?:registered\s+|manifest\s+|schema\s+)?families\b", re.I
+        ),
+    ),
+)
+
+
+def scan_mcp_and_capability_doc_drift(paths: Sequence[Path] | None = None) -> list[str]:
+    """Scan current MCP/capability docs for phantom tools, second-server claims, or stale counts."""
+    target_paths = list(paths) if paths is not None else list(SCOPED_MCP_AND_CAPABILITY_DOCS)
+    findings: list[str] = []
+    for doc_path in target_paths:
+        if not doc_path.is_file():
+            continue
+        text = doc_path.read_text(encoding="utf-8")
+        label = _rel(doc_path) if doc_path.is_relative_to(REPO_ROOT) else str(doc_path)
+        for marker in _FORBIDDEN_MCP_DOC_MARKERS:
+            if marker in text:
+                findings.append(f"{label}: forbidden stale/phantom MCP marker {marker!r}")
+        for desc_label, pattern in _STALE_COUNT_PATTERNS:
+            match = pattern.search(text)
+            if match:
+                findings.append(f"{label}: {desc_label} ({match.group(0)!r})")
+    if paths is None:
+        mcp_tools = _mcp_registered_tool_names()
+        for required_doc in (
+            REPO_ROOT / "docs/mcp/MCP_SERVER.md",
+            REPO_ROOT / "src/keeper-manifest-mcp-server/README.md",
+        ):
+            if not required_doc.is_file():
+                continue
+            doc_text = required_doc.read_text(encoding="utf-8")
+            doc_label = _rel(required_doc)
+            for tool_name in mcp_tools:
+                if tool_name not in doc_text:
+                    findings.append(f"{doc_label}: missing registered MCP tool {tool_name!r}")
+    return findings
+
+
+@lru_cache(maxsize=1)
+def _mcp_isolated_introspection() -> tuple[int, bool, tuple[str, ...]]:
+    """Inspect MCP server tool specs in a clean child process without keepercommander loaded."""
+    mcp_src = str(REPO_ROOT / "src" / "keeper-manifest-mcp-server")
+    main_src = str(REPO_ROOT / "src")
+    py_parts = [mcp_src, main_src]
+    existing_py = os.environ.get("PYTHONPATH", "")
+    if existing_py:
+        py_parts.extend(p for p in existing_py.split(os.pathsep) if p and p not in py_parts)
+    child_env = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": os.pathsep.join(py_parts),
+    }
+    child_code = (
+        "import json, sys\n"
+        "from keeper_manifest_mcp_server.safety import APPLY_BLOCKED\n"
+        "from keeper_manifest_mcp_server.server import TOOL_SPECS\n"
+        "assert 'keepercommander' not in sys.modules\n"
+        "print(json.dumps({\n"
+        "    'server_count': 1,\n"
+        "    'apply_blocked': bool(APPLY_BLOCKED),\n"
+        "    'tool_names': [name for name, _fn, _desc in TOOL_SPECS],\n"
+        "}))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", child_code],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    data = json.loads(proc.stdout.strip())
+    return (
+        int(data["server_count"]),
+        bool(data["apply_blocked"]),
+        tuple(str(n) for n in data["tool_names"]),
+    )
+
+
+def _mcp_registered_tool_names() -> list[str]:
+    _server_count, _apply_blocked, tool_names = _mcp_isolated_introspection()
+    return list(tool_names)
+
+
+def _mcp_runtime_summary() -> tuple[int, int, bool]:
+    server_count, apply_blocked, tool_names = _mcp_isolated_introspection()
+    return (server_count, len(tool_names), apply_blocked)
+
+
+def _workspace_packages() -> list[str]:
+    packages: list[str] = ["keeper-manifest"]
+    for sub_name in ("keeper-manifest-mcp-server", "keeper-manifest-drift-watch"):
+        if (REPO_ROOT / "src" / sub_name / "pyproject.toml").is_file():
+            packages.append(sub_name)
+    return packages
+
 
 _PLAN_SPECIAL_ATTRS = frozenset(
     {
@@ -350,6 +433,20 @@ def build_report(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     gap_counts = _gap_summary_counts()
     examples = example_schema_coverage()
     dispatch_coverage = build_dispatch_coverage_report()
+    workspace_pkgs = _workspace_packages()
+    mcp_server_count, mcp_tool_count, mcp_apply_blocked = _mcp_runtime_summary()
+    mcp_doc_drift = scan_mcp_and_capability_doc_drift()
+    lane_counts = family_lane_counts()
+    descriptor_parity_ok = (
+        dict(SCHEMA_RESOURCE_BY_FAMILY)
+        == {fid: desc.schema_resource for fid, desc in FAMILY_DESCRIPTORS.items()}
+        and lane_counts["total"] == len(SCHEMA_RESOURCE_BY_FAMILY)
+        and matrix_counts.get("commander_backed") == lane_counts["commander"]
+        and matrix_counts.get("partial") == lane_counts["partial"]
+        and matrix_counts.get("rest_env") == lane_counts["rest_env"]
+        and matrix_counts.get("external_cli") == lane_counts["shim"]
+        and matrix_counts.get("upstream_gap") == lane_counts["upstream_gap"]
+    )
 
     return {
         "canonical_family_count": len(SCHEMA_RESOURCE_BY_FAMILY),
@@ -369,6 +466,15 @@ def build_report(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         "alignment_registered_count": _alignment_registered_count(),
         "dispatch_coverage": dispatch_coverage,
         "dispatch_coverage_missing": [row for row in dispatch_coverage if not row["coverage_ok"]],
+        "workspace_package_count": len(workspace_pkgs),
+        "workspace_packages": workspace_pkgs,
+        "webui_present": (REPO_ROOT / "webui").exists() or (REPO_ROOT / "src" / "webui").exists(),
+        "mcp_server_count": mcp_server_count,
+        "mcp_tool_count": mcp_tool_count,
+        "mcp_apply_blocked": mcp_apply_blocked,
+        "descriptor_parity_ok": descriptor_parity_ok,
+        "descriptor_lane_counts": lane_counts,
+        "mcp_doc_drift_errors": mcp_doc_drift,
     }
 
 
@@ -478,6 +584,15 @@ def _drift_errors(report: dict[str, Any]) -> list[tuple[str, str]]:
             for row in report["dispatch_coverage_missing"]
         )
         errors.append(("dispatch-coverage", "missing dispatch coverage: " + missing))
+    if not report.get("descriptor_parity_ok", True):
+        errors.append(
+            (
+                "descriptor-parity",
+                "FAMILY_DESCRIPTORS lane/schema counts diverged from SCHEMA_RESOURCE_BY_FAMILY or matrix",
+            )
+        )
+    for mcp_err in report.get("mcp_doc_drift_errors", ()):
+        errors.append(("mcp-doc-drift", mcp_err))
 
     return errors
 
@@ -596,7 +711,7 @@ def _classify_discover_method(method: Any) -> str:
        (Commander session access, importlib, specific Commander verbs) → *live*.
     3. Remaining body is only ``return {}`` / ``return []`` / ``pass`` lines
        → *stub*.
-    4. Default → *live* (conservative; avoids false stub positives).
+    4. Default → *unknown*: routing or arbitrary Python is not live readback proof.
     """
     try:
         raw = inspect.getsource(method)
@@ -653,7 +768,7 @@ def _classify_discover_method(method: Any) -> str:
     if all(line in _STUB_LINE_PATTERNS for line in body_lines):
         return "stub"
 
-    return "live"
+    return "unknown"
 
 
 def build_discover_gap_report() -> list[dict[str, Any]]:

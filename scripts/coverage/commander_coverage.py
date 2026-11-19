@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from keeper_manifest.core.resource_limits import (  # noqa: E402
     read_json_file_limited,
@@ -26,7 +26,7 @@ from keeper_manifest.core.resource_limits import (  # noqa: E402
 
 COMMANDER_DOC = REPO_ROOT / "docs" / "capabilities" / "COMMANDER.md"
 SNAPSHOT_PATH = REPO_ROOT / ".internal" / "capability-snapshot.json"
-PROVIDER_PATH = REPO_ROOT / "keeper_manifest" / "providers" / "commander_cli.py"
+PROVIDER_PATH = REPO_ROOT / "src" / "keeper_manifest" / "providers" / "commander_cli.py"
 MAX_DOC_BYTES = 5 * 1024 * 1024
 MAX_SOURCE_BYTES = 5 * 1024 * 1024
 MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024

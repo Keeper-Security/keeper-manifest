@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.resources
 import os
 from pathlib import Path
 from typing import Any
 
 import yaml
-from keeper_manifest.core.resource_limits import ResourceLimitError, read_text_limited
+from keeper_manifest.core.resource_limits import (
+    ResourceLimitError,
+    ensure_payload_within_limit,
+    read_text_limited,
+    yaml_loads_limited,
+)
 
 from keeper_manifest_mcp_server.paths import manifest_max_bytes, resolve_safe_manifest_path
 
@@ -194,19 +200,46 @@ class MockProvider:
 
 def load_manifest(manifest_path: str | Path | None = None) -> tuple[dict[str, Any], Path]:
     """Load a YAML manifest from an explicit path, env override, or bundled sample."""
-    candidate = manifest_path or os.environ.get("KEEPER_MANIFEST_MCP_MANIFEST") or DEFAULT_MANIFEST
-    path = resolve_safe_manifest_path(candidate)
+    explicit_or_env = manifest_path if manifest_path is not None else os.environ.get("KEEPER_MANIFEST_MCP_MANIFEST")
+    if explicit_or_env:
+        path = resolve_safe_manifest_path(explicit_or_env)
+        try:
+            text = read_text_limited(
+                path,
+                max_bytes=manifest_max_bytes(),
+                label="manifest",
+                limit_name=_MAX_MANIFEST_BYTES_ENV,
+            )
+        except ResourceLimitError as exc:
+            raise ValueError(str(exc)) from exc
+    else:
+        sample_res = importlib.resources.files("keeper_manifest_mcp_server").joinpath("sample.yaml")
+        try:
+            text = sample_res.read_text(encoding="utf-8")
+            ensure_payload_within_limit(
+                text,
+                max_bytes=manifest_max_bytes(),
+                label="manifest",
+                limit_name=_MAX_MANIFEST_BYTES_ENV,
+            )
+        except (OSError, ResourceLimitError) as exc:
+            raise ValueError(str(exc)) from exc
+        path = DEFAULT_MANIFEST
+    data = text.encode("utf-8")
     try:
-        text = read_text_limited(
-            path,
-            max_bytes=manifest_max_bytes(),
-            label="manifest",
-            limit_name=_MAX_MANIFEST_BYTES_ENV,
+        manifest = (
+            yaml_loads_limited(
+                text,
+                max_bytes=manifest_max_bytes(),
+                max_depth=64,
+                label="MCP manifest",
+                byte_limit_name=_MAX_MANIFEST_BYTES_ENV,
+                depth_limit_name="KEEPER_MANIFEST_MAX_PARSE_DEPTH",
+            )
+            or {}
         )
     except ResourceLimitError as exc:
         raise ValueError(str(exc)) from exc
-    data = text.encode("utf-8")
-    manifest = yaml.safe_load(text) or {}
     if not isinstance(manifest, dict):
         raise ValueError("manifest must be a mapping")
     manifest["_manifest_sha256"] = hashlib.sha256(data).hexdigest()
@@ -259,4 +292,11 @@ def _principal_grants(record: dict[str, Any]) -> list[str]:
 
 
 def _record_uid(record: dict[str, Any]) -> str:
-    return str(record.get("uid") or record.get("name") or record.get("title") or "record")
+    return str(
+        record.get("uid")
+        or record.get("uid_ref")
+        or record.get("keeper_uid")
+        or record.get("name")
+        or record.get("title")
+        or "record"
+    )

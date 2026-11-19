@@ -207,6 +207,7 @@ class EnterpriseManifestV1(_EnterpriseModel):
     enforcements: list[Enforcement] = Field(default_factory=lambda: list())
     aliases: list[Alias] = Field(default_factory=lambda: list())
     role_assignments: list[RoleAssignment] = Field(default_factory=lambda: list())
+    enterprise_pushes: list[Any] = Field(default_factory=list, max_length=0)
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> EnterpriseManifestV1:

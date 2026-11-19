@@ -2,24 +2,34 @@
 
 from __future__ import annotations
 
-import json
 import re
 import shlex
 import sys
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import click
-import yaml
 
-from keeper_manifest.core.credential_refs import CredentialResolver, parse_ref
+from keeper_manifest.core.credential_refs import (
+    CredentialResolver,
+    ResolutionPolicy,
+    credential_resolution_operation,
+    parse_ref,
+    validate_credential_notations,
+)
+from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.manifest_loader import merge_manifest_documents
 from keeper_manifest.core.redact import redact
 
 EXIT_OK = 0
 EXIT_GENERIC = 1
+EXIT_CAPABILITY = 5
 
 _REF_KEYS = ("password_ksm_ref", "value_ksm_ref")
+_SUPPORTED_ENV_PROVIDERS: frozenset[str] = frozenset({"mock", "commander"})
+_ENV_RESOLVER: ContextVar[CredentialResolver | None] = ContextVar("env_resolver", default=None)
 
 
 @dataclass(frozen=True)
@@ -50,21 +60,61 @@ def env_cmd(
 ) -> None:
     """Print KSM-backed environment mappings for a manifest."""
     try:
+        provider = _validate_env_provider(str((ctx.obj or {}).get("provider") or "mock"))
         manifest = _load_manifest(manifest_path)
         mappings = collect_env_mappings(manifest)
-        provider = str((ctx.obj or {}).get("provider") or "mock")
         if reveal:
-            click.echo("WARNING: --reveal prints sensitive values")
-        for mapping in mappings:
-            value = _value_for_mapping(mapping, provider=provider, reveal=reveal)
+            click.echo("WARNING: --reveal prints sensitive values", err=True)
+        if reveal and provider == "commander":
+            policy = ResolutionPolicy(purpose="env-reveal", allowed_sources=frozenset({"ksm"}))
+            notations = [mapping.notation for mapping in mappings]
+            validate_credential_notations(notations, policy)
+            if resolve_ksm_value is _DEFAULT_RESOLVE_KSM_VALUE:
+                resolver = CredentialResolver()
+                with credential_resolution_operation(resolver, notations, policy=policy):
+                    token = _ENV_RESOLVER.set(resolver)
+                    try:
+                        values = [
+                            _value_for_mapping(mapping, provider=provider, reveal=reveal)
+                            for mapping in mappings
+                        ]
+                    finally:
+                        _ENV_RESOLVER.reset(token)
+            else:
+                values = [
+                    _value_for_mapping(mapping, provider=provider, reveal=reveal)
+                    for mapping in mappings
+                ]
+        else:
+            values = [
+                _value_for_mapping(mapping, provider=provider, reveal=reveal)
+                for mapping in mappings
+            ]
+        for mapping, value in zip(mappings, values):
             if export_shell:
                 click.echo(f"export {mapping.var_name}={shlex.quote(value)}")
             else:
                 click.echo(f"{mapping.var_name}={value}")
+    except CapabilityError as exc:
+        click.echo(f"error: {redact(str(exc))}", err=True)
+        sys.exit(EXIT_CAPABILITY)
     except Exception as exc:  # noqa: BLE001
         click.echo(f"error: {redact(str(exc))}", err=True)
         sys.exit(EXIT_GENERIC)
     sys.exit(EXIT_OK)
+
+
+def _validate_env_provider(provider: str) -> str:
+    provider_norm = (provider or "").strip().lower()
+    if provider_norm not in _SUPPORTED_ENV_PROVIDERS:
+        raise CapabilityError(
+            reason=(
+                f"env does not support provider {provider!r}; choose 'commander' for live KSM "
+                "secret resolution or 'mock' for placeholders"
+            ),
+            next_action="rerun with --provider commander or --provider mock",
+        )
+    return provider_norm
 
 
 def collect_env_mappings(manifest: dict[str, Any]) -> list[EnvMapping]:
@@ -74,13 +124,18 @@ def collect_env_mappings(manifest: dict[str, Any]) -> list[EnvMapping]:
 
 
 def resolve_ksm_value(notation: str) -> str:
-    return str(CredentialResolver().resolve(parse_ref(notation)))
+    resolver = _ENV_RESOLVER.get() or CredentialResolver()
+    return str(resolver.resolve(parse_ref(notation)))
+
+
+_DEFAULT_RESOLVE_KSM_VALUE = resolve_ksm_value
 
 
 def _value_for_mapping(mapping: EnvMapping, *, provider: str, reveal: bool) -> str:
+    provider_norm = _validate_env_provider(provider)
     if not reveal:
         return "********"
-    if provider == "commander":
+    if provider_norm == "commander":
         return resolve_ksm_value(mapping.notation)
     uid = mapping.notation.split(":", 1)[0]
     return f"<mock:{uid}>"
@@ -91,9 +146,8 @@ def _collect_node(node: Any, path: str, mappings: list[EnvMapping], *, parent_ke
         for ref_key in _REF_KEYS:
             if ref_key not in node:
                 continue
-            notation = str(node.get(ref_key) or "")
-            if not notation.strip():
-                continue
+            notation = node[ref_key]
+            parse_ref(notation)
             mappings.append(
                 EnvMapping(
                     var_name=_var_name_for(node, path=path, parent_key=parent_key, ref_key=ref_key),
@@ -139,11 +193,7 @@ def _load_manifest(manifest_path: Path | None) -> dict[str, Any]:
     path = manifest_path or _find_manifest_with_refs(Path("."))
     if path is None:
         return {}
-    text = path.read_text(encoding="utf-8")
-    if path.suffix == ".json":
-        data = json.loads(text)
-    else:
-        data = yaml.safe_load(text)
+    data = merge_manifest_documents((path,))
     if not isinstance(data, dict):
         raise ValueError("manifest must be a YAML/JSON mapping")
     return data
@@ -151,11 +201,8 @@ def _load_manifest(manifest_path: Path | None) -> dict[str, Any]:
 
 def _find_manifest_with_refs(root: Path) -> Path | None:
     for path in sorted([*root.glob("*.yaml"), *root.glob("*.yml"), *root.glob("*.json")]):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if any(key in text for key in _REF_KEYS):
+        document = merge_manifest_documents((path,))
+        if collect_env_mappings(document):
             return path
     return None
 

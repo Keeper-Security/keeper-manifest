@@ -38,6 +38,16 @@ class _AgenticSkillPolicyModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid", str_strip_whitespace=True)
 
 
+class KepmPrivilegePolicy(_AgenticSkillPolicyModel):
+    """KEPM v2.0-2.2 (KPAM-1668) privilege elevation and session recording policy."""
+
+    require_jit_elevation: bool = False
+    elevation_mfa_required: bool = False
+    session_recording: bool = False
+    max_elevation_minutes: int | None = None
+    enforcement_mode: KepmEnforcementMode | None = None
+
+
 class SkillEntry(_AgenticSkillPolicyModel):
     """One approved agent skill or plugin entry (AI-388 & KPAM-1668 aligned)."""
 
@@ -53,6 +63,8 @@ class SkillEntry(_AgenticSkillPolicyModel):
     permission_tier: SkillPermissionTier = "read_only"
     tool_tiers: dict[str, SkillPermissionTier] = Field(default_factory=lambda: dict())
     kepm_enforcement_mode: KepmEnforcementMode | None = None
+    kepm_privilege_policy: KepmPrivilegePolicy | None = None
+    kepm_policy_ref: str | None = None
     approval_channel: ApprovalChannel | None = None
     allowed_operations: list[str] = Field(default_factory=lambda: list())
     denied_operations: list[str] = Field(default_factory=lambda: list())
@@ -144,6 +156,7 @@ __all__ = [
     "AGENTIC_SKILL_POLICY_FAMILY",
     "AgentRolePolicy",
     "AgenticSkillPolicyManifest",
+    "KepmPrivilegePolicy",
     "SkillEntry",
     "load_agentic_skill_policy_manifest",
 ]

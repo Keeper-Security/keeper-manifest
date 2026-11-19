@@ -85,6 +85,48 @@ def compute_enterprise_diff(
             changes.append(conflict)
             continue
 
+        if desired_obj.block in {"nodes", "teams"} and not desired_obj.is_external:
+            name_key = str(desired_obj.payload.get("name") or "").strip().casefold()
+            candidates = [
+                candidate
+                for candidate in live.values()
+                if candidate.block == desired_obj.block
+                and str(candidate.payload.get("name") or "").strip().casefold() == name_key
+                and (candidate.uid_ref not in desired or candidate.uid_ref == desired_obj.uid_ref)
+            ]
+            if (
+                len(candidates) > 1
+                or (
+                    live_obj is not None
+                    and candidates
+                    and candidates[0].uid_ref != live_obj.uid_ref
+                )
+                or (live_obj is None and candidates and candidates[0].uid_ref in matched_live_keys)
+            ):
+                matched_live_keys.update(candidate.uid_ref for candidate in candidates)
+                if live_obj is not None:
+                    matched_live_keys.add(live_obj.uid_ref)
+                changes.append(
+                    Change(
+                        kind=ChangeKind.CONFLICT,
+                        uid_ref=desired_obj.uid_ref,
+                        resource_type=desired_obj.resource_type,
+                        title=desired_obj.title,
+                        after=desired_obj.payload,
+                        reason="ambiguous enterprise identity or a live object already claimed by another desired row",
+                        manifest_name=manifest_name,
+                    )
+                )
+                continue
+            if live_obj is None and candidates:
+                live_obj = candidates[0]
+            if live_obj is not None:
+                matched_live_keys.add(live_obj.uid_ref)
+                if desired_obj.block == "nodes":
+                    node_ref_remap[f"keeper-enterprise:nodes:{live_obj.uid_ref}"] = (
+                        f"keeper-enterprise:nodes:{desired_obj.uid_ref}"
+                    )
+
         if live_obj is None:
             changes.append(_change_for_desired_without_live(desired_obj, manifest_name))
             continue

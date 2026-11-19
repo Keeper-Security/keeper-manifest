@@ -54,6 +54,7 @@ Upstream migration defects route to Keeper Migration Tool maintainers; Keeper Ma
 ## How it combines
 
 - Pair with `PRE_COMMIT_INTERCEPT.md` after adopting to ensure developers don't reintroduce plaintext secrets while editing manifests.
+- Direct source and secret-store bridges (`keeper-manifest migrate plan` and `keeper-manifest migrate from-*`) stage outputs inside a `0700` `.km-migrate-stage-*` sibling directory, validate every generated family manifest before commit, enforce `--allow-plaintext-output` for value-bearing exports, and emit a redacted `0600` `migration-receipt.json` (`keeper-migration-receipt.v1`) with SHA-256 digests; see [`safer-change-and-migrations.md`](../operations/safer-change-and-migrations.md).
 - Follow persona [`vault-records-admin.md`](../use-cases/vault-records-admin.md) when adopted vault rows need folder promotion logic.
 - Use `pam-administrator.md` when migrating PAM-heavy exports into `pam-environment`.
 

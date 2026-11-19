@@ -38,7 +38,7 @@ Optional strict flags:
 
 | Option                   | Meaning                                   |
 | ------------------------ | ----------------------------------------- |
-| `--require-integrity`    | Require all migration integrity artifacts |
+| `--strict`    | Require all migration integrity artifacts |
 | `--require-signed`       | Require `SHA256SUMS.txt.minisig`          |
 | `--minisign-pubkey FILE` | Public key used to verify the signature   |
 

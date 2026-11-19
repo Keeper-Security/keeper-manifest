@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77.0"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
 name = "keeper-manifest-drift-watch"
@@ -17,11 +17,12 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Security",
   "Topic :: System :: Systems Administration",
 ]
 dependencies = [
-  "keeper-manifest>=0.1.0",
+  "keeper-manifest>=0.3.0,<0.4.0",
 ]
 
 [project.urls]
@@ -36,12 +37,14 @@ License = "https://github.com/Keeper-Security/keeper-manifest/blob/main/LICENSE"
 dev = ["pytest>=7.0", "ruff==0.15.10", "mypy"]
 test = ["pytest>=7.0"]
 
-[tool.setuptools.packages.find]
-include = ["keeper_manifest_drift_watch*"]
-exclude = ["tests*"]
+[tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
+packages = ["keeper_manifest_drift_watch"]
+artifacts = ["keeper_manifest_drift_watch/py.typed"]
 
-[tool.setuptools.package-data]
-"keeper_manifest_drift_watch" = ["py.typed"]
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+include = ["/keeper_manifest_drift_watch", "/README.md", "/pyproject.toml"]
 
 [tool.ruff]
 target-version = "py311"

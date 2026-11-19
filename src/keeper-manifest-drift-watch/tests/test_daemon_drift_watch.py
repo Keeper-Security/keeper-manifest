@@ -42,18 +42,58 @@ def test_run_km_plan_unexpected_exit_sets_error() -> None:
 
 def test_run_km_plan_exit_zero_parses_summary() -> None:
     """Exit 0 with valid JSON must populate plan_summary and has_drift=False."""
-    payload = {"summary": {"create": 0, "noop": 2}}
+    payload = {
+        "schema": "keeper-plan-result.v1",
+        "manifest_name": "m",
+        "summary": {"create": 0, "update": 0, "delete": 0, "conflict": 0, "noop": 2},
+        "warnings": [],
+        "order": ["rec.1", "rec.2"],
+        "changes": [
+            {
+                "kind": "noop",
+                "uid_ref": "rec.1",
+                "resource_type": "login",
+                "title": "Rec 1",
+                "keeper_uid": "uid1",
+                "before": {},
+                "after": {},
+                "reason": None,
+            },
+            {
+                "kind": "noop",
+                "uid_ref": "rec.2",
+                "resource_type": "login",
+                "title": "Rec 2",
+                "keeper_uid": "uid2",
+                "before": {},
+                "after": {},
+                "reason": None,
+            },
+        ],
+    }
     with patch("subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stdout=json.dumps(payload), stderr="")
         result = _run_keeper_manifest_plan("m.yaml")
+    assert result.error is None
     assert not result.has_drift
     assert result.plan_summary.get("noop") == 2
+
+
+def test_run_km_plan_rejects_incomplete_summary_only_envelope() -> None:
+    """KM-27: Partial {'summary': {'create': 0, 'noop': 2}} without canonical fields must error."""
+    partial = {"summary": {"create": 0, "noop": 2}}
+    for rc in (0, 2):
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=rc, stdout=json.dumps(partial), stderr="")
+            result = _run_keeper_manifest_plan("m.yaml")
+        assert not result.has_drift
+        assert result.error is not None
 
 
 def test_notify_slack_skips_without_webhook_url() -> None:
     drift = DriftResult(manifest_path="x.yaml", has_drift=True, plan_summary={})
     cfg = WatchConfig(manifest_paths=["x.yaml"])
-    with patch("urllib.request.urlopen") as mock_open:
+    with patch("keeper_manifest.core.url_guard.safe_urlopen") as mock_open:
         _notify_slack(drift, cfg)
     mock_open.assert_not_called()
 
@@ -76,7 +116,7 @@ def test_notify_slack_success_posts_and_logs(caplog: pytest.LogCaptureFixture) -
     mock_cm = MagicMock()
     mock_cm.__enter__ = lambda s: s
     mock_cm.__exit__ = MagicMock(return_value=False)
-    with patch("urllib.request.urlopen", return_value=mock_cm) as mock_open:
+    with patch("keeper_manifest.core.url_guard.safe_urlopen", return_value=mock_cm) as mock_open:
         _notify_slack(drift, cfg)
     mock_open.assert_called_once()
     messages = [r.getMessage() for r in caplog.records]
@@ -94,7 +134,7 @@ def test_notify_slack_urlopen_failure_is_swallowed() -> None:
         manifest_paths=["x.yaml"],
         slack_webhook_url="https://hooks.slack.com/fake",
     )
-    with patch("urllib.request.urlopen", side_effect=OSError("network down")):
+    with patch("keeper_manifest.core.url_guard.safe_urlopen", side_effect=OSError("network down")):
         _notify_slack(drift, cfg)
 
 
@@ -123,7 +163,7 @@ def test_notify_servicenow_success_returns_ticket_number() -> None:
     mock_ctx = MagicMock()
     mock_ctx.__enter__.return_value = mock_resp
     mock_ctx.__exit__.return_value = False
-    with patch("urllib.request.urlopen", return_value=mock_ctx):
+    with patch("keeper_manifest.core.url_guard.safe_urlopen", return_value=mock_ctx):
         ticket = _notify_servicenow(drift, cfg)
     assert ticket == "INC10001"
 
@@ -145,7 +185,7 @@ def test_notify_servicenow_success_uses_unknown_when_number_missing() -> None:
     mock_ctx = MagicMock()
     mock_ctx.__enter__.return_value = mock_resp
     mock_ctx.__exit__.return_value = False
-    with patch("urllib.request.urlopen", return_value=mock_ctx):
+    with patch("keeper_manifest.core.url_guard.safe_urlopen", return_value=mock_ctx):
         ticket = _notify_servicenow(drift, cfg)
     assert ticket == "unknown"
 
@@ -170,7 +210,9 @@ def test_notify_servicenow_request_failure_returns_none() -> None:
         servicenow_instance="dev.example.service-now.com",
         servicenow_api_key="k",
     )
-    with patch("urllib.request.urlopen", side_effect=ValueError("bad response")):
+    with patch(
+        "keeper_manifest.core.url_guard.safe_urlopen", side_effect=ValueError("bad response")
+    ):
         assert _notify_servicenow(drift, cfg) is None
 
 
@@ -278,14 +320,20 @@ def test_open_github_pr_returns_url_when_gh_succeeds() -> None:
     assert url == "https://github.com/o/r/pull/99"
 
 
-def test_watch_loop_one_iteration_then_interrupt() -> None:
+def test_watch_loop_one_iteration_then_interrupt(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Exercise plan error, no drift, drift+PR paths; exit on sleep."""
+    state_file = str(tmp_path / "daemon-one-iter.json")
+    monkeypatch.setenv("KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE", state_file)
     cfg = WatchConfig(
         manifest_paths=["bad.yaml", "clean.yaml", "drift.yaml"],
         poll_interval_seconds=1,
         dry_run=False,
         github_repo="o/r",
         github_token="t",
+        state_file=state_file,
     )
 
     def plan_side_effect(path: str, *, repo_dir: str | None = None) -> DriftResult:
@@ -323,12 +371,18 @@ def test_watch_loop_one_iteration_then_interrupt() -> None:
     pr_mock.assert_called_once()
 
 
-def test_watch_loop_dry_run_skips_open_github_pr() -> None:
+def test_watch_loop_dry_run_skips_open_github_pr(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_file = str(tmp_path / "daemon-dry-run.json")
+    monkeypatch.setenv("KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE", state_file)
     cfg = WatchConfig(
         manifest_paths=["only.yaml"],
         poll_interval_seconds=0,
         dry_run=True,
         github_repo="o/r",
+        state_file=state_file,
     )
     drift = DriftResult(
         manifest_path="only.yaml",
@@ -353,8 +407,17 @@ def test_watch_loop_dry_run_skips_open_github_pr() -> None:
     pr_mock.assert_not_called()
 
 
-def test_watch_loop_inner_exception_is_logged_and_continues() -> None:
-    cfg = WatchConfig(manifest_paths=["a.yaml", "b.yaml"], poll_interval_seconds=0)
+def test_watch_loop_inner_exception_is_logged_and_continues(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state_file = str(tmp_path / "daemon-inner-exc.json")
+    monkeypatch.setenv("KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE", state_file)
+    cfg = WatchConfig(
+        manifest_paths=["a.yaml", "b.yaml"],
+        poll_interval_seconds=0,
+        state_file=state_file,
+    )
 
     def plan_side_effect(path: str, *, repo_dir: str | None = None) -> DriftResult:
         if path == "a.yaml":
@@ -377,3 +440,115 @@ def test_watch_loop_inner_exception_is_logged_and_continues() -> None:
     ):
         with pytest.raises(KeyboardInterrupt):
             watch_loop(cfg)
+
+
+def test_b2_10_drift_watch_redacts_secrets_allows_localhost_slack_and_sanitizes_branch_slug(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """B2-10: Redact subprocess stderr/log secrets, allow localhost HTTP Slack via safe_urlopen, sanitize branch slug."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="keeper_manifest_drift_watch.drift_watch")
+    canary_pw = "DriftWatchSecretPass987654"  # pragma: allowlist secret
+    canary_gh = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"  # pragma: allowlist secret
+    monkeypatch.setenv("KEEPER_PASSWORD", canary_pw)
+    b2_state_file = str(tmp_path / "daemon-b2-10.json")
+    monkeypatch.setenv("KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE", b2_state_file)
+
+    # 1. _run_keeper_manifest_plan scrubs secret assignments & env secrets from error string.
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(
+            returncode=1,
+            stdout="",
+            stderr=f"auth failed password={canary_pw} token={canary_gh}",
+        )
+        plan_res = _run_keeper_manifest_plan("m.yaml")
+    assert plan_res.error is not None
+    assert canary_pw not in plan_res.error
+    assert canary_gh not in plan_res.error
+
+    # 2. _create_and_push_branch and _open_github_pr scrub secrets from logged errors.
+    caplog.clear()
+    with patch("subprocess.run") as mock_git:
+        mock_git.return_value = MagicMock(
+            returncode=128,
+            stdout="",
+            stderr=f"fatal: https://x-access-token:{canary_gh}@github.com/o/r.git password={canary_pw}",
+        )
+        assert _create_and_push_branch("b", "m.yaml", {"GITHUB_TOKEN": canary_gh}, "main") is False
+    assert canary_pw not in caplog.text
+    assert canary_gh not in caplog.text
+
+    caplog.clear()
+    git_ok = MagicMock(returncode=0, stderr="", stdout="")
+    gh_fail = MagicMock(returncode=1, stderr=f"HTTP 401 Bad credentials {canary_gh}", stdout="")
+    cfg_pr = WatchConfig(
+        manifest_paths=["m.yaml"],
+        github_repo="o/r",
+        github_token=canary_gh,
+        dry_run=False,
+    )
+    with patch(
+        "keeper_manifest_drift_watch.drift_watch.subprocess.run",
+        side_effect=[git_ok, git_ok, git_ok, git_ok, gh_fail],
+    ):
+        assert _open_github_pr(DriftResult("m.yaml", True, {"create": 1}), cfg_pr, "br") is None
+    assert canary_gh not in caplog.text
+
+    # 3. _notify_slack forwards allow_localhost=True ONLY for localhost http://.
+    mock_cm = MagicMock()
+    mock_cm.__enter__ = lambda s: s
+    mock_cm.__exit__ = MagicMock(return_value=False)
+    cfg_local_slack = WatchConfig(
+        manifest_paths=["m.yaml"],
+        slack_webhook_url="http://localhost:8765/webhook",
+    )
+    with patch("keeper_manifest.core.url_guard.safe_urlopen", return_value=mock_cm) as mock_open:
+        _notify_slack(DriftResult("m.yaml", True, {"create": 1}), cfg_local_slack)
+    mock_open.assert_called_once()
+    assert (
+        mock_open.call_args.kwargs.get("allow_localhost") is True
+        or mock_open.call_args.kwargs.get("allow_private_targets") is True
+    )
+
+    cfg_remote_http = WatchConfig(
+        manifest_paths=["m.yaml"],
+        slack_webhook_url="http://example.com/webhook",
+    )
+    with patch("keeper_manifest.core.url_guard.safe_urlopen") as mock_remote:
+        _notify_slack(DriftResult("m.yaml", True, {"create": 1}), cfg_remote_http)
+    mock_remote.assert_not_called()
+
+    # 4. watch_loop sanitizes branch names derived from manifest filenames with spaces / git-ref chars.
+    weird_manifest = "dir/prod..pam~gate way:01.yaml"
+    cfg_loop = WatchConfig(
+        manifest_paths=[weird_manifest],
+        poll_interval_seconds=1,
+        dry_run=False,
+        github_repo="o/r",
+        github_token="tok",
+        state_file=b2_state_file,
+    )
+    pr_spy = MagicMock(return_value="https://github.com/o/r/pull/2")
+    with (
+        patch(
+            "keeper_manifest_drift_watch.drift_watch._run_keeper_manifest_plan",
+            return_value=DriftResult(weird_manifest, True, {"create": 1}),
+        ),
+        patch("keeper_manifest_drift_watch.drift_watch._notify_slack"),
+        patch("keeper_manifest_drift_watch.drift_watch._notify_servicenow"),
+        patch("keeper_manifest_drift_watch.drift_watch._open_github_pr", pr_spy),
+        patch(
+            "keeper_manifest_drift_watch.drift_watch.time.sleep",
+            side_effect=KeyboardInterrupt,
+        ),
+    ):
+        with pytest.raises(KeyboardInterrupt):
+            watch_loop(cfg_loop)
+    branch_arg = pr_spy.call_args.args[2]
+    assert " " not in branch_arg
+    assert ".." not in branch_arg
+    assert "~" not in branch_arg
+    assert ":" not in branch_arg

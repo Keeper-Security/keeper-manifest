@@ -57,7 +57,25 @@ Commander **`plan`/`apply` parity does not apply** - delivery is **`kubectl`/ESO
 
 - `keeper-ksm.v1` for app/token lifecycle tying into the `ClusterSecretStore` auth secret (`msp-administrator` / `ksm-owner` walkthroughs share patterns).
 - **GitOps** flows that commit rendered YAML alongside application manifests (`GITOPS_INTEGRATION.md`).
-- **Webhook bridge** alternative (`ESO_BACKEND_DESIGN.md`) when you must hydrate secrets through ESO `webhook` provider instead of `keepersecurity`.
+- **Webhook bridge** alternative (`ESO_BACKEND_DESIGN.md` and `keeper_manifest.integrations.eso_bridge`) when you must hydrate secrets through ESO's `webhook` provider instead of the native `keepersecurity` controller.
+
+## Bounded webhook bridge alternative
+
+When a cluster uses ESO's `webhook` provider rather than the native `keepersecurity` controller (`keeper-k8s-eso.v1` rendered to `ClusterSecretStore` and `ExternalSecret` via `kubectl`), run `python3 -m keeper_manifest.integrations.eso_bridge` as a loopback sidecar (`127.0.0.1:8080` by default). Unlike `keeper-k8s-eso.v1` manifest rendering, the webhook bridge serves live secret values over HTTP `GET /secrets/<uid_ref>`, `GET /secrets/<uid_ref>/<field>`, and `GET /secrets/<uid_ref>?field=<field>` with `Cache-Control: no-store` on every response (non-`GET` methods return `405`).
+
+### Authentication, client scopes, and missing-field safety
+
+- `ESO_BRIDGE_TOKEN` (required, minimum 32 characters): constant-time Bearer token check runs before any configuration, KSM client, or Commander subprocess access (`401` on missing or invalid token).
+- `ESO_BRIDGE_CLIENT_SCOPES` (optional, default disabled; alias `KEEPER_ESO_CLIENT_SCOPES`): JSON object mapping per-client Bearer tokens (`>= 32` characters) to `{ "<uid_ref>": ["<field>", ...] }` allowlists. Validated `uid_ref` and `field` segments (`400` on traversal, leading `-`, or malformed `?field=`) are checked against the caller's allowlist (`403` on unauthorized UID or field) before any backend fetch.
+- Explicit field requests (`/<field>` or `?field=<field>`) return `404` when the requested field is absent; the bridge never falls back to returning `password` for a missing explicit field.
+
+### Bounded concurrency and request deadlines
+
+- `ESO_BRIDGE_MAX_CONCURRENT_REQUESTS` (alias `KEEPER_ESO_MAX_CONCURRENT_REQUESTS`, default `8`): maximum simultaneous backend secret resolutions.
+- `ESO_BRIDGE_REQUEST_QUEUE_SIZE` (alias `KEEPER_ESO_REQUEST_QUEUE_SIZE`, default `16`): bounded wait queue when all fetch slots are occupied; excess burst traffic fails fast with HTTP `503`.
+- `ESO_BRIDGE_SOCKET_TIMEOUT_SECONDS` (alias `KEEPER_ESO_SOCKET_TIMEOUT_SECONDS`, default `5.0`): per-connection header/read/write socket timeout so stalled clients cannot hold listeners open.
+- `ESO_BRIDGE_REQUEST_TIMEOUT_SECONDS` (alias `KEEPER_ESO_REQUEST_TIMEOUT_SECONDS`, default `15.0`): single monotonic request deadline shared across KSM resolution (executed in an owned `stdin`-piped worker subprocess with zero credentials in `argv`) and opted-in `ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK=1` (`keeper get`), returning `504` after terminating and reaping timed-out child work.
+- Non-timeout upstream KSM backend failures (for example unreadable KSM configuration, SDK/transport exceptions, or malformed record JSON) without `ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK=1` fail closed with HTTP `502` (`Cache-Control: no-store`) and zero ambient Commander fallback, whereas empty KSM lookups or missing fields return `404`.
 
 ## Try it
 

@@ -13,6 +13,7 @@ from typing import Any
 import click
 
 from keeper_manifest.cli._report import runner as keeper_runner
+from keeper_manifest.cli._report.common import _SECRET_ASSIGNMENT_RE
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.redact import redact
 
@@ -57,7 +58,7 @@ def discover_live_resources() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for argv in (
         ["pam", "gateway", "list", "--format", "json"],
-        ["pam", "project", "list", "--format", "json"],
+        ["list", "-v", "--format", "json"],
         ["secrets-manager", "app", "list", "--format", "json"],
     ):
         try:
@@ -110,7 +111,35 @@ def build_staleness_rows(
                 "status": _status(age_days, overdue_days),
             }
         )
-    return sorted(rows, key=lambda row: row["age_days"], reverse=True)
+    for uid, live in live_by_uid.items():
+        if uid not in latest_by_uid:
+            rows.append(
+                {
+                    "resource_uid": uid,
+                    "resource_name": _first_text(live, _NAME_KEYS) or uid,
+                    "resource_type": _first_text(live, _TYPE_KEYS) or "unknown",
+                    "last_rotated": None,
+                    "age_days": None,
+                    "status": "UNKNOWN",
+                }
+            )
+    return sorted(
+        rows, key=lambda row: (row["age_days"] is None, row["age_days"] or 0), reverse=True
+    )
+
+
+def _scrub_staleness_error(text: str) -> str:
+    redacted_val = redact(text)
+    cleaned = redacted_val if isinstance(redacted_val, str) else str(redacted_val)
+    cleaned = _SECRET_ASSIGNMENT_RE.sub(
+        lambda m: f"{m.group(1)}<redacted>{m.group(3)}",
+        cleaned,
+    )
+    for env_key in ("KEEPER_PASSWORD", "KEEPER_TOTP_SECRET"):
+        secret_val = os.environ.get(env_key) or ""
+        if secret_val:
+            cleaned = cleaned.replace(secret_val, "<redacted>")
+    return cleaned
 
 
 @click.command("staleness-report")
@@ -122,11 +151,20 @@ def build_staleness_rows(
     default="text",
     show_default=True,
 )
-def staleness_report_cmd(overdue_days: int, output_format: str) -> None:
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Emit JSON output (shorthand for --format json).",
+)
+def staleness_report_cmd(overdue_days: int, output_format: str, as_json: bool = False) -> None:
     """Report resources whose latest rotation is stale."""
+    if as_json:
+        output_format = "json"
     try:
         audit_events = run_commander_json(
-            ["audit-log", "report", "--format", "json", "--event-type", "rotation"]
+            ["audit-report", "--report-type", "raw", "--format", "json"]
         )
         rows = build_staleness_rows(
             audit_events,
@@ -134,10 +172,10 @@ def staleness_report_cmd(overdue_days: int, output_format: str) -> None:
             overdue_days=overdue_days,
         )
     except CapabilityError as exc:
-        click.echo(f"provider error: {redact(str(exc))}", err=True)
+        click.echo(f"provider error: {_scrub_staleness_error(str(exc))}", err=True)
         sys.exit(EXIT_GENERIC)
     except Exception as exc:  # noqa: BLE001
-        click.echo(f"error: {redact(str(exc))}", err=True)
+        click.echo(f"error: {_scrub_staleness_error(str(exc))}", err=True)
         sys.exit(EXIT_GENERIC)
 
     if output_format == "json":
@@ -217,6 +255,10 @@ def _coerce_list(payload: Any) -> list[Any]:
             value = payload.get(key)
             if isinstance(value, list):
                 return value
+        if "message" in payload and not any(
+            k in payload for k in (*_UID_KEYS, *_ROTATION_TIME_KEYS)
+        ):
+            return []
         return [payload]
     return []
 

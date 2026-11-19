@@ -4,39 +4,27 @@ version: "1"
 manager: keeper-manifest
 
 workflows:
-  - name: prod-db-access
-    description: "Two-step approval for production database access"
+  - uid_ref: wf.prod-db-access
+    name: prod-db-access
+    description: "Joint lead + security approval for production database access"
     trigger:
-      pam_config_uid_ref: cfg.aws-prod
+      pam_configuration_uid_ref: cfg.aws-prod
       require_justification: true
       max_session_minutes: 60
     steps:
-      - name: team-lead-approval
-        approval_type: any_approver
-        timeout_minutes: 30
-        auto_deny_on_timeout: false
+      - name: prod-db-approval
+        approval_type: all_approvers
         approvers:
           - email: "team-lead@acme.com"
-            notify: both
           - email: "senior-dev@acme.com"
-            notify: push
-            fallback_email: "cto@acme.com"
-      - name: security-sign-off
-        approval_type: any_approver
-        timeout_minutes: 60
-        auto_deny_on_timeout: true
-        approvers:
           - email: "security@acme.com"
-            notify: both
-    audit_log: true
-    notify_requester: true
 
-  - name: break-glass-auto-audit
-    description: "Break-glass: auto-approve but full audit trail"
+  - uid_ref: wf.break-glass-auto-audit
+    name: break-glass-auto-audit
+    description: "Break-glass: auto-approve with justification and session limit"
     trigger:
-      pam_config_uid_ref: cfg.break-glass
+      pam_configuration_uid_ref: cfg.break-glass
       require_justification: true
       max_session_minutes: 30
     steps: [] # empty = auto-approve (audit only)
-    audit_log: true
-    notify_requester: true
+

@@ -108,7 +108,7 @@ keeper-manifest migrate from-gcp --project acme-prod --output ./ksm-migration --
 keeper-manifest migrate from-vault --address https://vault.example.com --path secret/app --output ./ksm-migration --allow-plaintext-output
 keeper-manifest migrate from-1password --input ./export.1pux --output ./ksm-migration
 keeper-manifest migrate from-kubernetes ./clusters/prod --namespace production --output ./ksm-migration --allow-plaintext-output
-keeper-manifest migrate from-cyberark --input ./cyberark-safes.json --output ./ksm-migration
+keeper-manifest import --cyberark-json ./cyberark-accounts.json --output ./cyberark-vault.yaml --allow-plaintext-output
 keeper-manifest migrate from-env ./.env --output ./ksm-migration --allow-plaintext-output
 ```
 
@@ -126,13 +126,7 @@ keeper-manifest run \
   -- ./deploy.sh
 ```
 
-Or use `keeper-run` to map `keeper://` URIs directly into environment variables for a subprocess:
-
-```bash
-keeper-manifest keeper-run \
-  --map DEPLOY_TOKEN=keeper://RECORD_UID/field/password \
-  -- ./deploy.sh
-```
+`keeper-run` passes arguments directly to Commander; it does not map Keeper notations into a child environment. Use the manifest-governed `run` example above for that workflow.
 
 ### 5. Audit KSM usage and NHI tier compliance
 

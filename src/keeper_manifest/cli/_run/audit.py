@@ -24,12 +24,23 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from keeper_manifest.core.redact import _redact_argv
+from keeper_manifest.core.redact import _redact_argv, redact_command_output
 from keeper_manifest.core.url_guard import safe_urlopen, validate_outbound_url
+
+PRE_EXEC_AUDIT_PHASE = "pre_exec_intent"
+
+
+def _normalize_extra_secrets(extra_secrets: Iterable[str | None]) -> tuple[str, ...]:
+    seen: dict[str, None] = {}
+    for item in extra_secrets:
+        if isinstance(item, str) and item:
+            seen.setdefault(item, None)
+    return tuple(seen)
 
 
 def build_audit_record(
@@ -40,20 +51,32 @@ def build_audit_record(
     scope_resolved: list[str],
     expires_at: str | None,
     child_argv: list[str],
+    extra_secrets: Iterable[str | None] = (),
 ) -> dict[str, Any]:
     """Return the pre-exec audit record with ``exit_code`` and ``duration_seconds`` as null.
 
     ``child_argv`` values following sensitive flags (``--password``, ``--token``,
-    etc.) are replaced with ``<redacted>`` before the record is written.
+    etc.) as well as any provenance-bounded ``extra_secrets`` (both high-entropy
+    tokens and low-entropy passphrases) are replaced with ``<redacted>`` before
+    the record is written, while preserving benign paths and metadata.
     """
+    secrets_tuple = _normalize_extra_secrets(extra_secrets)
+    redacted_argv = _redact_argv(child_argv)
+    if secrets_tuple:
+        redacted_argv = [
+            redact_command_output(child_argv, arg, extra_secrets=secrets_tuple)
+            for arg in redacted_argv
+        ]
+
     return {
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        "audit_phase": PRE_EXEC_AUDIT_PHASE,
         "identity_id": identity_id,
         "manifest_sha256": manifest_sha256,
         "bound_principal": bound_principal,
-        "scope_resolved": scope_resolved,
+        "scope_resolved": list(scope_resolved),
         "expires_at": expires_at,
-        "child_argv": _redact_argv(child_argv),
+        "child_argv": redacted_argv,
         "exit_code": None,
         "duration_seconds": None,
     }
@@ -74,6 +97,7 @@ def write_audit_record(
     record: dict[str, Any],
     *,
     sink: str | None = None,
+    extra_secrets: Iterable[str | None] = (),
 ) -> None:
     """Write ``record`` to the configured sink.
 
@@ -85,6 +109,9 @@ def write_audit_record(
         Audit sink specification.  ``None`` or empty → stderr (best-effort
         write).  A URL (``http://`` / ``https://``) → HTTP POST. Anything
         else → file append.
+    extra_secrets:
+        Provenance-bounded secret values scrubbed from sink paths/URLs and
+        error diagnostics on failure.
 
     Behaviour:
         - **Default (no sink)**: write to stderr; failure is logged + swallowed
@@ -94,20 +121,29 @@ def write_audit_record(
           so the caller can abort the run with a non-zero exit and a precise
           error message.  This is the fail-closed contract for compliance.
     """
+    secrets_tuple = _normalize_extra_secrets(extra_secrets)
     if not sink:
         try:
             _write(record, sink=None)
         except Exception as exc:  # noqa: BLE001
-            sys.stderr.write(f"[keeper-manifest run] audit write failed (best-effort): {exc}\n")
+            safe_err = redact_command_output(None, str(exc), extra_secrets=secrets_tuple)
+            try:
+                sys.stderr.write(
+                    f"[keeper-manifest run] audit write failed (best-effort): {safe_err}\n"
+                )
+            except Exception:  # noqa: BLE001
+                pass
         return
 
     try:
         _write(record, sink=sink)
     except Exception as exc:  # noqa: BLE001
+        safe_sink = redact_command_output(None, sink, extra_secrets=secrets_tuple)
+        safe_err = redact_command_output(None, str(exc), extra_secrets=secrets_tuple)
         raise AuditSinkError(
-            f"explicit audit sink {sink!r} failed: {exc}; "
+            f"explicit audit sink {safe_sink!r} failed: {safe_err}; "
             "child process not executed (fail-closed for compliance)"
-        ) from exc
+        ) from None
 
 
 def _write(record: dict[str, Any], *, sink: str | None) -> None:

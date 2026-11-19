@@ -1,8 +1,9 @@
 # Releasing
 
 Keeper Manifest follows a [ReleaseFlow](http://releaseflow.org/)-style model.
-`main` is trunk. All four distributions in this repo (`keeper-manifest`,
-`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`,
+`main` is trunk. All three distributions in this repo (`keeper-manifest`,
+`keeper-manifest-mcp-server`, and `keeper-manifest-drift-watch`) share the same
+workspace version and ship together.
 
 ## The flow
 
@@ -33,9 +34,16 @@ main ──●──●──●────────────────
    single-package config, not a bare `vX.Y.Z`) and a GitHub Release.
 6. **Publish (automatic, requires `RELEASE_PLEASE_TOKEN`)**: that GitHub
    Release's `published` event triggers `.github/workflows/publish.yml`,
-   which builds sdist + wheels for all four distributions, runs `twine check
-   --strict`, attaches the artifacts to the Release, and publishes
-   `keeper-manifest` to PyPI via the existing OIDC Trusted Publisher.
+   which resolves and records the exact selected tag commit SHA, verifies
+   tag-to-manifest version lockstep across all three `pyproject.toml` files,
+   runs canonical source QA (`scripts/local_gates/run_local_gates.sh`) with the
+   pinned `.commander-pin` checkout on that frozen commit, builds sdist + wheels
+   for all three distributions (`uv build --all-packages`), audits the complete
+   bundle with `scripts/coverage/release_artifact_audit.py --verify-completeness --expected-version`,
+   runs `twine check --strict`, executes clean-venv three-wheel installed smoke
+   outside the repository checkout, generates `SHA256SUMS.txt`, attaches the
+   archives and checksums to the GitHub Release, and publishes the package
+   archives to PyPI via the OIDC Trusted Publisher.
    `.github/workflows/sbom.yml` also fires on the same event and attaches a
    CycloneDX SBOM.
 
@@ -67,8 +75,10 @@ style installs, or checking out the tag directly) before the single PR into
 ## What `cut_release.sh` touches
 
 The script only ever rewrites the top-level `version = "..."` line in each of
-the four `pyproject.toml` files. It never touches the pinned
-the `keepercommander` runtime dependency in `pyproject.toml` - that pin is bumped separately,
+the three `pyproject.toml` files (`pyproject.toml`,
+`src/keeper-manifest-mcp-server/pyproject.toml`, and
+`src/keeper-manifest-drift-watch/pyproject.toml`). It never touches the pinned
+`keepercommander` runtime dependency in `pyproject.toml` - that pin is bumped separately,
 on its own schedule, via `scripts/sync_upstream.py`.
 
 The version written to the release branch during rc/finalize is a
@@ -115,3 +125,9 @@ After the workflow finishes:
 uv pip install keeper-manifest
 keeper-manifest --version
 ```
+
+## Distribution and publisher checks
+
+The release workflow runs canonical source QA on the frozen tag commit, builds all three distributions (`keeper-manifest`, `keeper-manifest-mcp-server`, and `keeper-manifest-drift-watch`), enforces bundle completeness (`--verify-completeness --expected-version`), runs strict Twine metadata checks, executes clean-venv three-wheel smoke (`--smoke-python`), and records `SHA256SUMS.txt` before attaching assets or publishing to PyPI. Artifact paths use an explicit absolute output directory, and both sibling builds emit core metadata 2.4 for compatibility with the release metadata checker.
+
+Trusted Publisher configuration is external to this repository: each of the three PyPI projects must authorize this repository, `publish.yml`, and the `pypi` environment. Repository changes do not establish that those publisher entries exist. Local offline builds verify artifacts; they do not publish a release.

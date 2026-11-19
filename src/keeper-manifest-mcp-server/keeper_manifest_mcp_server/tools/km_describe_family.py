@@ -18,10 +18,11 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
         family_id: The family identifier (e.g. 'keeper-vault.v1').
 
     Returns:
-        dict with: family_id, found (bool), schema_resource (str),
+        dict with: family_id, found (bool), schema_resource (str), schema_title (str or None),
                    example_path (str or None), description (str).
     """
-    from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
+    from keeper_manifest.core.capabilities import FAMILY_DESCRIPTORS, get_family_descriptor
+    from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY, load_schema_for_family
 
     from keeper_manifest_mcp_server.providers_gate import validate_mcp_string
 
@@ -36,49 +37,61 @@ def km_describe_family(family_id: str) -> dict[str, Any]:
         }
     assert checked_family is not None
 
-    if checked_family not in SCHEMA_RESOURCE_BY_FAMILY:
+    descriptor = get_family_descriptor(checked_family)
+    if descriptor is None or checked_family not in SCHEMA_RESOURCE_BY_FAMILY:
         return {
             "family_id": checked_family,
             "found": False,
             "error": (
                 f"Family '{checked_family}' not found in schema registry. "
-                f"Use km_list_families() to see all {len(SCHEMA_RESOURCE_BY_FAMILY)} families."
+                f"Use km_list_families() to see all {len(FAMILY_DESCRIPTORS)} families."
             ),
             "redacted": True,
         }
 
-    schema_resource = SCHEMA_RESOURCE_BY_FAMILY[checked_family]
-    support_status: str | None = None
-    support_notes: str | None = None
+    schema_resource = descriptor.schema_resource
+    schema_title: str | None = None
+    support_status: str | None = descriptor.schema_status
+    support_notes: str | None = descriptor.support_notes
     try:
-        import json as _json  # noqa: PLC0415
-
-        schema_path = _REPO_ROOT / "src" / "keeper_manifest" / "core" / "schemas" / schema_resource
-        schema_doc = _json.loads(schema_path.read_text(encoding="utf-8"))
+        schema_doc = load_schema_for_family(checked_family)
+        schema_title = str(schema_doc.get("title") or "").strip() or None
         proof = schema_doc.get("x-keeper-live-proof")
         if isinstance(proof, dict):
-            support_status = str(proof.get("status") or "") or None
-            support_notes = str(proof.get("notes") or "") or None
+            if not support_status:
+                support_status = str(proof.get("status") or "") or None
+            if support_notes is None:
+                support_notes = str(proof.get("notes") or "") or None
     except Exception:  # noqa: BLE001
         pass
 
     # example_path is best-effort; empty when installed as a wheel without examples/
     example_path: str | None = None
-    examples_dir = _REPO_ROOT / "examples"
-    if examples_dir.is_dir():
-        for yaml_file in examples_dir.rglob("*.yaml"):
-            try:
-                content = yaml_file.read_text(encoding="utf-8")[:65536]
-                if checked_family in content:
-                    example_path = str(yaml_file.relative_to(_REPO_ROOT))
-                    break
-            except OSError:
-                continue
+    try:
+        examples_dir = _REPO_ROOT / "examples"
+        if examples_dir.is_dir():
+            for yaml_file in [*examples_dir.rglob("*.yaml"), *examples_dir.rglob("*.yml")]:
+                try:
+                    content = yaml_file.read_text(encoding="utf-8")[:65536]
+                    if checked_family in content:
+                        example_path = str(yaml_file.relative_to(_REPO_ROOT))
+                        break
+                except OSError:
+                    continue
+    except OSError:
+        pass
 
     return {
         "family_id": checked_family,
         "found": True,
+        "descriptor_version": descriptor.schema_version,
         "schema_resource": str(schema_resource),
+        "schema_title": schema_title,
+        "lane": descriptor.lane,
+        "public_tier": descriptor.public_tier,
+        "operations": {prov: list(ops) for prov, ops in sorted(descriptor.operations.items())},
+        "discover_mode": descriptor.discover_mode,
+        "enforcement": descriptor.enforcement,
         "support_status": support_status,
         "support_notes": support_notes,
         "example_path": example_path,

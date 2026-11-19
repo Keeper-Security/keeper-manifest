@@ -25,25 +25,86 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Read Commander pin
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(tr -d '[:space:]' < .commander-pin)"
+          if [[ "$sha" == *"/"* || "$sha" == *"refs"* ]]; then
+            echo "::error::.commander-pin must be a bare commit SHA, not a ref or path"
+            exit 1
+          fi
+          if ! grep -Eq '^[0-9a-f]{40}$' <<< "$sha"; then
+            echo "::error::.commander-pin must be exactly a 40-char lowercase hex commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Commander checkout
+        id: commander-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/Commander
+          key: commander-perf-${{ steps.pin.outputs.sha }}
+
+      - name: Clone Commander at pinned SHA
+        if: steps.commander-cache.outputs.cache-hit != 'true'
+        env:
+          EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          git init "$COMMANDER_DIR"
+          git -C "$COMMANDER_DIR" fetch --depth=1 https://github.com/Keeper-Security/Commander.git "$EXPECTED_PIN"
+          git -C "$COMMANDER_DIR" switch --detach FETCH_HEAD
+
+      - name: Write Commander exact-pin provenance metadata
+        env:
+          EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
+        run: |
+          set -euo pipefail
+          actual_sha="$(git -C "$COMMANDER_DIR" rev-parse HEAD)"
+          if [[ "$actual_sha" != "$EXPECTED_PIN" ]]; then
+            echo "::error::Commander checkout HEAD ($actual_sha) != .commander-pin ($EXPECTED_PIN)"
+            exit 1
+          fi
+          python3 -B -c '
+          import json, os, pathlib
+          cmd_dir = pathlib.Path(os.environ["COMMANDER_DIR"]).resolve()
+          (cmd_dir / "provenance.json").write_text(
+              json.dumps({"pin": os.environ["EXPECTED_PIN"], "sdk_path": str(cmd_dir)}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          '
+
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.12"
 
       - name: Install deps
-        run: uv sync --extra dev
+        run: uv sync --all-packages --extra dev
         env:
           KEEPER_MANIFEST_CI: "1"
+
+      - name: Deterministic call-budget and algorithmic complexity regression gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: ${{ runner.temp }}/Commander:src:src/keeper-manifest-mcp-server:src/keeper-manifest-drift-watch
+        run: |
+          uv run python -B -m pytest -q -p no:benchmark src/tests/perf/test_pipeline_throughput.py
 
       - name: Restore benchmark history
         id: restore-benchmark-history
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .benchmarks
-          key: keeper-manifest-perf-${{ runner.os }}-py3-main-${{ github.run_id }}
+          key: keeper-manifest-perf-${{ runner.os }}-py312-${{ steps.pin.outputs.sha }}-main-${{ github.run_id }}
           restore-keys: |
-            keeper-manifest-perf-${{ runner.os }}-py3-main-
-            keeper-manifest-perf-${{ runner.os }}-py3-
+            keeper-manifest-perf-${{ runner.os }}-py312-${{ steps.pin.outputs.sha }}-main-
+            keeper-manifest-perf-${{ runner.os }}-py312-${{ steps.pin.outputs.sha }}-
 
       - name: Check for benchmark baseline
         id: benchmark-baseline
@@ -51,37 +112,78 @@ jobs:
         run: |
           if find .benchmarks -type f -name '*.json' -print -quit 2>/dev/null | grep -q .; then
             echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "mode=compared" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "mode=seed_uncompared" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Compare against baseline
         if: steps.benchmark-baseline.outputs.present == 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: ${{ runner.temp }}/Commander:src:src/keeper-manifest-mcp-server:src/keeper-manifest-drift-watch
         run: |
-          uv run pytest src/tests/perf/ \
+          uv run python -B -m pytest src/tests/perf/ \
             --benchmark-only \
             --benchmark-storage=file://./.benchmarks \
             --benchmark-compare \
-            --benchmark-compare-fail=mean:10% \
+            --benchmark-compare-fail=mean:15% \
             --benchmark-autosave \
             --benchmark-json=benchmark-results.json
 
-      - name: Seed baseline when history is absent
+      - name: Seed baseline when history is absent (seed_uncompared)
         if: steps.benchmark-baseline.outputs.present != 'true'
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: ${{ runner.temp }}/Commander:src:src/keeper-manifest-mcp-server:src/keeper-manifest-drift-watch
         run: |
-          echo "::warning::No pytest-benchmark baseline restored; seeding .benchmarks for the next run."
-          uv run pytest src/tests/perf/ \
+          echo "::notice::mode=seed_uncompared — no prior pytest-benchmark baseline restored; seeding .benchmarks for subsequent runs."
+          uv run python -B -m pytest src/tests/perf/ \
             --benchmark-only \
             --benchmark-storage=file://./.benchmarks \
             --benchmark-save=ci-baseline \
             --benchmark-json=benchmark-results.json
 
-      - name: Upload benchmark JSON
+      - name: Write benchmark provenance metadata
+        if: always()
+        env:
+          BASELINE_MODE: ${{ steps.benchmark-baseline.outputs.mode }}
+          BASELINE_PRESENT: ${{ steps.benchmark-baseline.outputs.present }}
+          COMMANDER_PIN: ${{ steps.pin.outputs.sha }}
+          GIT_SHA: ${{ github.sha }}
+          GIT_REF: ${{ github.ref }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          uv run python -B -c '
+          import json, os, pathlib, platform, sys
+          doc = {
+              "schema": "keeper-manifest.perf-provenance.v1",
+              "baseline_mode": os.environ.get("BASELINE_MODE") or "seed_uncompared",
+              "baseline_present": os.environ.get("BASELINE_PRESENT") == "true",
+              "git_sha": os.environ.get("GIT_SHA", ""),
+              "git_ref": os.environ.get("GIT_REF", ""),
+              "commander_pin": os.environ.get("COMMANDER_PIN", ""),
+              "python_version": sys.version.split()[0],
+              "platform": platform.platform(),
+              "runner_os": os.environ.get("RUNNER_OS", ""),
+              "runner_arch": os.environ.get("RUNNER_ARCH", ""),
+              "profiles_recorded": ["cold", "warm"],
+              "synthetic_record_tiers": [1, 50, 500],
+              "deterministic_call_budget_gate": "src/tests/perf/test_pipeline_throughput.py (-p no:benchmark)",
+              "shared_runner_note": "Wall-clock comparison on shared GitHub runners is advisory/opt-in; hard merge enforcement uses deterministic call-budget assertions.",
+          }
+          pathlib.Path("perf-provenance.json").write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+          '
+
+      - name: Upload benchmark JSON and provenance
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: keeper-manifest-perf-benchmark-${{ github.run_id }}
           path: |
+            perf-provenance.json
             benchmark-results.json
             .benchmarks/**/*.json
           if-no-files-found: warn
@@ -92,4 +194,4 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .benchmarks
-          key: keeper-manifest-perf-${{ runner.os }}-py3-main-${{ github.run_id }}
+          key: keeper-manifest-perf-${{ runner.os }}-py312-${{ steps.pin.outputs.sha }}-main-${{ github.run_id }}

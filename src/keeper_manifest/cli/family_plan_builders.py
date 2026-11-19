@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from keeper_manifest.core import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.models_jit import JitManifestV1
 from keeper_manifest.core.models_rotation import RotationPolicyManifestV1
@@ -254,10 +255,20 @@ def _jit_binding_payload(policy: Any, resource: Any) -> dict[str, Any]:
 def _build_jit_policy_changes(manifest: JitManifestV1, provider: Any) -> list[Change]:
     from keeper_manifest.core.preview import detect_jit_rotation_on_release, preview_is_enabled
 
-    snapshot: dict[str, dict[str, Any]] = {}
     snap_fn = getattr(provider, "jit_bindings_snapshot", None)
-    if callable(snap_fn):
-        snapshot = dict(snap_fn())
+    if not callable(snap_fn):
+        raise CapabilityError(
+            reason=(
+                "jit-access.v1 native planning/apply has no verified live readback; "
+                "refusing to assume empty live state"
+            ),
+            resource_type="jit-access.v1",
+            next_action=(
+                "use --provider mock for offline validation, or compose live JIT controls "
+                "with keeper-workflow.v1 and keeper-privileged-access.v1"
+            ),
+        )
+    snapshot: dict[str, dict[str, Any]] = dict(snap_fn())
 
     changes: list[Change] = []
     rotation_hits = detect_jit_rotation_on_release(manifest.model_dump(by_alias=True))

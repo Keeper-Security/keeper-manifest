@@ -1,22 +1,69 @@
 # Commander Service Mode
 
-`CommanderServiceProvider` talks to Keeper Commander Service Mode REST API v2.
-It is a transport alternative to the CLI provider: same capability gaps, no
-extra unsupported writes.
+`CommanderServiceProvider` uses Commander REST API v2 for a deliberately limited
+record-management lane. It is not a replacement for the full `commander` provider.
 
 ## Setup
 
+Configure Commander with its supported service commands and enable the async queue:
+
 ```bash
-keeper server --service-mode --port 4020 --api-key <token>
+keeper service-create -q y
+keeper service-start
 ```
 
-Keeper Manifest defaults to `http://localhost:4020` and sends:
+Complete the service configuration prompts and retain the generated API key securely.
+Queue mode is required for the `/api/v2/` endpoints. Keeper Manifest uses the
+`api-key` request header; the daemon owns the Keeper login session.
 
-```text
-api-key: <token>
+```bash
+export KEEPER_SERVICE_URL='http://localhost:4020'
+export KEEPER_SERVICE_API_KEY='<service-api-key>'
+export KEEPER_SERVICE_TIMEOUT=300
+
+keeper-manifest --provider service --folder-uid FOLDER_UID plan basic-records.yaml
+keeper-manifest --provider service --folder-uid FOLDER_UID apply basic-records.yaml --auto-approve
 ```
 
-Async queue endpoints used:
+An explicit `--folder-uid` (or `KEEPER_DECLARATIVE_FOLDER`) is required. Discovery
+lists records in that folder and reads each record through `get --format=json`.
+Malformed or missing readback fails rather than appearing to be an empty tenant.
+Commander can return blank output for an empty folder. The adapter accepts that
+only after a separate `get` response proves the exact folder identity and its
+empty record list (or the native empty shared-folder response). An unknown,
+nonempty or unenumerated folder still fails closed.
+Folder and record UIDs beginning with `-` cannot be addressed safely by this lane:
+Commander Service Mode forbids the `--` argument separator. Use `commander` for those UIDs.
+
+## Supported record subset
+
+The lane creates, updates and removes basic `login`, `pamMachine`, `pamDatabase`,
+`pamDirectory` and `pamUser` records. Supported fields are title, notes, login,
+URL, host/port and the flat database type/ID, directory type/ID and operating-system
+metadata fields. Record type changes are not supported.
+Notes containing a literal backslash followed by `n`, or a NUL character, and
+updates whose notes begin with `+`, are rejected before any mutation because
+Commander transforms those values. Ordinary notes and actual newlines remain supported.
+
+Creates use `record-add` once per planned record. Updates use incremental
+`record-update` field assignments, preserving undeclared fields. Removal uses
+`rm --force`, removing the record from the daemon account's vault; it does not
+request a global purge. Ownership markers are written and read back. Updates
+verify declared readable fields and title, and removals verify absence from the
+scoped folder. An HTTP success response alone does not prove a successful mutation.
+Fresh preflight rechecks marker manager, version and manifest ownership before
+any mutation, so a saved plan cannot overwrite a record whose ownership changed.
+
+Unsupported fields and mixed plans are checked before the first mutation.
+Credentials, generated passwords, OTPs, arbitrary custom-field collections,
+attachments, PAM configuration/gateway lifecycle, nested users, shared-folder
+management, PAM relationships, rotation, connection/tunnel/workflow settings,
+MSP fan-out and other manifest families require `--provider commander`.
+A PAM record created here is a basic vault record; it does not configure working
+PAM connections or rotation. Unsupported manifests become plan conflicts or
+capability errors, never whole-project imports or fabricated PAM commands.
+
+## Transport and deployment
 
 | Step | Endpoint |
 |---|---|
@@ -24,75 +71,34 @@ Async queue endpoints used:
 | Poll | `GET /api/v2/status/<request_id>` |
 | Result | `GET /api/v2/result/<request_id>` |
 
-File commands use FILEDATA inline JSON, for example:
+The default URL is `http://localhost:4020`; remote hosts require HTTPS. Keep the
+Commander credentials/configuration with the daemon, expose only its service
+endpoint to the client, and inject the API key through the environment.
+Service Mode uses one key bound to one session; it does not provide per-customer
+or per-persona credential scoping.
 
-```json
-{"command":"pam project import --filename=FILEDATA","filedata":{"project":"acme"}}
-```
+The client bounds successful responses and HTTP error-body reads to 1 MiB, reading
+streamed payloads in 64 KiB chunks while enforcing a single execution-local
+monotonic operation deadline (`KEEPER_SERVICE_TIMEOUT`, default `300` seconds)
+shared across async submission, status polling, backoff waits and result retrieval.
+Each HTTP call uses the remaining operation budget and never starts a follow-up
+status or result request after the operation deadline expires, raising
+`ServiceOperationTimeoutError` (a `CapabilityError` subclass) with redacted
+diagnostics (`phase`, `request_id`, `elapsed_seconds`, `timeout_seconds`).
+Daemon readiness checks during `service-start` use a separate startup budget
+(`_service_start_timeout`) so readiness polling does not consume the command budget.
 
-## Keeper Manifest Usage
+HTTP 429 responses are the only retried transport failures (up to three attempts);
+HTTP 401/5xx, malformed JSON and payload-limit violations fail immediately without
+retry sleeps. A finite non-negative `Retry-After` header is honored only when it fits
+within the remaining operation deadline; if the requested delay meets or exceeds the
+remaining budget, the client fails closed immediately with `ServiceOperationTimeoutError`
+instead of sleeping past the deadline. Mutating `POST /api/v2/executecommand-async`
+calls retry on HTTP 429 only when the daemon explicitly reports pre-acceptance queue
+throttling (`result_code == "rate_limited"` with no `request_id`), preventing duplicate
+mutation submission after ambiguous or post-submit timeouts.
 
-```bash
-export KEEPER_SERVICE_URL='http://localhost:4020'
-export KEEPER_SERVICE_API_KEY='<token>'
-export KEEPER_SERVICE_TIMEOUT=300
-
-keeper-manifest --provider service plan manifest.yaml
-keeper-manifest --provider service apply manifest.yaml --auto-approve
-```
-
-`KEEPER_SERVICE_URL` defaults to `http://localhost:4020`.
-`KEEPER_SERVICE_API_KEY` is required. `KEEPER_SERVICE_TIMEOUT` defaults to 300
-seconds.
-
-## Docker / Terraform Pattern
-
-The Keeper Terraform provider commonly runs Commander Service Mode as a sidecar
-or local container, then points clients at the service URL and API key. Use the
-same pattern for Keeper Manifest: keep Commander login/config inside the service container,
-publish only the service port to the Keeper Manifest host, and inject the API key through
-the environment.
-
-## TLS
-
-For production-like use, put Commander Service Mode behind TLS or a local TLS
-terminating proxy and set:
-
-```bash
-export KEEPER_SERVICE_URL='https://commander-service.example.com'
-```
-
-Do not send the API key over an untrusted network without TLS. Rotate the key
-like any other operator credential.
-
-## Scope
-
-Service Mode submits Commander commands over HTTP. It does not add new Commander
-write or readback capability. Unsupported manifest keys remain plan conflicts
-through the same detector used by `CommanderCliProvider`.
-
-**Single api-key, no per-MC/persona scoping (known gap).** Service Mode
-authenticates with one api-key bound to one Commander session and is PAM-focused;
-it is a transport, not a multi-tenant control plane. Per-MC or per-persona
-credential scoping is **not** available today - the roadmap direction is an MCP
-front-door, not the Service Mode daemon. For MSP fan-out, re-auth per MC with the
-`commander` provider rather than expecting Service Mode to scope by managed company.
-
-Phase F1 coverage is mocked-transport only: request shaping, async polling,
-JSON response parsing, 429 retry handling, non-zero command result mapping, and
-Keeper UID extraction from service result payloads are unit-tested without a
-running daemon. A live Service Mode daemon smoke is still pending before claiming
-service-provider live verification.
-
-`keeper-manifest-spec.v1` is not routed through Service Mode in this phase.
-Use `--provider commander` for live Vault-backed spec records, or `--provider
-mock --state-from <spec.yaml>` for offline plan/diff rehearsal.
-
-## Rate limiting (HTTP 429)
-
-When Service Mode returns HTTP 429, the client retries transient responses using
-`Retry-After` (bounded backoff). Commander release tip (#2226) returns JSON bodies
-with `error` and `result_code` (e.g. `throttled`, `rate_limited`). After retries
-exhaust, `CommanderServiceClient` maps those fields into `CapabilityError.next_action`
-(plus a backoff hint) so operators see the service-mode message, not a generic
-HTTP string.
+Validation is offline: pinned Commander parser, service command-policy and real
+typed-field-assignment contracts, simulated daemon round trips, readback failures,
+and fail-closed preflight tests. A live daemon/tenant smoke remains outstanding;
+these tests do not establish live tenant compatibility.

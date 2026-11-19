@@ -97,6 +97,10 @@ See [Adopt an Existing Tenant](../operations/adopt-existing-tenant.md).
 
 `mock` is the default provider.
 
-Live writes require `--provider commander` or `service`.
+Live writes require `--provider commander` or the narrower `service` record lane.
+Service mode requires an explicit `--folder-uid` (or `KEEPER_DECLARATIVE_FOLDER`)
+and verifies supported record changes by readback. Use `commander` for credential
+writes, PAM configurations/gateways, relationships and advanced settings; see
+[Service Mode limits](../capabilities/COMMANDER_SERVICE_MODE.md).
 
 See [Provider Modes](../concepts/provider-modes.md).

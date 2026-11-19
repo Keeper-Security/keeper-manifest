@@ -37,12 +37,60 @@ def doctor() -> None:
     else:
         table.add_row("Python version", "✓ ok", py_ver)
 
-    try:
-        kc_ver = metadata.version("keepercommander")
-        table.add_row("keepercommander", "✓ ok", kc_ver)
-    except metadata.PackageNotFoundError:
+    from keeper_manifest.core.capabilities import family_lane_counts  # noqa: PLC0415
+    from keeper_manifest.providers import commander_version  # noqa: PLC0415
+
+    cap_profile = commander_version.build_commander_capability_profile(provider="commander")
+    pkg_missing = cap_profile.version_tuple == (0, 0, 0)
+    if not pkg_missing:
+        try:
+            metadata.version("keepercommander")
+        except metadata.PackageNotFoundError:
+            pkg_missing = True
+
+    if pkg_missing:
         critical_ok = False
-        table.add_row("keepercommander", "✗ missing", "uv pip install keepercommander>=18.0.0,<19")
+        table.add_row(
+            "keepercommander",
+            "✗ missing",
+            "uv pip install 'keepercommander>=18.0.0,<19'",
+        )
+    elif not ((18, 0, 0) <= cap_profile.version_tuple < (19, 0, 0)):
+        critical_ok = False
+        table.add_row(
+            "keepercommander",
+            "✗ unsupported",
+            f"{cap_profile.package_version} outside supported >=18.0.0,<19 window",
+        )
+    elif not cap_profile.supports_capability("sdk_installed"):
+        critical_ok = False
+        table.add_row(
+            "keepercommander",
+            "✗ fail",
+            (
+                f"{cap_profile.package_version} metadata installed, "
+                "but keepercommander import failed (in-process SDK unavailable)"
+            ),
+        )
+    else:
+        table.add_row(
+            "keepercommander",
+            "✓ ok",
+            f"{cap_profile.package_version} (in-process SDK)",
+        )
+
+    if cap_profile.binary_version:
+        table.add_row(
+            "keeper CLI binary",
+            "○ diagnostic",
+            f"{cap_profile.binary_version} (diagnostic only; does not grant in-process SDK capability)",
+        )
+    else:
+        table.add_row(
+            "keeper CLI binary",
+            "○ optional",
+            "not on PATH (diagnostic only; in-process SDK uses keepercommander)",
+        )
 
     try:
         keeper_manifest_ver = metadata.version("keeper-manifest")
@@ -72,39 +120,48 @@ def doctor() -> None:
             "set KEEPER_MANIFEST_PREVIEW=1 for preview families",
         )
 
-    import importlib.util as _imputil  # noqa: PLC0415
+    lane_counts = family_lane_counts()
+    table.add_row(
+        "Manifest families",
+        "✓ ok",
+        (
+            f"{lane_counts['total']} registered "
+            f"({lane_counts['commander']} Commander / {lane_counts['partial']} partial / "
+            f"{lane_counts['rest_env']} REST-env / {lane_counts['shim']} CLI-shim / "
+            f"{lane_counts['upstream_gap']} upstream-gap)"
+        ),
+    )
 
-    kc_spec = _imputil.find_spec("keepercommander")
-    kc_root = Path(kc_spec.origin).parent if (kc_spec and kc_spec.origin) else None
-
-    for label, rel_path, note in (
+    for label, cap_key, note in (
         (
             "pam cnapp (KC-1290)",
-            "commands/cnapp_commands.py",
+            "pam_cnapp",
             "cspm-remediation.v1 live CNAPP bridge",
         ),
         (
             "notification-center (KA-7597)",
-            "commands/notification.py",
+            "notification_center",
             "device/workflow approval channel",
         ),
         (
             "cyberark-import (KC-1246)",
-            "commands/pam_import/cyberark_import.py",
+            "pam_project_cyberark_import",
             "import --from-cyberark / migrate from-cyberark",
         ),
         (
             "nhi-report (KPAM-1776)",
-            "commands/nhi_report.py",
+            "nhi_report",
             "report nhi-audit / nhi-agent.v1 discovery",
         ),
     ):
-        if kc_root is not None and (kc_root / rel_path).is_file():
+        if cap_profile.supports_capability(cap_key):
             table.add_row(label, "✓ ok", note)
+        elif not cap_profile.supports_capability("sdk_installed"):
+            table.add_row(label, "○ unavailable", f"keepercommander SDK unavailable ({note})")
         else:
             table.add_row(label, "○ missing", f"upgrade keepercommander>=18.1.9 ({note})")
 
-    ss_bin = shutil.which("keeper-ss") or shutil.which("ss")
+    ss_bin = _find_keeper_ss_binary()
     if ss_bin:
         table.add_row("Keeper Secrets Scanner (ss)", "✓ ok", f"{ss_bin} (migrate --from-keeper-ss)")
     else:
@@ -116,6 +173,43 @@ def doctor() -> None:
 
     console.print(table)
     sys.exit(EXIT_OK if critical_ok else EXIT_GENERIC)
+
+
+_IPROUTE2_SS_PATHS: frozenset[str] = frozenset(
+    {"/bin/ss", "/sbin/ss", "/usr/bin/ss", "/usr/sbin/ss"}
+)
+
+
+def _find_keeper_ss_binary() -> str | None:
+    """Locate Keeper Secrets Scanner without misidentifying Linux iproute2 ``ss``."""
+    import subprocess as _subprocess  # noqa: PLC0415
+
+    keeper_ss = shutil.which("keeper-ss")
+    if keeper_ss:
+        return keeper_ss
+    cand = shutil.which("ss")
+    if not cand:
+        return None
+    if cand in _IPROUTE2_SS_PATHS:
+        return None
+    try:
+        if os.path.realpath(cand) in _IPROUTE2_SS_PATHS:
+            return None
+        proc = _subprocess.run(
+            [cand, "--help"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, _subprocess.SubprocessError):
+        return None
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
+    if "iproute" in combined or "socket" in combined:
+        return None
+    if "keeper" in combined or "sarif" in combined:
+        return cand
+    return None
 
 
 @click.command("orient")

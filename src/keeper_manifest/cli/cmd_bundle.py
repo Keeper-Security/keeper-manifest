@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 import sys
@@ -11,6 +12,9 @@ from pathlib import Path
 
 import click
 
+import keeper_manifest._obs as _obs
+from keeper_manifest.core.path_guard import atomic_write_text, confined_path
+from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.report_args import validate_report_args
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -80,7 +84,25 @@ def _safe_evidence_path(out_dir: Path, evidence_file: str) -> Path:
 def _run_report(report_type: str, extra_args: list[str]) -> dict:
     """Run keeper-manifest report <type> and return parsed JSON output."""
     report_type = REPORT_ALIASES.get(report_type, report_type)
-    cmd = [sys.executable, "-m", "keeper_manifest.cli", "report", report_type, *extra_args]
+    root_args: list[str] = []
+    ctx = click.get_current_context(silent=True)
+    context = ctx.obj if ctx is not None and isinstance(ctx.obj, dict) else {}
+    for key, flag in (
+        ("provider", "--provider"),
+        ("folder_uid", "--folder-uid"),
+        ("ksm_creds_record_uid", "--ksm-creds-record-uid"),
+    ):
+        if context.get(key):
+            root_args.extend((flag, str(context[key])))
+    cmd = [
+        sys.executable,
+        "-m",
+        "keeper_manifest.cli",
+        *root_args,
+        "report",
+        report_type,
+        *extra_args,
+    ]
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=REPORT_TIMEOUT_SECONDS, check=False
@@ -88,11 +110,11 @@ def _run_report(report_type: str, extra_args: list[str]) -> dict:
         if result.returncode not in (0, 1):
             return {
                 "error": f"report exit {result.returncode}",
-                "stderr": result.stderr[:REPORT_STDERR_PREVIEW_CHARS],
+                "stderr": redact_command_output(cmd, result.stderr)[:REPORT_STDERR_PREVIEW_CHARS],
             }
         return json.loads(result.stdout or "{}")
     except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError) as exc:
-        return {"error": str(exc)}
+        return {"error": redact_command_output(cmd, str(exc))}
 
 
 def _load_bundle_manifest(manifest_path: str) -> BundleManifest:
@@ -133,6 +155,22 @@ def _dry_run_lines(controls: list[dict[str, object]]) -> list[str]:
     return lines
 
 
+def _bundle_cache_key(canonical_report: str, extra_args: list[str]) -> tuple[object, ...]:
+    ctx = click.get_current_context(silent=True)
+    ctx_obj = ctx.obj if ctx is not None and isinstance(ctx.obj, dict) else {}
+    ctx_items = tuple(
+        sorted((str(k), repr(v)) for k, v in ctx_obj.items() if not str(k).startswith("_"))
+    )
+    return (
+        canonical_report,
+        tuple(extra_args),
+        str(ctx_obj.get("provider", "")),
+        str(ctx_obj.get("folder_uid", "")),
+        str(ctx_obj.get("ksm_creds_record_uid", "")),
+        ctx_items,
+    )
+
+
 def _generate_bundle(
     data: BundleManifest,
     out_dir: str,
@@ -140,59 +178,79 @@ def _generate_bundle(
     report_runner: ReportRunner | None = None,
     progress: ProgressCallback | None = None,
 ) -> tuple[int, Path]:
-    controls = data.get("controls", [])
-    if not isinstance(controls, list):
-        raise ValueError("controls must be a list")
+    with _obs.phase_span("bundle"):
+        controls = data.get("controls", [])
+        if not isinstance(controls, list):
+            raise ValueError("controls must be a list")
 
-    output_root = Path(out_dir)
-    output_root.mkdir(parents=True, exist_ok=True)
-    bundle_meta: dict[str, object] = {
-        "bundle_name": data.get("name", "bundle"),
-        "frameworks": data.get("frameworks", []),
-        "generated_at": datetime.now(UTC).isoformat(),
-        "controls": [],
-    }
-    meta_controls: list[dict[str, str]] = []
-    errors = 0
-    runner = report_runner or _run_report
-    for ctrl in controls:
-        if not isinstance(ctrl, dict):
-            raise ValueError("control rows must be mappings")
-        control_id = str(ctrl["control_id"])
-        evidence_file = str(ctrl["evidence_file"])
-        report_type = str(ctrl["report"])
-        if report_type not in ALLOWED_REPORT_TYPES:
-            raise ValueError(
-                f"unsupported report {report_type!r}; allowed: "
-                f"{', '.join(sorted(ALLOWED_REPORT_TYPES))}"
+        output_root = Path(out_dir)
+        bundle_meta: dict[str, object] = {
+            "bundle_name": data.get("name", "bundle"),
+            "frameworks": data.get("frameworks", []),
+            "generated_at": datetime.now(UTC).isoformat(),
+            "controls": [],
+        }
+        meta_controls: list[dict[str, str]] = []
+        errors = 0
+        runner = report_runner or _run_report
+        prepared: list[tuple[dict, str, str, str, list[str], Path]] = []
+        for ctrl in controls:
+            if not isinstance(ctrl, dict):
+                raise ValueError("control rows must be mappings")
+            control_id = str(ctrl["control_id"])
+            evidence_file = str(ctrl["evidence_file"])
+            report_type = str(ctrl["report"])
+            if report_type not in ALLOWED_REPORT_TYPES:
+                raise ValueError(
+                    f"unsupported report {report_type!r}; allowed: "
+                    f"{', '.join(sorted(ALLOWED_REPORT_TYPES))}"
+                )
+            # Manifest content must not choose the executable (`--keeper-bin`) or an
+            # output path (`--output`) for the child report process.
+            extra_args = validate_report_args(
+                ctrl.get("report_args"), context=f"control {control_id} report_args"
             )
-        # Manifest content must not choose the executable (`--keeper-bin`) or an
-        # output path (`--output`) for the child report process.
-        extra_args = validate_report_args(
-            ctrl.get("report_args"), context=f"control {control_id} report_args"
-        )
 
-        out_path = _safe_evidence_path(output_root, evidence_file)
-        evidence = runner(report_type, extra_args)
-        evidence["_control_id"] = control_id
-        evidence["_description"] = str(ctrl.get("description", ""))
-        evidence["_collected_at"] = datetime.now(UTC).isoformat()
-        if progress is not None:
-            progress(control_id, evidence_file, evidence)
+            out_path = _safe_evidence_path(output_root, evidence_file)
+            if out_path == output_root.resolve(strict=False) / "bundle-index.json":
+                raise ValueError("evidence_file conflicts with bundle-index.json")
+            prepared.append((ctrl, control_id, evidence_file, report_type, extra_args, out_path))
 
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-        status = "error" if "error" in evidence else "ok"
-        if status == "error":
-            errors += 1
-        meta_controls.append(
-            {"control_id": control_id, "evidence_file": evidence_file, "status": status}
-        )
+        output_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        report_cache: dict[tuple[object, ...], dict[str, object]] = {}
+        for ctrl, control_id, evidence_file, report_type, extra_args, out_path in prepared:
+            canonical_report = REPORT_ALIASES.get(report_type, report_type)
+            cache_key = _bundle_cache_key(canonical_report, extra_args)
+            if cache_key in report_cache:
+                _obs.record_metric("cache_hits", 1, stage="bundle", outcome="cache_hit")
+                evidence = copy.deepcopy(report_cache[cache_key])
+            else:
+                _obs.record_metric("cache_misses", 1, stage="bundle", outcome="cache_miss")
+                raw_evidence = runner(report_type, extra_args)
+                if isinstance(raw_evidence, dict) and "error" not in raw_evidence:
+                    report_cache[cache_key] = copy.deepcopy(raw_evidence)
+                evidence = copy.deepcopy(raw_evidence)
 
-    bundle_meta["controls"] = meta_controls
-    index_path = output_root / "bundle-index.json"
-    index_path.write_text(json.dumps(bundle_meta, indent=2), encoding="utf-8")
-    return errors, index_path
+            evidence["_control_id"] = control_id
+            evidence["_description"] = str(ctrl.get("description", ""))
+            evidence["_collected_at"] = datetime.now(UTC).isoformat()
+            if progress is not None:
+                progress(control_id, evidence_file, evidence)
+
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(out_path, json.dumps(evidence, indent=2), mode=0o600)
+            status = "error" if "error" in evidence else "ok"
+            if status == "error":
+                errors += 1
+                _obs.record_metric("errors_count", 1, stage="bundle", outcome="error")
+            meta_controls.append(
+                {"control_id": control_id, "evidence_file": evidence_file, "status": status}
+            )
+
+        bundle_meta["controls"] = meta_controls
+        index_path = output_root / "bundle-index.json"
+        atomic_write_text(index_path, json.dumps(bundle_meta, indent=2), mode=0o600)
+        return errors, index_path
 
 
 def _echo_bundle_progress(control_id: str, evidence_file: str, evidence: dict[str, object]) -> None:
@@ -231,7 +289,18 @@ def cmd_bundle(manifest_path: str, dry_run: bool, output_dir: str | None) -> Non
         click.echo(f"Error reading manifest: {exc}", err=True)
         sys.exit(1)
 
-    out_dir = output_dir or data.get("output_dir", "compliance-evidence/")
+    try:
+        out_dir = (
+            Path(output_dir).expanduser()
+            if output_dir is not None
+            else confined_path(
+                str(data.get("output_dir", "compliance-evidence/")),
+                Path(manifest_path).resolve().parent,
+                label="bundle output_dir",
+            )
+        )
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     controls = data.get("controls", [])
     if not isinstance(controls, list):
         click.echo("Error reading manifest: controls must be a list", err=True)
