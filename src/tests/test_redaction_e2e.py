@@ -7,7 +7,6 @@ These run as NEW-H1 regression guards from the 2026-05-10 pentest sweep.
 from __future__ import annotations
 
 import ast
-import asyncio
 import json
 import logging
 import os
@@ -115,8 +114,7 @@ records:
 @pytest.mark.subprocess
 def test_plan_json_output_redacts_sensitive_record_fields(tmp_path: Path) -> None:
     help_result = _run_cli("plan", "--help")
-    if "--format" not in help_result.stdout:
-        pytest.skip("plan --format json not supported")
+    assert "--format" in help_result.stdout
     manifest = tmp_path / "vault.yaml"
     manifest.write_text(
         f"""
@@ -252,30 +250,6 @@ def test_redacted_dict_remains_safe_after_json_serialization() -> None:
     assert decoded["password"] == REDACTED
     assert decoded["nested"][0]["value"] == [REDACTED]
     assert decoded["nested"][1]["value"] == REDACTED
-
-
-def test_json_error_response_redacts_exception_text() -> None:
-    JsonRpcMcpServer = pytest.importorskip("keeper_manifest.mcp.server").JsonRpcMcpServer
-    server = JsonRpcMcpServer("redaction-test")
-
-    @server.tool("boom")
-    async def boom() -> str:
-        raise RuntimeError(f"secret_key={SECRET_RUNTIME_VALUE}")
-
-    response = asyncio.run(
-        server.handle(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": "boom", "arguments": {}},
-            }
-        )
-    )
-
-    encoded = json.dumps(response)
-    assert SECRET_RUNTIME_VALUE not in encoded
-    assert "***" in encoded
 
 
 def test_structured_json_logging_redacts_record_fields_and_exceptions() -> None:

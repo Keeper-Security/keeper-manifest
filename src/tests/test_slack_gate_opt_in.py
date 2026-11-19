@@ -45,3 +45,538 @@ def test_auto_approve_with_opt_in_passes() -> None:
     )
 
     assert manifest.gates[0].require_explicit_approval_opt_in is True
+
+
+def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterprise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import argparse
+    import sys
+    import types
+    from typing import Any
+
+    from keepercommander.commands.audit_alerts import (
+        AuditAlertAdd,
+        AuditAlertEdit,
+        AuditAlertRecipients,
+    )
+    from keepercommander.params import KeeperParams
+
+    from keeper_manifest.core.diff import Change, ChangeKind
+    from keeper_manifest.core.planner import build_plan
+    from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+        apply_slack_gate_plan,
+    )
+
+    def _all_parser_dests(parser: argparse.ArgumentParser) -> set[str]:
+        dests = {a.dest for a in parser._actions}
+        for a in parser._actions:
+            if isinstance(a, argparse._SubParsersAction):
+                for sub in a.choices.values():
+                    dests.update(_all_parser_dests(sub))
+        return dests
+
+    add_dests = _all_parser_dests(AuditAlertAdd().get_parser())
+    edit_dests = _all_parser_dests(AuditAlertEdit().get_parser())
+    recip_dests = _all_parser_dests(AuditAlertRecipients().get_parser())
+    assert "webhook" not in add_dests
+    assert "webhook" in recip_dests
+
+    cold_params = KeeperParams()
+    cold_params.session_token = "slack-gate-session-tok"  # pragma: allowlist secret
+    assert cold_params.enterprise is None
+
+    enterprise_queries: list[Any] = []
+
+    def fake_query_enterprise(params: Any) -> None:
+        enterprise_queries.append(params)
+        params.enterprise = {"nodes": [{"node_id": 1, "data": {}}]}
+
+    monkeypatch.setattr("keepercommander.api.query_enterprise", fake_query_enterprise)
+    monkeypatch.setattr(
+        "keepercommander.api.sync_down",
+        lambda p: p.record_cache.setdefault("REC_UID_1", {"record_uid": "REC_UID_1"}),
+    )
+
+    alert_calls: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeWorkflowCmd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            alert_calls.append(("workflow", dict(kwargs)))
+
+    class CheckingAuditAlertAdd:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            assert params.enterprise is not None, "enterprise must be hydrated before AuditAlertAdd"
+            assert set(kwargs) <= add_dests, (
+                f"unsupported AuditAlertAdd kwargs: {set(kwargs) - add_dests}"
+            )
+            alert_calls.append(("AuditAlertAdd", dict(kwargs)))
+
+    class CheckingAuditAlertEdit:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            assert params.enterprise is not None
+            assert set(kwargs) <= edit_dests, (
+                f"unsupported AuditAlertEdit kwargs: {set(kwargs) - edit_dests}"
+            )
+            alert_calls.append(("AuditAlertEdit", dict(kwargs)))
+
+    class CheckingAuditAlertRecipients:
+        def execute(self, params: Any, **kwargs: Any) -> None:
+            assert params.enterprise is not None
+            assert set(kwargs) <= recip_dests, (
+                f"unsupported AuditAlertRecipients kwargs: {set(kwargs) - recip_dests}"
+            )
+            alert_calls.append(("AuditAlertRecipients", dict(kwargs)))
+
+    fake_wf = types.ModuleType("keepercommander.commands.workflow.config_commands")
+    fake_wf.WorkflowCreateCommand = FakeWorkflowCmd  # type: ignore[attr-defined]
+    fake_wf.WorkflowUpdateCommand = FakeWorkflowCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.workflow.config_commands", fake_wf)
+
+    class FakeAuditSettingMixin:
+        @staticmethod
+        def invalidate_alerts() -> None:
+            return None
+
+        @staticmethod
+        def get_alert_configuration(params: Any, target: str) -> dict[str, Any]:
+            assert params.enterprise is not None
+            return {
+                "id": 1,
+                "name": str(target),
+                "filter": {},
+                "recipients": [
+                    {
+                        "id": 1,
+                        "name": f"{target}-webhook",
+                        "webhook": {"url": "https://hooks.slack.example/old"},
+                    }
+                ],
+            }
+
+    fake_alerts = types.ModuleType("keepercommander.commands.audit_alerts")
+    fake_alerts.AuditSettingMixin = FakeAuditSettingMixin  # type: ignore[attr-defined]
+    fake_alerts.AuditAlertAdd = CheckingAuditAlertAdd  # type: ignore[attr-defined]
+    fake_alerts.AuditAlertEdit = CheckingAuditAlertEdit  # type: ignore[attr-defined]
+    fake_alerts.AuditAlertRecipients = CheckingAuditAlertRecipients  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.audit_alerts", fake_alerts)
+
+    provider = types.SimpleNamespace(
+        _with_keeper_session_refresh=lambda fn: fn(),
+        _get_keeper_params=lambda: cold_params,
+    )
+    webhook_url = "https://hooks.slack.example/services/T000/B000/gate"
+    create_plan = build_plan(
+        "slack-gates",
+        [
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="gate.prod",
+                resource_type="slack_gate",
+                title="Prod Gate",
+                after={
+                    "name": "prod-gate",
+                    "record_uid": "REC_UID_1",
+                    "webhook_url": webhook_url,
+                },
+            )
+        ],
+        ["gate.prod"],
+    )
+    outcomes = apply_slack_gate_plan(provider, create_plan, dry_run=False)
+    assert outcomes[0].action == "create"
+    assert len(enterprise_queries) == 1
+    assert ("AuditAlertAdd", {"name": "prod-gate"}) in alert_calls
+    recip_create = [kw for name, kw in alert_calls if name == "AuditAlertRecipients"]
+    assert len(recip_create) == 1
+    assert recip_create[0]["target"] == "prod-gate"
+    assert recip_create[0]["action"] == "add"
+    assert recip_create[0]["webhook"] == webhook_url
+
+    alert_calls.clear()
+    update_plan = build_plan(
+        "slack-gates",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="gate.prod",
+                resource_type="slack_gate",
+                title="Prod Gate",
+                keeper_uid="REC_UID_1",
+                before={"name": "prod-gate", "webhook_url": "https://hooks.slack.example/old"},
+                after={
+                    "name": "prod-gate",
+                    "record_uid": "REC_UID_1",
+                    "webhook_url": webhook_url,
+                },
+            )
+        ],
+        ["gate.prod"],
+    )
+    upd_outcomes = apply_slack_gate_plan(provider, update_plan, dry_run=False)
+    assert upd_outcomes[0].action == "update"
+    recip_update = [kw for name, kw in alert_calls if name == "AuditAlertRecipients"]
+    assert len(recip_update) == 1
+    assert recip_update[0]["target"] == "prod-gate"
+    assert recip_update[0]["webhook"] == webhook_url
+
+
+def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pinned_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import copy
+    import sys
+    import types
+    from typing import Any
+
+    from keepercommander.commands import audit_alerts
+    from keepercommander.params import KeeperParams
+
+    from keeper_manifest.core.diff import Change, ChangeKind
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.core.planner import build_plan
+    from keeper_manifest.providers._commander_mixins.workflow_epm_bridges import (
+        apply_slack_gate_plan,
+    )
+
+    gate_name = "prod-slack-gate"
+    old_url = "https://hooks.slack.example/services/T000/B000/old"
+    new_url_1 = "https://hooks.slack.example/services/T000/B000/new1"
+    new_url_2 = "https://hooks.slack.example/services/T000/B000/new2"
+    other_hook = "https://pagerduty.example/webhook"
+
+    state: dict[str, Any] = {
+        "id": 5,
+        "name": gate_name,
+        "filter": {},
+        "recipients": [
+            {"id": 1, "name": f"{gate_name}-webhook", "webhook": {"url": old_url}},
+            {"id": 2, "name": "oncall-email", "email": "oncall@example.test"},
+            {"id": 3, "name": "pagerduty-hook", "webhook": {"url": other_hook}},
+        ],
+    }
+    workflow_mutations: list[tuple[str, dict[str, Any]]] = []
+    put_settings_calls: list[dict[str, Any]] = []
+
+    class RecordingWorkflowCreate:
+        def execute(self, _params: Any, **kwargs: Any) -> None:
+            workflow_mutations.append(("WorkflowCreateCommand", dict(kwargs)))
+
+    class RecordingWorkflowUpdate:
+        def execute(self, _params: Any, **kwargs: Any) -> None:
+            workflow_mutations.append(("WorkflowUpdateCommand", dict(kwargs)))
+
+    fake_wf = types.ModuleType("keepercommander.commands.workflow.config_commands")
+    fake_wf.WorkflowCreateCommand = RecordingWorkflowCreate  # type: ignore[attr-defined]
+    fake_wf.WorkflowUpdateCommand = RecordingWorkflowUpdate  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.workflow.config_commands", fake_wf)
+
+    def _communicate(_params: Any, rq: dict[str, Any]) -> dict[str, str]:
+        if rq.get("command") == "put_enterprise_setting" and rq.get("type") == "AuditAlertFilter":
+            put_settings_calls.append(copy.deepcopy(rq["settings"]))
+            state.clear()
+            state.update(copy.deepcopy(rq["settings"]))
+        return {"result": "success"}
+
+    def _get_alert_cfg(_params: Any, target: str) -> dict[str, Any]:
+        if target in {str(state.get("id")), state.get("name")}:
+            return copy.deepcopy(state)
+        raise Exception(f'Alert with name "{target}" not found')
+
+    monkeypatch.setattr(
+        audit_alerts.AuditSettingMixin,
+        "get_alert_configuration",
+        staticmethod(_get_alert_cfg),
+    )
+    monkeypatch.setattr(
+        audit_alerts.AuditSettingMixin,
+        "invalidate_alerts",
+        staticmethod(lambda: None),
+    )
+    monkeypatch.setattr(audit_alerts.AuditAlertView, "execute", lambda *_a, **_k: None)
+    monkeypatch.setattr(audit_alerts.api, "communicate", _communicate)
+
+    params = KeeperParams()
+    params.session_token = "slack-c1b04-session"  # pragma: allowlist secret
+    params.enterprise = {"nodes": [{"node_id": 1, "data": {}}]}
+    params.record_cache = {"REC_UID_1": {"record_uid": "REC_UID_1"}}
+
+    provider = types.SimpleNamespace(
+        _with_keeper_session_refresh=lambda fn: fn(),
+        _get_keeper_params=lambda: params,
+    )
+
+    # (a) & (b): Repeated UPDATE edits owned recipient in place, removes old URL, preserves unrelated recipients.
+    for prev_url, target_url in ((old_url, new_url_1), (new_url_1, new_url_2)):
+        plan = build_plan(
+            "slack-gates",
+            [
+                Change(
+                    kind=ChangeKind.UPDATE,
+                    uid_ref="gate.prod",
+                    resource_type="slack_gate",
+                    title=gate_name,
+                    keeper_uid="REC_UID_1",
+                    before={"name": gate_name, "record_uid": "REC_UID_1", "webhook_url": prev_url},
+                    after={"name": gate_name, "record_uid": "REC_UID_1", "webhook_url": target_url},
+                )
+            ],
+            ["gate.prod"],
+        )
+        outcomes = apply_slack_gate_plan(provider, plan, dry_run=False)
+        assert outcomes[0].action == "update"
+        assert len(state["recipients"]) == 3
+        by_name = {r["name"]: r for r in state["recipients"]}
+        assert by_name[f"{gate_name}-webhook"]["id"] == 1
+        assert by_name[f"{gate_name}-webhook"]["webhook"]["url"] == target_url
+        assert by_name["oncall-email"]["email"] == "oncall@example.test"
+        assert by_name["pagerduty-hook"]["webhook"]["url"] == other_hook
+        urls = [r.get("webhook", {}).get("url") for r in state["recipients"] if "webhook" in r]
+        assert prev_url not in urls
+
+    # (c): Alert rename ("prod-slack-gate" -> "renamed-slack-gate") renames owned recipient in place.
+    renamed_gate = "renamed-slack-gate"
+    renamed_url = "https://hooks.slack.example/services/T000/B000/renamed"
+    rename_plan = build_plan(
+        "slack-gates",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="gate.prod",
+                resource_type="slack_gate",
+                title=renamed_gate,
+                keeper_uid="REC_UID_1",
+                before={"name": gate_name, "record_uid": "REC_UID_1", "webhook_url": new_url_2},
+                after={"name": renamed_gate, "record_uid": "REC_UID_1", "webhook_url": renamed_url},
+            )
+        ],
+        ["gate.prod"],
+    )
+    apply_slack_gate_plan(provider, rename_plan, dry_run=False)
+    assert state["name"] == renamed_gate
+    assert len(state["recipients"]) == 3
+    by_name_renamed = {r["name"]: r for r in state["recipients"]}
+    assert f"{gate_name}-webhook" not in by_name_renamed
+    assert by_name_renamed[f"{renamed_gate}-webhook"]["webhook"]["url"] == renamed_url
+
+    # (d): Existing alert with 0 managed webhook recipients adds f"{name}-webhook" cleanly on UPDATE.
+    state.clear()
+    state.update(
+        {
+            "id": 6,
+            "name": "fresh-gate",
+            "filter": {},
+            "recipients": [{"id": 2, "name": "oncall-email", "email": "oncall@example.test"}],
+        }
+    )
+    zero_plan = build_plan(
+        "slack-gates",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="gate.fresh",
+                resource_type="slack_gate",
+                title="fresh-gate",
+                keeper_uid="REC_UID_1",
+                before={"name": "fresh-gate", "record_uid": "REC_UID_1"},
+                after={"name": "fresh-gate", "record_uid": "REC_UID_1", "webhook_url": new_url_1},
+            )
+        ],
+        ["gate.fresh"],
+    )
+    apply_slack_gate_plan(provider, zero_plan, dry_run=False)
+    assert len(state["recipients"]) == 2
+    by_name_zero = {r["name"]: r for r in state["recipients"]}
+    assert by_name_zero["fresh-gate-webhook"]["webhook"]["url"] == new_url_1
+    assert by_name_zero["oncall-email"]["email"] == "oncall@example.test"
+
+    # (e): Ambiguous state (2 recipients with owned webhook name) fails closed BEFORE WorkflowUpdateCommand or AuditAlertEdit!
+    state.clear()
+    state.update(
+        {
+            "id": 7,
+            "name": "ambig-gate",
+            "filter": {},
+            "recipients": [
+                {"id": 1, "name": "ambig-gate-webhook", "webhook": {"url": old_url}},
+                {"id": 2, "name": "ambig-gate-webhook", "webhook": {"url": new_url_1}},
+            ],
+        }
+    )
+    workflow_mutations.clear()
+    put_settings_calls.clear()
+    ambig_plan = build_plan(
+        "slack-gates",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="gate.ambig",
+                resource_type="slack_gate",
+                title="ambig-gate",
+                keeper_uid="REC_UID_1",
+                before={"name": "ambig-gate", "record_uid": "REC_UID_1", "webhook_url": old_url},
+                after={"name": "ambig-gate", "record_uid": "REC_UID_1", "webhook_url": new_url_2},
+            )
+        ],
+        ["gate.ambig"],
+    )
+    with pytest.raises(CapabilityError, match="ambiguous|multiple|duplicate"):
+        apply_slack_gate_plan(provider, ambig_plan, dry_run=False)
+    assert workflow_mutations == []
+    assert put_settings_calls == []
+
+
+def test_c1b_04_r3_slack_gate_provider_route_fails_closed_before_workflow_or_alert_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import copy
+    import sys
+    import types
+    from types import SimpleNamespace
+    from typing import Any
+
+    from keepercommander.commands import audit_alerts
+
+    from keeper_manifest.core.diff import Change, ChangeKind
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.core.planner import build_plan
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    old_url = "https://hooks.slack.example/services/T000/B000/old"
+    new_url = "https://hooks.slack.example/services/T000/B000/new"
+    workflow_mutations: list[tuple[str, dict[str, Any]]] = []
+    put_settings_calls: list[dict[str, Any]] = []
+
+    class RecordingWorkflowUpdate:
+        def execute(self, _params: Any, **kwargs: Any) -> None:
+            workflow_mutations.append(("WorkflowUpdateCommand", dict(kwargs)))
+
+    fake_wf = types.ModuleType("keepercommander.commands.workflow.config_commands")
+    fake_wf.WorkflowCreateCommand = RecordingWorkflowUpdate  # type: ignore[attr-defined]
+    fake_wf.WorkflowUpdateCommand = RecordingWorkflowUpdate  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.workflow.config_commands", fake_wf)
+
+    alerts: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "name": "ambig-slack",
+            "filter": {},
+            "recipients": [
+                {"id": 1, "name": "ambig-slack-webhook", "webhook": {"url": old_url}},
+                {"id": 2, "name": "ambig-slack-webhook", "webhook": {"url": old_url}},
+                {"id": 3, "name": "oncall-email", "email": "oncall@example.test"},
+            ],
+        },
+        {
+            "id": 2,
+            "name": "gate-a",
+            "filter": {},
+            "recipients": [{"id": 1, "name": "gate-a-webhook", "webhook": {"url": old_url}}],
+        },
+        {
+            "id": 3,
+            "name": "gate-b",
+            "filter": {},
+            "recipients": [{"id": 1, "name": "gate-b-webhook", "webhook": {"url": new_url}}],
+        },
+    ]
+
+    def _communicate(_p: Any, request: dict[str, Any]) -> dict[str, Any]:
+        cmd = request["command"]
+        if cmd == "get_audit_event_dimensions":
+            return {"dimensions": {"audit_event_type": []}}
+        if cmd == "get_enterprise_setting":
+            return {"AuditAlertFilter": copy.deepcopy(alerts)}
+        if cmd == "put_enterprise_setting":
+            put_settings_calls.append(copy.deepcopy(request))
+            return {"result": "success"}
+        raise AssertionError(f"Unexpected fake API command: {cmd}")
+
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "SETTINGS", None)
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "EVENT_TYPES", None)
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "LAST_USERNAME", "")
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "LAST_ENTERPRISE_ID", 0)
+    monkeypatch.setattr(audit_alerts.api, "communicate", _communicate)
+    monkeypatch.setattr(audit_alerts.AuditAlertView, "execute", lambda *_a, **_k: None)
+
+    params = SimpleNamespace(
+        enterprise={},
+        license={"enterprise_id": 1},
+        user="slack-admin",
+        record_cache={"REC_UID_1": {"record_uid": "REC_UID_1"}},
+    )
+    cli_provider = CommanderCliProvider(keeper_bin="keeper")
+    cli_provider._keeper_params = params
+
+    # 1) Real _WorkflowEpmMixin -> _workflow_epm_handler() -> apply_slack_gate_plan refuses
+    #    duplicate owned recipients + rename BEFORE WorkflowUpdateCommand or AuditAlertEdit.
+    dup_rename_plan = build_plan(
+        "slack-r3",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="gate.ambig",
+                resource_type="slack_gate",
+                title="renamed-slack",
+                keeper_uid="REC_UID_1",
+                before={"name": "ambig-slack", "record_uid": "REC_UID_1", "webhook_url": old_url},
+                after={"name": "renamed-slack", "record_uid": "REC_UID_1", "webhook_url": new_url},
+            )
+        ],
+        ["gate.ambig"],
+    )
+    with pytest.raises(CapabilityError, match="ambiguous|multiple|duplicate"):
+        cli_provider.apply_slack_gate_plan(dup_rename_plan, dry_run=False)
+    assert workflow_mutations == []
+    assert put_settings_calls == []
+    assert alerts[0]["name"] == "ambig-slack"
+
+    # 2) Rename target collision ("gate-a" -> "gate-b" when "gate-b" exists with id=3) fails closed
+    #    BEFORE WorkflowUpdateCommand or AuditAlertEdit.
+    collision_plan = build_plan(
+        "slack-r3",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="gate.a",
+                resource_type="slack_gate",
+                title="gate-b",
+                keeper_uid="REC_UID_1",
+                before={"name": "gate-a", "record_uid": "REC_UID_1", "webhook_url": old_url},
+                after={"name": "gate-b", "record_uid": "REC_UID_1", "webhook_url": new_url},
+            )
+        ],
+        ["gate.a"],
+    )
+    with pytest.raises(CapabilityError, match="collision|already exists"):
+        cli_provider.apply_slack_gate_plan(collision_plan, dry_run=False)
+    assert workflow_mutations == []
+    assert put_settings_calls == []
+
+    # 3) Non-live session with enterprise=None fails closed BEFORE WorkflowUpdateCommand or AuditAlertEdit.
+    no_ent_provider = CommanderCliProvider(keeper_bin="keeper")
+    no_ent_provider._keeper_params = SimpleNamespace(
+        enterprise=None,
+        license={"enterprise_id": 1},
+        user="slack-admin",
+        record_cache={"REC_UID_1": {"record_uid": "REC_UID_1"}},
+    )
+    single_upd_plan = build_plan(
+        "slack-r3",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="gate.a",
+                resource_type="slack_gate",
+                title="gate-a",
+                keeper_uid="REC_UID_1",
+                before={"name": "gate-a", "record_uid": "REC_UID_1", "webhook_url": old_url},
+                after={"name": "gate-a", "record_uid": "REC_UID_1", "webhook_url": new_url},
+            )
+        ],
+        ["gate.a"],
+    )
+    with pytest.raises(CapabilityError):
+        no_ent_provider.apply_slack_gate_plan(single_upd_plan, dry_run=False)
+    assert workflow_mutations == []
+    assert put_settings_calls == []

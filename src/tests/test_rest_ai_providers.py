@@ -181,3 +181,127 @@ def test_cli_commander_provider_routes_ai_policy_to_rest_provider() -> None:
     provider = _make_provider(ctx, Path("policy.yaml"), ai_policy=manifest)
 
     assert isinstance(provider, AiPolicyProvider)
+
+
+def test_a2_05_ai_token_and_policy_providers_hydrate_cold_vault_and_wrap_command_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    from keepercommander.error import CommandError
+    from keepercommander.params import KeeperParams
+
+    monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_TOKEN_ENDPOINT_BASE", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_TOKEN_READ_ENDPOINT", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_TOKEN_WRITE_ENDPOINT", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_POLICY_ENDPOINT_BASE", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_POLICY_READ_ENDPOINT", raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_KEEPER_AI_POLICY_WRITE_ENDPOINT", raising=False)
+
+    cold_tok_params = KeeperParams()
+    cold_tok_params.session_token = "ai-tok-cold-session"  # pragma: allowlist secret
+    tok_syncs: list[object] = []
+
+    def sync_tok(p: KeeperParams) -> None:
+        tok_syncs.append(p)
+        p.record_cache["APP_UID_1"] = {"record_uid": "APP_UID_1"}
+
+    monkeypatch.setattr("keepercommander.api.sync_down", sync_tok)
+
+    tok_provider = AiTokenProvider(
+        manifest_source={"tokens": [{"name": "Build agent", "ksm_app_uid": "APP_UID_1"}]}
+    )
+    monkeypatch.setattr(tok_provider, "_get_keeper_params", lambda: cold_tok_params)
+    live_tokens = tok_provider.discover_ai_token_configuration()
+    assert len(tok_syncs) == 1
+    assert len(live_tokens["tokens"]) == 1
+
+    # Populated cache skips redundant sync_down.
+    tok_syncs.clear()
+    tok_provider.discover_ai_token_configuration()
+    assert tok_syncs == []
+
+    # KSMCommand.add_client CommandError wraps into redacted CapabilityError from exc.
+    canary = "d" * 32  # pragma: allowlist secret
+
+    class FailingKSM:
+        @staticmethod
+        def add_client(*_a: Any, **_kw: Any) -> None:
+            raise CommandError("secrets-manager", f"token={canary} failed")
+
+    fake_ksm = types.ModuleType("keepercommander.commands.ksm")
+    fake_ksm.KSMCommand = FailingKSM  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.ksm", fake_ksm)
+
+    tok_plan = build_plan(
+        "tokens",
+        [
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="tokens.0",
+                resource_type="ai_capability_token",
+                title="Build agent",
+                after={"name": "Build agent", "ksm_app_uid": "APP_UID_1"},
+            )
+        ],
+        ["tokens.0"],
+    )
+    with pytest.raises(CapabilityError) as tok_exc:
+        tok_provider.apply_ai_token_plan(tok_plan, dry_run=False)
+    assert isinstance(tok_exc.value.__cause__, CommandError)
+    assert canary not in str(tok_exc.value)
+
+    # AiPolicyProvider PAM DAG fallback hydrates cold vault once and wraps CommandError.
+    cold_pol_params = KeeperParams()
+    cold_pol_params.session_token = "ai-pol-cold-session"  # pragma: allowlist secret
+    pol_syncs: list[object] = []
+
+    def sync_pol(p: KeeperParams) -> None:
+        pol_syncs.append(p)
+        p.record_cache["RES_1"] = {"record_uid": "RES_1"}
+
+    monkeypatch.setattr("keepercommander.api.sync_down", sync_pol)
+
+    fake_ai_settings = types.ModuleType("keepercommander.commands.pam_import.keeper_ai_settings")
+    fake_ai_settings.get_resource_keeper_ai_settings = (  # type: ignore[attr-defined]
+        lambda p, res_uid, _cfg_uid: {"enabled": True} if res_uid in p.record_cache else {}
+    )
+    fake_ai_settings.set_resource_keeper_ai_settings = (  # type: ignore[attr-defined]
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            CommandError("pam-ai", f"password={canary} rejected")
+        )
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "keepercommander.commands.pam_import.keeper_ai_settings",
+        fake_ai_settings,
+    )
+
+    pol_provider = AiPolicyProvider(
+        manifest_source={
+            "policies": [{"name": "Guard", "resource_uid": "RES_1", "config_uid": "CFG_1"}]
+        }
+    )
+    monkeypatch.setattr(pol_provider, "_get_keeper_params", lambda: cold_pol_params)
+    live_pol = pol_provider.discover_ai_policy_configuration()
+    assert len(pol_syncs) == 1
+    assert len(live_pol["policies"]) == 1
+
+    pol_plan = build_plan(
+        "ai-policy",
+        [
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="ai-policy.0",
+                resource_type="ai_session_policy",
+                title="Guard",
+                after={"name": "Guard", "resource_uid": "RES_1", "config_uid": "CFG_1"},
+            )
+        ],
+        ["ai-policy.0"],
+    )
+    with pytest.raises(CapabilityError) as pol_exc:
+        pol_provider.apply_ai_policy_plan(pol_plan, dry_run=False)
+    assert isinstance(pol_exc.value.__cause__, CommandError)
+    assert canary not in str(pol_exc.value)

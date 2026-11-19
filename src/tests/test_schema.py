@@ -10,17 +10,58 @@ import pytest
 
 import keeper_manifest.core.schema as schema_module
 from keeper_manifest.core import (
-    CapabilityError,
     RefError,
     SchemaError,
     load_manifest,
     validate_manifest,
 )
 
-_INVALID_DIR = (
-    Path(__file__).resolve().parents[2].parent / "keeper-pam-declarative" / "examples" / "invalid"
-)
-_INVALID_FILES = sorted(p.name for p in _INVALID_DIR.glob("*.yaml"))
+_INVALID_CASES = [
+    pytest.param(
+        {
+            "version": "1",
+            "name": "invalid",
+            "resources": [{"uid_ref": "host", "type": "pamMachine"}],
+        },
+        SchemaError,
+        "resources/0",
+        None,
+        id="resource-missing-title",
+    ),
+    pytest.param(
+        {
+            "version": "1",
+            "name": "invalid",
+            "gateways": [
+                {"uid_ref": "same", "name": "One", "mode": "reference_existing"},
+                {"uid_ref": "same", "name": "Two", "mode": "reference_existing"},
+            ],
+        },
+        RefError,
+        "Duplicate uid_ref 'same'",
+        None,
+        id="duplicate-identity",
+    ),
+    pytest.param(
+        {
+            "version": "1",
+            "name": "invalid",
+            "resources": [
+                {
+                    "uid_ref": "host",
+                    "type": "pamMachine",
+                    "title": "Host",
+                    "pam_configuration_uid_ref": "missing",
+                }
+            ],
+        },
+        RefError,
+        "reference to unknown uid_ref 'missing'",
+        "host",
+        id="unknown-configuration-reference",
+    ),
+]
+assert _INVALID_CASES, "invalid manifest cases must not be empty"
 
 
 @pytest.fixture(autouse=True)
@@ -45,18 +86,26 @@ def _without_jsonschema(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(builtins, "__import__", fake_import)
 
 
-@pytest.mark.parametrize("bad_file", _INVALID_FILES)
-def test_schema_rejects_invalid(invalid_manifest, bad_file: str) -> None:
+@pytest.mark.parametrize(("document", "error_type", "detail", "uid_ref"), _INVALID_CASES)
+def test_schema_rejects_invalid(
+    tmp_path: Path, document: dict, error_type: type[Exception], detail: str, uid_ref: str | None
+) -> None:
+    """Local invalid files must fail at the correct validation stage."""
+    import yaml
+
     from keeper_manifest.core import build_graph
 
-    path = invalid_manifest(bad_file)
-    try:
+    path = tmp_path / "invalid.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    if error_type is SchemaError:
+        with pytest.raises(SchemaError) as caught:
+            load_manifest(path)
+        assert caught.value.context["location"] == detail
+    else:
         manifest = load_manifest(path)
-    except (SchemaError, CapabilityError):
-        return
-
-    with pytest.raises(RefError):
-        build_graph(manifest)
+        with pytest.raises(RefError, match=detail) as caught:
+            build_graph(manifest)
+        assert caught.value.uid_ref == uid_ref
 
 
 @pytest.mark.parametrize(

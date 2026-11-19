@@ -41,11 +41,11 @@ def _make_fake_batch(
 
     def fake(argv: list[str], **_: object) -> str:
         cmd = argv[0]
-        if cmd == "get-audit-report":
+        if cmd == "audit-report":
             return json.dumps(audit_rows)
-        if cmd == "list-records":
+        if cmd == "list":
             return json.dumps(record_rows)
-        if cmd == "shared-folder-list":
+        if cmd == "list-sf":
             return json.dumps(sf_rows)
         raise AssertionError(f"Unexpected keeper command: {cmd!r}")
 
@@ -291,3 +291,40 @@ def test_personal_shared_help_reachable() -> None:
     result = _run(["report", "personal-shared-candidates", "--help"])
     assert result.exit_code == 0
     assert "personal" in result.output.lower() or "score" in result.output.lower()
+
+
+def test_c2_01_personal_shared_invokes_valid_commander_verbs_lookback_and_empty_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2-01: personal-shared-candidates uses pinned Commander verbs, --created lookback, and rowless envelope."""
+    from keepercommander.commands.aram import AuditReportCommand
+    from keepercommander.commands.record import RecordListCommand, RecordListSfCommand
+
+    seen_argv: list[list[str]] = []
+
+    def fake_batch(argv: list[str], **_: object) -> str:
+        seen_argv.append(list(argv))
+        if argv[0] == "audit-report":
+            ns = AuditReportCommand().get_parser().parse_args(argv[1:])
+            assert ns.report_type == "raw"
+            assert ns.format == "json"
+            assert isinstance(ns.created, str) and ns.created.startswith(">=")
+            return json.dumps({"message": "No audit events"})
+        if argv[0] == "list":
+            ns = RecordListCommand().get_parser().parse_args(argv[1:])
+            assert ns.format == "json"
+            return json.dumps([_login_record("R1", "prod-db")])
+        if argv[0] == "list-sf":
+            ns = RecordListSfCommand().get_parser().parse_args(argv[1:])
+            assert ns.format == "json"
+            return json.dumps({"message": "No shared folders"})
+        raise AssertionError(f"Unexpected Commander argv: {argv!r}")
+
+    monkeypatch.setattr("keeper_manifest.cli._report.runner.run_keeper_batch", fake_batch)
+    result = _run(["report", "personal-shared-candidates", "--json", "--days", "14"])
+    assert result.exit_code == 0, result.output
+    assert [cmd[0] for cmd in seen_argv] == ["audit-report", "list", "list-sf"]
+    expected_cutoff = (datetime.now(UTC) - timedelta(days=14)).strftime("%Y-%m-%d")
+    assert f">={expected_cutoff}" in seen_argv[0]
+    payload = json.loads(result.output)
+    assert payload["meta"]["total_records_scanned"] == 1

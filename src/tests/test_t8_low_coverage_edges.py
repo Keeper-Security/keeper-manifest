@@ -340,10 +340,14 @@ def test_enterprise_plan_dry_run_adopt_and_gap_paths(
         [],
     )
 
+    with pytest.raises(CapabilityError, match="unresolved conflicts"):
+        provider.apply_enterprise_plan(plan, manifest, dry_run=True)
+
+    # Preview the independent rows only after the blocking conflict is removed.
+    plan.changes = plan.changes[1:]
     outcomes = provider.apply_enterprise_plan(plan, manifest, dry_run=True)
 
     assert [outcome.action for outcome in outcomes] == [
-        "conflict",
         "noop",
         "create",
         "update",
@@ -354,27 +358,27 @@ def test_enterprise_plan_dry_run_adopt_and_gap_paths(
         "create",
         "noop",
     ]
-    assert outcomes[2].details == {"dry_run": True, "team_name": "Security"}
-    assert outcomes[3].details == {"dry_run": True, "email": "alex@example.com"}
-    assert outcomes[4].details == {
+    assert outcomes[1].details == {"dry_run": True, "team_name": "Security"}
+    assert outcomes[2].details == {"dry_run": True, "email": "alex@example.com"}
+    assert outcomes[3].details == {
         "dry_run": True,
         "external": True,
         "resource_type": "enterprise_role",
     }
-    assert outcomes[5].details == {"dry_run": True, "role_name": "Platform"}
-    assert outcomes[6].details == {
+    assert outcomes[4].details == {"dry_run": True, "role_name": "Platform"}
+    assert outcomes[5].details == {
         "dry_run": True,
         "external": True,
         "resource_type": "enterprise_node",
     }
-    assert outcomes[7].details == {"dry_run": True, "node_name": "Child"}
-    assert outcomes[8].details == {
+    assert outcomes[6].details == {"dry_run": True, "node_name": "Child"}
+    assert outcomes[7].details == {
         "dry_run": True,
         "email": "Alias",
         "user_email": "",
         "resource_type": "enterprise_alias",
     }
-    assert outcomes[9].details == {"dry_run": True, "skipped": "enterprise_custom"}
+    assert outcomes[8].details == {"dry_run": True, "skipped": "enterprise_custom"}
 
     with pytest.raises(CapabilityError, match="enterprise-config policy rows"):
         provider.apply_enterprise_plan(
@@ -478,25 +482,29 @@ def test_workflow_connection_profile_dry_run_and_validation_edges() -> None:
         [],
     )
 
+    with pytest.raises(
+        CapabilityError, match="standalone connection profile DELETE is unsupported"
+    ):
+        provider.apply_connection_profile_m_plan(plan, dry_run=True)
+
+    # Native profiles edit existing PAM records; no standalone delete is claimed.
+    plan.changes = [change for change in plan.changes if change.kind is not ChangeKind.DELETE]
     outcomes = provider.apply_connection_profile_m_plan(plan, dry_run=True)
 
     assert [outcome.action for outcome in outcomes] == [
         "conflict",
         "would_apply",
         "noop",
-        "noop",
     ]
     assert outcomes[1].details["kwargs"] == {
         "record": "REC_UID",
         "connections": "off",
-        "connections_recording": "default",
-        "typescript_recording": "off",
+        "typescriptrecording": "off",
         "protocol": "ssh",
         "connections_override_port": 2222,
-        "key_events": True,
+        "key_events": "on",
     }
-    assert "DELETE not supported" in outcomes[2].details["reason"]
-    assert outcomes[3].details == {
+    assert outcomes[2].details == {
         "dry_run": True,
         "skipped": "unrelated",
         "reason": "declaration",

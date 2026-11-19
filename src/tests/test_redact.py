@@ -357,3 +357,59 @@ def test_nested_dict_preserves_non_secret_scalars() -> None:
     # ...real secret material still redacted at every depth.
     assert out["details"]["otp_seed"] == REDACTED
     assert out["details"]["password"] == REDACTED
+
+
+def test_b2_01_rej_08_structural_command_secret_redaction_without_entropy_guessing() -> None:
+    import json
+
+    from keeper_manifest.core.redact import _redact_argv, redact_command_output
+
+    low_entropy_repeat = "a" * 32  # pragma: allowlist secret
+    low_entropy_phrase = "correct-horse-battery-staple-battery-staple"  # pragma: allowlist secret
+    low_entropy_word = "passwordpasswordpassword"  # pragma: allowlist secret
+    high_entropy_uid = "AbCdEfGhIjKlMnOpQrStUv"
+    leading_hyphen_uid = "-dLUua1seJKPQnUMOsvM1Q"
+
+    record_json = json.dumps(
+        {
+            "type": "login",
+            "title": "Prod App",
+            "fields": [
+                {"type": "login", "value": ["svc-user"]},
+                {"type": "password", "value": [low_entropy_word]},
+            ],
+        }
+    )
+    argv = [
+        "record-update",
+        "--record",
+        high_entropy_uid,
+        "--folder",
+        leading_hyphen_uid,
+        "--passphrase",
+        low_entropy_phrase,
+        f"f.password={low_entropy_repeat}",
+        f"c.secret.api={low_entropy_word}",
+        "--data",
+        record_json,
+    ]
+
+    redacted_argv = _redact_argv(argv)
+    joined_argv = " ".join(redacted_argv)
+    assert low_entropy_repeat not in joined_argv
+    assert low_entropy_phrase not in joined_argv
+    assert low_entropy_word not in joined_argv
+    assert high_entropy_uid in joined_argv
+    assert leading_hyphen_uid in joined_argv
+
+    raw_error = (
+        f"Record {high_entropy_uid} in folder {leading_hyphen_uid} rejected values: "
+        f"{low_entropy_repeat} | {low_entropy_phrase} | {low_entropy_word}"
+    )
+    scrubbed = redact_command_output(argv, raw_error)
+    assert low_entropy_repeat not in scrubbed
+    assert low_entropy_phrase not in scrubbed
+    assert low_entropy_word not in scrubbed
+    # REJ-08: high-entropy non-secret UIDs must NOT be corrupted by entropy heuristics.
+    assert high_entropy_uid in scrubbed
+    assert leading_hyphen_uid in scrubbed

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sys
 import types
 from importlib import import_module
 from pathlib import Path
@@ -12,7 +14,7 @@ import pytest
 from keeper_manifest.core import compute_diff, load_manifest
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.interfaces import LiveRecord, VerifiedOutcome
 from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, encode_marker
 from keeper_manifest.core.models import Manifest
 from keeper_manifest.core.planner import Plan, build_plan
@@ -59,23 +61,59 @@ def _gateway_change(
     )
 
 
+def _install_gateway_observation(
+    monkeypatch: pytest.MonkeyPatch, commands: types.SimpleNamespace
+) -> dict[str, dict[str, Any]]:
+    store = {
+        "gw.edge": {"gateway_uid": "gw.edge", "gateway_name": "edge-gateway", "max_instances": 1},
+        "edge-gw-1": {
+            "gateway_uid": "edge-gw-1",
+            "gateway_name": "first-gateway",
+            "max_instances": 1,
+        },
+        "edge-gw-2": {
+            "gateway_uid": "edge-gw-2",
+            "gateway_name": "second-gateway",
+            "max_instances": 1,
+        },
+    }
+
+    class PAMGatewayListCommand:
+        def execute(self, _params: object, **_kwargs: Any) -> str:
+            return json.dumps(list(store.values()))
+
+    commands.PAMGatewayListCommand = PAMGatewayListCommand
+    helper = types.SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam.gateway_helper", helper)
+    monkeypatch.setattr(
+        import_module("keepercommander.commands.pam"), "gateway_helper", helper, raising=False
+    )
+
+    def fake_import(name: str, package: str | None = None) -> Any:
+        if name == "keepercommander.commands.discoveryrotation":
+            return commands
+        return import_module(name, package)
+
+    monkeypatch.setattr("importlib.import_module", fake_import)
+    return store
+
+
 def test_gateway_ha_noop_skip_live_success_and_failure_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from keeper_manifest.providers._commander_mixins import gateway_ha
 
     provider, params = _commander_provider(monkeypatch)
+    monkeypatch.setattr(gateway_ha, "_ensure_keepercommander_version_for_apply", lambda: None)
     calls: list[tuple[object, dict[str, Any]]] = []
 
     class FakeSetMaxInstances:
         def execute(self, params_arg: object, **kwargs: Any) -> None:
             calls.append((params_arg, kwargs))
+            store[str(kwargs["gateway"])]["max_instances"] = kwargs["max_instances"]
 
-    monkeypatch.setattr(
-        gateway_ha.importlib,
-        "import_module",
-        lambda _name: types.SimpleNamespace(PAMSetMaxInstancesCommand=FakeSetMaxInstances),
-    )
+    commands = types.SimpleNamespace(PAMSetMaxInstancesCommand=FakeSetMaxInstances)
+    store = _install_gateway_observation(monkeypatch, commands)
     plan = _RawPlan(
         "edge-ha",
         [
@@ -100,16 +138,15 @@ def test_gateway_ha_noop_skip_live_success_and_failure_paths(
     assert outcomes[0].details == {"dry_run": False, "skipped": "noop"}
     assert outcomes[1].details == {"dry_run": False, "skipped": "skip"}
     assert calls == [(params, {"gateway": "gw.edge", "max_instances": 4})]
+    assert isinstance(outcomes[2], VerifiedOutcome)
+    assert outcomes[2].accepted and outcomes[2].observed
+    assert outcomes[2].verification_state == "verified"
 
     class BrokenSetMaxInstances:
         def execute(self, _params_arg: object, **_kwargs: Any) -> None:
             raise RuntimeError("rejected")
 
-    monkeypatch.setattr(
-        gateway_ha.importlib,
-        "import_module",
-        lambda _name: types.SimpleNamespace(PAMSetMaxInstancesCommand=BrokenSetMaxInstances),
-    )
+    commands.PAMSetMaxInstancesCommand = BrokenSetMaxInstances
     with pytest.raises(CapabilityError, match="max_instances apply failed") as exc_info:
         provider.apply_gateway_ha_plan(
             _RawPlan("edge-ha", [_gateway_change(ChangeKind.UPDATE)], []),
@@ -122,6 +159,25 @@ def test_gateway_ha_noop_skip_live_success_and_failure_paths(
         "command": "pam gateway set-max-instances",
         "family": "gateway-ha.v1",
     }
+
+
+def test_gateway_ha_setter_only_module_refuses_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _commander_provider(monkeypatch)
+    writes: list[dict[str, Any]] = []
+
+    class SetterOnly:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            writes.append(kwargs)
+
+    commands = types.SimpleNamespace(PAMSetMaxInstancesCommand=SetterOnly)
+    _install_gateway_observation(monkeypatch, commands)
+    del commands.PAMGatewayListCommand
+
+    with pytest.raises(CapabilityError, match="PAMGatewayListCommand is unavailable"):
+        provider.apply_gateway_ha_plan(_RawPlan("edge-ha", [_gateway_change()], []), dry_run=False)
+    assert writes == []
 
 
 def test_gateway_ha_validation_edges(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -599,3 +655,104 @@ def test_diff_reference_existing_orphan_and_distinct_marker_title_collision(
         "A",
         "B",
     }
+
+
+def test_gateway_ha_runtime_error_after_partial_progress_records_completed_uid_refs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers._commander_mixins import gateway_ha
+
+    provider, _params = _commander_provider(monkeypatch)
+    monkeypatch.setattr(gateway_ha, "_ensure_keepercommander_version_for_apply", lambda: None)
+    seen: list[str] = []
+
+    class FailOnSecondGateway:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            gw = str(kwargs["gateway"])
+            seen.append(gw)
+            if gw == "edge-gw-2":
+                raise RuntimeError("controller unreachable")
+            store[gw]["max_instances"] = kwargs["max_instances"]
+
+    store = _install_gateway_observation(
+        monkeypatch, types.SimpleNamespace(PAMSetMaxInstancesCommand=FailOnSecondGateway)
+    )
+
+    row1 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.0",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-1",
+        after={"name": "edge-gw-1", "max_instances": 2},
+    )
+    row2 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.1",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-2",
+        after={"name": "edge-gw-2", "max_instances": 3},
+    )
+
+    with pytest.raises(CapabilityError, match="max_instances apply failed") as exc_info:
+        provider.apply_gateway_ha_plan(_RawPlan("edge-ha", [row1, row2], []), dry_run=False)
+
+    assert seen == ["edge-gw-1", "edge-gw-2"]
+    assert exc_info.value.context is not None
+    assert exc_info.value.context.get("completed_uid_refs") == ["edge-ha.clusters.0"]
+    assert exc_info.value.context.get("completed_outcomes") == [
+        {"uid_ref": "edge-ha.clusters.0", "action": "update"}
+    ]
+
+
+def test_gateway_ha_capability_error_after_partial_progress_preserves_context_and_redacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers._commander_mixins import gateway_ha
+
+    provider, _params = _commander_provider(monkeypatch)
+    provider._pam_gateway_rows_cache = [{"stale": True}]  # type: ignore[attr-defined]
+    monkeypatch.setattr(gateway_ha, "_ensure_keepercommander_version_for_apply", lambda: None)
+
+    class CapabilityFailOnSecondGateway:
+        def execute(self, _params_arg: object, **kwargs: Any) -> None:
+            if str(kwargs["gateway"]) == "edge-gw-2":
+                raise CapabilityError(
+                    reason="quota exceeded",
+                    context={
+                        "probe": "row2",
+                        "password": "super-secret-value",  # pragma: allowlist secret
+                    },
+                )
+            store[str(kwargs["gateway"])]["max_instances"] = kwargs["max_instances"]
+
+    store = _install_gateway_observation(
+        monkeypatch, types.SimpleNamespace(PAMSetMaxInstancesCommand=CapabilityFailOnSecondGateway)
+    )
+
+    row1 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.0",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-1",
+        after={"name": "edge-gw-1", "max_instances": 2},
+    )
+    row2 = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="edge-ha.clusters.1",
+        resource_type="gateway_ha_cluster",
+        title="edge-gw-2",
+        after={"name": "edge-gw-2", "max_instances": 3},
+    )
+
+    with pytest.raises(CapabilityError, match="quota exceeded") as exc_info:
+        provider.apply_gateway_ha_plan(_RawPlan("edge-ha", [row1, row2], []), dry_run=False)
+
+    exc = exc_info.value
+    assert exc.context["probe"] == "row2"
+    assert exc.context["completed_uid_refs"] == ["edge-ha.clusters.0"]
+    assert exc.context["completed_outcomes"] == [
+        {"uid_ref": "edge-ha.clusters.0", "action": "update"}
+    ]
+    assert "super-secret-value" not in str(exc)
+    assert "super-secret-value" not in repr(exc.context)
+    assert not hasattr(provider, "_pam_gateway_rows_cache")

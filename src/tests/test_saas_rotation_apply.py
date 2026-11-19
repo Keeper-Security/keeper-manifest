@@ -462,3 +462,89 @@ def test_saas_apply_multiple_creates_calls_once_per_record(monkeypatch: pytest.M
     assert len(calls) == 2
     assert [outcome.action for outcome in outcomes] == ["create", "create"]
     assert calls[0][0] is params and calls[1][0] is params
+
+
+def test_a2_05_saas_cold_discover_hydrates_vault_and_wraps_command_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.error import CommandError
+    from keepercommander.params import KeeperParams
+
+    cold_params = KeeperParams()
+    cold_params.session_token = "saas-cold-session-tok"  # pragma: allowlist secret
+    assert cold_params.record_cache == {}
+
+    sync_calls: list[object] = []
+
+    def fake_sync_down(p: KeeperParams) -> None:
+        sync_calls.append(p)
+        p.record_cache["PAMCFG1"] = {"record_uid": "PAMCFG1"}
+
+    monkeypatch.setattr("keepercommander.api.sync_down", fake_sync_down)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_version.supports_saas_config_format_json",
+        lambda: True,
+    )
+
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: cold_params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda op: op())
+
+    class CheckingSaasConfig:
+        def execute(self, params_arg: KeeperParams, **kwargs: Any) -> str:
+            assert "PAMCFG1" in params_arg.record_cache
+            return json.dumps(
+                {
+                    "configs": [
+                        {
+                            "config_uid": "REC_SAAS_1",
+                            "name": "Salesforce Admin",
+                            "provider": "salesforce",
+                        }
+                    ]
+                }
+            )
+
+    cfg_mod = types.ModuleType("keepercommander.commands.pam_saas.config")
+    cfg_mod.PAMActionSaasConfigCommand = CheckingSaasConfig  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.pam_saas.config", cfg_mod)
+
+    manifest = SaaSRotationManifestV1.model_validate(
+        {
+            "schema": "keeper-saas-rotation.v1",
+            "rotations": [
+                {
+                    "uid_ref": "rot.sf",
+                    "name": "Salesforce Admin",
+                    "gateway_uid": "GW_UID",
+                    "provider": "salesforce",
+                }
+            ],
+        }
+    )
+    rows = provider.discover_saas_rotation(manifest)
+    assert len(sync_calls) == 1
+    assert "REC_SAAS_1" in rows
+
+    # Warm populated record_cache skips redundant sync_down.
+    sync_calls.clear()
+    warm_params = KeeperParams()
+    warm_params.session_token = "saas-warm-session-tok"  # pragma: allowlist secret
+    warm_params.record_cache["PAMCFG1"] = {"record_uid": "PAMCFG1"}
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: warm_params)
+    provider.discover_saas_rotation(manifest)
+    assert sync_calls == []
+
+    # CommandError escapes no more: wrapped in redacted CapabilityError from exc.
+    canary = "c" * 32  # pragma: allowlist secret
+
+    class FailingSaasConfig:
+        def execute(self, _params_arg: object, **_kwargs: Any) -> str:
+            raise CommandError("pam-action-saas-config", f"api_key={canary} invalid")
+
+    cfg_mod.PAMActionSaasConfigCommand = FailingSaasConfig  # type: ignore[attr-defined]
+    with pytest.raises(CapabilityError) as exc_info:
+        provider.discover_saas_rotation(manifest)
+    assert isinstance(exc_info.value.__cause__, CommandError)
+    assert canary not in str(exc_info.value)
