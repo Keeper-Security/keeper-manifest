@@ -731,3 +731,409 @@ class TestMigrateCliRegistered:
         assert isinstance(data["findings"], list)
         assert data["summary"]["total"] == len(data["findings"])
         assert data["summary"]["scanner_version"] == "0.1.0"
+
+
+# ── KM-38: Staged Publication, Pre-Publish Validation, Rollback, & Rewriter Recovery ──
+
+
+def _assert_migration_receipt(
+    out_dir: Path,
+    *,
+    expected_files: set[str],
+    forbidden_substrings: tuple[str, ...] = (),
+) -> dict[str, object]:
+    import hashlib
+    import stat
+
+    receipt_path = out_dir / "migration-receipt.json"
+    assert receipt_path.is_file(), f"missing migration-receipt.json in {out_dir}"
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+
+    raw_text = receipt_path.read_text(encoding="utf-8")
+    for secret_str in forbidden_substrings:
+        assert secret_str not in raw_text, "secret/source canary leaked into migration-receipt.json"
+
+    receipt = json.loads(raw_text)
+    assert isinstance(receipt, dict)
+    schema_val = receipt.get("schema")
+    assert isinstance(schema_val, str) and schema_val.startswith("keeper-migration-receipt.v")
+    assert receipt.get("status") in {"published", "completed", "ok"}
+
+    has_count = (
+        isinstance(receipt.get("record_count"), int)
+        or isinstance(receipt.get("artifact_count"), int)
+        or isinstance(receipt.get("counts"), dict)
+    )
+    assert has_count, f"receipt missing count metadata: {receipt!r}"
+
+    artifacts = receipt.get("artifacts")
+    assert isinstance(artifacts, list) and len(artifacts) >= len(expected_files)
+    by_path: dict[str, dict[str, object]] = {}
+    for item in artifacts:
+        assert isinstance(item, dict)
+        rel_p = str(item.get("path", ""))
+        assert rel_p and not Path(rel_p).is_absolute()
+        by_path[rel_p] = item
+
+    for rel_expected in expected_files:
+        assert rel_expected in by_path, f"{rel_expected!r} missing from receipt artifacts"
+        disk_path = out_dir / rel_expected
+        assert disk_path.is_file()
+        expected_sha = hashlib.sha256(disk_path.read_bytes()).hexdigest()
+        assert by_path[rel_expected].get("sha256") == expected_sha
+
+    # Zero staging or backup residue in parent or target directory after completion.
+    assert list(out_dir.parent.glob(".km-migrate-stage-*")) == []
+    assert list(out_dir.parent.glob(".km-migrate-backup-*")) == []
+    assert list(out_dir.glob(".km-migrate-stage-*")) == []
+    assert list(out_dir.glob(".km-migrate-backup-*")) == []
+    return receipt
+
+
+class TestKm38StagedPublicationAndRecovery:
+    def test_km38_save_plan_and_cli_stage_validate_and_emit_private_redacted_receipt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+        import stat
+
+        from click.testing import CliRunner
+
+        from keeper_manifest.cli.main import main
+        from keeper_manifest.core.schema import validate_manifest
+
+        canary = "CanaryPlanSecretValue_778899"  # pragma: allowlist secret
+        src = tmp_path / "src"
+        src.mkdir()
+        raw_env_line = f"DATABASE_PASSWORD={canary}"  # pragma: allowlist secret
+        (src / ".env").write_text(raw_env_line + "\n", encoding="utf-8")
+        (src / "deploy.sh").write_text(
+            f'export API_TOKEN="{canary}_sh"\n',  # pragma: allowlist secret
+            encoding="utf-8",
+        )
+
+        observed_stage_modes: list[tuple[str, int]] = []
+        real_replace = os.replace
+        real_rename = os.rename
+
+        def _record_stage_dir(src_p: str | os.PathLike[str]) -> None:
+            sp = Path(src_p)
+            for candidate_dir in (sp, sp.parent):
+                if candidate_dir.name.startswith(".km-migrate-stage-") and candidate_dir.exists():
+                    observed_stage_modes.append(
+                        (candidate_dir.name, stat.S_IMODE(candidate_dir.stat().st_mode))
+                    )
+
+        def tracking_replace(src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]) -> None:
+            _record_stage_dir(src_p)
+            real_replace(src_p, dst_p)
+
+        def tracking_rename(src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]) -> None:
+            _record_stage_dir(src_p)
+            real_rename(src_p, dst_p)
+
+        monkeypatch.setattr(os, "replace", tracking_replace)
+        monkeypatch.setattr(os, "rename", tracking_rename)
+
+        plan = build_plan(scan_path(src), src, app_name="payments", vault_folder="payments-ksm")
+        out = tmp_path / "staged_out"
+        save_plan(plan, out)
+
+        assert observed_stage_modes, "expected staging in a sibling .km-migrate-stage-* directory"
+        assert all(mode == 0o700 for _, mode in observed_stage_modes)
+        assert stat.S_IMODE(out.stat().st_mode) == 0o700
+
+        expected_files = {
+            "vault-import.yaml",
+            "rewrite-plan.json",
+            "uid-map.yaml",
+            "vault-folders.yaml",
+            "MIGRATION-GUIDE.md",
+            "ksm-env.sh",
+        }
+        for rel_name in expected_files:
+            fpath = out / rel_name
+            assert fpath.is_file(), f"missing {rel_name}"
+            expected_mode = 0o700 if fpath.suffix == ".sh" else 0o600
+            assert stat.S_IMODE(fpath.stat().st_mode) == expected_mode
+            txt = fpath.read_text(encoding="utf-8")
+            assert canary not in txt
+            assert raw_env_line not in txt
+
+        assert (
+            validate_manifest(yaml.safe_load((out / "vault-import.yaml").read_text("utf-8")))
+            == "keeper-vault.v1"
+        )
+        assert (
+            validate_manifest(yaml.safe_load((out / "vault-folders.yaml").read_text("utf-8")))
+            == "keeper-vault-sharing.v1"
+        )
+        _assert_migration_receipt(
+            out,
+            expected_files=expected_files,
+            forbidden_substrings=(canary, raw_env_line),
+        )
+
+        cli_out = tmp_path / "cli_staged_out"
+        res = CliRunner().invoke(
+            main,
+            ["migrate", "plan", str(src), "--output", str(cli_out)],
+        )
+        assert res.exit_code == 0, res.output
+        assert canary not in res.output
+        _assert_migration_receipt(
+            cli_out,
+            expected_files=expected_files,
+            forbidden_substrings=(canary, raw_env_line),
+        )
+
+    def test_km38_save_plan_prepublish_failure_leaves_new_absent_and_restores_existing_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        from keeper_manifest.core.errors import ManifestError, SchemaError
+
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / ".env").write_text(
+            "DATABASE_PASSWORD=ValidPlanSecret12345\n",  # pragma: allowlist secret
+            encoding="utf-8",
+        )
+
+        # 1. Invalid vault_manifest on a brand-new output_dir leaves output_dir completely absent.
+        bad_plan = build_plan(scan_path(src), src)
+        bad_plan.vault_manifest["rogue_unknown_root_key"] = True
+        new_out = tmp_path / "brand_new_out"
+        with pytest.raises((SchemaError, ManifestError, ValueError)):
+            save_plan(bad_plan, new_out)
+        assert not new_out.exists()
+        assert list(tmp_path.glob(".km-migrate-stage-*")) == []
+        assert list(tmp_path.glob(".km-migrate-backup-*")) == []
+
+        # 2. Valid vault-import.yaml + invalid later extra manifest aborts before publishing anything.
+        later_bad_plan = build_plan(scan_path(src), src)
+        later_bad_plan.file_plans[0].extra_files["bad-eso.yaml"] = yaml.safe_dump(
+            {
+                "schema": "keeper-k8s-eso.v1",
+                "rogue_invalid_field": "must_fail_validate_manifest",
+            }
+        )
+        later_new_out = tmp_path / "later_bad_new_out"
+        with pytest.raises((SchemaError, ManifestError, ValueError)):
+            save_plan(later_bad_plan, later_new_out)
+        assert not later_new_out.exists()
+        assert list(tmp_path.glob(".km-migrate-stage-*")) == []
+
+        # 3. Existing populated output_dir is 100% preserved on pre-publish validation failure
+        #    AND rolled back cleanly via .km-migrate-backup-* on mid-commit replace failure.
+        existing_out = tmp_path / "existing_out"
+        existing_out.mkdir()
+        prior_vault = "# prior sentinel manifest\nschema: keeper-vault.v1\nrecords: []\n"
+        prior_note = "operator sentinel note - must survive rollback\n"
+        (existing_out / "vault-import.yaml").write_text(prior_vault, encoding="utf-8")
+        (existing_out / "operator-note.txt").write_text(prior_note, encoding="utf-8")
+
+        with pytest.raises((SchemaError, ManifestError, ValueError)):
+            save_plan(later_bad_plan, existing_out)
+        assert (existing_out / "vault-import.yaml").read_text(encoding="utf-8") == prior_vault
+        assert (existing_out / "operator-note.txt").read_text(encoding="utf-8") == prior_note
+        assert not (existing_out / "migration-receipt.json").exists()
+        assert list(tmp_path.glob(".km-migrate-stage-*")) == []
+        assert list(tmp_path.glob(".km-migrate-backup-*")) == []
+
+        good_plan = build_plan(scan_path(src), src)
+        real_replace = os.replace
+        commits_into_existing = 0
+
+        def fail_on_second_target_commit(
+            src_p: str | os.PathLike[str], dst_p: str | os.PathLike[str]
+        ) -> None:
+            nonlocal commits_into_existing
+            dp = Path(dst_p)
+            sp = Path(src_p)
+            # Trigger failure after 1st staged file moved into existing_out (not during backup/restore).
+            if dp.parent == existing_out and ".km-migrate-stage-" in str(sp):
+                commits_into_existing += 1
+                if commits_into_existing == 2:
+                    raise OSError("simulated mid-overwrite commit failure")
+            real_replace(src_p, dst_p)
+
+        monkeypatch.setattr(os, "replace", fail_on_second_target_commit)
+        with pytest.raises(OSError, match="simulated mid-overwrite commit failure"):
+            save_plan(good_plan, existing_out)
+
+        assert (existing_out / "vault-import.yaml").read_text(encoding="utf-8") == prior_vault
+        assert (existing_out / "operator-note.txt").read_text(encoding="utf-8") == prior_note
+        assert not (existing_out / "migration-receipt.json").exists()
+        assert list(tmp_path.glob(".km-migrate-stage-*")) == []
+        assert list(tmp_path.glob(".km-migrate-backup-*")) == []
+
+    def test_km38_save_plan_and_cli_refuse_symlinked_output_dir_or_symlinked_parent(
+        self, tmp_path: Path
+    ) -> None:
+        from click.testing import CliRunner
+
+        from keeper_manifest.cli.main import main
+
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / ".env").write_text(
+            "DATABASE_PASSWORD=SymlinkGuardSecret123\n",  # pragma: allowlist secret
+            encoding="utf-8",
+        )
+        plan = build_plan(scan_path(src), src)
+
+        real_dir = tmp_path / "real_target"
+        real_dir.mkdir()
+        sym_out = tmp_path / "sym_out"
+        sym_out.symlink_to(real_dir)
+
+        with pytest.raises(ValueError, match="symlink"):
+            save_plan(plan, sym_out)
+        assert list(real_dir.iterdir()) == []
+
+        cli_sym = CliRunner().invoke(
+            main,
+            ["migrate", "plan", str(src), "--output", str(sym_out)],
+        )
+        assert cli_sym.exit_code != 0
+        assert list(real_dir.iterdir()) == []
+
+        sym_parent = tmp_path / "sym_parent"
+        sym_parent.symlink_to(real_dir)
+        nested_via_sym = sym_parent / "nested_plan"
+
+        with pytest.raises(ValueError, match="symlink"):
+            save_plan(plan, nested_via_sym)
+        assert list(real_dir.iterdir()) == []
+
+        cli_parent_sym = CliRunner().invoke(
+            main,
+            ["migrate", "plan", str(src), "--output", str(nested_via_sym)],
+        )
+        assert cli_parent_sym.exit_code != 0
+        assert list(real_dir.iterdir()) == []
+
+    def test_km38_rewriter_mid_commit_failure_rolls_back_backups_and_reports_recovery_paths(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import keeper_manifest.migrate.rewriter as rewriter_mod
+
+        src = tmp_path / "proj"
+        src.mkdir()
+        file1 = src / "a.env"
+        file2 = src / "b.env"
+        orig1 = "DB_PASSWORD=AlphaRollbackSecret123\n"  # pragma: allowlist secret
+        orig2 = "API_TOKEN=BravoRollbackSecret456\n"  # pragma: allowlist secret
+        file1.write_text(orig1, encoding="utf-8")
+        file2.write_text(orig2, encoding="utf-8")
+
+        plan_dir = tmp_path / "plan"
+        save_plan(build_plan(scan_path(src), src), plan_dir)
+
+        # Control 1: Whole-plan preflight failure on file 2 performs 0 edits and 0 backups on file 1.
+        file2.write_text("# drift\n" + orig2, encoding="utf-8")
+        with pytest.raises(ValueError, match="modified|digest|sha256|mismatch"):
+            apply_plan(plan_dir, project_root=src, dry_run=False, backup=True)
+        assert file1.read_text(encoding="utf-8") == orig1
+        assert not Path(str(file1) + ".ksm-backup").exists()
+        file2.write_text(orig2, encoding="utf-8")
+
+        # Case 2: Mid-commit write failure on file 2 after file 1 was modified rolls back file 1
+        # automatically from file1.ksm-backup and never returns blanket success.
+        real_atomic_write = rewriter_mod.atomic_write_text
+
+        def fail_writing_file2(path: Path, content: str, *, mode: int = 0o600) -> None:
+            if Path(path) == file2:
+                raise OSError("simulated mid-batch write failure on b.env")
+            real_atomic_write(path, content, mode=mode)
+
+        monkeypatch.setattr(rewriter_mod, "atomic_write_text", fail_writing_file2)
+        with pytest.raises(Exception) as exc_rollback:
+            apply_plan(plan_dir, project_root=src, dry_run=False, backup=True)
+        assert "simulated mid-batch write failure" in str(exc_rollback.value)
+        assert file1.read_text(encoding="utf-8") == orig1
+        assert file2.read_text(encoding="utf-8") == orig2
+
+        # Case 3: If automatic backup restoration itself fails, error surfaces truthful partial
+        # and .ksm-backup recovery paths rather than hiding partial mutation.
+        file1_writes = 0
+
+        def fail_file2_and_restore(path: Path, content: str, *, mode: int = 0o600) -> None:
+            nonlocal file1_writes
+            target = Path(path)
+            if target == file1:
+                file1_writes += 1
+                if file1_writes >= 2:
+                    raise OSError("simulated restore failure on a.env")
+            if target == file2:
+                raise OSError("simulated mid-batch write failure on b.env")
+            real_atomic_write(path, content, mode=mode)
+
+        monkeypatch.setattr(rewriter_mod, "atomic_write_text", fail_file2_and_restore)
+        with pytest.raises(Exception) as exc_unrestored:
+            apply_plan(plan_dir, project_root=src, dry_run=False, backup=True)
+        err_msg = str(exc_unrestored.value)
+        assert "a.env" in err_msg
+        assert ".ksm-backup" in err_msg
+
+    def test_km38_reject_symlink_path_exempts_only_canonical_os_root_ancestors(
+        self, tmp_path: Path
+    ) -> None:
+        import shutil
+        import tempfile
+
+        from keeper_manifest.migrate.output import reject_symlink_path
+
+        src = tmp_path / "src_os_alias"
+        src.mkdir()
+        (src / ".env").write_text(
+            "DATABASE_PASSWORD=OsAliasAncestorSecret123\n",  # pragma: allowlist secret
+            encoding="utf-8",
+        )
+        plan = build_plan(scan_path(src), src)
+
+        raw_mkdtemp = Path(tempfile.mkdtemp())
+        try:
+            mkdtemp_out = raw_mkdtemp / "out"
+            assert reject_symlink_path(mkdtemp_out) == mkdtemp_out
+            save_plan(plan, mkdtemp_out)
+            assert (mkdtemp_out / "migration-receipt.json").is_file()
+            assert (mkdtemp_out / "vault-import.yaml").is_file()
+        finally:
+            shutil.rmtree(raw_mkdtemp, ignore_errors=True)
+
+        slash_tmp = Path("/tmp")
+        if slash_tmp.is_symlink():
+            with pytest.raises(ValueError, match="symlink"):
+                reject_symlink_path(slash_tmp)
+            slash_tmp_sub = Path(tempfile.mkdtemp(dir="/tmp"))
+            try:
+                slash_tmp_out = slash_tmp_sub / "out"
+                save_plan(plan, slash_tmp_out)
+                assert (slash_tmp_out / "migration-receipt.json").is_file()
+            finally:
+                shutil.rmtree(slash_tmp_sub, ignore_errors=True)
+
+        real_dir = tmp_path / "real_dest"
+        real_dir.mkdir()
+        sym_leaf = tmp_path / "sym_leaf"
+        sym_leaf.symlink_to(real_dir)
+        with pytest.raises(ValueError, match="symlink"):
+            reject_symlink_path(sym_leaf)
+        with pytest.raises(ValueError, match="symlink"):
+            save_plan(plan, sym_leaf)
+
+        sym_parent = tmp_path / "sym_parent"
+        sym_parent.symlink_to(real_dir)
+        with pytest.raises(ValueError, match="symlink"):
+            reject_symlink_path(sym_parent / "nested")
+        with pytest.raises(ValueError, match="symlink"):
+            save_plan(plan, sym_parent / "nested")
+
+        existing_with_child_sym = tmp_path / "existing_with_child_sym"
+        existing_with_child_sym.mkdir()
+        (existing_with_child_sym / "dangling_or_child").symlink_to(real_dir)
+        with pytest.raises(ValueError, match="symlink"):
+            reject_symlink_path(existing_with_child_sym, check_children=True)

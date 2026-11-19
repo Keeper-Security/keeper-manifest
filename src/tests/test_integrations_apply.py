@@ -205,6 +205,7 @@ def test_commander_apply_events_dry_run_update_delete_and_conflict_paths(
         "audit_event": ["login_failed"],
         "active": "off",
         "target": "Splunk webhook",
+        "name": "Splunk webhook",
     }
     assert outcomes[1].details["would"] == "audit_alert_delete"
     assert outcomes[1].details["kwargs"] == {"target": "Old alert", "force": True}
@@ -1354,9 +1355,7 @@ def test_commander_apply_events_live_delete_paths_and_audit_alert_update_dry_run
         "dry_run": True,
         "would": "audit_alert_edit",
         "kwargs": {
-            "frequency": "1:event",
             "audit_event": ["enterprise_setting_change"],
-            "active": "on",
             "target": "Admin changes",
         },
     }

@@ -523,9 +523,16 @@ def test_keeper_drive_discover_manifest_scoped_readback(
         }
     )
 
-    snapshot = _Provider().discover_keeper_drive(manifest)
+    params = types.SimpleNamespace(
+        nested_share_folders={"F_ROOT": {"name": "Root", "parent_uid": None}},
+        nested_share_record_data={"R_REPORT": {"data_json": {"title": "Report.pdf"}}},
+        nested_share_folder_records={"F_ROOT": {"R_REPORT"}},
+    )
+    provider = _Provider()
+    provider._get_keeper_params = lambda: params
+    snapshot = provider.discover_keeper_drive(manifest)
 
-    assert calls == [("sync", "PARAMS"), ("access", ["R_REPORT"])]
+    assert calls == [("sync", params), ("access", ["R_REPORT"])]
     assert snapshot == {
         "folders": [
             {
@@ -649,3 +656,41 @@ def test_keeper_drive_live_delete_share_file_and_folder(
             },
         ),
     ]
+
+
+def test_drive_readback_does_not_echo_desired_names_or_locations(monkeypatch):
+    _install_keeper_drive_module(
+        monkeypatch,
+        create_folder=lambda *a, **k: "F",
+        create_record=lambda *a, **k: "R",
+        resolve_folder=lambda p, i: "F",
+        resolve_record=lambda p, i: "R",
+    )
+    params = types.SimpleNamespace(
+        nested_share_folders={"F": {"name": "Actual Folder", "parent_uid": "ACTUAL_PARENT"}},
+        nested_share_record_data={"R": {"data_json": {"title": "Actual File"}}},
+        nested_share_folder_records={"ACTUAL_LOCATION": {"R"}},
+    )
+    provider = _Provider()
+    provider._get_keeper_params = lambda: params
+    source = {
+        "folders": [
+            {
+                "uid_ref": "folder",
+                "name": "Desired Folder",
+                "parent_folder_uid_ref": "keeper-drive:folders:desired-parent",
+            }
+        ],
+        "files": [
+            {
+                "uid_ref": "file",
+                "name": "Desired File",
+                "folder_uid_ref": "keeper-drive:folders:folder",
+            }
+        ],
+    }
+    live = provider.discover_keeper_drive(source)
+    assert live["folders"][0]["name"] == "Actual Folder"
+    assert live["folders"][0]["parent_folder_uid_ref"] == "keeper-drive:folders:ACTUAL_PARENT"
+    assert live["files"][0]["name"] == "Actual File"
+    assert live["files"][0]["folder_uid_ref"] == "keeper-drive:folders:ACTUAL_LOCATION"

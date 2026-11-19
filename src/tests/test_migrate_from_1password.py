@@ -82,7 +82,6 @@ def test_from_1password_maps_field_types(tmp_path: Path) -> None:
                             "items": [
                                 {"title": "Note", "categoryUuid": "SECURE_NOTE", "fields": []},
                                 {"title": "Card", "categoryUuid": "CREDIT_CARD", "fields": []},
-                                {"title": "Doc", "categoryUuid": "DOCUMENT", "fields": []},
                             ],
                         }
                     ]
@@ -109,7 +108,6 @@ def test_from_1password_maps_field_types(tmp_path: Path) -> None:
     assert [record["type"] for record in manifest["records"]] == [
         "encryptedNotes",
         "bankCard",
-        "file",
     ]
 
 

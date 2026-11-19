@@ -88,3 +88,69 @@ def test_sharing_loader_round_trip_model_dump_idempotent() -> None:
 
     assert isinstance(reloaded, SharingManifestV1)
     assert reloaded.model_dump(mode="json", by_alias=True, exclude_none=True) == dumped
+
+
+def test_km18_cli_materialization_consumes_first_checked_include_bytes(
+    tmp_path, monkeypatch
+) -> None:
+    import importlib
+
+    import click
+
+    from keeper_manifest.cli._manifest_source import prepare_manifest_source
+
+    runtime = importlib.import_module("keeper_manifest.cli.main")
+    path = tmp_path / "sharing.json"
+    original = {
+        "schema": SHARING_FAMILY,
+        "folders": [{"uid_ref": "folder.ops", "path": "/Original"}],
+    }
+    replacement = {
+        "schema": SHARING_FAMILY,
+        "folders": [{"uid_ref": "folder.ops", "path": "/Replaced"}],
+    }
+    path.write_text(json.dumps(original), encoding="utf-8")
+    read_and_merge = runtime.read_and_merge_manifest_documents_with_locks
+    calls = []
+
+    def replace_after_check(paths):
+        checked = read_and_merge(paths)
+        calls.append(tuple(paths))
+        path.write_text(json.dumps(replacement), encoding="utf-8")
+        return checked
+
+    monkeypatch.setattr(
+        runtime, "read_and_merge_manifest_documents_with_locks", replace_after_check
+    )
+    with click.Context(click.Command("test"), obj={}) as ctx:
+        prepared, workdir, temporary = prepare_manifest_source(
+            runtime, ctx, None, (path,), materialize=True
+        )
+        assert calls == [(path,)]
+        assert workdir == tmp_path
+        assert temporary == prepared
+        assert json.loads(prepared.read_text(encoding="utf-8")) == original
+    assert not prepared.exists()
+
+
+def test_km18_cli_materialization_at_exact_budget_preserves_repeated_lists(
+    tmp_path, monkeypatch
+) -> None:
+    import importlib
+
+    import click
+
+    from keeper_manifest.cli._manifest_source import prepare_manifest_source
+
+    runtime = importlib.import_module("keeper_manifest.cli.main")
+    path = tmp_path / "sharing.json"
+    raw = json.dumps(
+        {"schema": SHARING_FAMILY, "folders": [{"uid_ref": "folder.ops", "path": "/Operations"}]}
+    )
+    path.write_text(raw, encoding="utf-8")
+    monkeypatch.setenv("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", str(2 * len(raw.encode("utf-8"))))
+
+    with click.Context(click.Command("test"), obj={}) as ctx:
+        prepared, _, _ = prepare_manifest_source(runtime, ctx, None, (path, path), materialize=True)
+        assert len(json.loads(prepared.read_text(encoding="utf-8"))["folders"]) == 2
+    assert not prepared.exists()

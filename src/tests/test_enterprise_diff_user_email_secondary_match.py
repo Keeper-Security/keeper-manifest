@@ -351,27 +351,6 @@ def test_role_team_node_unchanged_by_email_logic() -> None:
     }
 
     for resource_type, rows in by_resource.items():
-        kinds = {c.kind for c in rows}
-        if resource_type == "enterprise_role":
-            # Roles now have secondary name-matching (Phase 5 gap-fix).
-            # A manifest role whose uid_ref doesn't match any live uid_ref but
-            # whose name does match a live role will yield UPDATE rather than
-            # CREATE.  Nodes and teams retain uid_ref-only matching.
-            assert ChangeKind.CREATE not in kinds or ChangeKind.UPDATE in kinds, (
-                f"{resource_type}: unexpected CREATE-only with name match present; "
-                f"got kinds {kinds}"
-            )
-            continue
-        assert ChangeKind.CREATE in kinds, (
-            f"{resource_type} manifest row must still CREATE without email-style "
-            f"matching; got kinds {kinds}"
-        )
-        manifest_uid_refs = {
-            "enterprise_node": "manifest-node",
-            "enterprise_role": "manifest-role",
-            "enterprise_team": "manifest-team",
-        }
-        assert any(
-            c.kind is ChangeKind.CREATE and c.uid_ref == manifest_uid_refs[resource_type]
-            for c in rows
+        assert not any(c.kind is ChangeKind.CREATE for c in rows), (
+            f"{resource_type}: unique same-kind names should reconcile"
         )

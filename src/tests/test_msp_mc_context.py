@@ -78,6 +78,29 @@ def _provider(monkeypatch: pytest.MonkeyPatch, msp_params: object) -> CommanderC
     return provider
 
 
+def test_failed_mc_switch_does_not_restore_or_invalidate_healthy_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+
+    class FailedSwitch:
+        def execute(self, params, **kwargs):
+            raise RuntimeError("switch failed before entering MC")
+
+    class Restore:
+        def execute(self, params, **kwargs):
+            calls.append("restore")
+            raise RuntimeError("Already MSP")
+
+    _install_msp_module(monkeypatch, switch_to_mc=FailedSwitch, switch_to_msp=Restore)
+    provider = _provider(monkeypatch, object())
+    provider._invalidate_keeper_params = lambda: calls.append("invalidate")
+    with pytest.raises(CapabilityError, match="switch failed") as exc_info:
+        provider._with_mc_context("customer", lambda params: pytest.fail("not entered"))
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert calls == []
+
+
 def test_with_mc_context_switches_and_restores(monkeypatch: pytest.MonkeyPatch) -> None:
     """Happy path - switch in, fn, switch back."""
     saved_msp_params = object()

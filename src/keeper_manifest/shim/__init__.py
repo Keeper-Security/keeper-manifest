@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from keeper_manifest.core.interfaces import VerificationState, VerifiedOutcome
+from keeper_manifest.core.planner import PreparedPlan, PreparedStep
 from keeper_manifest.shim._adopt import adopt as adopt
 from keeper_manifest.shim._audit import audit_explain as audit_explain
 from keeper_manifest.shim._bundle import bundle as bundle
@@ -37,6 +39,17 @@ from keeper_manifest.shim._types import (
 )
 
 __all__ = [
+    "PreparedPlan",
+    "PreparedStep",
+    "VerificationState",
+    "VerifiedOutcome",
+    "discover",
+    "bundle",
+    "drift_watch",
+    "rehearse_report",
+    "Bundle",
+    "WatchConfig",
+    "DEFAULT_DRIFT_WATCH_INTERVAL_SECONDS",
     "OUTPUT_CONTRACT_VERSIONS_SUPPORTED",
     "SHIM_CONTRACT_VERSION",
     "SIGNATURE_BACKENDS",

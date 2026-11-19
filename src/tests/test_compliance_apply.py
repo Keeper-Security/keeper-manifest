@@ -834,3 +834,924 @@ def test_commander_apply_compliance_manifest_state_update_failures(
     provider._apply_manifest_path = str(list_root)
     with pytest.raises(CapabilityError, match="manifest root is not an object"):
         provider.apply_compliance_m_plan(_plan_for(manifest), dry_run=False)
+
+
+def test_a2_01_evidence_stream_webhook_uses_valid_audit_alert_and_recipient_verbs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from keepercommander.commands.audit_alerts import (
+        AuditAlertAdd,
+        AuditAlertEdit,
+        AuditAlertRecipients,
+        AuditSettingMixin,
+    )
+
+    add_parser = AuditAlertAdd().get_parser()
+    edit_parser = AuditAlertEdit().get_parser()
+    recipient_parser = AuditAlertRecipients().get_parser()
+
+    provider = _ComplianceProvider(tmp_path, stdout="alert-ev-1")
+    provider._get_keeper_params = lambda: SimpleNamespace(  # type: ignore[attr-defined]
+        enterprise={},
+        license={"enterprise_id": 1},
+        user="audit-user",
+    )
+    monkeypatch.setattr(
+        AuditSettingMixin,
+        "invalidate_alerts",
+        staticmethod(lambda: None),
+    )
+    monkeypatch.setattr(
+        AuditSettingMixin,
+        "get_alert_configuration",
+        staticmethod(
+            lambda _params, target: {
+                "id": 1,
+                "name": str(target),
+                "filter": {},
+                "recipients": [
+                    {
+                        "id": 1,
+                        "name": f"{target}-webhook",
+                        "webhook": {"url": "https://old.example.test/hook"},
+                    }
+                ],
+            }
+        ),
+    )
+    webhook_url = "https://siem.example.test/hooks/evidence"
+    create_plan = build_plan(
+        "soc2-stream",
+        [
+            Change(
+                kind=ChangeKind.CREATE,
+                uid_ref="stream.cc6",
+                resource_type="evidence_export_schedule",
+                title="CC6 Stream",
+                after={
+                    "title": "CC6 Stream",
+                    "report": "security-audit",
+                    "schedule": "daily",
+                    "webhook_url": webhook_url,
+                },
+            )
+        ],
+        ["stream.cc6"],
+    )
+    outcomes = provider.apply_evidence_stream_plan(create_plan, dry_run=False)
+    assert outcomes[0].action == "create"
+    assert len(provider.calls) == 2
+
+    create_argv, create_recipient_argv = provider.calls
+    assert create_argv[:2] == ["audit-alert", "add"]
+    assert "--webhook" not in create_argv
+    parsed_add = add_parser.parse_args(create_argv[2:])
+    assert parsed_add.name == "CC6 Stream"
+
+    assert create_recipient_argv[:2] == ["audit-alert", "recipient"]
+    parsed_recip = recipient_parser.parse_args(create_recipient_argv[2:])
+    assert parsed_recip.target == "CC6 Stream"
+    assert parsed_recip.action == "add"
+    assert parsed_recip.webhook == webhook_url
+
+    provider.calls.clear()
+    update_plan = build_plan(
+        "soc2-stream",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.cc6",
+                resource_type="evidence_export_schedule",
+                title="CC6 Stream",
+                keeper_uid="CC6 Stream",
+                before={"title": "CC6 Stream", "webhook_url": "https://old.example.test/hook"},
+                after={
+                    "title": "CC6 Stream",
+                    "report": "security-audit",
+                    "schedule": "daily",
+                    "webhook_url": webhook_url,
+                },
+            )
+        ],
+        ["stream.cc6"],
+    )
+    update_outcomes = provider.apply_evidence_stream_plan(update_plan, dry_run=False)
+    assert update_outcomes[0].action == "update"
+    assert len(provider.calls) == 2
+    edit_argv, update_recipient_argv = provider.calls
+    assert edit_argv[:2] == ["audit-alert", "edit"]
+    assert "--webhook" not in edit_argv
+    parsed_edit = edit_parser.parse_args(edit_argv[2:])
+    assert parsed_edit.target == "CC6 Stream"
+    parsed_update_recip = recipient_parser.parse_args(update_recipient_argv[2:])
+    assert parsed_update_recip.target == "CC6 Stream"
+    assert parsed_update_recip.action == "edit"
+    assert parsed_update_recip.webhook == webhook_url
+
+
+def test_c1b_04_evidence_stream_webhook_update_reconciles_owned_recipient_against_pinned_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import copy
+    from types import SimpleNamespace
+
+    from keepercommander.commands import audit_alerts
+
+    from keeper_manifest.providers._commander_handlers.compliance import ComplianceHandler
+
+    alert_name = "SOC2 Evidence Alert"
+    old_url = "https://old.example.test/hooks/soc2"
+    new_url_1 = "https://new1.example.test/hooks/soc2"
+    new_url_2 = "https://new2.example.test/hooks/soc2"
+    unrelated_hook = "https://splunk.example.test/hec/custom"
+
+    state: dict[str, Any] = {
+        "id": 1,
+        "name": alert_name,
+        "filter": {},
+        "recipients": [
+            {"id": 1, "name": f"{alert_name}-webhook", "webhook": {"url": old_url}},
+            {"id": 2, "name": "secops-email", "email": "secops@example.test"},
+            {"id": 3, "name": "splunk-custom-hook", "webhook": {"url": unrelated_hook}},
+        ],
+    }
+    calls: list[list[str]] = []
+    put_settings_calls: list[dict[str, Any]] = []
+
+    def _communicate(_params: Any, rq: dict[str, Any]) -> dict[str, str]:
+        if rq.get("command") == "put_enterprise_setting" and rq.get("type") == "AuditAlertFilter":
+            put_settings_calls.append(copy.deepcopy(rq["settings"]))
+            state.clear()
+            state.update(copy.deepcopy(rq["settings"]))
+        return {"result": "success"}
+
+    def _get_alert_cfg(_params: Any, target: str) -> dict[str, Any]:
+        if target in {str(state.get("id")), state.get("name")}:
+            return copy.deepcopy(state)
+        raise Exception(f'Alert with name "{target}" not found')
+
+    def _run_pinned_cli(args: list[str]) -> str:
+        calls.append(list(args))
+        cmd_cls = {
+            "add": audit_alerts.AuditAlertAdd,
+            "edit": audit_alerts.AuditAlertEdit,
+            "recipient": audit_alerts.AuditAlertRecipients,
+        }[args[1]]
+        cmd = cmd_cls()
+        parsed = vars(cmd.get_parser().parse_args(args[2:]))
+        cmd.execute(SimpleNamespace(enterprise={}), **parsed)
+        return ""
+
+    monkeypatch.setattr(
+        audit_alerts.AuditSettingMixin,
+        "get_alert_configuration",
+        staticmethod(_get_alert_cfg),
+    )
+    monkeypatch.setattr(
+        audit_alerts.AuditSettingMixin,
+        "invalidate_alerts",
+        staticmethod(lambda: None),
+    )
+    monkeypatch.setattr(audit_alerts.AuditAlertView, "execute", lambda *_a, **_k: None)
+    monkeypatch.setattr(audit_alerts.api, "communicate", _communicate)
+
+    handler = ComplianceHandler(run_cmd=_run_pinned_cli, apply_manifest_path=None)
+
+    # (a) & (b): In-place edit updates URL, removes old URL, does not grow across repeated UPDATEs,
+    # and keeps unrelated email + unrelated named webhook 100% intact.
+    for prev_url, target_url in ((old_url, new_url_1), (new_url_1, new_url_2)):
+        calls.clear()
+        plan = build_plan(
+            "soc2-stream",
+            [
+                Change(
+                    kind=ChangeKind.UPDATE,
+                    uid_ref="stream.soc2",
+                    resource_type="evidence_export_schedule",
+                    title=alert_name,
+                    keeper_uid=alert_name,
+                    before={"title": alert_name, "webhook_url": prev_url},
+                    after={"title": alert_name, "webhook_url": target_url},
+                )
+            ],
+            ["stream.soc2"],
+        )
+        outcomes = handler.apply_evidence_stream_plan(plan, dry_run=False)
+        assert outcomes[0].action == "update"
+        assert calls[-1][3] == "edit"
+        assert len(state["recipients"]) == 3
+        by_name = {r["name"]: r for r in state["recipients"]}
+        assert by_name[f"{alert_name}-webhook"]["id"] == 1
+        assert by_name[f"{alert_name}-webhook"]["webhook"]["url"] == target_url
+        assert by_name["secops-email"] == {
+            "id": 2,
+            "name": "secops-email",
+            "email": "secops@example.test",
+        }
+        assert by_name["splunk-custom-hook"]["webhook"]["url"] == unrelated_hook
+        all_urls = [r.get("webhook", {}).get("url") for r in state["recipients"] if "webhook" in r]
+        assert prev_url not in all_urls
+
+    # (c): Alert rename ("SOC2 Evidence Alert" -> "Renamed Evidence Alert") renames owned recipient in place.
+    renamed_alert = "Renamed Evidence Alert"
+    renamed_url = "https://renamed.example.test/hooks/soc2"
+    calls.clear()
+    rename_plan = build_plan(
+        "soc2-stream",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.soc2",
+                resource_type="evidence_export_schedule",
+                title=renamed_alert,
+                keeper_uid=alert_name,
+                before={"title": alert_name, "webhook_url": new_url_2},
+                after={"title": renamed_alert, "webhook_url": renamed_url},
+            )
+        ],
+        ["stream.soc2"],
+    )
+    handler.apply_evidence_stream_plan(rename_plan, dry_run=False)
+    assert state["name"] == renamed_alert
+    assert calls[-1][3] == "edit"
+    assert len(state["recipients"]) == 3
+    by_name_after_rename = {r["name"]: r for r in state["recipients"]}
+    assert f"{alert_name}-webhook" not in by_name_after_rename
+    assert by_name_after_rename[f"{renamed_alert}-webhook"]["webhook"]["url"] == renamed_url
+
+    # (d): Existing alert with 0 managed webhook recipients adds f"{name}-webhook" cleanly on UPDATE.
+    state.clear()
+    state.update(
+        {
+            "id": 9,
+            "name": "NoHookYet",
+            "filter": {},
+            "recipients": [{"id": 2, "name": "secops-email", "email": "secops@example.test"}],
+        }
+    )
+    calls.clear()
+    zero_hook_plan = build_plan(
+        "soc2-stream",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.nohook",
+                resource_type="evidence_export_schedule",
+                title="NoHookYet",
+                keeper_uid="NoHookYet",
+                before={"title": "NoHookYet"},
+                after={"title": "NoHookYet", "webhook_url": new_url_1},
+            )
+        ],
+        ["stream.nohook"],
+    )
+    handler.apply_evidence_stream_plan(zero_hook_plan, dry_run=False)
+    assert calls[-1][3] == "add"
+    assert len(state["recipients"]) == 2
+    by_name_added = {r["name"]: r for r in state["recipients"]}
+    assert by_name_added["NoHookYet-webhook"]["webhook"]["url"] == new_url_1
+    assert by_name_added["secops-email"]["email"] == "secops@example.test"
+
+    # (e): Ambiguous state (2 recipients with owned webhook name) fails closed BEFORE AuditAlertEdit.
+    state.clear()
+    state.update(
+        {
+            "id": 10,
+            "name": "AmbiguousAlert",
+            "filter": {},
+            "recipients": [
+                {"id": 1, "name": "AmbiguousAlert-webhook", "webhook": {"url": old_url}},
+                {"id": 2, "name": "AmbiguousAlert-webhook", "webhook": {"url": new_url_1}},
+            ],
+        }
+    )
+    calls.clear()
+    put_settings_calls.clear()
+    ambiguous_plan = build_plan(
+        "soc2-stream",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.ambig",
+                resource_type="evidence_export_schedule",
+                title="AmbiguousAlert",
+                keeper_uid="AmbiguousAlert",
+                before={"title": "AmbiguousAlert", "webhook_url": old_url},
+                after={"title": "AmbiguousAlert", "webhook_url": new_url_2},
+            )
+        ],
+        ["stream.ambig"],
+    )
+    with pytest.raises(CapabilityError, match="ambiguous|multiple|duplicate"):
+        handler.apply_evidence_stream_plan(ambiguous_plan, dry_run=False)
+    assert calls == []
+    assert put_settings_calls == []
+
+
+def _install_pinned_audit_alert_api(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    alerts: list[dict[str, Any]],
+    expected_params: Any | None = None,
+    writes: list[dict[str, Any]],
+    fail_get_setting: Exception | None = None,
+) -> Any:
+    import copy
+
+    from keepercommander.commands import audit_alerts
+
+    def _communicate(p: Any, request: dict[str, Any]) -> dict[str, Any]:
+        if expected_params is not None:
+            assert p is expected_params, "Only the real provider session may reach communicate()"
+        command = request["command"]
+        if command == "get_audit_event_dimensions":
+            return {"dimensions": {"audit_event_type": []}}
+        if command == "get_enterprise_setting":
+            if fail_get_setting is not None:
+                raise fail_get_setting
+            return {"AuditAlertFilter": copy.deepcopy(alerts)}
+        if command == "put_enterprise_setting":
+            writes.append(copy.deepcopy(request))
+            updated = copy.deepcopy(request["settings"])
+            for idx, existing in enumerate(alerts):
+                if existing.get("id") == updated.get("id"):
+                    alerts[idx] = updated
+                    break
+            else:
+                alerts.append(updated)
+            return {"result": "success"}
+        raise AssertionError(f"Unexpected fake API command: {command}")
+
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "SETTINGS", None)
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "EVENT_TYPES", None)
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "LAST_USERNAME", "")
+    monkeypatch.setattr(audit_alerts.AuditSettingMixin, "LAST_ENTERPRISE_ID", 0)
+    monkeypatch.setattr(audit_alerts.api, "communicate", _communicate)
+    monkeypatch.setattr(audit_alerts.AuditAlertView, "execute", lambda *_a, **_k: None)
+    return audit_alerts
+
+
+def test_c1b_04_r3_provider_route_refuses_duplicate_owned_recipients_and_rename_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    name = "Offline Ambiguous Alert"
+    desired_name = "Offline Renamed Alert"
+    old_url = "https://old.example.test/offline"
+    new_url = "https://new.example.test/offline"
+    alerts: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "name": name,
+            "filter": {},
+            "recipients": [
+                {"id": 1, "name": f"{name}-webhook", "webhook": {"url": old_url}},
+                {"id": 2, "name": f"{name}-webhook", "webhook": {"url": old_url}},
+                {"id": 3, "name": "unrelated-recipient", "email": "synthetic@example.test"},
+            ],
+        }
+    ]
+    params = SimpleNamespace(enterprise={}, license={"enterprise_id": 1}, user="synthetic-user")
+    writes: list[dict[str, Any]] = []
+    command_calls: list[list[str]] = []
+    audit_alerts = _install_pinned_audit_alert_api(
+        monkeypatch,
+        alerts=alerts,
+        expected_params=params,
+        writes=writes,
+    )
+
+    def _exec_cli(args: list[str]) -> str:
+        command_calls.append(list(args))
+        cls = {
+            "edit": audit_alerts.AuditAlertEdit,
+            "recipient": audit_alerts.AuditAlertRecipients,
+        }[args[1]]
+        cmd = cls()
+        cmd.execute(params, **vars(cmd.get_parser().parse_args(args[2:])))
+        return ""
+
+    class _MixinProvider(_ComplianceMixin):
+        _apply_manifest_path = None
+
+        def _get_keeper_params(self) -> Any:
+            return params
+
+        def _run_cmd(self, args: list[str]) -> str:
+            return _exec_cli(args)
+
+    change = Change(
+        kind=ChangeKind.UPDATE,
+        uid_ref="stream.offline",
+        resource_type="evidence_export_schedule",
+        title=desired_name,
+        keeper_uid=name,
+        before={"title": name, "webhook_url": old_url},
+        after={"title": desired_name, "webhook_url": new_url},
+    )
+    plan = build_plan("offline-review", [change], ["stream.offline"])
+
+    with pytest.raises(CapabilityError, match="ambiguous|multiple|duplicate"):
+        _MixinProvider().apply_evidence_stream_plan(plan)
+
+    assert writes == []
+    assert command_calls == []
+    assert alerts[0]["name"] == name
+    assert len(alerts[0]["recipients"]) == 3
+
+    cli_provider = CommanderCliProvider(keeper_bin="keeper")
+    cli_provider._keeper_params = params
+    monkeypatch.setattr(cli_provider, "_run_cmd", _exec_cli)
+
+    with pytest.raises(CapabilityError, match="ambiguous|multiple|duplicate"):
+        cli_provider.apply_evidence_stream_plan(plan)
+
+    assert writes == []
+    assert command_calls == []
+    assert alerts[0]["name"] == name
+    assert len(alerts[0]["recipients"]) == 3
+
+
+def test_c1b_04_r3_provider_route_refuses_duplicate_url_matches_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    alert_name = "UrlAmbiguousAlert"
+    old_url = "https://old.example.test/shared-hook"
+    new_url = "https://new.example.test/shared-hook"
+    alerts: list[dict[str, Any]] = [
+        {
+            "id": 2,
+            "name": alert_name,
+            "filter": {},
+            "recipients": [
+                {"id": 11, "name": "legacy-hook-a", "webhook": {"url": old_url}},
+                {"id": 12, "name": "legacy-hook-b", "webhook": {"url": old_url}},
+            ],
+        }
+    ]
+    params = SimpleNamespace(enterprise={}, license={"enterprise_id": 1}, user="synthetic-user")
+    writes: list[dict[str, Any]] = []
+    command_calls: list[list[str]] = []
+    audit_alerts = _install_pinned_audit_alert_api(
+        monkeypatch,
+        alerts=alerts,
+        expected_params=params,
+        writes=writes,
+    )
+
+    class _Provider(_ComplianceMixin):
+        _apply_manifest_path = None
+
+        def _get_keeper_params(self) -> Any:
+            return params
+
+        def _run_cmd(self, args: list[str]) -> str:
+            command_calls.append(list(args))
+            cls = {
+                "edit": audit_alerts.AuditAlertEdit,
+                "recipient": audit_alerts.AuditAlertRecipients,
+            }[args[1]]
+            cmd = cls()
+            cmd.execute(params, **vars(cmd.get_parser().parse_args(args[2:])))
+            return ""
+
+    plan = build_plan(
+        "url-ambig",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.url_ambig",
+                resource_type="evidence_export_schedule",
+                title="RenamedUrlAmbig",
+                keeper_uid=alert_name,
+                before={"title": alert_name, "webhook_url": old_url},
+                after={"title": "RenamedUrlAmbig", "webhook_url": new_url},
+            )
+        ],
+        ["stream.url_ambig"],
+    )
+
+    with pytest.raises(CapabilityError, match="ambiguous|multiple"):
+        _Provider().apply_evidence_stream_plan(plan)
+
+    assert writes == []
+    assert command_calls == []
+    assert alerts[0]["name"] == alert_name
+
+
+def test_c1b_04_r3_provider_route_refuses_rename_collision_and_duplicate_alert_names_before_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    old_url = "https://old.example.test/a"
+    new_url = "https://new.example.test/b"
+    alerts: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "name": "AlertA",
+            "filter": {},
+            "recipients": [{"id": 1, "name": "AlertA-webhook", "webhook": {"url": old_url}}],
+        },
+        {
+            "id": 2,
+            "name": "AlertB",
+            "filter": {},
+            "recipients": [{"id": 1, "name": "AlertB-webhook", "webhook": {"url": new_url}}],
+        },
+    ]
+    params = SimpleNamespace(enterprise={}, license={"enterprise_id": 1}, user="synthetic-user")
+    writes: list[dict[str, Any]] = []
+    command_calls: list[list[str]] = []
+    audit_alerts = _install_pinned_audit_alert_api(
+        monkeypatch,
+        alerts=alerts,
+        expected_params=params,
+        writes=writes,
+    )
+
+    class _Provider(_ComplianceMixin):
+        _apply_manifest_path = None
+
+        def _get_keeper_params(self) -> Any:
+            return params
+
+        def _run_cmd(self, args: list[str]) -> str:
+            command_calls.append(list(args))
+            cls = {
+                "edit": audit_alerts.AuditAlertEdit,
+                "recipient": audit_alerts.AuditAlertRecipients,
+            }[args[1]]
+            cmd = cls()
+            cmd.execute(params, **vars(cmd.get_parser().parse_args(args[2:])))
+            return ""
+
+    collision_plan = build_plan(
+        "rename-collision",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.a",
+                resource_type="evidence_export_schedule",
+                title="AlertB",
+                keeper_uid="AlertA",
+                before={"title": "AlertA", "webhook_url": old_url},
+                after={"title": "AlertB", "webhook_url": new_url},
+            )
+        ],
+        ["stream.a"],
+    )
+
+    with pytest.raises(CapabilityError, match="collision|already exists"):
+        _Provider().apply_evidence_stream_plan(collision_plan)
+
+    assert writes == []
+    assert command_calls == []
+    assert [a["name"] for a in alerts] == ["AlertA", "AlertB"]
+
+    # Duplicate source alert names ("AlertA" x2) must also fail closed before any write.
+    alerts[1]["name"] = "AlertA"
+    audit_alerts.AuditSettingMixin.SETTINGS = None
+    dup_source_plan = build_plan(
+        "dup-alert-name",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.a",
+                resource_type="evidence_export_schedule",
+                title="AlertA",
+                keeper_uid="AlertA",
+                before={"title": "AlertA", "webhook_url": old_url},
+                after={"title": "AlertA", "webhook_url": new_url},
+            )
+        ],
+        ["stream.a"],
+    )
+
+    with pytest.raises(CapabilityError, match="ambiguous|multiple"):
+        _Provider().apply_evidence_stream_plan(dup_source_plan)
+
+    assert writes == []
+    assert command_calls == []
+
+
+def test_c1b_04_r3_provider_route_lookup_auth_and_session_failures_fail_closed_and_redact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    old_url = "https://old.example.test/fail-closed"
+    new_url = "https://new.example.test/fail-closed"
+    plan = build_plan(
+        "fail-closed",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.fc",
+                resource_type="evidence_export_schedule",
+                title="RenamedFC",
+                keeper_uid="SourceFC",
+                before={"title": "SourceFC", "webhook_url": old_url},
+                after={"title": "RenamedFC", "webhook_url": new_url},
+            )
+        ],
+        ["stream.fc"],
+    )
+
+    alerts: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "name": "SourceFC",
+            "filter": {},
+            "recipients": [{"id": 1, "name": "SourceFC-webhook", "webhook": {"url": old_url}}],
+        }
+    ]
+    writes: list[dict[str, Any]] = []
+    command_calls: list[list[str]] = []
+    _install_pinned_audit_alert_api(
+        monkeypatch,
+        alerts=alerts,
+        expected_params=None,
+        writes=writes,
+    )
+
+    # 1) _ComplianceMixin subclass without _get_keeper_params -> CapabilityError, 0 writes, 0 calls
+    class _NoParamsProvider(_ComplianceMixin):
+        _apply_manifest_path = None
+
+        def _run_cmd(self, args: list[str]) -> str:
+            command_calls.append(list(args))
+            return ""
+
+    with pytest.raises(CapabilityError):
+        _NoParamsProvider().apply_evidence_stream_plan(plan)
+    assert writes == []
+    assert command_calls == []
+
+    # 2) _get_keeper_params() raises auth/runtime error with secret canary -> redacted + __cause__
+    secret_canary = "CanaryAuthPw_998877"  # pragma: allowlist secret
+    provider_pw_canary = "lowentropycustompw"  # pragma: allowlist secret
+
+    class _AuthErrorProvider(_ComplianceMixin):
+        _apply_manifest_path = None
+        _password = provider_pw_canary
+
+        def _get_keeper_params(self) -> Any:
+            raise RuntimeError(f"auth failed password={secret_canary} unlock={provider_pw_canary}")
+
+        def _run_cmd(self, args: list[str]) -> str:
+            command_calls.append(list(args))
+            return ""
+
+    with pytest.raises(CapabilityError) as auth_exc_info:
+        _AuthErrorProvider().apply_evidence_stream_plan(plan)
+    auth_err = auth_exc_info.value
+    assert isinstance(auth_err.__cause__, RuntimeError)
+    for rendered in (
+        auth_err.reason,
+        str(auth_err.context),
+        str(auth_err.next_action),
+        str(auth_err),
+    ):
+        assert secret_canary not in rendered
+        assert provider_pw_canary not in rendered
+    assert writes == []
+    assert command_calls == []
+
+    # 3) _get_keeper_params() returns None or non-live SimpleNamespace(enterprise=None, ...)
+    for bad_params in (
+        None,
+        SimpleNamespace(enterprise=None, license={"enterprise_id": 1}, user="u"),
+    ):
+
+        class _MissingEnterpriseProvider(_ComplianceMixin):
+            _apply_manifest_path = None
+
+            def _get_keeper_params(self, _p: Any = bad_params) -> Any:
+                return _p
+
+            def _run_cmd(self, args: list[str]) -> str:
+                command_calls.append(list(args))
+                return ""
+
+        with pytest.raises(CapabilityError):
+            _MissingEnterpriseProvider().apply_evidence_stream_plan(plan)
+        assert writes == []
+        assert command_calls == []
+
+    def _capture_cmd(args: list[str]) -> str:
+        command_calls.append(list(args))
+        return ""
+
+    # 4) Direct ComplianceHandler(run_cmd=..., apply_manifest_path=None) with unmocked AuditSettingMixin
+    direct_handler = ComplianceHandler(
+        run_cmd=_capture_cmd,
+        apply_manifest_path=None,
+    )
+    with pytest.raises(CapabilityError):
+        direct_handler.apply_evidence_stream_plan(plan)
+    assert writes == []
+    assert command_calls == []
+
+    # 5) Target alert not found in AuditAlertFilter -> CapabilityError, 0 writes, 0 calls
+    valid_params = SimpleNamespace(enterprise={}, license={"enterprise_id": 1}, user="u")
+    empty_alerts: list[dict[str, Any]] = []
+    _install_pinned_audit_alert_api(
+        monkeypatch,
+        alerts=empty_alerts,
+        expected_params=valid_params,
+        writes=writes,
+    )
+
+    class _ValidSessionProvider(_ComplianceMixin):
+        _apply_manifest_path = None
+
+        def _get_keeper_params(self) -> Any:
+            return valid_params
+
+        def _run_cmd(self, args: list[str]) -> str:
+            command_calls.append(list(args))
+            return ""
+
+    with pytest.raises(CapabilityError, match="not found|lookup failed"):
+        _ValidSessionProvider().apply_evidence_stream_plan(plan)
+    assert writes == []
+    assert command_calls == []
+
+    # 6) api.communicate raises network/API error during get_enterprise_setting -> CapabilityError + redacted
+    net_canary = "BearerTokenCanary_XYZ123"  # pragma: allowlist secret
+    _install_pinned_audit_alert_api(
+        monkeypatch,
+        alerts=alerts,
+        expected_params=valid_params,
+        writes=writes,
+        fail_get_setting=RuntimeError(
+            f"network failure Authorization: Bearer {net_canary}"  # pragma: allowlist secret
+        ),
+    )
+    with pytest.raises(CapabilityError) as net_exc_info:
+        _ValidSessionProvider().apply_evidence_stream_plan(plan)
+    net_err = net_exc_info.value
+    assert isinstance(net_err.__cause__, RuntimeError)
+    assert net_canary not in str(net_err)
+    assert net_canary not in net_err.reason
+    assert writes == []
+    assert command_calls == []
+
+
+def test_c1b_04_r3_provider_route_lifecycle_rename_zero_hook_and_cold_live_hydration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.params import KeeperParams
+
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    old_url = "https://old.example.test/live-stream"
+    url_1 = "https://new1.example.test/live-stream"
+    url_2 = "https://new2.example.test/live-stream"
+    renamed_url = "https://renamed.example.test/live-stream"
+    unrelated_hook = "https://splunk.example.test/hec"
+
+    alerts: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "name": "AlertA",
+            "filter": {},
+            "recipients": [
+                {"id": 1, "name": "AlertA-webhook", "webhook": {"url": old_url}},
+                {"id": 2, "name": "secops-email", "email": "secops@example.test"},
+                {"id": 3, "name": "splunk-custom", "webhook": {"url": unrelated_hook}},
+            ],
+        },
+        {
+            "id": 2,
+            "name": "ZeroHookAlert",
+            "filter": {},
+            "recipients": [{"id": 1, "name": "secops-email", "email": "secops@example.test"}],
+        },
+    ]
+
+    cold_params: Any = KeeperParams()
+    cold_params.session_token = "live-session-tok-r3"  # pragma: allowlist secret
+    cold_params.user = "compliance-admin@example.test"
+    cold_params.license = {"enterprise_id": 77}
+    assert cold_params.enterprise is None
+
+    enterprise_queries: list[Any] = []
+
+    def _fake_query_enterprise(p: Any) -> None:
+        enterprise_queries.append(p)
+        p.enterprise = {"nodes": [{"node_id": 1, "data": {}}]}
+
+    monkeypatch.setattr("keepercommander.api.query_enterprise", _fake_query_enterprise)
+
+    writes: list[dict[str, Any]] = []
+    command_calls: list[list[str]] = []
+    audit_alerts = _install_pinned_audit_alert_api(
+        monkeypatch,
+        alerts=alerts,
+        expected_params=cold_params,
+        writes=writes,
+    )
+
+    provider = CommanderCliProvider(keeper_bin="keeper")
+    provider._keeper_params = cold_params
+
+    def _exec_cli(args: list[str]) -> str:
+        command_calls.append(list(args))
+        cls = {
+            "edit": audit_alerts.AuditAlertEdit,
+            "recipient": audit_alerts.AuditAlertRecipients,
+        }[args[1]]
+        cmd = cls()
+        cmd.execute(cold_params, **vars(cmd.get_parser().parse_args(args[2:])))
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", _exec_cli)
+
+    # 1) Cold live session auto-hydrates enterprise; repeated UPDATE edits in place & preserves unrelated
+    for prev_u, next_u in ((old_url, url_1), (url_1, url_2)):
+        command_calls.clear()
+        upd_plan = build_plan(
+            "live-lifecycle",
+            [
+                Change(
+                    kind=ChangeKind.UPDATE,
+                    uid_ref="stream.a",
+                    resource_type="evidence_export_schedule",
+                    title="AlertA",
+                    keeper_uid="AlertA",
+                    before={"title": "AlertA", "webhook_url": prev_u},
+                    after={"title": "AlertA", "webhook_url": next_u},
+                )
+            ],
+            ["stream.a"],
+        )
+        outcomes = provider.apply_evidence_stream_plan(upd_plan)
+        assert outcomes[0].action == "update"
+        assert command_calls[-1][3] == "edit"
+        assert len(alerts[0]["recipients"]) == 3
+        by_name = {r["name"]: r for r in alerts[0]["recipients"]}
+        assert by_name["AlertA-webhook"]["webhook"]["url"] == next_u
+        assert by_name["secops-email"]["email"] == "secops@example.test"
+        assert by_name["splunk-custom"]["webhook"]["url"] == unrelated_hook
+
+    assert len(enterprise_queries) == 1
+    assert cold_params.enterprise is not None
+
+    # 2) Alert rename ("AlertA" -> "AlertB") renames alert and owned recipient in place
+    command_calls.clear()
+    rename_plan = build_plan(
+        "live-lifecycle",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.a",
+                resource_type="evidence_export_schedule",
+                title="AlertB",
+                keeper_uid="AlertA",
+                before={"title": "AlertA", "webhook_url": url_2},
+                after={"title": "AlertB", "webhook_url": renamed_url},
+            )
+        ],
+        ["stream.a"],
+    )
+    provider.apply_evidence_stream_plan(rename_plan)
+    assert alerts[0]["name"] == "AlertB"
+    assert command_calls[-1][3] == "edit"
+    assert len(alerts[0]["recipients"]) == 3
+    by_name_renamed = {r["name"]: r for r in alerts[0]["recipients"]}
+    assert "AlertA-webhook" not in by_name_renamed
+    assert by_name_renamed["AlertB-webhook"]["webhook"]["url"] == renamed_url
+
+    # 3) 0-existing-webhook alert adds f"{name}-webhook" cleanly on UPDATE through provider route
+    command_calls.clear()
+    zero_hook_plan = build_plan(
+        "live-lifecycle",
+        [
+            Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref="stream.zero",
+                resource_type="evidence_export_schedule",
+                title="ZeroHookAlert",
+                keeper_uid="ZeroHookAlert",
+                before={"title": "ZeroHookAlert"},
+                after={"title": "ZeroHookAlert", "webhook_url": url_1},
+            )
+        ],
+        ["stream.zero"],
+    )
+    provider.apply_evidence_stream_plan(zero_hook_plan)
+    assert command_calls[-1][3] == "add"
+    assert len(alerts[1]["recipients"]) == 2
+    by_name_zero = {r["name"]: r for r in alerts[1]["recipients"]}
+    assert by_name_zero["ZeroHookAlert-webhook"]["webhook"]["url"] == url_1
+    assert by_name_zero["secops-email"]["email"] == "secops@example.test"

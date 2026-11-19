@@ -239,7 +239,7 @@ def _external_secret_with_namespace(
     rendered = generate_external_secret(secret)
     store = next(store for store in manifest.eso_stores if store.name == secret.store_ref)
     metadata = dict(rendered.get("metadata") or {})
-    metadata["namespace"] = store.namespace
+    metadata["namespace"] = secret.namespace or store.namespace
     rendered["metadata"] = metadata
     return rendered
 
@@ -247,7 +247,7 @@ def _external_secret_with_namespace(
 def _external_secret_namespaces(manifest: K8sEsoManifestV1) -> list[str]:
     stores_by_name = {store.name: store for store in manifest.eso_stores}
     namespaces = {
-        stores_by_name[secret.store_ref].namespace
+        secret.namespace or stores_by_name[secret.store_ref].namespace
         for secret in manifest.external_secrets
         if secret.store_ref in stores_by_name
     }

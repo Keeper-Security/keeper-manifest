@@ -108,7 +108,397 @@ def _run(*args: str) -> Any:
     )
 
 
+def _km19_checked_run_dir(tmp_path: Path, *, suspect: bool = False) -> Path:
+    run_dir = _make_run_dir(
+        tmp_path,
+        records_export_dir_name="records_export",
+        record_exports={"AAAAAAAAAAAAAAAAAAAAAA": {"suspect": suspect}},
+    )
+    (run_dir / "records_import.json").write_text('{"records":[]}', encoding="utf-8")
+    (run_dir / "manifest.csv.sha256").write_text(
+        hashlib.sha256((run_dir / "manifest.csv").read_bytes()).hexdigest() + "  manifest.csv\n",
+        encoding="utf-8",
+    )
+    _km19_refresh_checksums(run_dir)
+    return run_dir
+
+
+def _km19_refresh_checksums(run_dir: Path) -> None:
+    artifacts = [
+        "inventory.json",
+        "manifest.csv",
+        "records_import.json",
+        "audit.log",
+        "manifest.csv.sha256",
+        "records_export/AAAAAAAAAAAAAAAAAAAAAA.json",
+    ]
+    (run_dir / "SHA256SUMS.txt").write_text(
+        "".join(
+            f"{hashlib.sha256((run_dir / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in artifacts
+            if (run_dir / name).exists()
+        ),
+        encoding="utf-8",
+    )
+
+
+def _km19_sign_checksums(run_dir: Path, tmp_path: Path) -> Path:
+    from tests.security.test_minisign_verify import _signed_material
+
+    _, pubkey, signature = _signed_material((run_dir / "SHA256SUMS.txt").read_bytes())
+    key_path = tmp_path / "verification.pub"
+    key_path.write_text(pubkey, encoding="utf-8")
+    (run_dir / "SHA256SUMS.txt.minisig").write_text(signature, encoding="utf-8")
+    return key_path
+
+
+def _fix3_record_identity_fixture(tmp_path: Path, *, suspect: bool = True) -> Path:
+    rows = [
+        {
+            "source_uid": source,
+            "target_uid": target,
+            "title": source,
+            "type": "login",
+            "status": "paired",
+        }
+        for source, target in (("SUSPECT", "T_SUSPECT"), ("CLEAN", "T_CLEAN"))
+    ]
+    run_dir = _make_run_dir(
+        tmp_path,
+        rows=rows,
+        records_export_dir_name="records_export",
+        record_exports={"SUSPECT": {"suspect": suspect}, "CLEAN": {"suspect": False}},
+    )
+    (run_dir / "records_import.json").write_text('{"records":[]}', encoding="utf-8")
+    alternate = run_dir / "alternate_exports"
+    alternate.mkdir()
+    for name in ("SUSPECT", "CLEAN"):
+        (alternate / f"{name}.json").write_text('{"suspect":false}', encoding="utf-8")
+    (run_dir / "manifest.csv.sha256").write_text(
+        hashlib.sha256((run_dir / "manifest.csv").read_bytes()).hexdigest() + "  manifest.csv\n",
+        encoding="utf-8",
+    )
+    artifacts = sorted(path for path in run_dir.rglob("*") if path.is_file())
+    (run_dir / "SHA256SUMS.txt").write_text(
+        "".join(
+            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(run_dir).as_posix()}\n"
+            for path in artifacts
+        ),
+        encoding="utf-8",
+    )
+    return run_dir
+
+
+def _fix3_change_record_identity(run_dir: Path, change: str) -> None:
+    exports = run_dir / "records_export"
+    if change == "file":
+        (exports / "SUSPECT.json").unlink()
+        (exports / "SUSPECT.json").symlink_to(exports / "CLEAN.json")
+    elif change == "parent":
+        exports.rename(run_dir / "original_exports")
+        exports.symlink_to(run_dir / "alternate_exports", target_is_directory=True)
+
+
+@pytest.mark.parametrize(
+    "change,suspect", [("none", False), ("none", True), ("file", True), ("parent", True)]
+)
+def test_fix3_ag01_adopt_preserves_checked_record_identity(
+    tmp_path, monkeypatch, change, suspect
+) -> None:
+    import yaml
+
+    import keeper_manifest.cli.cmd_adopt as mod
+
+    run_dir = _fix3_record_identity_fixture(tmp_path, suspect=suspect)
+    output = tmp_path / "result.yaml"
+    verify = mod._verify_sha256sums
+    checked = []
+
+    def checked_then_change(*args, **kwargs):
+        result = verify(*args, **kwargs)
+        assert result, "synthetic fixture must pass actual checksum verification"
+        checked.append(True)
+        _fix3_change_record_identity(run_dir, change)
+        return result
+
+    def forbid_live(*args, **kwargs):
+        pytest.fail("dry-run record identity regression reached provider/marker access")
+
+    monkeypatch.setattr(mod, "_verify_sha256sums", checked_then_change)
+    monkeypatch.setattr(mod, "_write_markers", forbid_live)
+    monkeypatch.setattr(mod, "_open_commander_session", forbid_live)
+    result = _run(str(run_dir), "--dry-run", "--output", str(output))
+
+    assert checked == [True]
+    if suspect:
+        assert result.exit_code in (1, 5), (
+            "changed input identity cleared the captured ownership refusal"
+        )
+        assert not output.exists()
+    else:
+        assert result.exit_code == 0, result.output
+        assert [
+            row["keeper_uid"]
+            for row in yaml.safe_load(output.read_text(encoding="utf-8"))["records"]
+        ] == ["T_SUSPECT", "T_CLEAN"]
+
+
+@pytest.mark.parametrize("change", ["file", "parent"])
+def test_fix3_ag01_artifact_reader_keeps_original_logical_bytes(tmp_path, change) -> None:
+    from keeper_manifest.core.adoption import integrity
+
+    run_dir = _fix3_record_identity_fixture(tmp_path)
+    logical = run_dir / "records_export/SUSPECT.json"
+    with integrity._artifact_operation(
+        run_dir, require_coverage=False, use_checksums=True, verify_audit=True
+    ):
+        assert integrity._verify_sha256sums(run_dir, Console(), False)
+        _fix3_change_record_identity(run_dir, change)
+        try:
+            consumed = integrity._read_json_artifact(logical)
+        except ImportError:
+            return
+        assert consumed["suspect"] is True, (
+            "reader rebound a checked logical path to another captured record"
+        )
+
+
+def test_fix3_ag01_artifact_existence_does_not_accept_uncaptured_alias(tmp_path) -> None:
+    from keeper_manifest.core.adoption import integrity
+
+    run_dir = _fix3_record_identity_fixture(tmp_path)
+    alias = run_dir / "records_export/NOT_CAPTURED.json"
+    with integrity._artifact_operation(
+        run_dir, require_coverage=False, use_checksums=True, verify_audit=True
+    ):
+        assert integrity._verify_sha256sums(run_dir, Console(), False)
+        alias.symlink_to(run_dir / "records_export/CLEAN.json")
+        try:
+            exists = integrity.artifact_exists(alias)
+        except ImportError:
+            return
+        assert exists is False, "new alias was mistaken for an original captured logical input"
+
+
+def _fix4_directory_fixture(tmp_path, layout):
+    run_dir = tmp_path / "directory-choice"
+    run_dir.mkdir()
+    canonical = layout in {"canonical", "both", "empty-canonical", "empty-canonical-only"}
+    deprecated = layout in {"legacy", "both", "empty-canonical"}
+    for dirname, present in (("records_export", canonical), ("records-export", deprecated)):
+        if present:
+            directory = run_dir / dirname
+            directory.mkdir()
+            if dirname != "records_export" or not layout.startswith("empty-"):
+                (directory / "sample.json").write_text(
+                    json.dumps({"directory": dirname}), encoding="utf-8"
+                )
+    initial = "records_export" if canonical else "records-export" if deprecated else None
+    changed = (
+        "records-export" if canonical and deprecated else None if canonical else "records_export"
+    )
+    return run_dir, initial, changed
+
+
+def _fix4_change_directory_availability(run_dir):
+    canonical = run_dir / "records_export"
+    if canonical.is_dir():
+        canonical.rename(run_dir / "saved-canonical")
+    else:
+        canonical.mkdir()
+
+
+@pytest.mark.parametrize(
+    "layout", ["canonical", "both", "legacy", "none", "empty-canonical", "empty-canonical-only"]
+)
+@pytest.mark.parametrize("change", [False, True], ids=["healthy", "availability-changes"])
+def test_fix4_captured_export_directory_selection_is_stable(
+    tmp_path, caplog, layout, change
+) -> None:
+    from keeper_manifest.core.adoption import integrity
+    from keeper_manifest.core.adoption.engine import _records_export_dir, _records_export_dirname
+
+    run_dir, initial, changed = _fix4_directory_fixture(tmp_path, layout)
+    with integrity._artifact_operation(
+        run_dir, require_coverage=False, use_checksums=False, verify_audit=False
+    ):
+        assert _records_export_dirname(run_dir) == initial
+        if layout in {"both", "empty-canonical"}:
+            assert "both records_export/ and records-export/" in caplog.text
+        elif layout == "legacy":
+            assert "deprecated" in caplog.text
+        if change:
+            _fix4_change_directory_availability(run_dir)
+        try:
+            selected = _records_export_dirname(run_dir)
+        except ImportError:
+            assert change, "healthy directory selection must remain supported"
+            return
+        assert selected == initial, (
+            "captured operation silently selected a different export directory"
+        )
+        selected_path = _records_export_dir(run_dir)
+        assert selected_path == run_dir / (initial or "records_export")
+        sample = selected_path / "sample.json"
+        populated = initial is not None and not layout.startswith("empty-")
+        assert integrity.artifact_exists(sample) is populated
+        if populated:
+            assert integrity._read_json_artifact(sample) == {"directory": initial}
+    assert _records_export_dirname(run_dir) == (changed if change else initial)
+    with integrity._artifact_operation(
+        run_dir, require_coverage=False, use_checksums=False, verify_audit=False
+    ):
+        assert _records_export_dirname(run_dir) == (changed if change else initial)
+
+
+@pytest.mark.parametrize(
+    "layout", ["canonical", "both", "legacy", "none", "empty-canonical", "empty-canonical-only"]
+)
+def test_fix4_standalone_export_directory_selection_keeps_live_compatibility(
+    tmp_path, layout
+) -> None:
+    from keeper_manifest.core.adoption.engine import _records_export_dir, _records_export_dirname
+
+    run_dir, initial, changed = _fix4_directory_fixture(tmp_path, layout)
+    assert _records_export_dirname(run_dir) == initial
+    assert _records_export_dir(run_dir) == run_dir / (initial or "records_export")
+    _fix4_change_directory_availability(run_dir)
+    assert _records_export_dirname(run_dir) == changed
+    assert _records_export_dir(run_dir) == run_dir / (changed or "records_export")
+
+
+@pytest.mark.parametrize("mutation", ["none", "replace", "remove"])
+def test_km19_adopt_consumes_verified_csv_or_refuses(tmp_path, monkeypatch, mutation) -> None:
+    import keeper_manifest.cli.cmd_adopt as mod
+
+    run_dir = _km19_checked_run_dir(tmp_path)
+    out = tmp_path / "adopted.yaml"
+    verify = mod._verify_sha256sums
+    checked = []
+
+    def verify_then_change(*args, **kwargs):
+        ok = verify(*args, **kwargs)
+        assert ok, "the unmodified fixture must pass real checksum verification"
+        checked.append(True)
+        path = run_dir / "manifest.csv"
+        if mutation == "replace":
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "BBBBBBBBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCCCCCCCC"
+                ),
+                encoding="utf-8",
+            )
+        elif mutation == "remove":
+            path.unlink()
+        return ok
+
+    def forbid_provider(*args, **kwargs):
+        pytest.fail("artifact verification reached live marker/provider access")
+
+    monkeypatch.setattr(mod, "_verify_sha256sums", verify_then_change)
+    monkeypatch.setattr(mod, "_write_markers", forbid_provider)
+    monkeypatch.setattr(mod, "_open_commander_session", forbid_provider)
+    result = _run(str(run_dir), "--dry-run", "--output", str(out))
+
+    assert checked == [True]
+    if mutation == "none":
+        assert result.exit_code == 0, result.output
+    if result.exit_code == 0:
+        import yaml
+
+        document = yaml.safe_load(out.read_text(encoding="utf-8"))
+        assert [row["keeper_uid"] for row in document["records"]] == ["BBBBBBBBBBBBBBBBBBBBBB"]
+    else:
+        assert result.exit_code in (1, 2, 5), result.output
+        assert not out.exists()
+
+
+def test_km19_adopt_binds_inventory_contract_to_verified_bytes(tmp_path, monkeypatch) -> None:
+    import keeper_manifest.cli.cmd_adopt as mod
+
+    run_dir = _km19_checked_run_dir(tmp_path)
+    verify = mod._verify_sha256sums
+    checked = []
+
+    def verify_then_replace(*args, **kwargs):
+        ok = verify(*args, **kwargs)
+        assert ok
+        checked.append(True)
+        (run_dir / "inventory.json").write_text(
+            json.dumps({"_contract_version": "1.1", "schema_version": "1.1", "entities": {}}),
+            encoding="utf-8",
+        )
+        return ok
+
+    monkeypatch.setattr(mod, "_verify_sha256sums", verify_then_replace)
+    result = _run(str(run_dir), "--dry-run")
+
+    assert checked == [True]
+    assert result.exit_code in (0, 1, 2, 5), result.output
+    if result.exit_code == 0:
+        assert "OUTPUT_CONTRACT 1.1" not in result.output
+
+
+def test_km19_adopt_cannot_clear_verified_suspect_marker(tmp_path, monkeypatch) -> None:
+    import keeper_manifest.cli.cmd_adopt as mod
+
+    run_dir = _km19_checked_run_dir(tmp_path, suspect=True)
+    verify = mod._verify_sha256sums
+    checked = []
+
+    def verify_then_replace(*args, **kwargs):
+        ok = verify(*args, **kwargs)
+        assert ok
+        checked.append(True)
+        (run_dir / "records_export/AAAAAAAAAAAAAAAAAAAAAA.json").write_text("{}", encoding="utf-8")
+        return ok
+
+    monkeypatch.setattr(mod, "_verify_sha256sums", verify_then_replace)
+    result = _run(str(run_dir), "--dry-run")
+
+    assert checked == [True]
+    assert result.exit_code in (1, 2, 5), result.output
+
+
+def test_km19_adopt_missing_verified_export_cannot_be_silently_unpaired(
+    tmp_path, monkeypatch
+) -> None:
+    import keeper_manifest.cli.cmd_adopt as mod
+
+    run_dir = _km19_checked_run_dir(tmp_path)
+    output = tmp_path / "adopted.yaml"
+    verify = mod._verify_sha256sums
+    checked = []
+
+    def verify_then_remove(*args, **kwargs):
+        ok = verify(*args, **kwargs)
+        assert ok
+        checked.append(True)
+        (run_dir / "records_export/AAAAAAAAAAAAAAAAAAAAAA.json").unlink()
+        return ok
+
+    monkeypatch.setattr(mod, "_verify_sha256sums", verify_then_remove)
+    result = _run(str(run_dir), "--dry-run", "--output", str(output))
+
+    assert checked == [True]
+    if result.exit_code == 0:
+        assert "BBBBBBBBBBBBBBBBBBBBBB" in output.read_text(encoding="utf-8")
+    else:
+        assert result.exit_code in (1, 2, 5), result.output
+        assert not output.exists()
+
+
 # ---------------------------------------------------------------------------
+def test_km19_explicit_unsigned_skip_does_not_parse_unused_checksums(tmp_path) -> None:
+    run_dir = _make_run_dir(tmp_path)
+    (run_dir / "SHA256SUMS.txt").write_text("unused malformed checksums\n", encoding="utf-8")
+
+    result = _run(str(run_dir), "--dry-run", "--skip-sha256")
+
+    assert result.exit_code == 0, result.output
+    assert "would be adopted" in result.output
+
+
 # unit: _verify_audit_log
 
 
@@ -756,7 +1146,7 @@ def test_fetch_custom_type_fields_returns_empty_without_commander(
     """When keepercommander is not installed, returns [] without raising."""
     import builtins
 
-    import keeper_manifest.cli.cmd_adopt as _import_mod
+    import keeper_manifest.core.adoption.engine as _import_mod
 
     # Clear module-level caches so this test is not poisoned by earlier tests
     # that may have populated _RECORD_TYPE_CACHE or _COMMANDER_SESSION.
@@ -783,6 +1173,11 @@ def test_fetch_custom_type_fields_populates_from_cache(
 ) -> None:
     """When Commander is available and the type is cached, returns field dicts."""
     from unittest.mock import MagicMock, patch
+
+    import keeper_manifest.core.adoption.engine as engine
+
+    monkeypatch.setattr(engine, "_RECORD_TYPE_CACHE", {})
+    monkeypatch.setattr(engine, "_COMMANDER_SESSION", None)
 
     config_path = tmp_path / "config.json"
     config_path.write_text("{}", encoding="utf-8")

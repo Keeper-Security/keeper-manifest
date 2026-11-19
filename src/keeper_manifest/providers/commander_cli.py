@@ -421,6 +421,18 @@ def _ensure_keepercommander_version_for_apply() -> None:
             reason="keepercommander Python package is not installed",
             next_action="pip install 'keepercommander>=18.0.0,<19'",
         )
+    if installed[0] >= 19:
+        iv = ".".join(str(x) for x in installed)
+        raise CapabilityError(
+            reason=(
+                f"keepercommander {iv} exceeds the supported <19 major-version window for "
+                "CommanderCliProvider in-process apply paths"
+            ),
+            next_action=(
+                "pin within the supported window with pip install 'keepercommander>=18.0.0,<19'"
+            ),
+            context={"installed": installed, "max_exclusive": (19, 0, 0)},
+        )
     if not _semver_tuple_at_least(installed, _MIN_KEEPERCOMMANDER_VERSION):
         iv = ".".join(str(x) for x in installed)
         mv = ".".join(str(x) for x in _MIN_KEEPERCOMMANDER_VERSION)
@@ -435,6 +447,13 @@ def _ensure_keepercommander_version_for_apply() -> None:
             ),
             context={"installed": installed, "required": _MIN_KEEPERCOMMANDER_VERSION},
         )
+
+
+def commander_capability_profile() -> Any:
+    """Return runtime :class:`CapabilityProfile` probed from imported Commander SDK."""
+    from .commander_version import build_commander_capability_profile
+
+    return build_commander_capability_profile(provider="commander")
 
 
 def _ensure_pam_connection_ai_available() -> None:
@@ -1528,7 +1547,12 @@ class CommanderCliProvider(
         # mode). Params are cached for
         # the lifetime of the provider.
         self._keeper_params: Any | None = None
+        self._last_in_process_params: Any | None = None
+        self._stub_vault_sync_entry: tuple[Any, Any, float] | None = None
+        self._active_prebatched_share_uids: frozenset[str] = frozenset()
         self._keeper_login_attempted = False
+        self._session_generation: int = 0
+        self._last_gateway_ha_observation: Any | None = None
         self._ksm_app_rows_cache: list[dict[str, str]] | None = None
         self._service_mode = (
             _env_truthy(os.environ.get("KEEPER_SERVICE_MODE"))
@@ -1556,10 +1580,15 @@ class CommanderCliProvider(
                 next_action="install Keeper Commander or set KEEPER_BIN",
             )
 
+    def commander_capability_profile(self) -> Any:
+        """Return runtime :class:`CapabilityProfile` probed from imported Commander SDK."""
+        return commander_capability_profile()
+
 
 __all__ = [
     "CommanderCliProvider",
     "build_pam_rotation_edit_argvs",
     "build_pam_workflow_apply_argvs",
     "build_post_import_tuning_argvs",
+    "commander_capability_profile",
 ]

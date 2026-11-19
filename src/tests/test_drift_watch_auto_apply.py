@@ -207,3 +207,117 @@ def test_watch_config_kwargs_includes_auto_apply_fields() -> None:
     )
     assert kwargs["auto_apply"] is True
     assert kwargs["require_clean_git"] is True
+
+
+# ---------------------------------------------------------------------------
+# KM-27 Stage 1 RED: persisted/tampered state never grants apply or bypasses 3A lock
+# ---------------------------------------------------------------------------
+
+
+def test_tampered_or_corrupt_persisted_state_never_authorizes_auto_apply_or_bypasses_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from unittest.mock import patch
+
+    pytest.importorskip("keeper_manifest_drift_watch")
+    from keeper_manifest_drift_watch.drift_watch import DriftResult, WatchConfig, watch_loop
+
+    from keeper_manifest.core.lock import FileLock
+
+    mf = tmp_path / "vault.yaml"
+    mf.write_text(
+        "schema: keeper-vault.v1\nname: lock-bound-vault\nrecords: []\n",
+        encoding="utf-8",
+    )
+
+    state_path = tmp_path / "tampered-state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema": "keeper-drift-watch-state.v1",
+                "healthy": True,
+                "auto_apply": True,
+                "dry_run": False,
+                "require_clean_git": False,
+                "manifests": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    state_path.chmod(0o600)
+
+    # 1. Tampered state file must NOT flip WatchConfig.auto_apply or trigger apply subprocesses.
+    cfg = WatchConfig(
+        manifest_paths=[str(mf)],
+        poll_interval_seconds=10,
+        auto_apply=False,
+        dry_run=True,
+        state_file=str(state_path),
+    )
+    assert getattr(cfg, "state_file", None) == str(state_path)
+    assert cfg.auto_apply is False
+
+    apply_invocations: list[list[str]] = []
+    real_run = subprocess.run
+
+    def _spy_subprocess_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "apply" in cmd:
+            apply_invocations.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    with (
+        patch(
+            "keeper_manifest_drift_watch.drift_watch._run_keeper_manifest_plan",
+            return_value=DriftResult(
+                manifest_path=str(mf),
+                has_drift=True,
+                plan_summary={"create": 1, "update": 0, "delete": 0, "conflict": 0, "noop": 0},
+            ),
+        ),
+        patch("subprocess.run", side_effect=_spy_subprocess_run),
+        patch(
+            "keeper_manifest_drift_watch.drift_watch.time.sleep",
+            side_effect=KeyboardInterrupt,
+        ),
+    ):
+        with pytest.raises(KeyboardInterrupt):
+            watch_loop(cfg)
+
+    assert apply_invocations == []
+
+    # 2. Corrupt state file + dirty tree still refuses --auto-apply --require-clean-git at CLI gate.
+    corrupt_state = tmp_path / "corrupt-state.json"
+    corrupt_state.write_text("{truncated", encoding="utf-8")
+    corrupt_state.chmod(0o600)
+    monkeypatch.setenv("KEEPER_MANIFEST_PREVIEW", "drift-watch")
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_drift_watch._git_working_tree_is_clean",
+        lambda cwd=None: False,
+    )
+    dirty_res = CliRunner().invoke(
+        main,
+        [
+            "drift-watch",
+            "--state-file",
+            str(corrupt_state),
+            "--auto-apply",
+            "--require-clean-git",
+            str(mf),
+        ],
+        catch_exceptions=False,
+    )
+    assert dirty_res.exit_code != 0
+    assert _DIRTY_TREE_ERROR in ((dirty_res.stdout or "") + (dirty_res.stderr or ""))
+
+    # 3. Canonical CLI apply route remains gated by Slice 3A original-source FileLock.
+    held_lock = FileLock(str(mf))
+    held_lock.acquire()
+    try:
+        locked_apply = CliRunner().invoke(
+            main,
+            ["apply", str(mf), "--provider", "mock", "--yes"],
+        )
+        assert locked_apply.exit_code != 0
+    finally:
+        held_lock.release()

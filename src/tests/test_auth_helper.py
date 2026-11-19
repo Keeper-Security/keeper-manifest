@@ -10,6 +10,46 @@ from keeper_manifest.auth.helper import EnvLoginHelper, _AutoLoginUi
 from keeper_manifest.core.errors import CapabilityError
 
 
+@pytest.mark.parametrize(
+    "cached_auth",
+    [
+        {"session_token": "synthetic-session"},
+        # pragma: allowlist nextline secret - Synthetic account credentials in authentication fixture.
+        {"device_token": "synthetic-device", "private_key": "synthetic-key"},
+    ],
+)
+def test_explicit_login_account_cannot_be_replaced_by_cached_user(
+    monkeypatch: pytest.MonkeyPatch, cached_auth: dict[str, str]
+) -> None:
+    from keeper_manifest.auth import helper
+
+    monkeypatch.setenv("KEEPER_EMAIL", "requested@example.test")
+    monkeypatch.setattr(
+        helper,
+        "discover_commander_config",
+        lambda: ("/synthetic/config.json", {"user": "cached@example.test", **cached_auth}),
+    )
+    with pytest.raises(CapabilityError, match="requested@example.test"):
+        EnvLoginHelper().load_keeper_creds()
+
+
+def test_matching_explicit_account_keeps_warm_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.auth import helper
+
+    monkeypatch.setenv("KEEPER_EMAIL", "OPERATOR@example.test")
+    monkeypatch.setattr(
+        helper,
+        "discover_commander_config",
+        lambda: (
+            "/synthetic/config.json",
+            {"user": "operator@example.test", "session_token": "synthetic-session"},
+        ),
+    )
+    assert EnvLoginHelper().load_keeper_creds()["email"] == "operator@example.test"
+
+
 def test_env_login_helper_reads_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     config_path = tmp_path / "keeper.json"
     monkeypatch.setenv("KEEPER_EMAIL", "operator@example.com")

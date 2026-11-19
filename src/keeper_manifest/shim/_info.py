@@ -19,7 +19,9 @@ def _keeper_manifest_version() -> str:
     try:
         return metadata.version("keeper-manifest")
     except metadata.PackageNotFoundError:
-        return "0.1.0"
+        from keeper_manifest import __version__
+
+        return __version__
 
 
 def shim_info(output_contract_version: str | None = None) -> dict[str, Any]:

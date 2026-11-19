@@ -491,7 +491,9 @@ def test_enterprise_alias_delete_calls_delete_alias(monkeypatch: pytest.MonkeyPa
         },
     )
 
-    outcomes = provider.apply_enterprise_plan(_plan(change), manifest=manifest, dry_run=False)
+    plan = _plan(change)
+    plan.allow_delete = True
+    outcomes = provider.apply_enterprise_plan(plan, manifest=manifest, dry_run=False)
 
     assert [o.action for o in outcomes] == ["delete"]
     assert captured == [

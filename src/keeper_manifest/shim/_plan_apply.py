@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.planner import Plan, PreparedPlan
 from keeper_manifest.shim._runtime import _as_path, _capture_direct, _main_context, _optional_path
 from keeper_manifest.shim._types import ApplyResult
+
+if TYPE_CHECKING:
+    from keeper_manifest.cli.apply_envelope import ContextOverride
 
 
 @dataclass(frozen=True)
@@ -19,6 +24,23 @@ class _ApplyOptions:
     ack_sealed: bool
     provider: str
     folder_uid: str | None
+    prebuilt_plan: Plan | PreparedPlan | None = None
+    include_paths: tuple[Path, ...] = ()
+    state_from: Path | None = None
+    context_overrides: dict[str, ContextOverride] | None = None
+    ksm_creds_record_uid: str | None = None
+
+
+def _context_overrides(
+    values: Sequence[str] | Mapping[str, Any] | None,
+) -> dict[str, ContextOverride]:
+    from keeper_manifest.cli.apply_envelope import parse_context_overrides
+
+    return (
+        dict(values)
+        if isinstance(values, Mapping)
+        else parse_context_overrides(tuple(values or ()))
+    )
 
 
 def plan(
@@ -27,13 +49,49 @@ def plan(
     allow_delete: bool = False,
     provider: str = "mock",
     folder_uid: str | None = None,
+    include_paths: Sequence[str | Path] = (),
+    state_from: str | Path | None = None,
+    context_overrides: Sequence[str] | Mapping[str, Any] | None = None,
+    ksm_creds_record_uid: str | None = None,
 ) -> Plan:
     """Build and return a Keeper Manifest ``Plan`` for ``target_state``."""
 
-    from keeper_manifest.cli.main import build_plan
+    from keeper_manifest.cli.main import (
+        _clear_merged_manifest_context,
+        _maybe_seed_mock_from_state_manifest,
+        _prepare_manifest_source,
+        build_plan,
+    )
 
-    with _main_context(provider, folder_uid) as ctx:
-        return build_plan(ctx, _as_path(target_state), allow_delete=allow_delete)
+    with _main_context(provider, folder_uid, ksm_creds_record_uid=ksm_creds_record_uid) as ctx:
+        ctx.obj["_apply_envelope_context_overrides"] = _context_overrides(context_overrides)
+        ctx.obj["_plan_state_from"] = _optional_path(state_from)
+        cleanup: Path | None = None
+        try:
+            resolved, _, cleanup = _prepare_manifest_source(
+                ctx,
+                None if include_paths else _as_path(target_state),
+                (_as_path(target_state), *(_as_path(p) for p in include_paths))
+                if include_paths
+                else (),
+                materialize=bool(include_paths),
+            )
+            from keeper_manifest.core.manifest import load_declarative_manifest
+            from keeper_manifest.core.models_apply_envelope import ApplyEnvelopeManifestV1
+            from keeper_manifest.core.models_keeper_manifest_spec import (
+                KeeperManifestSpecManifestV1,
+            )
+
+            if not isinstance(
+                load_declarative_manifest(resolved),
+                (KeeperManifestSpecManifestV1, ApplyEnvelopeManifestV1),
+            ):
+                _maybe_seed_mock_from_state_manifest(ctx, _optional_path(state_from), resolved)
+            return build_plan(ctx, resolved, allow_delete=allow_delete)
+        finally:
+            if cleanup is not None:
+                cleanup.unlink(missing_ok=True)
+            _clear_merged_manifest_context(ctx)
 
 
 def _build_apply_argv(manifest_path: Path, options: _ApplyOptions) -> list[str]:
@@ -52,10 +110,18 @@ def _build_apply_argv(manifest_path: Path, options: _ApplyOptions) -> list[str]:
         args.extend(["--provider", options.provider])
     if options.folder_uid is not None:
         args.extend(["--folder-uid", options.folder_uid])
+    if options.ksm_creds_record_uid is not None:
+        args = ["--ksm-creds-record-uid", options.ksm_creds_record_uid, *args]
+    if options.state_from is not None:
+        args.extend(["--state-from", str(options.state_from)])
+    for path in options.include_paths:
+        args.extend(["--include", str(path)])
     return args
 
 
-def _resolve_apply_manifest(plan_obj: Plan | str | Path, manifest_path: str | Path | None) -> Path:
+def _resolve_apply_manifest(
+    plan_obj: Plan | PreparedPlan | str | Path, manifest_path: str | Path | None
+) -> Path:
     resolved = (
         _as_path(plan_obj) if isinstance(plan_obj, (str, Path)) else _optional_path(manifest_path)
     )
@@ -75,15 +141,44 @@ def _run_apply_manifest(resolved: Path, options: _ApplyOptions) -> ApplyResult:
         allow_plaintext_credentials=options.allow_plaintext_credentials,
         ack_sealed=options.ack_sealed,
         folder_uid=options.folder_uid,
+        prebuilt_plan=options.prebuilt_plan,
+        include_paths=options.include_paths,
+        state_from=options.state_from,
+        context_overrides=options.context_overrides,
+        ksm_creds_record_uid=options.ksm_creds_record_uid,
     )
-    result = _capture_direct(args, lambda: _apply_manifest(resolved, options.provider, cli_options))
+
+    def invoke() -> Any:
+        if options.dry_run:
+            return _apply_manifest(resolved, options.provider, cli_options)
+        import importlib
+
+        from keeper_manifest.cli._apply.flow import run_apply_command_body
+
+        runtime = importlib.import_module("keeper_manifest.cli.main")
+        with _main_context(
+            options.provider, options.folder_uid, ksm_creds_record_uid=options.ksm_creds_record_uid
+        ) as ctx:
+            ctx.obj["_apply_envelope_context_overrides"] = options.context_overrides or {}
+            if options.include_paths:
+                ctx.obj["_manifest_include_paths"] = (resolved, *options.include_paths)
+            return run_apply_command_body(
+                runtime,
+                ctx,
+                resolved,
+                cli_options,
+                state_from=options.state_from,
+                manifest_workdir=resolved.parent,
+            )
+
+    result = _capture_direct(args, invoke)
     return ApplyResult(
         result.exit_code, result.stdout, result.stderr, result.args, resolved, options.dry_run
     )
 
 
 def apply(
-    plan: Plan | str | Path,
+    plan: Plan | PreparedPlan | str | Path,
     *,
     manifest_path: str | Path | None = None,
     dry_run: bool = False,
@@ -93,9 +188,15 @@ def apply(
     ack_sealed: bool = False,
     provider: str = "mock",
     folder_uid: str | None = None,
+    include_paths: Sequence[str | Path] = (),
+    state_from: str | Path | None = None,
+    context_overrides: Sequence[str] | Mapping[str, Any] | None = None,
+    ksm_creds_record_uid: str | None = None,
 ) -> ApplyResult:
     """Apply a Keeper Manifest manifest and return captured output plus exit code."""
 
+    if not isinstance(plan, (str, Path, Plan, PreparedPlan)) and manifest_path is None:
+        raise ValueError("apply() requires a manifest path or manifest_path when plan is a Plan")
     resolved = _resolve_apply_manifest(plan, manifest_path)
     options = _ApplyOptions(
         dry_run,
@@ -105,5 +206,10 @@ def apply(
         ack_sealed,
         provider,
         folder_uid,
+        plan if isinstance(plan, (Plan, PreparedPlan)) else None,
+        tuple(_as_path(p) for p in include_paths),
+        _optional_path(state_from),
+        _context_overrides(context_overrides),
+        ksm_creds_record_uid,
     )
     return _run_apply_manifest(resolved, options)

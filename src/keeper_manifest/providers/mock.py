@@ -60,6 +60,11 @@ class MockProvider(MockEnterpriseMspMixin, MockDiscoveryMixin, MockFamilyApplyMi
     def discover(self) -> list[LiveRecord]:
         return list(self._records.values())
 
+    def family_state_snapshot(self, manifest: Any, *, manifest_name: str) -> dict[str, Any]:
+        from keeper_manifest.providers.mock_family_state import family_state_snapshot
+
+        return family_state_snapshot(self, manifest, manifest_name=manifest_name)
+
     def restamp_managed_manifest_name(self, manifest_name: str) -> None:
         """Rewrite ``manifest`` in ownership markers on all vault rows Mock manages.
 

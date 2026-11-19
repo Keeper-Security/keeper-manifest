@@ -91,3 +91,64 @@ def test_run_batch_cmds_failure_raises_capability_error(provider: CommanderCliPr
         with pytest.raises(CapabilityError) as exc_info:
             provider._run_batch_cmds([["mkdir", "My Folder"]])
         assert "keeper batch execution failed" in str(exc_info.value)
+
+
+def test_b2_01_batch_and_vault_failures_scrub_unlabelled_known_secrets_preserving_uids(
+    provider: CommanderCliProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    low_entropy_secret = "a" * 32  # pragma: allowlist secret
+    low_entropy_phrase = "correct-horse-battery-staple-battery-staple"  # pragma: allowlist secret
+    provider._password = low_entropy_phrase
+    safe_uid = "AbCdEfGhIjKlMnOpQrStUv"
+
+    mock_run = MagicMock()
+    mock_run.returncode = 1
+    mock_run.stdout = f"processing {safe_uid} echoed {low_entropy_secret}"
+    mock_run.stderr = f"auth failed with {low_entropy_phrase} and {low_entropy_secret}"
+
+    with patch("subprocess.run", return_value=mock_run):
+        with pytest.raises(CapabilityError) as batch_exc:
+            provider._run_batch_cmds(
+                [["record-add", "--title", "Svc", f"f.password={low_entropy_secret}"]]
+            )
+
+    batch_dump = json.dumps(
+        {"reason": batch_exc.value.reason, "context": batch_exc.value.context},
+        default=str,
+    )
+    assert low_entropy_secret not in batch_dump
+    assert low_entropy_phrase not in batch_dump
+    assert safe_uid in batch_dump
+
+    # VaultHandler in-process failure echoing record password unlabelled must also be scrubbed.
+    vault_pw = "passwordpasswordpassword"  # pragma: allowlist secret
+
+    class FailingRecordAdd:
+        def execute(self, _params: object, **_kwargs: object) -> None:
+            raise RuntimeError(f"record {safe_uid} rejected value {vault_pw}")
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.vault.record_add_command_class",
+        lambda: FailingRecordAdd,
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", object)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
+    provider._folder_uid = safe_uid
+
+    with pytest.raises(CapabilityError) as vault_exc:
+        provider._vault_add_login_record(
+            {
+                "type": "login",
+                "title": "DB",
+                "fields": [{"type": "password", "value": [vault_pw]}],
+            }
+        )
+    vault_dump = json.dumps(
+        {"reason": vault_exc.value.reason, "context": vault_exc.value.context},
+        default=str,
+    )
+    assert vault_pw not in vault_dump
+    assert safe_uid in vault_dump

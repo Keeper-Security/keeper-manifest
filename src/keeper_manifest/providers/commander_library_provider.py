@@ -365,6 +365,7 @@ class CommanderLibraryProvider(Provider):
         timeout: int = 300,
         *,
         manifest_source: dict[str, Any] | None = None,
+        folder_uid: str | None = None,
         client: CommanderServiceClient | None = None,
     ) -> None:
         """Gated SDK path - wire after operator nod.

@@ -110,11 +110,19 @@ def test_live_cnapp_notification_center_nhi_audit_uss_and_cyberark(
     kwargs = build_cyberark_import_kwargs(
         server="pvwa.smoke.internal",
         username="admin",
-        shared_folder="SharedFolderUid",
+        safe_filter="ProdSafe",
         dry_run=True,
     )
     assert kwargs["server"] == "pvwa.smoke.internal"
+    assert kwargs["safes"] == "ProdSafe"
     assert kwargs["dry_run"] is True
+    with pytest.raises(ValueError, match="shared_folder"):
+        build_cyberark_import_kwargs(
+            server="pvwa.smoke.internal",
+            username="admin",
+            shared_folder="SharedFolderUid",
+            dry_run=True,
+        )
 
 
 @pytest.mark.live

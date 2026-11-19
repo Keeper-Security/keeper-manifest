@@ -400,7 +400,7 @@ def test_apply_ksm_record_share_delete_requires_secret_uid(monkeypatch) -> None:
     assert "app and secret UIDs" in excinfo.value.reason
 
 
-def test_ksm_client_update_rotation_reports_missing_commander_rotate(monkeypatch) -> None:
+def test_ksm_client_update_rotation_refuses_unsupported_client_update(monkeypatch) -> None:
     _install_fake_ksm_module(monkeypatch)
     provider = _provider(FakeKeeperParams())
     change = Change(
@@ -415,7 +415,7 @@ def test_ksm_client_update_rotation_reports_missing_commander_rotate(monkeypatch
     with pytest.raises(CapabilityError) as excinfo:
         _apply(provider, change)
 
-    assert "`secrets-manager client rotate`" in (excinfo.value.next_action or "")
+    assert "KSM client update/edit is unsupported" in excinfo.value.reason
 
 
 def test_ksm_access_record_update_reports_missing_ip_update(monkeypatch) -> None:

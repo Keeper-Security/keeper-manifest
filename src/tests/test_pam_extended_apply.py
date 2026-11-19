@@ -521,6 +521,7 @@ def test_discover_pam_extended_queries_rule_list_and_update_uses_keeper_uid(
                                 "name": "SSH hosts",
                                 "action": "ADD",
                                 "priority": 1,
+                                "rule": "recordType == 'pamMachine' and ip in ['192.168.0.0/16']",
                             }
                         ],
                     }
@@ -549,6 +550,7 @@ def test_discover_pam_extended_queries_rule_list_and_update_uses_keeper_uid(
     live = provider.discover_pam_extended(manifest_source)
     assert len(live["discovery_rules"]) == 1
     assert live["discovery_rules"][0]["keeper_uid"] == "RULE-LIVE-99"
+    assert live["discovery_rules"][0].get("target_cidr") == "192.168.0.0/16"
 
     # Verify UPDATE falls back to keeper_uid when rule_id is not hardcoded in manifest
     calls: list[tuple[str, object, dict[str, Any]]] = []

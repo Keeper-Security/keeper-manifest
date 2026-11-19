@@ -14,6 +14,14 @@ from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers.commander_library_provider import CommanderLibraryProvider
 from keeper_manifest.providers.commander_service import CommanderServiceProvider
 
+COMMON_PUBLIC_METHODS = {
+    "__init__",
+    "discover",
+    "apply_plan",
+    "unsupported_capabilities",
+    "check_tenant_bindings",
+}
+
 
 def _public_callable_names(cls: type[Any]) -> set[str]:
     names: set[str] = set()
@@ -25,14 +33,14 @@ def _public_callable_names(cls: type[Any]) -> set[str]:
 
 
 def test_interface_public_methods_match() -> None:
-    lib = _public_callable_names(CommanderLibraryProvider)
-    svc = _public_callable_names(CommanderServiceProvider)
-    missing = svc - lib
-    assert not missing, f"CommanderLibraryProvider missing public methods: {sorted(missing)}"
+    assert _public_callable_names(CommanderLibraryProvider) == COMMON_PUBLIC_METHODS
+    assert _public_callable_names(CommanderServiceProvider) == COMMON_PUBLIC_METHODS | {
+        "prepare_plan"
+    }
 
 
 def test_interface_signatures_match() -> None:
-    for name in sorted(_public_callable_names(CommanderServiceProvider)):
+    for name in sorted(COMMON_PUBLIC_METHODS):
         lib_m = getattr(CommanderLibraryProvider, name)
         svc_m = getattr(CommanderServiceProvider, name)
         lib_sig = inspect.signature(lib_m)
@@ -43,8 +51,26 @@ def test_interface_signatures_match() -> None:
         )
         for pname, svc_p in svc_sig.parameters.items():
             lib_p = lib_sig.parameters[pname]
-            assert lib_p.annotation == svc_p.annotation, f"{name}.{pname}: annotation mismatch"
+            assert lib_p.kind == svc_p.kind, f"{name}.{pname}: kind mismatch"
+            assert lib_p.default == svc_p.default, f"{name}.{pname}: default mismatch"
+            if name == "apply_plan" and pname == "plan":
+                assert lib_p.annotation == "Plan"
+                assert svc_p.annotation == "Plan | PreparedPlan"
+            else:
+                assert lib_p.annotation == svc_p.annotation, f"{name}.{pname}: annotation mismatch"
         assert lib_sig.return_annotation == svc_sig.return_annotation, f"{name}: return mismatch"
+
+
+def test_service_prepare_plan_signature() -> None:
+    sig = inspect.signature(CommanderServiceProvider.prepare_plan)
+    assert list(sig.parameters.values()) == [
+        inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+        inspect.Parameter("plan", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation="Plan"),
+        inspect.Parameter(
+            "dry_run", inspect.Parameter.KEYWORD_ONLY, default=False, annotation="bool"
+        ),
+    ]
+    assert sig.return_annotation == "PreparedPlan"
 
 
 def test_scaffold_raises_not_implemented() -> None:
@@ -73,9 +99,12 @@ def test_scaffold_raises_not_implemented() -> None:
 
 
 def test_public_methods_have_docstrings() -> None:
-    for name in sorted(_public_callable_names(CommanderServiceProvider)):
-        doc = getattr(CommanderLibraryProvider, name).__doc__
-        assert doc is not None and doc.strip(), f"{name} is missing a non-empty docstring"
+    for cls in (CommanderLibraryProvider, CommanderServiceProvider):
+        for name in sorted(_public_callable_names(cls)):
+            doc = getattr(cls, name).__doc__
+            assert doc is not None and doc.strip(), (
+                f"{cls.__name__}.{name} is missing a non-empty docstring"
+            )
 
 
 def test_module_docstring_warns() -> None:

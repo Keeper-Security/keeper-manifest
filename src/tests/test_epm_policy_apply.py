@@ -541,3 +541,238 @@ policies:
 
     assert len(plan.changes) == 1
     assert plan.changes[0].kind is ChangeKind.NOOP
+
+
+def test_c1d_01_epm_policy_passive_fields_and_elevate_refused_across_schema_model_and_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import ValidationError
+
+    from keeper_manifest.core.domains.pam.epm_diff import compute_epm_policy_diff
+    from keeper_manifest.core.errors import CapabilityError, SchemaError
+    from keeper_manifest.core.schema import validate_manifest
+
+    base_doc: dict[str, Any] = {
+        "schema": "epm-policy.v1",
+        "name": "synthetic",
+        "policies": [{"uid_ref": "p.one", "name": "BlockSensitiveApp", "default_effect": "allow"}],
+    }
+    validate_manifest(base_doc)
+    EpmPolicyManifestV1.model_validate(base_doc)
+
+    unsupported_docs: list[dict[str, Any]] = [
+        {
+            **base_doc,
+            "policies": [
+                {
+                    **base_doc["policies"][0],
+                    "rules": [
+                        {"name": "DenySensitive", "effect": "deny", "match_path": "/sensitive/*"}
+                    ],
+                }
+            ],
+        },
+        {**base_doc, "default_policies": ["allow_listed_applications"]},
+        {
+            **base_doc,
+            "policies": [{**base_doc["policies"][0], "applies_to_groups": ["developers"]}],
+        },
+        {
+            **base_doc,
+            "policies": [
+                {
+                    **base_doc["policies"][0],
+                    "default_policy_category": "allow_listed_applications",
+                }
+            ],
+        },
+        {
+            **base_doc,
+            "policies": [{**base_doc["policies"][0], "audit_log": True}],
+        },
+        {
+            **base_doc,
+            "policies": [{**base_doc["policies"][0], "default_effect": "elevate"}],
+        },
+        {
+            **base_doc,
+            "policies": [{"uid_ref": "p.one", "name": "BadControl", "control": ["elevate"]}],
+        },
+    ]
+    for bad_doc in unsupported_docs:
+        with pytest.raises(SchemaError):
+            validate_manifest(bad_doc)
+        with pytest.raises(ValidationError):
+            EpmPolicyManifestV1.model_validate(bad_doc)
+
+    with pytest.raises(ValidationError):
+        EpmPolicyManifestV1.model_validate(
+            {
+                "schema": "epm-policy.v1",
+                "name": "conflict",
+                "policies": [
+                    {
+                        "uid_ref": "p.one",
+                        "name": "ConflictingEffects",
+                        "control": ["allow"],
+                        "default_effect": "deny",
+                    }
+                ],
+            }
+        )
+
+    provider, _params = _provider(monkeypatch)
+    for bad_after in (
+        {
+            "name": "BlockSensitiveApp",
+            "default_effect": "allow",
+            "rules": [{"name": "DenySensitive", "effect": "deny", "match_path": "/sensitive/*"}],
+        },
+        {"name": "GroupScoped", "applies_to_groups": ["developers"]},
+        {"name": "CategoryScoped", "default_policy_category": "allow_listed_applications"},
+        {"name": "AuditLogFlag", "audit_log": True},
+        {"name": "ElevateDefault", "default_effect": "elevate"},
+        {"name": "ElevateControl", "control": ["elevate"]},
+        {"name": "ConflictingControl", "control": ["allow"], "default_effect": "deny"},
+    ):
+        bad_change = Change(
+            kind=ChangeKind.CREATE,
+            uid_ref="p.one",
+            resource_type="epm_policy_rule",
+            title="p.one",
+            after=bad_after,
+        )
+        with pytest.raises(CapabilityError):
+            provider.apply_epm_policy_plan(_plan(bad_change), dry_run=True)
+
+    default_pol_change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="default_policy.allow_listed_applications",
+        resource_type="epm_default_policy",
+        title="allow_listed_applications",
+        after={"category": "allow_listed_applications"},
+    )
+    with pytest.raises(CapabilityError):
+        provider.apply_epm_policy_plan(_plan(default_pol_change), dry_run=True)
+
+    # Verify keeper-epm.v1 elevation_type compatibility remains intact.
+    for elevation_type, expected_control in (
+        ("auto", ["allow"]),
+        ("approval", ["approval"]),
+        ("denied", ["deny"]),
+    ):
+        epm_change = Change(
+            kind=ChangeKind.CREATE,
+            uid_ref=f"epm.{elevation_type}",
+            resource_type="epm_policy",
+            title=f"epm-{elevation_type}",
+            after={"name": f"epm-{elevation_type}", "elevation_type": elevation_type},
+        )
+        outcomes = provider.apply_epm_policy_plan(_plan(epm_change), dry_run=True)
+        assert outcomes[0].details["kwargs"]["control"] == expected_control
+
+    model = EpmPolicyManifestV1.model_validate(base_doc)
+    assert model.default_policies == ()
+    changes = compute_epm_policy_diff(model, None)
+    assert len(changes) == 1
+    assert changes[0].after == {
+        "uid_ref": "p.one",
+        "name": "BlockSensitiveApp",
+        "default_effect": "allow",
+    }
+
+
+def test_c1d_02_epm_policy_omitted_audit_default_preserved_across_create_update_and_cli_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from keeper_manifest.core.domains.pam.epm_diff import compute_epm_policy_diff
+    from keeper_manifest.core.schema import validate_manifest
+
+    minimal_doc = {
+        "schema": "epm-policy.v1",
+        "name": "synthetic",
+        "policies": [{"uid_ref": "p.one", "name": "DefaultPolicy"}],
+    }
+    validate_manifest(minimal_doc)
+    model = EpmPolicyManifestV1.model_validate(minimal_doc)
+    assert model.policies[0].default_effect == "audit"
+
+    # 1. CREATE preserves default_effect='audit' -> adapter emits control=['audit'].
+    create_changes = compute_epm_policy_diff(model, None)
+    assert len(create_changes) == 1
+    assert create_changes[0].kind is ChangeKind.CREATE
+    assert create_changes[0].after is not None
+    assert create_changes[0].after.get("default_effect") == "audit"
+
+    provider, params = _provider(monkeypatch)
+    dry_create = provider.apply_epm_policy_plan(_plan(*create_changes), dry_run=True)
+    assert dry_create[0].details["kwargs"]["control"] == ["audit"]
+
+    add_calls: list[dict[str, Any]] = []
+
+    class FakeAdd:
+        def execute(self, params_arg: object, **kwargs: Any) -> None:
+            assert params_arg is params
+            add_calls.append(kwargs)
+
+    _install_pedm_module(monkeypatch, add_command=FakeAdd)
+    provider.apply_epm_policy_plan(_plan(*create_changes), dry_run=False)
+    assert add_calls[0]["control"] == ["audit"]
+
+    # 2. UPDATE when live control is ['allow'] vs omitted default_effect='audit'.
+    update_changes = compute_epm_policy_diff(
+        model,
+        {"p.one": {"keeper_uid": "POLICY_LIVE_1", "name": "DefaultPolicy", "control": ["allow"]}},
+    )
+    assert len(update_changes) == 1
+    assert update_changes[0].kind is ChangeKind.UPDATE
+    assert update_changes[0].keeper_uid == "POLICY_LIVE_1"
+    assert update_changes[0].after is not None
+    assert update_changes[0].after.get("default_effect") == "audit"
+
+    edit_calls: list[dict[str, Any]] = []
+
+    class FakeEdit:
+        def execute(self, params_arg: object, **kwargs: Any) -> None:
+            assert params_arg is params
+            edit_calls.append(kwargs)
+
+    _install_pedm_module(monkeypatch, edit_command=FakeEdit)
+    provider.apply_epm_policy_plan(_plan(*update_changes), dry_run=False)
+    assert edit_calls[0]["policy"] == "POLICY_LIVE_1"
+    assert edit_calls[0]["control"] == ["audit"]
+
+    # 3. NOOP when live PedmPolicyListCommand returns controls='audit' via full CLI _build_plan.
+    class FakeListAudit:
+        def execute(self, _params_arg: object, **_kwargs: Any) -> str:
+            return (
+                '[{"policy_uid": "POLICY_LIVE_1", "policy_name": "DefaultPolicy", '
+                '"policy_type": "elevation", "status": "enforce", "controls": "audit"}]'
+            )
+
+    _install_pedm_module(monkeypatch, list_command=FakeListAudit)
+    monkeypatch.setattr(provider, "unsupported_capabilities", lambda _m: [], raising=False)
+    manifest_yaml = """\
+schema: epm-policy.v1
+name: synthetic
+policies:
+  - uid_ref: p.one
+    name: DefaultPolicy
+"""
+    noop_plan = _build_cli_plan(monkeypatch, tmp_path, manifest_yaml, provider)
+    assert [c.kind for c in noop_plan.changes] == [ChangeKind.NOOP]
+
+    # 4. UPDATE when live PedmPolicyListCommand returns controls='allow' via full CLI _build_plan.
+    class FakeListAllow:
+        def execute(self, _params_arg: object, **_kwargs: Any) -> str:
+            return (
+                '[{"policy_uid": "POLICY_LIVE_1", "policy_name": "DefaultPolicy", '
+                '"policy_type": "elevation", "status": "enforce", "controls": "allow"}]'
+            )
+
+    _install_pedm_module(monkeypatch, list_command=FakeListAllow)
+    drift_plan = _build_cli_plan(monkeypatch, tmp_path, manifest_yaml, provider)
+    assert [c.kind for c in drift_plan.changes] == [ChangeKind.UPDATE]
+    assert drift_plan.changes[0].after is not None
+    assert drift_plan.changes[0].after.get("default_effect") == "audit"

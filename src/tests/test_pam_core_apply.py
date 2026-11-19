@@ -189,6 +189,198 @@ def test_bug13_pam_config_create_with_reference_existing_gateway(
     assert not any(call[:3] == ["pam", "project", "import"] for call in calls)
 
 
+@pytest.mark.parametrize("accepts_checkpoint", [True, False])
+def test_km15_apply_with_checkpoint_forwards_supported_keyword_and_checks_postconditions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, accepts_checkpoint: bool
+) -> None:
+    from keeper_manifest.core import outcome_helpers
+    from keeper_manifest.core.checkpoint import ApplyCheckpoint
+    from keeper_manifest.core.interfaces import VerifiedOutcome
+
+    provider = _provider(monkeypatch)
+    origin = _plan(_pam_change(ChangeKind.UPDATE))
+    checkpoint = ApplyCheckpoint.load_or_create(str(tmp_path / "m.yaml"), "km15")
+    checkpoint.mark_applied("prior", "update")
+    outcomes = [VerifiedOutcome("cfg.1", "K1", "update")]
+    calls = []
+    checks = []
+    actual_assert = outcome_helpers.assert_outcomes_postconditions
+
+    def check(results, *, dry_run):
+        checks.append((results, dry_run))
+        return actual_assert(results, dry_run=dry_run)
+
+    monkeypatch.setattr(outcome_helpers, "assert_outcomes_postconditions", check)
+    monkeypatch.setattr(pam_core_mixin, "assert_outcomes_postconditions", check, raising=False)
+
+    def with_checkpoint(plan, *, dry_run, checkpoint):
+        assert checkpoint.is_applied("prior")
+        calls.append((plan, dry_run, checkpoint))
+        return outcomes
+
+    def legacy(plan, *, dry_run):
+        calls.append((plan, dry_run, None))
+        return outcomes
+
+    result = provider._apply_with_checkpoint(
+        with_checkpoint if accepts_checkpoint else legacy,
+        origin,
+        dry_run=False,
+        checkpoint=checkpoint,
+    )
+
+    assert result == outcomes
+    assert result is outcomes
+    assert calls == [(origin, False, checkpoint if accepts_checkpoint else None)]
+    assert checks == [(outcomes, False)]
+    assert not checkpoint._path.exists()
+
+
+@pytest.mark.parametrize("state", ["mismatch", "accepted_unverified"])
+def test_km15_apply_with_checkpoint_keeps_verified_progress_on_bad_postconditions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, state: str
+) -> None:
+    from keeper_manifest.core.checkpoint import ApplyCheckpoint
+    from keeper_manifest.core.interfaces import ApplyOutcome, VerifiedOutcome
+
+    provider = _provider(monkeypatch)
+    checkpoint = ApplyCheckpoint.load_or_create(str(tmp_path / "m.yaml"), "km15")
+    checkpoint.mark_applied("prior", "update")
+    before = checkpoint._path.read_bytes()
+    clears = []
+    actual_clear = checkpoint.clear
+
+    def clear():
+        clears.append(True)
+        actual_clear()
+
+    monkeypatch.setattr(checkpoint, "clear", clear)
+    results = [
+        VerifiedOutcome("prior", "K1", "update"),
+        ApplyOutcome("cfg.1", "K2", "update", {}, True, state != "accepted_unverified", state),
+    ]
+    with pytest.raises(CapabilityError):
+        provider._apply_with_checkpoint(
+            lambda plan, *, dry_run: results,
+            _plan(_pam_change()),
+            dry_run=False,
+            checkpoint=checkpoint,
+        )
+    assert clears == []
+    assert checkpoint.is_applied("prior") and not checkpoint.is_applied("cfg.1")
+    assert checkpoint._path.read_bytes() == before
+    assert [
+        e.uid_ref for e in ApplyCheckpoint.load_or_create(checkpoint.manifest_path, "km15").entries
+    ] == ["prior"]
+
+
+@pytest.mark.parametrize(
+    "details,state",
+    [
+        ({"dry_run": True}, "verified"),
+        ({"dry_run": False}, "dry_run"),
+        ({"dry_run": False}, "pending"),
+    ],
+    ids=["dry-run-marker", "dry-run-state", "unknown-state"],
+)
+def test_km15_r3_apply_with_checkpoint_refuses_explicit_dry_run_or_unknown_state_and_preserves_prior(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, details, state
+) -> None:
+    from keeper_manifest.core.checkpoint import ApplyCheckpoint
+    from keeper_manifest.core.interfaces import VerifiedOutcome
+
+    provider = _provider(monkeypatch)
+    checkpoint = ApplyCheckpoint.load_or_create(str(tmp_path / "m.yaml"), "km15-r3")
+    assert checkpoint.record_outcome(VerifiedOutcome("prior", "P", "update"))
+    old_bytes = checkpoint._path.read_bytes()
+    result = VerifiedOutcome("cfg.1", "K1", "update", details, verification_state=state)
+
+    try:
+        with pytest.raises(CapabilityError):
+            provider._apply_with_checkpoint(
+                lambda plan, *, dry_run: [result],
+                _plan(_pam_change(ChangeKind.UPDATE)),
+                dry_run=False,
+                checkpoint=checkpoint,
+            )
+    finally:
+        assert checkpoint._path.exists(), "live refusal must preserve the prior checkpoint"
+        assert checkpoint._path.read_bytes() == old_bytes
+
+
+@pytest.mark.parametrize("result_kind", ["empty", "truncated", "conflict", "skipped"])
+def test_km15_r3_apply_with_checkpoint_requires_all_actionable_rows_before_clearing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, result_kind: str
+) -> None:
+    from keeper_manifest.core.checkpoint import ApplyCheckpoint
+    from keeper_manifest.core.interfaces import VerifiedOutcome
+
+    provider = _provider(monkeypatch)
+    checkpoint = ApplyCheckpoint.load_or_create(str(tmp_path / "m.yaml"), "km15-r3")
+    assert checkpoint.record_outcome(VerifiedOutcome("prior", "P", "update"))
+    old_bytes = checkpoint._path.read_bytes()
+    changes = [
+        Change(ChangeKind.UPDATE, uid, "gateway_ha_cluster", uid) for uid in ("ha.one", "ha.two")
+    ]
+    results = [] if result_kind == "empty" else [VerifiedOutcome("ha.one", "K1", "update")]
+    if result_kind == "conflict":
+        results.append(ApplyOutcome("ha.two", "K2", "conflict"))
+    elif result_kind == "skipped":
+        results.append(ApplyOutcome("ha.two", "K2", "noop", {"skipped": "skip"}))
+
+    try:
+        with pytest.raises(CapabilityError):
+            provider._apply_with_checkpoint(
+                lambda plan, *, dry_run: results,
+                _plan(*changes),
+                dry_run=False,
+                checkpoint=checkpoint,
+            )
+    finally:
+        assert checkpoint._path.exists(), "incomplete live results must preserve prior progress"
+        assert checkpoint._path.read_bytes() == old_bytes
+
+
+@pytest.mark.parametrize("completion", ["empty", "noop", "resume", "verified", "legacy"])
+def test_km15_r3_apply_with_checkpoint_healthy_completion_controls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, completion: str
+) -> None:
+    from keeper_manifest.core.checkpoint import ApplyCheckpoint
+    from keeper_manifest.core.interfaces import VerifiedOutcome
+
+    provider = _provider(monkeypatch)
+    checkpoint = ApplyCheckpoint.load_or_create(str(tmp_path / "m.yaml"), "km15-r3")
+    assert checkpoint.record_outcome(VerifiedOutcome("prior", "P", "update"))
+    changes = [
+        Change(ChangeKind.UPDATE, uid, "gateway_ha_cluster", uid) for uid in ("ha.one", "ha.two")
+    ]
+    if completion == "empty":
+        changes, results = [], []
+    elif completion == "noop":
+        changes = [Change(ChangeKind.NOOP, "ha.one", "gateway_ha_cluster", "Unchanged")]
+        results = [ApplyOutcome("ha.one", "K1", "noop")]
+    else:
+        outcome_type = ApplyOutcome if completion == "legacy" else VerifiedOutcome
+        results = [
+            outcome_type(uid, keeper_uid, "update")
+            for uid, keeper_uid in (("ha.one", "K1"), ("ha.two", "K2"))
+        ]
+        if completion == "resume":
+            assert checkpoint.record_outcome(VerifiedOutcome("ha.one", "K1", "update"))
+            assert checkpoint.is_applied("ha.one")
+            results[0] = ApplyOutcome("ha.one", "K1", "noop", {"skipped": "already_applied"})
+
+    actual = provider._apply_with_checkpoint(
+        lambda plan, *, dry_run, checkpoint: results,
+        _plan(*changes),
+        dry_run=False,
+        checkpoint=checkpoint,
+    )
+
+    assert actual is results
+    assert not checkpoint._path.exists()
+
+
 def test_bug17_import_uses_extend_for_existing_gateway(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -233,3 +425,1070 @@ def test_bug17_import_uses_extend_for_existing_gateway(
 
     assert any(call[:5] == ["pam", "project", "extend", "--config", "Config One"] for call in calls)
     assert not any(call[:3] == ["pam", "project", "import"] for call in calls)
+
+
+def test_p3a_pam_session_forwarding_and_nonblind_resume(tmp_path, monkeypatch):
+    from tests.test_checkpoint import _p3a_bind_session_if_available
+
+    provider = _provider(monkeypatch)
+    provider._manifest_name = "pam-apply"
+    provider._manifest_source = {"schema": "gateway-ha.v1"}
+    source = tmp_path / "pam.yaml"
+    source.write_text("schema: gateway-ha.v1\nname: pam-apply\n")
+    session = _p3a_bind_session_if_available(provider, source, "gateway-ha:clusters")
+    reached = []
+
+    def pilot(plan, *, dry_run, checkpoint=None):
+        reached.append(True)
+        assert checkpoint is not None
+        assert getattr(checkpoint, "journal", None) is not None, (
+            "KM16 mixin forwarded legacy membership checkpoint without journal"
+        )
+        assert provider._apply_run_session is session
+        assert not checkpoint.is_applied("cfg.1")
+        raise CapabilityError(reason="synthetic stop before remote mutation")
+
+    monkeypatch.setattr(provider, "apply_gateway_ha_plan", pilot)
+    with pytest.raises(CapabilityError, match="synthetic stop"):
+        provider.apply_plan(_plan(_pam_change()))
+    assert reached == [True]
+
+
+def test_p3a_pam_clear_never_discards_uncertain_journal(tmp_path, monkeypatch):
+    from tests.test_checkpoint import _p3a_begin, _p3a_components, _p3a_context, _p3a_journal
+
+    journal, source, digest = _p3a_journal(tmp_path)
+    operation = _p3a_begin(journal)
+    journal.record_uncertain(operation, reason="interrupted")
+    session = _p3a_components()[0].ApplyRunSession(
+        journal=journal,
+        registry=None,
+        source_path=source,
+        source_digest=digest,
+        context=_p3a_context(),
+        family="keeper-vault:records",
+    )
+    provider = _provider(monkeypatch)
+    provider._apply_run_session = session
+    checkpoint = session.checkpoint
+    # Empty current result cannot clear an unresolved prior operation.
+    try:
+        provider._apply_with_checkpoint(
+            lambda plan, **kw: [], _plan(), dry_run=False, checkpoint=checkpoint
+        )
+    except CapabilityError:
+        pass
+    import json
+
+    data = json.loads((tmp_path / "source.yaml.keeper-manifest-journal").read_bytes())
+    assert any(e["operation_id"] == operation and e["phase"] == "uncertain" for e in data["events"])
+    assert not any(run["status"] == "complete" for run in data["runs"])
+
+
+def test_p3a_pam_bootstrap_and_row_intent_before_side_effect(tmp_path, monkeypatch):
+    from tests.test_checkpoint import _p3a_bind_session_if_available, _p3a_r3_phases
+
+    provider = _provider(monkeypatch)
+    provider._manifest_name = "pam-apply"
+    source = tmp_path / "pam.yaml"
+    source.write_text("version: '1'\nname: pam-apply\n")
+    session = _p3a_bind_session_if_available(provider, source, "keeper-pam:gateways")
+    journal = source.with_name(source.name + ".keeper-manifest-journal")
+    state = source.with_name(source.name + ".keeper-manifest-state")
+    before_journal = journal.read_bytes()
+    before_state = state.read_bytes() if state.exists() else None
+    before_registry = dict(session.registry.mappings)
+    calls = []
+    monkeypatch.setattr(provider, "_ksm_app_rows", lambda: [])
+
+    def create_app(name):
+        calls.append("app")
+        return "APP1"
+
+    def create_gateway(*args, **kwargs):
+        calls.append("gateway")
+        return "token/config-is-not-controller-uid"
+
+    monkeypatch.setattr(provider, "_create_ksm_app", create_app)
+    monkeypatch.setattr(provider, "_pam_gateway_new", create_gateway)
+    change = _gateway_change()
+    # Pinned --config-init b64 returns token/config, never a controller UID.
+    # No stable native ownership binding exists for a durable CREATE here.
+    with pytest.raises(CapabilityError, match="stable UID ownership contract"):
+        provider._apply_gateway_lifecycle_changes(_plan(change), [change], dry_run=False)
+    assert calls == []
+    assert journal.read_bytes() == before_journal
+    assert (state.read_bytes() if state.exists() else None) == before_state
+    assert session.registry.mappings == before_registry
+    assert _p3a_r3_phases(session) == []
+
+
+def test_p3a_pam_project_import_persists_every_row_before_bootstrap(tmp_path, monkeypatch):
+    from tests.test_checkpoint import _p3a_assert_intent, _p3a_bind_session_if_available
+
+    provider = _provider(monkeypatch)
+    provider._manifest_name = "pam-apply"
+    source = tmp_path / "project.yaml"
+    source.write_text("version: '1'\nname: pam-apply\n")
+    _p3a_bind_session_if_available(provider, source, "keeper-pam:resources")
+    handler = provider._pam_core_handler()
+    monkeypatch.setattr(provider, "_pam_core_handler", lambda: handler)
+    machine = Change(
+        ChangeKind.CREATE,
+        "machine.1",
+        "pamMachine",
+        "Machine",
+        after={"type": "pamMachine", "title": "Machine", "host": "synthetic.example"},
+    )
+    reached = []
+
+    def import_transport(plan, changes, **kwargs):
+        _p3a_assert_intent(source, "cfg.1")
+        _p3a_assert_intent(source, "machine.1")
+        reached.append(True)
+        raise KeyboardInterrupt("synthetic stop before project bootstrap/import")
+
+    monkeypatch.setattr(handler, "_apply_pam_import_or_extend", import_transport)
+    with pytest.raises(KeyboardInterrupt):
+        provider.apply_plan(_plan(_pam_change(), machine))
+    assert reached == [True]
+
+
+def test_p3a_dispatch_binds_resolved_mc_context_before_pilot_effect(tmp_path):
+    from types import SimpleNamespace
+
+    import click
+
+    from keeper_manifest.cli._dispatch.apply_runner import _dispatch_apply_plan
+    from keeper_manifest.core.apply_state import ApplyStateRegistry
+    from keeper_manifest.core.capabilities import DISPATCH_ATTR_TO_FAMILY
+    from keeper_manifest.core.checkpoint import ApplyRunSession
+    from keeper_manifest.core.interfaces import ContextIdentity
+    from keeper_manifest.core.manifest import load_declarative_manifest
+    from tests.test_checkpoint import _p3a_context, _p3a_journal
+
+    source = tmp_path / "source.yaml"
+    source.write_text(
+        "schema: keeper-ksm.v1\ntarget_mc: '42'\napps:\n  - uid_ref: app\n    name: App\n"
+    )
+    journal, source, digest = _p3a_journal(tmp_path)
+    typed = load_declarative_manifest(source)
+    params = SimpleNamespace(
+        account_uid="ACCOUNT",
+        enterprise_id="ROOT",
+        user="login",
+        rest_context=SimpleNamespace(server_base="https://synthetic-keeper.example"),
+    )
+    entered = []
+
+    class Native:
+        _folder_uid = "FOLDER"
+
+        def _get_keeper_params(self):
+            return params
+
+        def _context_identity_for_params(self, active=None):
+            return ContextIdentity(
+                provider="commander:synthetic-instance",
+                principal="login",
+                tenant_id=params.enterprise_id,
+                target_mc="42" if params.enterprise_id == "42" else "",
+                folder_uid="FOLDER",
+            )
+
+        def _with_mc_context(self, target, operation):
+            assert str(target) == "42"
+            old = params.enterprise_id
+            params.enterprise_id = "42"
+            try:
+                return operation()
+            finally:
+                params.enterprise_id = old
+
+        def apply_ksm_plan(self, plan, *, dry_run=False, manifest=None):
+            assert self._apply_run_session.context.tenant_id == "42"
+            assert self._apply_run_session.context.target_mc == "42"
+            entered.append(True)
+            raise KeyboardInterrupt("synthetic stop before MC pilot effect")
+
+    provider = Native()
+    bundle = SimpleNamespace(**{key: None for key in DISPATCH_ATTR_TO_FAMILY})
+    bundle.ksm, bundle.manifest_name = typed, "source"
+    parent = ApplyRunSession(
+        journal, ApplyStateRegistry(), source, digest, _p3a_context(), "keeper-ksm:apps"
+    )
+    ctx = click.Context(
+        click.Command("apply"), obj={"provider": "commander", "_apply_run_session": parent}
+    )
+    selected = Plan(
+        "source",
+        [
+            Change(
+                ChangeKind.CREATE, "app", "ksm_app", "App", after={"uid_ref": "app", "name": "App"}
+            )
+        ],
+        ["app"],
+    )
+    with ctx, pytest.raises(KeyboardInterrupt):
+        _dispatch_apply_plan(
+            bundle,
+            provider,
+            selected,
+            provider_name="commander",
+            manifest_path=source,
+            dry_run=False,
+        )
+    assert entered == [True] and params.enterprise_id == "ROOT"
+    assert not hasattr(provider, "_apply_run_session")
+
+
+def _p3a_r3_project_case(tmp_path, case):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from keeper_manifest.core.diff import Change, ChangeKind
+    from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
+    from keeper_manifest.providers._commander.provider_helpers import _pilot_row
+    from keeper_manifest.providers._commander_handlers import pam_core as pam_module
+    from tests.test_checkpoint import _p3a_r3_bind
+    from tests.test_checkpoint import _p3a_r3_marker as marker
+
+    handler = pam_module.PamCoreHandler.__new__(pam_module.PamCoreHandler)
+    expected = {"type": "pamMachine", "title": "New Title", "host": "host.test", "port": "22"}
+    observed = dict(expected)
+    title = expected["title"]
+    if case == "wrong-title":
+        title = observed["title"] = "Old Title"
+    elif case == "wrong-type":
+        observed["type"] = "pamDatabase"
+    elif case == "wrong-host":
+        observed["host"] = "different.test"
+    elif case == "normalized-port-and-refs":
+        # Keep the semantic scalar normalization control schema-valid. Native
+        # configuration membership is covered by the typed R4 relation cases.
+        observed.update(port=22)
+    row = LiveRecord(
+        "PAM1", title, observed["type"], "FOLDER", observed, marker("machine", "pamMachine")
+    )
+    handler._discover = lambda: [row]
+    handler._get_keeper_params = lambda: SimpleNamespace()
+    handler._journal_manifest_name = "probe"
+    session = _p3a_r3_bind(handler, tmp_path, "keeper-pam:resources")
+    change = Change(
+        ChangeKind.UPDATE,
+        "machine",
+        "pamMachine",
+        "New Title",
+        keeper_uid="PAM1",
+        before={"title": "Old Title"},
+        after=expected,
+    )
+    results = []
+    error = None
+    with patch.object(
+        pam_module, "keeper_api_module", return_value=SimpleNamespace(sync_down=lambda p: None)
+    ):
+
+        def observer(c, r):
+            return handler._observe_project_row(c, r, session=session)
+
+        try:
+            with _pilot_row(handler, change, results, dry_run=False, observer=observer):
+                results.append(
+                    ApplyOutcome(
+                        "machine",
+                        "PAM1",
+                        "update",
+                        {
+                            "marker_written": case == "healthy",
+                            "reason": "record not found after apply" if case != "healthy" else "",
+                        },
+                    )
+                )
+        except Exception as exc:
+            error = str(exc)
+    return error, results, session
+
+
+@pytest.mark.parametrize("case", ["wrong-title", "wrong-type"])
+def test_p3a_r3_project_verification_requires_requested_title_and_native_type(tmp_path, case):
+    from tests.test_checkpoint import _p3a_r3_phases
+
+    error, results, session = _p3a_r3_project_case(tmp_path, case)
+    assert "verified" not in _p3a_r3_phases(session), (
+        "owned prior UID hid requested title/type mismatch"
+    )
+    assert error and results[-1].verification_state != "verified"
+
+
+@pytest.mark.parametrize("case", ["healthy", "wrong-host", "normalized-port-and-refs"])
+def test_p3a_r3_project_matching_and_wrong_host_controls(tmp_path, case):
+    from tests.test_checkpoint import _p3a_r3_phases
+
+    error, results, session = _p3a_r3_project_case(tmp_path, case)
+    if case in {"healthy", "normalized-port-and-refs"}:
+        assert error is None and results[-1].verification_state == "verified"
+        assert _p3a_r3_phases(session) == ["intent", "returned", "verified"]
+    else:
+        assert error and _p3a_r3_phases(session)[-1] == "uncertain"
+
+
+def _p3a_ag_pam(rows, effects, **overrides):
+    import inspect
+
+    from keeper_manifest.providers._commander_handlers import pam_core as pam_module
+    from tests.test_checkpoint import _p3a_r3_unavailable as unavailable
+
+    kwargs = {key: unavailable for key in inspect.signature(pam_module.PamCoreHandler).parameters}
+    kwargs.update(
+        get_apply_manifest_path=lambda: None,
+        get_manifest_source=lambda: {},
+        manifest_source_is_ai_agent=lambda *a: False,
+        manifest_source_is_nhi=lambda *a: False,
+        detect_unsupported_capabilities=lambda *a, **k: [],
+        rotation_apply_is_enabled=lambda: False,
+        ensure_keepercommander_version_for_apply=lambda: None,
+        discover=lambda: list(rows),
+        run_cmd=lambda args: effects.append(args) or "",
+    )
+    kwargs.update(overrides)
+    h = pam_module.PamCoreHandler(**kwargs)
+    h._journal_manifest_name = "probe"
+    return h
+
+
+@pytest.mark.parametrize("absent", [True, False])
+def test_p3a_ag03_effect_requires_postcondition(tmp_path, monkeypatch, absent):
+    from types import SimpleNamespace
+
+    from keeper_manifest.core import Change, ChangeKind, Plan
+    from keeper_manifest.core.interfaces import LiveRecord
+    from keeper_manifest.providers._commander_handlers import pam_core
+    from tests.test_checkpoint import _p3a_r3_attempt, _p3a_r3_bind, _p3a_r3_marker, _p3a_r3_phases
+
+    rows = [
+        LiveRecord(
+            "PAM1",
+            "Machine",
+            "pamMachine",
+            "FOLDER",
+            {"title": "Machine"},
+            _p3a_r3_marker("machine", "pamMachine"),
+        )
+    ]
+    effects, cache = [], {"PAM1": {"record_uid": "PAM1"}}
+    params = SimpleNamespace(record_cache=cache)
+    monkeypatch.setattr(
+        pam_core, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+
+    def remove(argv):
+        assert argv == ["rm", "--force", "PAM1"]
+        effects.append(argv)
+        if absent:
+            rows.clear()
+            cache.clear()
+        return ""
+
+    h = _p3a_ag_pam(rows, effects, run_cmd=remove, get_keeper_params=lambda: params)
+    session = _p3a_r3_bind(h, tmp_path, "keeper-pam:resources")
+    change = Change(
+        ChangeKind.DELETE,
+        "machine",
+        "pamMachine",
+        "Machine",
+        keeper_uid="PAM1",
+        before={"title": "Machine"},
+    )
+    result = _p3a_r3_attempt(lambda: h.apply_plan(Plan("probe", [change], ["machine"])))
+    assert len(effects) == 1
+    if absent:
+        assert result["returned"], result
+        assert result["value"][0].verification_state == "verified"
+        assert _p3a_r3_phases(session) == ["intent", "returned", "verified"]
+    else:
+        assert not result["returned"] and _p3a_r3_phases(session)[-1] == "uncertain"
+
+
+@pytest.mark.parametrize("case", ["create", "noop-update", "name-delete", "bound-delete"])
+def test_p3a_ag04_gateway_uid_and_noop(tmp_path, case):
+    from keeper_manifest.core import Change, ChangeKind, Plan
+    from tests.test_checkpoint import _p3a_r3_attempt, _p3a_r3_bind, _p3a_r3_phases
+
+    rows = [] if case == "create" else [{"gateway_uid": "GW1", "gateway_name": "edge"}]
+    effects = []
+
+    def new(name, app, **kwargs):
+        effects.append("gateway")
+        rows.append({"gateway_uid": "GW1", "gateway_name": name})
+        return "ONE_TIME_TOKEN"
+
+    def remove(uid):
+        effects.append(uid)
+        rows.clear()
+        return ""
+
+    h = _p3a_ag_pam(
+        [],
+        effects,
+        pam_gateway_rows=lambda: list(rows),
+        ksm_app_rows=lambda: [],
+        create_ksm_app=lambda name: effects.append("app") or "APP1",
+        pam_gateway_new=new,
+        pam_gateway_remove=remove,
+        invalidate_pam_gateway_rows_cache=lambda: None,
+    )
+    if case == "create":
+        change = Change(
+            ChangeKind.CREATE,
+            "gateway",
+            "gateway",
+            "edge",
+            after={"name": "edge", "ksm_application_name": "app", "mode": "create"},
+        )
+    elif case == "noop-update":
+        change = Change(ChangeKind.UPDATE, "gateway", "gateway", "edge", keeper_uid="GW1", after={})
+    else:
+        change = Change(
+            ChangeKind.DELETE,
+            "gateway",
+            "gateway",
+            "edge",
+            keeper_uid="GW1" if case == "bound-delete" else None,
+            before={"name": "edge"},
+        )
+    session = _p3a_r3_bind(h, tmp_path, "keeper-pam:gateways")
+    result = _p3a_r3_attempt(
+        lambda: h.apply_gateway_lifecycle_changes(
+            Plan("probe", [change], ["gateway"]), [change], dry_run=False
+        )
+    )
+    if case == "bound-delete":
+        assert result["returned"] and effects == ["GW1"], result
+        assert _p3a_r3_phases(session) == ["intent", "returned", "verified"]
+    elif case == "noop-update":
+        assert result["returned"] and result["value"][0].action == "noop", result
+        assert not effects and _p3a_r3_phases(session) == []
+    else:
+        assert not result["returned"] and effects == [], result
+        assert _p3a_r3_phases(session) == []
+
+
+def _p3a_sec_r4_pam_session(provider, params, tmp_path, family):
+    import hashlib
+
+    from keeper_manifest.core.apply_state import ApplyStateRegistry
+    from keeper_manifest.core.checkpoint import ApplyRunSession, RunJournal
+    from keeper_manifest.providers._commander.provider_helpers import _durable_context_for_provider
+
+    provider._manifest_name, provider._folder_uid, provider._session_generation = (
+        "probe",
+        "FOLDER",
+        0,
+    )
+    provider._keeper_params = params
+    provider._get_keeper_params = lambda: params
+    provider._with_keeper_session_refresh = lambda fn: fn()
+    source = tmp_path / "source.yaml"
+    source.write_text("version: '1'\nname: probe\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    session = ApplyRunSession(
+        RunJournal.open(source, digest),
+        ApplyStateRegistry(),
+        source,
+        digest,
+        _durable_context_for_provider(provider),
+        family,
+        runtime_context=provider._context_identity_for_params(params),
+        _identity_resolver=lambda: _durable_context_for_provider(provider),
+        _runtime_resolver=lambda: provider._context_identity_for_params(params),
+    )
+    session.registry = session.registry.for_scope(session.context, family)
+    provider._apply_run_session = session
+    return session
+
+
+def _p3a_sec_r4_gateway_cache(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+
+    from keepercommander import api as native_api
+    from keepercommander import utils
+    from keepercommander.commands import discoveryrotation as native
+    from keepercommander.commands.pam import gateway_helper
+    from keepercommander.params import KeeperParams
+    from keepercommander.proto import pam_pb2
+
+    provider = _provider(monkeypatch)
+    provider._manifest_source = {"version": "1", "name": "probe"}
+    params = KeeperParams()
+    params.account_uid = "synthetic-account"
+    params.rest_context.server_base = "https://synthetic.invalid/api/rest/"
+    session = _p3a_sec_r4_pam_session(provider, params, tmp_path, "keeper-pam:gateways")
+    uid_bytes, app_bytes = b"0123456789abcdef", b"fedcba9876543210"  # pragma: allowlist secret
+    uid = utils.base64_url_encode(uid_bytes)
+    state = {
+        "outage_reads": 0,
+        "rows": [
+            pam_pb2.PAMController(
+                controllerUid=uid_bytes, controllerName="Old", applicationUid=app_bytes
+            )
+        ],
+        "calls": [],
+        "writes": [],
+    }
+
+    def rest(active, request, endpoint, **kwargs):
+        assert active is params
+        state["calls"].append(endpoint)
+        if endpoint == "pam/get_controllers":
+            if case == "post-outage" and state["writes"]:
+                state["outage_reads"] += 1
+                raise CapabilityError(reason="synthetic readback unavailable")
+            return pam_pb2.PAMControllersResponse(controllers=state["rows"])
+        state["writes"].append(endpoint)
+        if endpoint == "pam/modify_controller":
+            assert request.controllerUid == uid_bytes
+            if case != "no-effect":
+                state["rows"] = [
+                    pam_pb2.PAMController(
+                        controllerUid=uid_bytes,
+                        controllerName=request.controllerName,
+                        applicationUid=app_bytes,
+                    )
+                ]
+            return None
+        if endpoint == "pam/remove_controller":
+            assert request.uid == uid_bytes
+            state["rows"] = []
+            return pam_pb2.PAMRemoveControllerResponse()
+        raise AssertionError("Unexpected native endpoint: " + endpoint)
+
+    def command(argv):
+        assert argv == ["pam", "gateway", "list", "--format", "json"]
+        return native.PAMGatewayListCommand().execute(params, format="json")
+
+    monkeypatch.setattr(native_api, "communicate_rest", rest)
+    monkeypatch.setattr(native_api, "sync_down", lambda p: None)
+    monkeypatch.setattr(
+        native, "router_get_connected_gateways", lambda *a, **k: SimpleNamespace(controllers=[])
+    )
+    monkeypatch.setattr(
+        native.router_helper, "get_router_url", lambda *a, **k: "https://synthetic.invalid"
+    )
+    monkeypatch.setattr(
+        native.KSMCommand, "get_ksm_app_display_info", lambda *a, **k: ("App", True, "App")
+    )
+    monkeypatch.setattr(native, "ensure_gateway_management_allowed", lambda *a, **k: True)
+    monkeypatch.setattr(provider, "_run_cmd", command)
+    gateway_helper.invalidate_gateway_cache()
+    try:
+        assert provider._pam_gateway_rows()[0]["gateway_uid"] == uid
+        if case == "warm-stale":
+            state["rows"][0].controllerName = "New"
+        desired = "Old" if case == "already-desired" else "New"
+        kind = ChangeKind.DELETE if case == "delete" else ChangeKind.UPDATE
+        change = Change(
+            kind,
+            "gateway.main",
+            "gateway",
+            "Old",
+            keeper_uid=uid,
+            before={"name": "Old"},
+            after={"name": desired} if kind is ChangeKind.UPDATE else {},
+        )
+        error, outcomes = None, []
+        try:
+            outcomes = provider.apply_plan(Plan("probe", [change], ["gateway.main"]))
+        except CapabilityError as exc:
+            error = str(exc)
+        return state, session, outcomes, error
+    finally:
+        gateway_helper.invalidate_gateway_cache()
+
+
+@pytest.mark.parametrize("case", ["update", "delete", "warm-stale"])
+def test_p3a_sec_r4_02_provider_gateway_reads_fresh_before_and_after(tmp_path, monkeypatch, case):
+    state, session, outcomes, error = _p3a_sec_r4_gateway_cache(tmp_path, monkeypatch, case)
+    assert state["writes"], "native mutation was not reached"
+    assert state["calls"].count("pam/get_controllers") >= 3, (
+        "P3A-SEC-02: warm provider/SDK caches replaced fresh pre/post native observations",
+        state,
+    )
+    assert error is None and outcomes[-1].verification_state == "verified", error
+    assert session.journal._data["events"][-1]["phase"] == "verified"
+    if case == "delete":
+        assert state["rows"] == [] and not session.registry.mappings
+    else:
+        assert state["rows"][0].controllerName == "New" and session.registry.mappings
+
+
+@pytest.mark.parametrize("case", ["already-desired", "no-effect", "post-outage"])
+def test_p3a_sec_r4_02_native_gateway_controls(tmp_path, monkeypatch, case):
+    state, session, outcomes, error = _p3a_sec_r4_gateway_cache(tmp_path, monkeypatch, case)
+    phases = [e["phase"] for e in session.journal._data["events"]]
+    if case == "already-desired":
+        assert error is None and outcomes[-1].verification_state == "verified"
+        assert state["rows"][0].controllerName == "Old"
+    else:
+        assert error and "verified" not in phases and phases[-1] == "uncertain"
+        assert not session.registry.mappings
+        if case == "post-outage":
+            assert state["outage_reads"] > 0, (
+                "P3A-SEC-02: cached postread never attempted authoritative outage readback"
+            )
+
+
+def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_update=False):
+    import importlib
+    import json
+    from types import SimpleNamespace
+
+    from keepercommander import api as native_api
+    from keepercommander import utils, vault
+    from keepercommander.commands import discoveryrotation as native_commands
+    from keepercommander.commands.pam import config_helper, gateway_helper
+    from keepercommander.commands.pam.config_facades import PamConfigurationRecordFacade
+    from keepercommander.keeper_dag import EdgeType
+    from keepercommander.params import KeeperParams
+    from keepercommander.proto import pam_pb2
+
+    from keeper_manifest.core.interfaces import LiveRecord
+    from keeper_manifest.core.manifest import load_declarative_manifest_string
+    from keeper_manifest.core.metadata import encode_marker
+    from keeper_manifest.core.models import (
+        Manifest,
+        PamConfigurationLocal,
+        PamConfigurationReference,
+        PamMachine,
+    )
+    from keeper_manifest.core.schema import validate_manifest
+
+    graph_module = importlib.import_module(
+        "keepercommander.commands.tunnel.port_forward.TunnelGraph"
+    )
+    tunnel_helpers = importlib.import_module(
+        "keepercommander.commands.tunnel.port_forward.tunnel_helpers"
+    )
+    provider = _provider(monkeypatch)
+    params = KeeperParams()
+    params.account_uid, params.user = "synthetic-account", "offline"
+    params.rest_context.server_base = "https://synthetic.invalid/api/rest/"
+    session = _p3a_sec_r4_pam_session(
+        provider,
+        params,
+        tmp_path,
+        "keeper-pam:configs" if relation == "configuration" else "keeper-pam:resources",
+    )
+    config_uid, resource_uid, gateway_uid, foreign_uid = [
+        utils.base64_url_encode(bytes([i]) * 16) for i in (31, 32, 33, 34)
+    ]
+    state = {"effects": [], "reads": [], "post": False}
+
+    def graph_load(dag, *args, **kwargs):
+        state["reads"].append(("dag", dag.uid, state["post"]))
+        assert dag.conn.params is params and dag.uid == config_uid
+        if case == "missing-graph":
+            return None
+        if case in {"failed-read", "known-unavailable"}:
+            raise CapabilityError(reason="synthetic DAG read unavailable")
+        config = dag.add_vertex(uid=config_uid)
+        resource = dag.add_vertex(uid=resource_uid)
+        if case not in {"wrong-relation", "missing-link"}:
+            resource.belongs_to(config, EdgeType.LINK)
+        elif case == "wrong-relation":
+            foreign = dag.add_vertex(uid=foreign_uid)
+            resource.belongs_to(foreign, EdgeType.LINK)
+        return None
+
+    def tokens(active):
+        assert active is params
+        if case == "known-unavailable":
+            raise CapabilityError(reason="synthetic native relationship authority unavailable")
+        return b"synthetic-session", b"synthetic-transmission", b"0" * 32
+
+    monkeypatch.setattr(graph_module.DAG, "load", graph_load)
+    monkeypatch.setattr(
+        tunnel_helpers,
+        "get_config_uid",
+        lambda *a: (_ for _ in ()).throw(AssertionError("must use expected config is_config=True")),
+    )
+    monkeypatch.setattr(tunnel_helpers, "get_keeper_tokens", tokens)
+    monkeypatch.setattr(graph_module, "get_config_uid", tunnel_helpers.get_config_uid)
+    record = vault.TypedRecord()
+    record.record_uid, record.type_name, record.title = (
+        config_uid,
+        "pamNetworkConfiguration",
+        "Config",
+    )
+    record.fields = [
+        vault.TypedField.new_field(
+            "pamResources",
+            [
+                {
+                    "controllerUid": foreign_uid
+                    if case == "wrong-relation"
+                    else ""
+                    if case == "missing-controller"
+                    else gateway_uid,
+                    "folderUid": "FOLDER",
+                    "resourceRef": [],
+                }
+            ],
+        )
+    ]
+    facade = PamConfigurationRecordFacade()
+    facade.record = record
+
+    def rest(active, request, endpoint, **kwargs):
+        assert active is params
+        if endpoint == "pam/get_controllers":
+            state["reads"].append(("gateway-list", gateway_uid, state["post"]))
+            return pam_pb2.PAMControllersResponse(
+                controllers=[
+                    pam_pb2.PAMController(
+                        controllerUid=utils.base64_url_decode(gateway_uid),
+                        controllerName="Gateway",
+                        applicationUid=b"a" * 16,
+                    )
+                ]
+            )
+        assert endpoint == "pam/get_configuration_controller"
+        assert request.uid == utils.base64_url_decode(config_uid)
+        state["reads"].append(("controller", config_uid, state["post"]))
+        if case in {"known-unavailable", "failed-read"}:
+            raise CapabilityError(reason="synthetic controller endpoint unavailable")
+        value = facade.controller_uid
+        return pam_pb2.PAMController(controllerUid=utils.base64_url_decode(value) if value else b"")
+
+    monkeypatch.setattr(native_api, "communicate_rest", rest)
+    monkeypatch.setattr(native_api, "sync_down", lambda active, **kw: None)
+    monkeypatch.setattr(native_api, "query_enterprise", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        native_commands,
+        "router_get_connected_gateways",
+        lambda *a, **kw: SimpleNamespace(controllers=[]),
+    )
+    monkeypatch.setattr(
+        native_commands.router_helper,
+        "get_router_url",
+        lambda *a, **kw: "https://synthetic.invalid",
+    )
+    monkeypatch.setattr(
+        native_commands.KSMCommand,
+        "get_ksm_app_display_info",
+        lambda *a, **kw: ("App", True, "App"),
+    )
+    monkeypatch.setattr(native_commands, "ensure_gateway_management_allowed", lambda *a, **kw: True)
+    gateway_helper.invalidate_gateway_cache()
+
+    def load_record(active, uid):
+        assert active is params
+        if uid == config_uid:
+            state["reads"].append(("controller-facade", uid, state["post"]))
+            return None if case in {"known-unavailable", "failed-read"} else record
+        return None
+
+    monkeypatch.setattr(vault.KeeperRecord, "load", staticmethod(load_record))
+    # Calibrate actual native readers independently of the desired-derived discover row.
+    if relation == "resource":
+        tdag = graph_module.TunnelDAG(
+            params, b"s", b"t", config_uid, is_config=True, transmission_key=b"0" * 32
+        )
+        authoritative = bool(tdag.resource_belongs_to_config(resource_uid))
+        assert authoritative is (
+            case
+            not in {
+                "wrong-relation",
+                "missing-link",
+                "missing-graph",
+                "failed-read",
+                "known-unavailable",
+            }
+        )
+    else:
+        assert facade.resource_ref == []  # Legacy refs cannot prove membership.
+        if case not in {"known-unavailable", "failed-read"}:
+            response = config_helper.configuration_controller_get(
+                params, utils.base64_url_decode(config_uid)
+            )
+            assert response.controllerUid == (
+                utils.base64_url_decode(facade.controller_uid) if facade.controller_uid else b""
+            )
+    expected = {
+        "uid_ref": "machine.main",
+        "type": "pamMachine",
+        "title": "Machine",
+        "host": "host.test",
+        "pam_configuration_uid_ref": "config.main",
+    }
+    resource_type, uid, ref = "pamMachine", resource_uid, "machine.main"
+    if relation == "configuration":
+        expected = {
+            "uid_ref": "config.main",
+            "title": "Config",
+            "environment": "local",
+            "gateway_uid_ref": "gateway.main",
+        }
+        resource_type, uid, ref = "pam_configuration", config_uid, "config.main"
+    observed = {k: v for k, v in expected.items() if not k.endswith("_uid_ref")}
+    if case == "wrong-scalar":
+        observed["host"] = "wrong.test"
+    row = LiveRecord(
+        uid,
+        expected["title"],
+        resource_type,
+        "FOLDER",
+        observed,
+        encode_marker(
+            uid_ref=ref,
+            manifest="foreign" if case == "wrong-owner" else "probe",
+            resource_type=resource_type,
+        ),
+    )
+    provider._manifest_source = {
+        "version": "1",
+        "name": "probe",
+        "gateways": [
+            {
+                "uid_ref": "gateway.main",
+                "name": "Gateway",
+                "mode": "reference_existing",
+                "keeper_uid": gateway_uid,
+            }
+        ],
+        "pam_configurations": [
+            {
+                "uid_ref": "config.main",
+                "title": "Config",
+                "mode": "reference_existing",
+                "keeper_uid": config_uid,
+            }
+            if relation == "resource"
+            else dict(expected)
+        ],
+        "resources": [expected] if relation == "resource" else [],
+    }
+    if case == "local-colon-ref":
+        if relation == "resource":
+            provider._manifest_source["pam_configurations"][0]["uid_ref"] = "config:main"
+            expected["pam_configuration_uid_ref"] = "config:main"
+        else:
+            provider._manifest_source["gateways"][0]["uid_ref"] = "gateway:main"
+            expected["gateway_uid_ref"] = "gateway:main"
+            provider._manifest_source["pam_configurations"][0]["gateway_uid_ref"] = "gateway:main"
+    assert validate_manifest(provider._manifest_source) == "pam-environment.v1"
+    typed = load_declarative_manifest_string(json.dumps(provider._manifest_source), suffix=".json")
+    assert isinstance(typed, Manifest)
+    configuration = typed.pam_configurations[0]
+    if relation == "resource":
+        assert isinstance(configuration, PamConfigurationReference)
+        assert configuration.keeper_uid == config_uid and not hasattr(
+            configuration, "gateway_uid_ref"
+        )
+        assert isinstance(typed.resources[0], PamMachine)
+        assert typed.resources[0].pam_configuration_uid_ref == configuration.uid_ref
+    else:
+        assert isinstance(configuration, PamConfigurationLocal)
+        assert configuration.gateway_uid_ref == typed.gateways[0].uid_ref
+        assert "mode" not in provider._manifest_source["pam_configurations"][0]
+        assert "keeper_uid" not in provider._manifest_source["pam_configurations"][0]
+    state["typed_schema_valid"] = True
+    state["typed_configuration"] = type(configuration).__name__
+    state["validated_manifest"] = json.loads(json.dumps(provider._manifest_source))
+    monkeypatch.setattr(provider, "discover", lambda: [row])
+    monkeypatch.setattr(provider, "_resolve_project_resources_folder", lambda project: "FOLDER")
+    monkeypatch.setattr(
+        provider, "_pam_apply_manifest_shared_folder_permissions", lambda **kw: None
+    )
+    monkeypatch.setattr(provider, "_write_marker", lambda *a, **kw: None)
+    for name in (
+        "_apply_rotation_settings",
+        "_apply_rotation_scripts",
+        "_apply_resource_attachments",
+        "_apply_pam_user_saas_plugins",
+    ):
+        monkeypatch.setattr(provider, name, lambda *a, **kw: [])
+    monkeypatch.setattr(
+        provider,
+        "_resolve_pam_config_by_keeper_uid",
+        lambda uid: {
+            "config_uid": config_uid,
+            "config_name": "Config",
+            "existing_resources_folder_title": "Resources",
+            "existing_users_folder_title": "Users",
+            "existing_resources_folder_uid": "FOLDER",
+            "existing_users_folder_uid": "USERS",
+            "app_uid": "APP_UID",
+        },
+    )
+    monkeypatch.setattr(
+        provider,
+        "_pam_config_rows",
+        # This table resolves identity only; controller authority must come from
+        # the fresh exact-UID facade or native endpoint configured above.
+        lambda: [{"config_uid": config_uid, "config_name": "Config"}],
+    )
+
+    # This fixture supplies one authenticated params object throughout; a folder
+    # scaffold lookup cannot perform a login or replace that synthetic session.
+    monkeypatch.setattr(provider, "_invalidate_keeper_params", lambda: None)
+    monkeypatch.setattr(
+        provider,
+        "_ensure_reference_project_scaffold",
+        lambda **kw: {
+            "resources_uid": "FOLDER",
+            "users_uid": "USERS",
+            "resources_name": "Resources",
+            "users_name": "Users",
+        },
+    )
+
+    def command(argv):
+        if argv == ["pam", "gateway", "list", "--format", "json"]:
+            return native_commands.PAMGatewayListCommand().execute(params, format="json")
+        assert argv[:3] in (["pam", "project", "extend"], ["pam", "project", "import"]), argv
+        state["effects"].append(list(argv))
+        if "--file" in argv:
+            payload = json.loads(
+                __import__("pathlib").Path(argv[argv.index("--file") + 1]).read_text()
+            )
+            assert isinstance(payload, dict)
+        state["post"] = True
+        return ""
+
+    monkeypatch.setattr(provider, "_run_cmd", command)
+    change_before = {"title": expected["title"]}
+    change_after = expected
+    if scalar_only_update:
+        change_before = {"host": "old.test"} if relation == "resource" else {"environment": "aws"}
+        change_after = {"host": "host.test"} if relation == "resource" else {"environment": "local"}
+        assert "pam_configuration_uid_ref" not in change_after
+        assert "gateway_uid_ref" not in change_after
+    change = Change(
+        ChangeKind.UPDATE,
+        ref,
+        resource_type,
+        expected["title"],
+        keeper_uid=uid,
+        before=change_before,
+        after=change_after,
+    )
+    error, outcomes = None, []
+    try:
+        outcomes = provider.apply_plan(Plan("probe", [change], [ref]))
+    except CapabilityError as exc:
+        error = str(exc)
+    finally:
+        gateway_helper.invalidate_gateway_cache()
+    return state, session, outcomes, error
+
+
+@pytest.mark.parametrize(
+    "relation,case",
+    [
+        ("resource", "wrong-relation"),
+        ("resource", "missing-link"),
+        ("resource", "missing-graph"),
+        ("resource", "failed-read"),
+        ("resource", "known-unavailable"),
+        ("configuration", "wrong-relation"),
+        ("configuration", "missing-controller"),
+        ("configuration", "known-unavailable"),
+    ],
+)
+def test_p3a_sec_r4_03_native_relationship_authority_required(
+    tmp_path, monkeypatch, relation, case, record_property
+):
+    state, session, outcomes, error = _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case)
+    record_property("pam_relationship", __import__("json").dumps(state, sort_keys=True))
+    phases = [e["phase"] for e in session.journal._data["events"]]
+    assert "verified" not in phases and not session.registry.mappings, (
+        "P3A-SEC-03: native requested relationship absent/unavailable but row verified",
+        relation,
+        case,
+        phases,
+    )
+    assert error
+    if case == "known-unavailable":
+        assert state["effects"] == [] and phases == []
+    elif state["effects"]:
+        assert phases[-1] == "uncertain"
+
+
+@pytest.mark.parametrize(
+    "relation,case",
+    [
+        ("resource", "healthy"),
+        ("configuration", "healthy"),
+        ("resource", "wrong-scalar"),
+        ("resource", "wrong-owner"),
+    ],
+)
+def test_p3a_sec_r4_03_native_relationship_controls(
+    tmp_path, monkeypatch, relation, case, record_property
+):
+    state, session, outcomes, error = _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case)
+    record_property("pam_relationship", __import__("json").dumps(state, sort_keys=True))
+    phases = [e["phase"] for e in session.journal._data["events"]]
+    assert state["typed_schema_valid"]
+    if case == "healthy":
+        assert error is None and outcomes[-1].verification_state == "verified", error
+        assert phases[-1] == "verified" and session.registry.mappings
+    else:
+        assert error and "verified" not in phases and not session.registry.mappings
+
+
+@pytest.mark.parametrize("relation", ["resource", "configuration"])
+def test_p3a_sec_r4_03_consumer_reads_native_relation_after_mutation(
+    tmp_path, monkeypatch, relation
+):
+    state, session, outcomes, error = _p3a_sec_r4_relation(
+        tmp_path, monkeypatch, relation, "healthy"
+    )
+    assert error is None and outcomes[-1].verification_state == "verified", error
+    accepted_readers = {"dag"} if relation == "resource" else {"controller", "controller-facade"}
+    assert any(post and reader in accepted_readers for reader, uid, post in state["reads"]), (
+        "P3A-SEC-03: verified consumer never read native relationship after mutation",
+        relation,
+    )
+
+
+@pytest.mark.parametrize("relation", ["resource", "configuration"])
+def test_p3a_sec_r4_03_schema_valid_local_colon_refs_keep_native_authority(
+    tmp_path, monkeypatch, relation
+):
+    state, session, outcomes, error = _p3a_sec_r4_relation(
+        tmp_path, monkeypatch, relation, "local-colon-ref"
+    )
+    assert state["typed_schema_valid"]
+    assert error is None and outcomes[-1].verification_state == "verified", (
+        "P3A-SEC-03: schema-valid local colon reference rejected despite native authority",
+        error,
+    )
+    assert session.journal._data["events"][-1]["phase"] == "verified"
+
+
+@pytest.mark.parametrize("relation", ["resource", "configuration"])
+def test_p3a_sec_08_scalar_only_update_mismatched_edge_returns_uncertain(
+    tmp_path, monkeypatch, relation
+):
+    state, session, outcomes, error = _p3a_sec_r4_relation(
+        tmp_path, monkeypatch, relation, "wrong-relation", scalar_only_update=True
+    )
+    phases = [e["phase"] for e in session.journal._data["events"]]
+    assert error and "verified" not in phases and not session.registry.mappings, (
+        "P3A-SEC-03/08: scalar-only UPDATE omitted _DIFF_IGNORED_FIELDS ref and skipped edge verification",
+        relation,
+        phases,
+        outcomes,
+    )
+    assert state["effects"] and phases[-1] == "uncertain"
+
+    (healthy_dir := tmp_path / "healthy").mkdir()
+    state_ok, session_ok, outcomes_ok, error_ok = _p3a_sec_r4_relation(
+        healthy_dir, monkeypatch, relation, "healthy", scalar_only_update=True
+    )
+    assert error_ok is None and outcomes_ok[-1].verification_state == "verified", error_ok
+    assert session_ok.journal._data["events"][-1]["phase"] == "verified"
+    accepted_readers = {"dag"} if relation == "resource" else {"controller", "controller-facade"}
+    assert any(post and reader in accepted_readers for reader, _, post in state_ok["reads"])

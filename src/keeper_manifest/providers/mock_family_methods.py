@@ -23,6 +23,7 @@ from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.schema import TRUST_CHAIN_FAMILY
 from keeper_manifest.providers import mock_apply_capabilities, mock_family_apply
 from keeper_manifest.providers.mock_enterprise_msp import stable_mock_uid as _stable_uid
+from keeper_manifest.providers.mock_family_state import retain_family_state
 
 
 class _MockFamilyState(Protocol):
@@ -79,6 +80,7 @@ class MockFamilyApplyMixin:
             stable_uid=_stable_uid,
         )
 
+    @retain_family_state("nhi-agent.v1")
     def apply_nhi_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate NHI capability manifest apply (offline stub for demos/tests)."""
         return mock_family_apply.apply_simple_family_plan(
@@ -88,6 +90,7 @@ class MockFamilyApplyMixin:
             family=NHI_FAMILY,
         )
 
+    @retain_family_state("ai-agent.v1")
     def apply_ai_agent_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate AI capability manifest apply (offline stub for demos/tests)."""
         return mock_family_apply.apply_simple_family_plan(
@@ -124,6 +127,7 @@ class MockFamilyApplyMixin:
             family="keeper-secrets-sync.v1",
         )
 
+    @retain_family_state("ai-act-profile.v1")
     def apply_ai_act_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``ai-act-profile.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -133,6 +137,7 @@ class MockFamilyApplyMixin:
             family="ai-act-profile.v1",
         )
 
+    @retain_family_state("keeper-ai-policy.v1")
     def apply_ai_policy_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``keeper-ai-policy.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -159,6 +164,7 @@ class MockFamilyApplyMixin:
             stable_uid=_stable_uid,
         )
 
+    @retain_family_state("ai-token.v1")
     def apply_ai_token_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``ai-token.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -168,6 +174,7 @@ class MockFamilyApplyMixin:
             family="ai-token.v1",
         )
 
+    @retain_family_state("cmmc-profile.v1")
     def apply_cmmc_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``cmmc-profile.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_mapping_report_plan(
@@ -177,6 +184,7 @@ class MockFamilyApplyMixin:
             family="cmmc-profile.v1",
         )
 
+    @retain_family_state("dora-profile.v1")
     def apply_dora_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``dora-profile.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_mapping_report_plan(
@@ -186,6 +194,7 @@ class MockFamilyApplyMixin:
             family="dora-profile.v1",
         )
 
+    @retain_family_state("pqc-policy.v1")
     def apply_pqc_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``pqc-policy.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -195,6 +204,7 @@ class MockFamilyApplyMixin:
             family="pqc-policy.v1",
         )
 
+    @retain_family_state("itsm-approval-gate.v1")
     def apply_itsm_gate_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``itsm-approval-gate.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -204,6 +214,7 @@ class MockFamilyApplyMixin:
             family="itsm-approval-gate.v1",
         )
 
+    @retain_family_state("slack-approval-gate.v1")
     def apply_slack_gate_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``slack-approval-gate.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -213,6 +224,7 @@ class MockFamilyApplyMixin:
             family="slack-approval-gate.v1",
         )
 
+    @retain_family_state("mcp-secrets-binding.v1")
     def apply_mcp_binding_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``mcp-secrets-binding.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -222,6 +234,7 @@ class MockFamilyApplyMixin:
             family="mcp-secrets-binding.v1",
         )
 
+    @retain_family_state("agentic-skill-policy.v1")
     def apply_agentic_skill_policy_plan(
         self, plan: Plan, *, dry_run: bool = False
     ) -> list[ApplyOutcome]:
@@ -233,6 +246,7 @@ class MockFamilyApplyMixin:
             family="agentic-skill-policy.v1",
         )
 
+    @retain_family_state("agent-memory-policy.v1")
     def apply_agent_memory_policy_plan(
         self, plan: Plan, *, dry_run: bool = False
     ) -> list[ApplyOutcome]:
@@ -244,6 +258,7 @@ class MockFamilyApplyMixin:
             family="agent-memory-policy.v1",
         )
 
+    @retain_family_state("mcp-server-allowlist.v1")
     def apply_mcp_allowlist_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``mcp-server-allowlist.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_agent_policy_plan(
@@ -253,6 +268,7 @@ class MockFamilyApplyMixin:
             family="mcp-server-allowlist.v1",
         )
 
+    @retain_family_state("spiffe-binding.v1")
     def apply_spiffe_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``spiffe-binding.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -271,6 +287,7 @@ class MockFamilyApplyMixin:
             family="workflow-gate.v1",
         )
 
+    @retain_family_state("ai-agent-trust-chain.v1")
     def apply_trust_chain_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate agent trust-chain capability manifest apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -291,6 +308,7 @@ class MockFamilyApplyMixin:
             family="pam-connection-profile.v1",
         )
 
+    @retain_family_state("db-access-policy.v1")
     def apply_db_access_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``db-access-policy.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -318,6 +336,7 @@ class MockFamilyApplyMixin:
             family="keeper-tunnel.v1",
         )
 
+    @retain_family_state("pipeline-ephemeral-environment.v1")
     def apply_pipeline_env_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``pipeline-ephemeral-environment.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -327,6 +346,7 @@ class MockFamilyApplyMixin:
             family="pipeline-ephemeral-environment.v1",
         )
 
+    @retain_family_state("cloud-jit.v1")
     def apply_cloud_jit_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``cloud-jit.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -336,6 +356,7 @@ class MockFamilyApplyMixin:
             family="cloud-jit.v1",
         )
 
+    @retain_family_state("compliance-bundle.v1")
     def apply_compliance_m_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``compliance-bundle.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_compliance_plan(
@@ -344,6 +365,7 @@ class MockFamilyApplyMixin:
             stable_uid=_stable_uid,
         )
 
+    @retain_family_state("cspm-remediation.v1")
     def apply_cspm_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``cspm-remediation.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -353,6 +375,7 @@ class MockFamilyApplyMixin:
             family="cspm-remediation.v1",
         )
 
+    @retain_family_state("continuous-evidence-stream.v1")
     def apply_evidence_stream_plan(
         self, plan: Plan, *, dry_run: bool = False
     ) -> list[ApplyOutcome]:
@@ -364,6 +387,7 @@ class MockFamilyApplyMixin:
             family="continuous-evidence-stream.v1",
         )
 
+    @retain_family_state("secret-scanner-bridge.v1")
     def apply_secret_scanner_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``secret-scanner-bridge.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -382,6 +406,7 @@ class MockFamilyApplyMixin:
             family=KEEPER_DRIVE_FAMILY,
         )
 
+    @retain_family_state("keeper-agent-kit.v1")
     def apply_agent_kit_m_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate ``keeper-agent-kit.v1`` apply (offline stub)."""
         return mock_apply_capabilities.apply_simple_family_plan(
@@ -391,6 +416,7 @@ class MockFamilyApplyMixin:
             family="keeper-agent-kit.v1",
         )
 
+    @retain_family_state("device-approval.v1")
     def apply_device_approval_plan(
         self, plan: Plan, *, dry_run: bool = False
     ) -> list[ApplyOutcome]:
@@ -401,6 +427,7 @@ class MockFamilyApplyMixin:
             stable_uid=_stable_uid,
         )
 
+    @retain_family_state("keeper-automator.v1")
     def apply_automator_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Simulate keeper-automator.v1 apply (offline stub)."""
         return mock_apply_capabilities.apply_automator_plan(
