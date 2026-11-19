@@ -355,9 +355,19 @@ class KeeperDriveHandler:
                 cmd += ["--folder", str(folder_uid)]
             cmd += uids
             return self._run_cmd(cmd)
-        from keepercommander.commands.nested_share_folder.conversion_commands import (  # noqa: PLC0415
-            NestedShareConvertCommand,
-        )
+        try:
+            from keepercommander.commands.nested_share_folder import (  # noqa: PLC0415
+                NestedShareConvertCommand,
+            )
+        except ImportError:
+            try:
+                from keepercommander.commands.nested_share_folder.conversion.conversion_commands import (  # noqa: PLC0415
+                    NestedShareConvertCommand,
+                )
+            except ImportError:
+                from keepercommander.commands.nested_share_folder.conversion_commands import (  # noqa: PLC0415
+                    NestedShareConvertCommand,
+                )
 
         params = self._get_keeper_params()
         kwargs: dict[str, Any] = {"records": uids, "force": True}

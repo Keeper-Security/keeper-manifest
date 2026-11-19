@@ -561,7 +561,7 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
             in_proc_calls.append({"params": params_arg, **kwargs})
             return {"converted": kwargs.get("records")}
 
-    import keepercommander.commands.nested_share_folder.conversion_commands as conv_mod
+    import keepercommander.commands.nested_share_folder as conv_mod
 
     monkeypatch.setattr(conv_mod, "NestedShareConvertCommand", FakeNestedShareConvertCommand)
     kd_handler = KeeperDriveHandler(get_keeper_params=lambda: "PARAMS_OBJ")
@@ -586,3 +586,40 @@ def test_vault_and_keeper_drive_nsf_convert(monkeypatch: pytest.MonkeyPatch) -> 
         provider._convert_records_to_v3(["REC1"])
     with pytest.raises(CapabilityError, match="requires keepercommander 18.1.7"):
         kd_handler.convert_records_to_v3(["REC1"])
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "keepercommander.commands.nested_share_folder",
+        "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
+        "keepercommander.commands.nested_share_folder.conversion_commands",
+    ],
+)
+def test_keeper_drive_nsf_convert_supports_commander_module_layouts(
+    monkeypatch: pytest.MonkeyPatch, module_name: str
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+    calls: list[dict[str, Any]] = []
+
+    class NestedShareConvertCommand:
+        def execute(self, params: Any, **kwargs: Any) -> str:
+            calls.append({"params": params, **kwargs})
+            return "converted"
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("keepercommander.commands.nested_share_folder"):
+            if name == module_name:
+                return types.SimpleNamespace(NestedShareConvertCommand=NestedShareConvertCommand)
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(commander_version, "supports_nsf_convert", lambda: True)
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    handler = KeeperDriveHandler(get_keeper_params=lambda: "PARAMS_OBJ")
+    assert handler.nsf_convert(["REC1"], folder_uid="FOLDER1") == "converted"
+    assert calls == [
+        {"params": "PARAMS_OBJ", "records": ["REC1"], "force": True, "folder_uid": "FOLDER1"}
+    ]

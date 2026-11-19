@@ -612,7 +612,7 @@ def test_km34_sibling_pyproject_version_classifier_and_dependency_lockstep() -> 
     v = Version(root_ver)
 
     # Mandatory exact Commander pin preserved on root package.
-    assert "keepercommander==18.1.9" in root_doc["project"]["dependencies"]
+    assert "keepercommander==18.1.11" in root_doc["project"]["dependencies"]
 
     expected_range = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")
     for label, sibling_doc in (("mcp-server", mcp_doc), ("drift-watch", drift_doc)):

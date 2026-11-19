@@ -446,10 +446,15 @@ def supports_nsf_convert() -> bool:
     """Probe the imported package for ``nsf-convert`` support (18.1.7+)."""
     if get_commander_version() < (18, 1, 7):
         return False
-    command_cls = _command_class(
+    command_cls = None
+    for module_name in (
+        "keepercommander.commands.nested_share_folder",
+        "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
         "keepercommander.commands.nested_share_folder.conversion_commands",
-        "NestedShareConvertCommand",
-    )
+    ):
+        command_cls = _command_class(module_name, "NestedShareConvertCommand")
+        if command_cls is not None:
+            break
     if command_cls is None:
         return False
     parser = _command_parser(command_cls)

@@ -1,0 +1,122 @@
+# Commander 18.1.11 delta — Keeper Manifest recheck
+
+Base tag: `v18.1.9` (`ba6c3a944ba359bbd3d8b3b261a30839f926f8ea`) -> intermediate tag:
+`v18.1.10` (`b92a3706eaa802903d43abd64385d5077def1944`) -> target tag:
+`v18.1.11` (`ff5baded1b53a905c0bbe4e5fcca5bde74436766`). Published pin:
+`keepercommander==18.1.11`.
+
+This inventory covers 26 upstream commits: 15 through `v18.1.10` and 11 through
+`v18.1.11`, including release/version commits. It records upstream behavior and
+Keeper Manifest impact; a pin upgrade alone does not add manifest fields,
+provider operations, or new live-tenant proof. The historical
+[18.1.9 delta](COMMANDER_18.1.9_DELTA.md) remains the record of earlier wiring.
+
+## Summary
+
+| Surface | Commander symbols / verbs | Keeper Manifest owner | Verdict | Action |
+|---|---|---|---|---|
+| NSF ownership and folder-name collision defenses | `mkdir`, `mv`, `ln`, `record-add --folder` | `keeper-vault.v1`, `keeper-drive.v1`, `keeper-sharing.v1` | HARDENED UPSTREAM | Retain ownership/refusal gates; use exact pinned source contracts. |
+| PAM project extension and membership | `pam project extend`, `apply-membership --pam-project`, `--safes`, `--list-safes` | `pam-environment.v1`, `keeper-sharing.v1` | FIXED / NEW UPSTREAM | Existing extend calls inherit corrected status; new membership switches need separate manifest design. |
+| PAM execution and Service Mode validation | `FILEDATA`, `request_validation.py` | `pam-environment.v1`, `CommanderServiceProvider` | HARDENED UPSTREAM | Preserve fail-closed provider behavior and verify service error contracts before live use. |
+| Rotation configuration and SSH arguments | `pam action rotate`, SSH key rotation plugin | `rotation-policy.v1` | FIXED / HARDENED UPSTREAM | Existing rotation calls inherit upstream corrections; no new schedule fields. |
+| Classic-to-NSF folder conversion | `nsf-convert-folder` | `keeper-vault.v1`, `keeper-drive.v1` | NEW UPSTREAM | Distinct from existing record `nsf-convert`; not automatically exposed as a new manifest operation. |
+| Federated KSM clients and Service Mode login | `commands/ksm.py`, `federated_login.py` | `keeper-ksm.v1`, service transport | NEW UPSTREAM | Federated client lifecycle and authentication remain subject to documented provider support. |
+| Export batching, empty folders, memberships | `import`, `export`, `download-membership` | `keeper-vault.v1`, `keeper-drive.v1`, `keeper-sharing.v1` | IMPROVED UPSTREAM | Review round-trip behavior; no automatic adoption of new flags. |
+| Login, self-share, migration and updater changes | `login --skip-scan`, `ShareFolder`, `ApplyMembership`, Delinea importer, `update` | Provider authentication / operator tooling | MIXED | Authentication fixes are inherited; optional operator commands remain separate. |
+
+## Feature & Surface Analysis
+
+### 1. Commander 18.1.10 — 15 commits
+
+- PR [#2445](https://github.com/Keeper-Security/Commander/pull/2445), commit `132b3e9`
+  (`KC-1504`, `KC-1519`, `KC-1526`): prevents NSF ownership bypass and
+  attacker-shared folder-name collisions in `mkdir`, `mv`, `ln`, and
+  `record-add --folder`. `keeper-vault.v1`, `keeper-drive.v1`, and
+  `keeper-sharing.v1` depend on reliable folder resolution and ownership checks;
+  Keeper Manifest's own ownership markers and destructive-operation gates remain required.
+- PR [#2496](https://github.com/Keeper-Security/Commander/pull/2496), commit `40562f9`
+  (`KC-1492`): corrects the successful `pam project extend` return status.
+  Existing `pam-environment.v1` extend dispatch benefits without changing schema or plan semantics.
+- PR [#2501](https://github.com/Keeper-Security/Commander/pull/2501), commit `77ba109`:
+  adds PAM project shared-folder membership selection via `apply-membership --pam-project`,
+  `--safes`, and `--list-safes`, plus `download-membership --workers`.
+  These are candidates for explicit `keeper-sharing.v1` integration; the pin does not wire new fields.
+- Commit `8864f12`: `pam action rotate` uses the rotation settings' configuration.
+  This corrects config selection for `rotation-policy.v1` workflows that reach that upstream path.
+- Commit `12ca592`: `TunnelGraph` reads its meta edge by path so JIT/AI settings
+  cannot shadow it. PAM environment and tunnel graph consumers inherit the lookup fix.
+- PR [#2517](https://github.com/Keeper-Security/Commander/pull/2517), commit `c40df9d`:
+  batches export operations. PR [#2476](https://github.com/Keeper-Security/Commander/pull/2476),
+  commit `2ed725d`: adds `import`/`export --include-empty-folders` and
+  `import --add-users` / `--add-teams`. Vault, drive, and sharing round trips can
+  benefit where those Commander paths are used; additional flags require explicit provider mapping.
+- PR [#2478](https://github.com/Keeper-Security/Commander/pull/2478), commit `f5ffdf5`
+  (`MM-5`): Delinea Secret Server migration phase 1. This operator migration
+  path does not establish a Keeper Manifest adoption/readback contract.
+- Commit `69f5978`: `loginv3` preserves alternate login type after device approval.
+  Commit `cb07cef`: resets the enterprise loader on login. Both affect provider
+  session initialization without changing manifest schemas.
+- Commit `b193cb1`: suppresses `ksm` invalid-argument errors. Keeper Manifest still
+  validates inputs and treats provider failures through its existing error envelope.
+- Commit `6de1d92`: preserves the full subcommand name in usage output.
+  Commits `4f85730` and `b92a370`: add the `update` command and installer.
+  Commit `476e83a` records release `18.1.10`. Package-managed exact pins remain authoritative.
+
+### 2. Commander 18.1.11 — 11 commits
+
+- PRs [#2514](https://github.com/Keeper-Security/Commander/pull/2514) /
+  [#2533](https://github.com/Keeper-Security/Commander/pull/2533), commit `02a02cf`
+  (`KC-1532`, `KC-1533`, `KC-1535`, `KC-1543`): prevents PAM `FILEDATA`
+  bypass, corrects Service Mode error responses, and hardens `request_validation.py`.
+  `CommanderServiceProvider` relies on upstream validation in addition to its own
+  transport/refusal controls. Local source checks do not prove a hosted daemon was upgraded.
+- PR [#2541](https://github.com/Keeper-Security/Commander/pull/2541), commit `b2b3b1b`:
+  prevents SSH option injection in the SSH key rotation plugin. Rotation operations
+  inherit this security fix when executed by the upgraded Commander runtime.
+- PR [#2540](https://github.com/Keeper-Security/Commander/pull/2540), commit `995e245`
+  (`KC-1530`): adds `nsf-convert-folder` for classic-to-NSF folder conversion.
+  It also moves `conversion_commands` under `nested_share_folder/conversion/`,
+  while preserving `NestedShareConvertCommand` on the public
+  `keepercommander.commands.nested_share_folder` package export. Keeper Manifest
+  updates `commander_version.py` and `keeper_drive.py` to prefer that export,
+  with fallbacks for the relocated and legacy modules.
+  This is separate from the record conversion operation documented in the 18.1.9 delta;
+  `keeper-vault.v1` / `keeper-drive.v1` do not gain a folder conversion contract merely from the pin.
+- PR [#2536](https://github.com/Keeper-Security/Commander/pull/2536), commit `5d31927`:
+  adds federated KSM clients in `commands/ksm.py`. Commit `3ecf927` adds Service Mode
+  federated login in `federated_login.py`. `keeper-ksm.v1` remains bounded by its
+  existing client/share lifecycle contract; remote authentication needs deployment-specific verification.
+- Commits `655531a` and `319684a`: add self-share support in `ShareFolder` and
+  `ApplyMembership`. Existing `keeper-sharing.v1` calls may exercise the corrected
+  upstream behavior; desired-state ownership and readback requirements still apply.
+- PR [#2413](https://github.com/Keeper-Security/Commander/pull/2413), commit `dbd8e90`
+  (`KC-1480`): adds `login --skip-scan`. Commit `8876114`: automatically activates
+  existing account passkeys on login. These are authentication/operator changes;
+  Keeper Manifest does not silently opt into a new login switch.
+- Commits `376e2c8` and `ff5baded` record release `18.1.11` and PR
+  [#2547](https://github.com/Keeper-Security/Commander/pull/2547).
+
+## Provider & Capability Impact
+
+- `CommanderCliProvider`: subprocess calls execute the pinned package's command
+  behavior; source/parser contracts catch renamed or removed flags. New commands
+  require explicit dispatch and readback integration before being advertised.
+- `CommanderLibraryProvider`: in-process imports inherit folder, rotation,
+  membership, graph, and login fixes. Existing schema/model/diff contracts stay intact.
+- `CommanderServiceProvider`: hosted Service Mode must run the upgraded source to
+  receive validation and federated-login changes; upgrading the local wheel does
+  not upgrade a remote daemon.
+- `pam-environment.v1`, `keeper-vault.v1`, `keeper-drive.v1`, `keeper-sharing.v1`,
+  `keeper-ksm.v1`, and `rotation-policy.v1` retain their documented Supported/Preview
+  tiers. New upstream flags, folder conversion, and federated clients are not promotions.
+- Existing upstream gaps remain governed by [Capability Status](CAPABILITY_STATUS.md)
+  and the [compatibility matrix](COMPATIBILITY.md). This inventory claims no new live proof.
+
+## Verification & Pin Recommendation
+
+Use `keepercommander==18.1.11` and exact source
+`ff5baded1b53a905c0bbe4e5fcca5bde74436766`. Regenerate the capability snapshot/matrix
+with `scripts/sync_upstream.py --commander <pinned-checkout>`, run canonical offline
+gates and installed-wheel smoke, and review provider-specific behavior before live
+rollout. Pin ownership and the five-business-day review SLA are documented in
+[MAINTAINERS.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md).

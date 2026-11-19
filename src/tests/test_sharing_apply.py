@@ -907,6 +907,7 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
             self.store = {}
             self.serial = 0
             p = self.params = KeeperParams()
+            p.data_key = b"\x01" * 32
             p.user = "offline@example.invalid"
             p.account_uid = "SYNTHETIC_ACCOUNT"
             p.available_team_cache = []
@@ -1028,6 +1029,13 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
 
         def communicate(self, p, request, *a, **kw):
             self.native.append({"native_transport": request["command"]})
+            if request["command"] == "folder_add":
+                if request.get("folder_type") == "shared_folder":
+                    self.set_native_defaults(
+                        {k: bool(request.get(k, False)) for k in self.defaults}
+                    )
+                self.effects.append("native_folder_add")
+                return {"result": "success", "revision": 1}
             if request["command"] == "pre_delete":
                 return {
                     "result": "success",

@@ -69,12 +69,13 @@ Keeper Manifest customer-facing documentation, grouped by the same journey as th
 
 ## Capabilities
 
-- [Capability Matrix - Commander ba6c3a94 (detached)](capabilities/CAPABILITY_MATRIX.md)
+- [Capability Matrix - Commander ff5baded (detached)](capabilities/CAPABILITY_MATRIX.md)
 - [Keeper Manifest - managed surfaces today](capabilities/CAPABILITY_STATUS.md)
 - [Commander dependency pin](capabilities/COMMANDER.md)
 - [Commander 18.1.0 Delta](capabilities/COMMANDER_18.1.0_DELTA.md)
 - [Commander 18.1.6 Delta](capabilities/COMMANDER_18.1.6_DELTA.md)
 - [Commander 18.1.9 Delta](capabilities/COMMANDER_18.1.9_DELTA.md)
+- [Commander 18.1.11 Delta](capabilities/COMMANDER_18.1.11_DELTA.md)
 - [Commander Feature Coverage](capabilities/COMMANDER_COVERAGE.md)
 - [Commander Service Mode](capabilities/COMMANDER_SERVICE_MODE.md)
 - [Compatibility matrix](capabilities/COMPATIBILITY.md)

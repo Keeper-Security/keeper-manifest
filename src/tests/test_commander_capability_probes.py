@@ -366,7 +366,7 @@ def test_km14_build_commander_capability_profile_separates_binary_and_respects_m
     commander_version.supports_pam_project_kcm_commands.cache_clear()
 
     live_profile = commander_version.build_commander_capability_profile(provider="commander")
-    assert live_profile.version_tuple == (18, 1, 9)
+    assert live_profile.version_tuple == (18, 1, 11)
     assert live_profile.supports_capability("sdk_installed") is True
     assert live_profile.supports_capability("pam_cnapp") is commander_version.supports_pam_cnapp()
     assert (
@@ -784,3 +784,32 @@ def test_cnapp_optional_block_preserves_other_descriptor_requirements(monkeypatc
     decision = profile.evaluate_family("cspm-remediation.v1", "plan", manifest={"cnapp": None})
     assert decision.supported is False
     assert "proto_pam" in (decision.reason or "")
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "keepercommander.commands.nested_share_folder",
+        "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
+        "keepercommander.commands.nested_share_folder.conversion_commands",
+        None,
+    ],
+)
+def test_nsf_convert_probe_supports_commander_module_layouts(monkeypatch, module_name) -> None:
+    """The public export and both historical module layouts remain supported."""
+
+    class NestedShareConvertCommand:
+        def get_parser(self):
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--folder")
+            parser.add_argument("--force", action="store_true")
+            return parser
+
+    def fake_import_module(name):
+        if module_name is not None and name == module_name:
+            return types.SimpleNamespace(NestedShareConvertCommand=NestedShareConvertCommand)
+        raise ImportError(name)
+
+    monkeypatch.setattr(commander_version, "get_commander_version", lambda: (18, 1, 11))
+    monkeypatch.setattr(commander_version, "import_module", fake_import_module)
+    assert commander_version.supports_nsf_convert() is (module_name is not None)

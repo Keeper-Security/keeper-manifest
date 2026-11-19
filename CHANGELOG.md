@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Upgrade Commander to `keepercommander==18.1.11` (`ff5baded1b53a905c0bbe4e5fcca5bde74436766`); inventory the 26 upstream commits in `docs/capabilities/COMMANDER_18.1.11_DELTA.md`.
 - Prepare v1.0.0 public readiness: governance and Community OSS support, packaging/license metadata, release lockstep automation, clean-wheel SBOM and Manifest Cyber tracks, PyPI attestations, and TestPyPI dry-run routing.
 
 ### Removed

@@ -66,8 +66,8 @@ def test_km14_doctor_agrees_with_capability_profile_probes_and_family_registry(
     # must agree with CapabilityProfile rather than raw file-presence checks.
     empty_profile = CapabilityProfile(
         provider="commander",
-        package_version="18.1.9",
-        version_tuple=(18, 1, 9),
+        package_version="18.1.11",
+        version_tuple=(18, 1, 11),
         sdk_capabilities=frozenset({"sdk_installed"}),
     )
     monkeypatch.setattr(
@@ -104,13 +104,13 @@ def test_km14_doctor_separates_binary_diagnostic_and_enforces_sdk_version_window
     from keeper_manifest.core.capabilities import CapabilityProfile
     from keeper_manifest.providers import commander_version
 
-    # 1. Missing Python SDK (0.0.0) with standalone binary 18.1.9 on PATH must STILL fail doctor.
+    # 1. Missing Python SDK (0.0.0) with standalone binary 18.1.11 on PATH must STILL fail doctor.
     missing_sdk_profile = CapabilityProfile(
         provider="commander",
         package_version="0.0.0",
         version_tuple=(0, 0, 0),
         sdk_capabilities=frozenset(),
-        binary_version="18.1.9",
+        binary_version="18.1.11",
     )
     monkeypatch.setattr(
         commander_version,
@@ -123,13 +123,13 @@ def test_km14_doctor_separates_binary_diagnostic_and_enforces_sdk_version_window
     assert "diagnostic" in res_missing.output.lower()
     assert "missing" in res_missing.output.lower()
 
-    # 2. Out-of-window Python SDK (19.0.0) with binary 18.1.9 on PATH must fail doctor as unsupported.
+    # 2. Out-of-window Python SDK (19.0.0) with binary 18.1.11 on PATH must fail doctor as unsupported.
     unsupported_sdk_profile = CapabilityProfile(
         provider="commander",
         package_version="19.0.0",
         version_tuple=(19, 0, 0),
         sdk_capabilities=frozenset(),
-        binary_version="18.1.9",
+        binary_version="18.1.11",
     )
     monkeypatch.setattr(
         commander_version,
@@ -146,12 +146,12 @@ def test_km14_doctor_separates_binary_diagnostic_and_enforces_sdk_version_window
 def test_c2b_cap02_doctor_reports_unimportable_sdk_when_metadata_exists_but_import_fails(
     monkeypatch,
 ) -> None:
-    """C2B-CAP-02: When dist metadata exists (18.1.9) but keepercommander import fails, doctor must not claim healthy SDK."""
+    """C2B-CAP-02: When dist metadata exists (18.1.11) but keepercommander import fails, doctor must not claim healthy SDK."""
     from importlib import metadata
 
     from keeper_manifest.providers import commander_version
 
-    assert metadata.version("keepercommander") == "18.1.9"
+    assert metadata.version("keepercommander") == "18.1.11"
     real_import = commander_version.import_module
 
     def _broken_import(name: str):
@@ -183,4 +183,4 @@ def test_c2b_cap02_doctor_reports_unimportable_sdk_when_metadata_exists_but_impo
     stripped_env["KEEPER_TOTP_SECRET"] = ""
     ok_res = _run(env=stripped_env)
     assert ok_res.exit_code == EXIT_OK
-    assert "18.1.9 (in-process SDK)" in ok_res.output
+    assert "18.1.11 (in-process SDK)" in ok_res.output
