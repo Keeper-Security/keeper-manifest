@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Prepare v1.0.0 public readiness: governance and Community OSS support, packaging/license metadata, release lockstep automation, clean-wheel SBOM and Manifest Cyber tracks, PyPI attestations, and TestPyPI dry-run routing.
+
 ### Removed
 - Removed the `keeper-manifest-webui` distribution ahead of the public release.
 

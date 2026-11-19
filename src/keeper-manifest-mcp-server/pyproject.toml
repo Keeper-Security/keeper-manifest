@@ -10,9 +10,10 @@ requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Keeper Security Engineering" }]
+maintainers = [{ name = "Martin Sawczyn" }, { name = "Jeremy London" }]
 keywords = ["keeper", "manifest", "mcp", "ai-agent", "claude", "cursor"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
@@ -23,12 +24,13 @@ classifiers = [
 ]
 dependencies = [
   "keeper-manifest>=0.3.0,<0.4.0",
-  "mcp>=1.0.0",
+  "mcp>=1.0.0,<2",
   "pyyaml>=6.0",
   "pydantic>=2.0",
 ]
 
 [project.urls]
+Documentation = "https://docs.keeper.io/keeperpam/keeper-manifest/"
 Homepage = "https://github.com/Keeper-Security/keeper-manifest"
 Repository = "https://github.com/Keeper-Security/keeper-manifest"
 Issues = "https://github.com/Keeper-Security/keeper-manifest/issues"
@@ -67,4 +69,4 @@ testpaths = ["tests"]
 
 [tool.hatch.build.targets.sdist]
 core-metadata-version = "2.4"
-include = ["/keeper_manifest_mcp_server", "/README.md", "/pyproject.toml"]
+include = ["/keeper_manifest_mcp_server", "/README.md", "/LICENSE", "/pyproject.toml"]

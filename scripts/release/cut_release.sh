@@ -27,6 +27,7 @@ MANIFEST_VERSION_FILES=(
 )
 
 VERSION_FILES=(
+  "uv.lock"
   "${MANIFEST_VERSION_FILES[@]}"
   "src/keeper_manifest/__init__.py"
   "src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/__init__.py"
@@ -82,6 +83,7 @@ for filename in ("src/keeper_manifest/__init__.py", "src/keeper-manifest-mcp-ser
         raise SystemExit(f"expected one fallback version in {filename}")
     path.write_text(source)
 PYVERSION
+  uv lock
 
 }
 

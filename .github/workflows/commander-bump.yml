@@ -1,0 +1,139 @@
+name: Bump Keeper Commander
+
+on:
+  schedule:
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commander-bump
+  cancel-in-progress: false
+
+jobs:
+  bump-commander:
+    if: github.repository == 'Keeper-Security/keeper-manifest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+      GH_REPO: ${{ github.repository }}
+      COMMANDER_DIR: ${{ runner.temp }}/Commander
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          python-version: "3.12"
+      - name: Resolve upstream release and published wheel
+        id: upstream
+        run: |
+          set -euo pipefail
+          TAG="$(gh api repos/Keeper-Security/Commander/releases/latest --jq .tag_name)"
+          VERSION="${TAG#v}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid upstream version"; exit 1; }
+          refs="$(git ls-remote https://github.com/Keeper-Security/Commander.git "refs/tags/${TAG}^{}" "refs/tags/${TAG}")"
+          SHA="$(awk '$2 ~ /\^\{\}$/ {print $1; found=1; exit} END {if (!found) print ""}' <<< "$refs")"
+          if [[ -z "$SHA" ]]; then
+            SHA="$(awk 'NR == 1 {print $1}' <<< "$refs")"
+          fi
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid upstream SHA"; exit 1; }
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://pypi.org/pypi/keepercommander/${VERSION}/json")"
+          [[ "$status" == 200 ]] || { echo "::error::Upstream version is not on PyPI (HTTP $status)"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          pin="$(tr -d '[:space:]' < .commander-pin)"
+          if [[ "$pin" == "$SHA" ]] && grep -Fq "\"keepercommander==${VERSION}\"" pyproject.toml; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Clone exact upstream source and write provenance
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          EXPECTED_PIN: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git init "$COMMANDER_DIR"
+          git -C "$COMMANDER_DIR" fetch --depth=1 https://github.com/Keeper-Security/Commander.git "$EXPECTED_PIN"
+          git -C "$COMMANDER_DIR" switch --detach FETCH_HEAD
+          [[ "$(git -C "$COMMANDER_DIR" rev-parse HEAD)" == "$EXPECTED_PIN" ]]
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path(os.environ["COMMANDER_DIR"]).resolve()
+          (path / "provenance.json").write_text(json.dumps({"pin": os.environ["EXPECTED_PIN"], "sdk_path": str(path)}, indent=2) + "\n")
+          PY
+      - name: Update pin and regenerate capability contracts
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.upstream.outputs.version }}
+          SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          from pathlib import Path
+
+          version, sha = os.environ["VERSION"], os.environ["SHA"]
+          old_sha = Path(".commander-pin").read_text().strip()
+          deps = tomllib.loads(Path("pyproject.toml").read_text())["project"]["dependencies"]
+          old_version = next(dep.split("==", 1)[1] for dep in deps if dep.startswith("keepercommander=="))
+          for filename in ("pyproject.toml", "examples/deploy/requirements-pinned.txt", "mkdocs.yml", "docs/documentation-index.md", "docs/capabilities/COMMANDER.md", "docs/capabilities/COMPATIBILITY.md"):
+              path = Path(filename)
+              lines = path.read_text().splitlines(keepends=True)
+              updated = []
+              for line in lines:
+                  # Preserve historical delta links and release-note paragraphs.
+                  if "_DELTA.md" not in line:
+                      line = line.replace(old_sha, sha).replace(old_sha[:8], sha[:8])
+                      line = re.sub(rf"(?<![\d.]){re.escape(old_version)}(?![\d.])", version, line)
+                  updated.append(line)
+              path.write_text("".join(updated))
+          Path(".commander-pin").write_text(sha + "\n")
+          PY
+          uv lock
+          PYTHONPATH="$COMMANDER_DIR" uv run python scripts/sync_upstream.py --commander "$COMMANDER_DIR"
+      - name: Commit bump and create or update PR
+        if: steps.upstream.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.upstream.outputs.version }}
+          SHA: ${{ steps.upstream.outputs.sha }}
+        run: |
+          set -euo pipefail
+          branch="chore/commander-bump-${VERSION}"
+          # Repeated schedules retain the existing branch and manual review work.
+          if ! git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git switch -c "$branch"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .commander-pin pyproject.toml examples/deploy/requirements-pinned.txt mkdocs.yml docs/documentation-index.md docs/capabilities/COMMANDER.md docs/capabilities/COMPATIBILITY.md uv.lock .internal/capability-snapshot.json docs/capabilities/CAPABILITY_MATRIX.md
+            git commit -s -m "chore(upstream): bump Keeper Commander to ${VERSION}"
+            git push -u origin "$branch"
+          fi
+          cat > "$RUNNER_TEMP/commander-bump-body.md" <<BODY
+          Updates the Commander pin to ${VERSION} (${SHA}) and regenerates the upstream capability contracts.
+
+          Per [MAINTAINERS.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md), the named owner must review, run canonical gates, and merge or document blockers within **5 business days** of the upstream release or this bump PR.
+
+          - [ ] Author docs/capabilities/COMMANDER_${VERSION}_DELTA.md and add navigation/release notes.
+          - [ ] Update active pin contract tests while preserving historical delta checks.
+          - [ ] Run scripts/sync_upstream.py and canonical scripts/local_gates/run_local_gates.sh against the pinned source.
+          - [ ] Confirm capability-matrix accuracy and document blockers before the SLA expires.
+          BODY
+          if gh pr view "$branch" --json number --jq .number >/dev/null 2>&1; then
+            gh pr edit "$branch" --add-reviewer msawczynk --body-file "$RUNNER_TEMP/commander-bump-body.md"
+          else
+            gh pr create --base main --head "$branch" --title "chore(upstream): bump Keeper Commander to ${VERSION}" --reviewer msawczynk --body-file "$RUNNER_TEMP/commander-bump-body.md"
+          fi

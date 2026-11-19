@@ -32,8 +32,53 @@ jobs:
       # still get created and tagged correctly, but publish.yml/sbom.yml must
       # be triggered manually via their workflow_dispatch (tag input) instead
       # of firing automatically.
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - id: rp
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      - name: Check out release PR branch
+        if: steps.rp.outputs.prs_created == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: release-please--branches--main
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Set up uv for release constraints
+        if: steps.rp.outputs.prs_created == 'true'
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          python-version: "3.12"
+      - name: Sync workspace sibling constraints and lockfile
+        if: steps.rp.outputs.prs_created == 'true'
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:rc\d+)?", version)
+          if match is None:
+              raise SystemExit(f"Invalid release version: {version}")
+          upper = f"{match[1]}.{int(match[2]) + 1}.0"
+          for filename in ("pyproject.toml", "src/keeper-manifest-mcp-server/pyproject.toml", "src/keeper-manifest-drift-watch/pyproject.toml"):
+              path = Path(filename)
+              source = path.read_text()
+              source = re.sub(
+                  r'"(keeper-manifest(?:-mcp-server|-drift-watch)?)[><=!~][^"\n]*"',
+                  lambda item: f'"{item[1]}>={version},<{upper}"',
+                  source,
+              )
+              path.write_text(source)
+          PY
+          uv lock
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add pyproject.toml src/keeper-manifest-mcp-server/pyproject.toml src/keeper-manifest-drift-watch/pyproject.toml uv.lock
+            git commit -s -m "chore(release): sync workspace sibling constraints and uv.lock"
+            git push origin HEAD:release-please--branches--main
+          fi

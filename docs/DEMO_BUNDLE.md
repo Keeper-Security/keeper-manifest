@@ -1,6 +1,6 @@
 # Keeper Manifest Reviewer Guide
 
-**Maintained by Keeper Security Engineering**, Pre-release, MIT License
+**Maintained by Keeper Security Engineering**, v1.0, MIT License
 
 You have fifteen minutes and a laptop - that's enough to prove Keeper Manifest isn't slides.
 
@@ -24,7 +24,7 @@ YAML manifest  →  validate  →  plan (diff)  →  apply (via Commander)
 
 ```bash
 # Install
-uv sync --extra dev
+uv sync --all-packages --extra dev
 
 # Validate a manifest (offline)
 keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
@@ -35,7 +35,6 @@ keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 # Apply against live tenant
 keeper-manifest apply manifests/pam-baseline.yaml --provider commander --folder-uid <UID>
 
-# → http://127.0.0.1:8765  (bearer token printed to stderr)
 ```
 
 Health check:
@@ -75,7 +74,7 @@ Captured from the `chore/initial-drop` release snapshot. Run `git log` for exact
 | Live tests | Opt-in lab PAM smoke: **7/7** scenarios (create/verify/NOOP re-plan/destroy) |
 | Manifest families | Current registry; see the canonical capability matrix for per-family behavior |
 | Commander pin | `keepercommander==18.1.9` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
-| Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes + WebUI migrate ack) |
+| Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes) |
 | CLI commands | **28** |
 | New capabilities | **24** (W17-W21 - none require Keeper platform changes) |
 | Bugs closed | **17** (BUG-04 through BUG-37) |
@@ -104,15 +103,9 @@ keeper-manifest plan "$MANIFEST" --provider mock
 keeper-manifest plan "$MANIFEST" --provider mock --explain
 keeper-manifest apply "$MANIFEST" --provider mock --dry-run
 
-# Open http://127.0.0.1:8765 - browse Manifests, Plan, Diff tabs
 ```
 
 
-
-<details><summary>Dark mode</summary>
-
-
-</details>
 
 **What to look for:** Field-level diff table, ownership markers, exit codes in terminal, YAML redaction on sealed fields.
 
@@ -169,11 +162,6 @@ keeper-manifest mcp serve
 **What to look for:** `assert_no_apply()` in `src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/server.py` - verify `keepercommander` is not even imported in the MCP process. The block is structural, not conditional.
 
 
-```bash
-```
-
-1. Open **Migrate** tab → enter a source path → **Scan** → review severity-badged findings table
-2. Open **Timeline** tab → run an apply → refresh → see the operation timeline
 
 ---
 
@@ -288,7 +276,7 @@ Use [CAPABILITY_STATUS.md](capabilities/CAPABILITY_STATUS.md) and the generated 
 | Architecture and data flow | `docs/architecture/data-flow.md` |
 | Threat model | `docs/security/threat-model.md` |
 | Release operations | `docs/operations/RELEASING.md` |
-| Versioning and pre-1.0 policy | `docs/reference/SEMVER.md` |
+| Versioning and 1.x compatibility | `docs/reference/SEMVER.md` |
 
 ---
 
@@ -308,7 +296,7 @@ Use [CAPABILITY_STATUS.md](capabilities/CAPABILITY_STATUS.md) and the generated 
 
 1. **Commander API timeline.** Sixteen upstream-gap families unlock when Commander APIs land. Each is a prepared wave of ~2h work. What is the ship target for those surfaces?
 
-2. **GA support tier.** README says "Keeper Security Engineering pre-release." When this moves to GA - is it an officially supported Keeper product with SLA, or a Keeper-published community tool?
+2. **Support scope.** These Keeper-published tools use the Community OSS model described in [SUPPORT.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md).
 
 3. **PR strategy.** The repo has one squash commit against the current release line. Recommend opening as a single PR to `Keeper-Security/keeper-manifest` with this review document attached. Or split into logical phases - schema work, security hardening, new capabilities - for a staged review.
 

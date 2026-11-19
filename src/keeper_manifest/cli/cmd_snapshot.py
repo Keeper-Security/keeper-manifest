@@ -162,7 +162,7 @@ def build_sarif_bundle(
                     "driver": {
                         "name": "keeper-manifest",
                         "version": metadata["keeper_manifest_version"],
-                        "informationUri": "https://docs.keeper.io/keeper-manifest",
+                        "informationUri": "https://docs.keeper.io/keeperpam/keeper-manifest/",
                         "rules": [
                             {
                                 "id": _SARIF_RULE_ID,

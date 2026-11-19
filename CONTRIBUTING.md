@@ -13,7 +13,7 @@ Install these before running `task install`:
 
 | Tool | Why | Install |
 |---|---|---|
-| [uv](https://docs.astral.sh/uv/) | Manages the Python workspace (root package + 3 sibling packages) | `brew install uv` or [astral.sh/uv install docs](https://docs.astral.sh/uv/getting-started/installation/) |
+| [uv](https://docs.astral.sh/uv/) | Manages the Python workspace (root package + 2 sibling packages) | `brew install uv` or [astral.sh/uv install docs](https://docs.astral.sh/uv/getting-started/installation/) |
 | [Task](https://taskfile.dev/) | Runs every dev command (`task install`, `task gates`, ...) | `brew install go-task` or [taskfile.dev install docs](https://taskfile.dev/installation/) |
 | [Node.js](https://nodejs.org/) (npx) | Runs `rulesync` to generate AI agent rule files | `brew install node` or [nodejs.org downloads](https://nodejs.org/en/download) |
 
@@ -30,7 +30,7 @@ task install
 
 `task install` is the one command that gets a fresh clone fully set up. It:
 
-1. Runs `uv sync --all-extras --dev` - installs the root package plus the
+1. Runs `uv sync --all-packages --extra dev` - installs the root package plus the
    `keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`, and
    `detect-secrets`.
 2. Installs the [prek](https://github.com/j178/prek) git hooks (lint/format/mypy
@@ -91,11 +91,25 @@ so the team can confirm Commander API readiness before implementation begins.
 
 ## Pull Requests
 
-1. Fork the repository or create a branch in the Keeper organization workflow.
+1. External contributors submit PRs from a personal fork targeting `main`; Keeper organization contributors may use a repository branch.
 2. Make one coherent change with tests and documentation updates when behavior changes.
 3. Keep generated files, local credentials, and run artifacts out of the PR.
 4. Open the PR against `main` with a concise summary and the exact validation commands you ran.
 5. Wait for CI gates to pass before requesting merge.
+
+Reviews are handled by `@Keeper-Security/keeper-manifest-maintainers`
+(`@msawczynk`, `@jeremy-london`), targeting an initial response within **5 business days**.
+
+Fork PRs execute offline verification gates only: `run_local_gates.sh` against
+`MockProvider` and pinned Commander source contracts. Fork PRs never receive
+Keeper tenant secrets and cannot trigger live-tenant workflows (`live-smoke.yml`).
+First-time fork contributors require maintainer approval before GitHub Actions workflows run.
+
+## Developer Certificate of Origin (DCO)
+
+Every commit must carry a `Signed-off-by: Real Name <email@example.com>` trailer
+(use `git commit -s`), certifying compliance with [DCO 1.1](https://developercertificate.org/).
+No separate CLA is required.
 
 ## Commit Messages
 

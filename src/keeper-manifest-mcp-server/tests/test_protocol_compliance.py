@@ -6,6 +6,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from importlib.metadata import version
 
 from keeper_manifest_mcp_server.safety import APPLY_BLOCKED
 from keeper_manifest_mcp_server.server import app, list_tool_metadata
@@ -43,7 +44,7 @@ def test_server_exposes_nine_tools() -> None:
     """Name preserved for history; now validates 17 tools (9 Wave-1 + 5 Wave-2 DD + 3 Wave-3)."""
     metadata = asyncio.run(list_tool_metadata())
     assert metadata["name"] == "keeper-manifest-mcp"
-    assert metadata["version"] in ("0.1.0", "0.2.0")
+    assert metadata["version"] == version("keeper-manifest-mcp-server")
     assert {tool["name"] for tool in metadata["tools"]} == EXPECTED_TOOLS
     assert len(metadata["tools"]) == 17
     assert all(tool["mutation"] is False for tool in metadata["tools"])

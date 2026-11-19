@@ -50,5 +50,10 @@ License: MIT
 Copyright holder: Mark Percival and PyOTP contributors
 Project URL: https://github.com/pyauth/pyotp
 
+Name: mcp
+License: MIT
+Copyright holder: Anthropic, PBC
+Project URL: https://github.com/modelcontextprotocol/python-sdk
+
 This notice is provided for attribution convenience and does not replace the
 license files distributed by the third-party projects.

@@ -5,7 +5,7 @@ Keeper Manifest ships **read + propose** MCP tools (`keeper-manifest-mcp-server`
 | Surface | Role |
 |---------|------|
 | Manifest MCP | Tenant-scoped manifest ops for agents; policy_check + propose_* |
-| Keeper Desktop MCP (AI-388) | Vault/session tools inside Desktop - different trust boundary |
+| Keeper Desktop MCP | Vault/session tools inside Desktop - different trust boundary |
 | Public KSM MCP servers | Record CRUD against KSM apps - not manifest lifecycle |
 | Agent Kit / governance FEAT | Role-policy AI Agent Access + ARAM telemetry - align manifest `ai-agent.v1` / allowlists with that spec |
 

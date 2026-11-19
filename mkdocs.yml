@@ -39,7 +39,7 @@ nav:
 - Home: index.md
 - Documentation index: documentation-index.md
 - Getting started:
-  - Keeper Manifest v0.1.0 - Reviewer Guide: DEMO_BUNDLE.md
+  - Keeper Manifest Reviewer Guide: DEMO_BUNDLE.md
   - Agent runbook - Keeper Manifest: start/AGENT_RUNBOOK.md
   - Keeper Manifest demo, hands-on walkthrough: start/DEMO.md
   - Installation: start/INSTALLATION.md

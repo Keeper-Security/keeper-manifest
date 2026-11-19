@@ -6,11 +6,13 @@ Keeper Manifest manages tenant configuration and can run against live Keeper env
 
 | Version | Supported |
 |---|---|
-| `0.2.x` | Yes |
+| `1.x` | Yes |
+| `< 1.0` | No (pre-GA; upgrade to >= 1.0.0) |
 
 ## Reporting a Vulnerability
 
-Email security findings to `security@keepersecurity.com`.
+Report through [GitHub Private Vulnerability Reporting](https://github.com/Keeper-Security/keeper-manifest/security/advisories/new)
+or email `security@keepersecurity.com`.
 
 Please include:
 
@@ -20,6 +22,12 @@ Please include:
 - Any proof-of-concept code, with secrets removed.
 
 Do not open public GitHub issues for security findings.
+
+## Response SLA & Disclosure Process
+
+- Receipt acknowledgement within **2 business days**.
+- Initial triage and severity assessment within **5 business days**.
+- Coordinated remediation, GitHub Security Advisory (GHSA) publication, and CVE assignment (when applicable) prior to public disclosure.
 
 ## Security Posture
 

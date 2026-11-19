@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 import tarfile
 import tomllib
 import zipfile
@@ -590,6 +591,7 @@ def test_km33_verify_installed_wheel_origins_and_clean_venv_smoke_guard(
 def test_km34_sibling_pyproject_version_classifier_and_dependency_lockstep() -> None:
     from packaging.requirements import Requirement
     from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
 
     root_doc = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     mcp_doc = tomllib.loads(
@@ -606,12 +608,13 @@ def test_km34_sibling_pyproject_version_classifier_and_dependency_lockstep() -> 
     root_ver = root_doc["project"]["version"]
     mcp_ver = mcp_doc["project"]["version"]
     drift_ver = drift_doc["project"]["version"]
-    assert root_ver == mcp_ver == drift_ver == "0.2.0"
+    assert root_ver == mcp_ver == drift_ver
+    v = Version(root_ver)
 
     # Mandatory exact Commander pin preserved on root package.
     assert "keepercommander==18.1.9" in root_doc["project"]["dependencies"]
 
-    expected_range = SpecifierSet(">=0.2.0,<0.3.0")
+    expected_range = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")
     for label, sibling_doc in (("mcp-server", mcp_doc), ("drift-watch", drift_doc)):
         reqs = [Requirement(dep) for dep in sibling_doc["project"]["dependencies"]]
         km_req = next((r for r in reqs if r.name == "keeper-manifest"), None)
@@ -619,10 +622,9 @@ def test_km34_sibling_pyproject_version_classifier_and_dependency_lockstep() -> 
         assert km_req.specifier == expected_range, (
             f"{label} keeper-manifest specifier {km_req.specifier} != {expected_range}"
         )
-        assert "0.1.9" not in km_req.specifier
-        assert "0.2.0" in km_req.specifier
-        assert "0.2.9" in km_req.specifier
-        assert "0.3.0" not in km_req.specifier
+        assert f"{v.major}.{v.minor}.0" in km_req.specifier
+        assert f"{v.major}.{v.minor}.9" in km_req.specifier
+        assert f"{v.major}.{v.minor + 1}.0" not in km_req.specifier
         assert "Programming Language :: Python :: 3.14" in sibling_doc["project"]["classifiers"], (
             f"{label} pyproject.toml missing Python 3.14 classifier"
         )
@@ -631,7 +633,11 @@ def test_km34_sibling_pyproject_version_classifier_and_dependency_lockstep() -> 
 def test_km34_uv_lock_workspace_member_and_drift_watch_constraint_parity() -> None:
     from packaging.requirements import Requirement
     from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
 
+    root_doc = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    root_ver = root_doc["project"]["version"]
+    v = Version(root_ver)
     lock_text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
     assert "keeper-manifest>=0.1.0" not in lock_text
     lock_doc = tomllib.loads(lock_text)
@@ -646,9 +652,9 @@ def test_km34_uv_lock_workspace_member_and_drift_watch_constraint_parity() -> No
     by_name = {pkg["name"]: pkg for pkg in lock_doc.get("package", [])}
     for pkg_name in members:
         assert pkg_name in by_name
-        assert by_name[pkg_name]["version"] == "0.2.0"
+        assert by_name[pkg_name]["version"] == root_ver
 
-    expected_range = SpecifierSet(">=0.2.0,<0.3.0")
+    expected_range = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")
     for sibling_name, expected_editable in (
         ("keeper-manifest-mcp-server", "src/keeper-manifest-mcp-server"),
         ("keeper-manifest-drift-watch", "src/keeper-manifest-drift-watch"),
@@ -823,3 +829,44 @@ def test_km34_audit_release_bundle_rejects_marker_qualified_requires_dist(
         )
         == 1
     )
+
+
+_PUBLIC_PROJECTS = (
+    "pyproject.toml",
+    "src/keeper-manifest-mcp-server/pyproject.toml",
+    "src/keeper-manifest-drift-watch/pyproject.toml",
+)
+
+
+@pytest.mark.parametrize("filename", _PUBLIC_PROJECTS)
+def test_public_distribution_metadata(filename: str) -> None:
+    project = tomllib.loads((REPO_ROOT / filename).read_text())["project"]
+    assert "Development Status :: 5 - Production/Stable" in project["classifiers"]
+    assert "Programming Language :: Python :: 3.14" in project["classifiers"]
+    assert project["urls"]["Documentation"] == "https://docs.keeper.io/keeperpam/keeper-manifest/"
+    assert project["maintainers"] == [{"name": "Martin Sawczyn"}, {"name": "Jeremy London"}]
+
+
+def test_notice_covers_every_runtime_dependency() -> None:
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    notice_names = {
+        canonicalize_name(name)
+        for name in re.findall(r"(?m)^Name: (.+)$", (REPO_ROOT / "NOTICE").read_text())
+    }
+    runtime_names = {
+        canonicalize_name(Requirement(dep).name)
+        for filename in _PUBLIC_PROJECTS
+        for dep in tomllib.loads((REPO_ROOT / filename).read_text())["project"]["dependencies"]
+        if not Requirement(dep).name.startswith("keeper-manifest")
+    }
+    assert runtime_names <= notice_names
+
+
+@pytest.mark.parametrize(
+    "filename", [p.replace("pyproject.toml", "README.md") for p in _PUBLIC_PROJECTS]
+)
+def test_pypi_readmes_have_no_relative_links(filename: str) -> None:
+    targets = re.findall(r"\]\(([^)]+)\)", (REPO_ROOT / filename).read_text())
+    assert all(target.startswith(("https://", "http://", "mailto:", "#")) for target in targets)

@@ -11,10 +11,14 @@ Polls the live tenant on a schedule, compares to git-tracked manifests, and eith
 The daemon never applies changes itself - it surfaces drift so a human
 (or another approved automation) can decide.
 
+Canonical documentation: <https://docs.keeper.io/keeperpam/keeper-manifest/>.
+
 ## Install
 
 ```bash
-uv pip install keeper-manifest-drift-watch
+pip install keeper-manifest-drift-watch
+# Or install in an isolated environment:
+uv tool install keeper-manifest-drift-watch
 ```
 
 The `keeper-manifest` main distribution ships the `keeper-manifest drift-watch`
