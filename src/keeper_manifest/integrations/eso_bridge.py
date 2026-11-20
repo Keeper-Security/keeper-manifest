@@ -558,16 +558,19 @@ def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
         return None
 
 
+_SAFE_ESO_UID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:@-"
+_SAFE_ESO_UID_CHAR_MAP: dict[str, str] = {ch: ch for ch in _SAFE_ESO_UID_CHARS}
+
+
 def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     """Fetch a Keeper record via Commander CLI subprocess."""
     if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
         logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
         return None
-    uid_match = re.fullmatch(r"[A-Za-z0-9_.:@][A-Za-z0-9_.:@-]{0,255}", uid_ref)
-    if uid_match is None:
+    if re.fullmatch(r"[A-Za-z0-9_.:@][A-Za-z0-9_.:@-]{0,255}", uid_ref) is None:
         logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
         return None
-    safe_uid = uid_match.group(0)
+    safe_uid = "".join(_SAFE_ESO_UID_CHAR_MAP[ch] for ch in uid_ref)
 
     deadline = _REQUEST_DEADLINE.get()
     if deadline is not None:

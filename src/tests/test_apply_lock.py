@@ -465,7 +465,7 @@ def test_lock_enforces_0600_mode_on_posix(tmp_path: pathlib.Path) -> None:
     manifest.write_text("family: test\n", encoding="utf-8")
     lock_path = pathlib.Path(str(manifest) + ".keeper-manifest-lock")
     lock_path.write_text("", encoding="utf-8")
-    os.chmod(lock_path, 0o640)
+    os.chmod(lock_path, 0o700)
 
     with FileLock(str(manifest)):
         assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600

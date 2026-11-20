@@ -39,8 +39,7 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      - name: Resolve release PR branch
-        id: pr_meta
+      - name: Verify release PR branch
         if: steps.rp.outputs.prs_created == 'true'
         env:
           RP_PR_JSON: ${{ steps.rp.outputs.pr }}
@@ -50,8 +49,8 @@ jobs:
           python3 - <<'PY'
           import json
           import os
-          import re
 
+          expected = "release-please--branches--main--components--keeper-manifest"
           branch = ""
           raw_pr = os.environ.get("RP_PR_JSON", "").strip()
           if raw_pr:
@@ -64,19 +63,15 @@ jobs:
                   prs_list = json.loads(raw_prs)
                   if isinstance(prs_list, list) and prs_list and isinstance(prs_list[0], dict):
                       branch = str(prs_list[0].get("headBranchName") or "").strip()
-          if not branch:
-              branch = "release-please--branches--main--components--keeper-manifest"
-          if not re.fullmatch(r"[A-Za-z0-9._/-]+", branch) or ".." in branch:
-              raise SystemExit(f"Unsafe release PR branch name: {branch!r}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"branch={branch}\n")
+          if branch and branch != expected:
+              raise SystemExit(f"Unexpected release PR branch: {branch!r} != {expected!r}")
           PY
 
       - name: Check out release PR branch
         if: steps.rp.outputs.prs_created == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.pr_meta.outputs.branch }}
+          ref: release-please--branches--main--components--keeper-manifest
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           persist-credentials: false
 
@@ -91,7 +86,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          PR_BRANCH: ${{ steps.pr_meta.outputs.branch }}
+          PR_BRANCH: release-please--branches--main--components--keeper-manifest
         run: |
           set -euo pipefail
           python3 - <<'PY'
