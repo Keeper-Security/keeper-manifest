@@ -383,6 +383,100 @@ class KeeperDriveHandler:
     ) -> Any:
         return self.convert_records_to_v3(record_uids, folder_uid=folder_uid)
 
+    def convert_folder_to_nsf(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> Any:
+        """Convert a Classic folder subtree to Nested Share Folders via ``nsf-convert-folder`` (18.1.11+)."""
+        from keeper_manifest.providers.commander_version import (  # noqa: PLC0415
+            supports_nsf_convert_folder,
+        )
+
+        if not supports_nsf_convert_folder():
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert-folder",
+                reason=(
+                    "nsf-convert-folder requires keepercommander 18.1.11+ with "
+                    "NestedShareFolderConvertCommand"
+                ),
+                next_action="upgrade keepercommander to 18.1.11+ before running nsf-convert-folder",
+            )
+        source_val = str(source or "").strip()
+        if not source_val:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert-folder",
+                reason="nsf-convert-folder requires a Classic folder UID, title, or path",
+                next_action="supply a Classic folder UID, title, or path to convert",
+            )
+        effective_force = (not dry_run and not retry) if force is None else bool(force)
+        if retry and effective_force:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert-folder",
+                reason="--retry cannot be combined with --force in nsf-convert-folder",
+                next_action="run nsf-convert-folder with either --retry or --force, not both",
+            )
+        if self._run_cmd is not None:
+            cmd = ["nsf-convert-folder"]
+            if effective_force:
+                cmd.append("--force")
+            if dry_run:
+                cmd.append("--dry-run")
+            if retry:
+                cmd.append("--retry")
+            if folder_uid:
+                cmd += ["--folder", str(folder_uid)]
+            cmd.append(source_val)
+            return self._run_cmd(cmd)
+        try:
+            from keepercommander.commands.nested_share_folder import (  # noqa: PLC0415
+                NestedShareFolderConvertCommand,
+            )
+        except ImportError:
+            try:
+                from keepercommander.commands.nested_share_folder.conversion.conversion_commands import (  # noqa: PLC0415
+                    NestedShareFolderConvertCommand,
+                )
+            except ImportError:
+                from keepercommander.commands.nested_share_folder.conversion.folder_conversion import (  # noqa: PLC0415
+                    NestedShareFolderConvertCommand,
+                )
+
+        params = self._get_keeper_params()
+        kwargs: dict[str, Any] = {
+            "source": source_val,
+            "force": effective_force,
+            "dry_run": bool(dry_run),
+            "retry": bool(retry),
+        }
+        if folder_uid:
+            kwargs["folder_uid"] = str(folder_uid)
+        return NestedShareFolderConvertCommand().execute(params, **kwargs)
+
+    def nsf_convert_folder(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> Any:
+        return self.convert_folder_to_nsf(
+            source,
+            folder_uid=folder_uid,
+            dry_run=dry_run,
+            force=force,
+            retry=retry,
+        )
+
     def apply_keeper_drive_m_plan(
         self,
         plan: Plan,

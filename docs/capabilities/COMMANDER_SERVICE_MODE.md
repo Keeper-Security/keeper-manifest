@@ -34,6 +34,17 @@ empty record list (or the native empty shared-folder response). An unknown,
 nonempty or unenumerated folder still fails closed.
 Folder and record UIDs beginning with `-` cannot be addressed safely by this lane:
 Commander Service Mode forbids the `--` argument separator. Use `commander` for those UIDs.
+Commander `18.1.11+` also blocks permanent NSF conversion commands (`nsf-convert`,
+`nsf-convert-record`, `nsf-convert-folder`) and rejects host `attachments`/`scripts`
+file paths inside Service Mode PAM `FILEDATA` imports (`KC-1530`, `KC-1532`); Keeper
+Manifest fails closed on both before HTTP submission.
+
+For headless Kubernetes or CI deployments without a static `config.json`, Commander
+`18.1.11+` supports OIDC federated daemon login (`keepercommander.federated_login`,
+configured via `KEEPER_FEDERATED_CONFIG`, `KEEPER_OIDC_TOKEN_FILE`, and
+`KEEPER_SERVICE_API_KEY_FILE` alongside `secrets-manager client add --federated
+--access-type vault-session --include-data-key`). The HTTP API key transport between
+Keeper Manifest and the Service Mode daemon remains unchanged.
 
 ## Supported record subset
 

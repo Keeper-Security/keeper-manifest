@@ -463,6 +463,107 @@ def supports_nsf_convert() -> bool:
     return _parser_has_option(parser, "--folder") and _parser_has_option(parser, "--force")
 
 
+def supports_nsf_convert_folder() -> bool:
+    """Probe the imported package for ``nsf-convert-folder`` support (18.1.11+, KC-1530)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    command_cls = None
+    for module_name in (
+        "keepercommander.commands.nested_share_folder",
+        "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
+        "keepercommander.commands.nested_share_folder.conversion.folder_conversion",
+    ):
+        command_cls = _command_class(module_name, "NestedShareFolderConvertCommand")
+        if command_cls is not None:
+            break
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--folder")
+        and _parser_has_option(parser, "--force")
+        and _parser_has_option(parser, "--dry-run")
+        and _parser_has_option(parser, "--retry")
+    )
+
+
+def supports_apply_membership_pam_project() -> bool:
+    """Probe the imported package for ``apply-membership --pam-project/--safes/--list-safes`` (18.1.10+)."""
+    if get_commander_version() < (18, 1, 10):
+        return False
+    command_cls = _command_class("keepercommander.importer.commands", "ApplyMembershipCommand")
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--pam-project")
+        and _parser_has_option(parser, "--safes")
+        and _parser_has_option(parser, "--list-safes")
+    )
+
+
+def supports_export_include_empty_folders() -> bool:
+    """Probe the imported package for ``export --include-empty-folders`` support (18.1.10+)."""
+    if get_commander_version() < (18, 1, 10):
+        return False
+    command_cls = _command_class("keepercommander.importer.commands", "RecordExportCommand")
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--include-empty-folders")
+
+
+def supports_ksm_federated_clients() -> bool:
+    """Probe the imported package for federated OIDC KSM client creation (18.1.11+, PR #2536)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    command_cls = _command_class("keepercommander.commands.ksm", "KSMCommand")
+    if command_cls is None:
+        return False
+    if not callable(getattr(command_cls, "add_federated_client", None)):
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--federated")
+        and _parser_has_option(parser, "--oidc-issuer")
+        and _parser_has_option(parser, "--oidc-subject")
+        and _parser_has_option(parser, "--access-type")
+    )
+
+
+def supports_service_mode_federated_login() -> bool:
+    """Probe the imported package for Service Mode OIDC federated login (18.1.11+)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    try:
+        mod = import_module("keepercommander.federated_login")
+    except Exception:  # noqa: BLE001 - optional Commander module probe
+        return False
+    federated_cls = getattr(mod, "FederatedLogin", None)
+    return isinstance(federated_cls, type) and callable(getattr(mod, "from_environment", None))
+
+
+def supports_login_skip_scan() -> bool:
+    """Probe the imported package for ``login --skip-scan`` support (18.1.11+, KC-1480)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    command_cls = _command_class("keepercommander.commands.utils", "LoginCommand")
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--skip-scan")
+
+
 def supports_rbi_allow_supply_user() -> bool:
     """Probe the imported package for ``pam rbi edit --allow-supply-user`` support (18.1.9+)."""
     if get_commander_version() < (18, 1, 9):
@@ -842,7 +943,13 @@ def build_commander_capability_profile(provider: str = "commander") -> Capabilit
             ("nested_share_folder", supports_nested_share_folder_commands),
             ("nsf_move", supports_nsf_move),
             ("nsf_convert", supports_nsf_convert),
+            ("nsf_convert_folder", supports_nsf_convert_folder),
             ("export_owned_only", supports_export_owned_only),
+            ("export_include_empty_folders", supports_export_include_empty_folders),
+            ("apply_membership_pam_project", supports_apply_membership_pam_project),
+            ("ksm_federated_clients", supports_ksm_federated_clients),
+            ("service_mode_federated_login", supports_service_mode_federated_login),
+            ("login_skip_scan", supports_login_skip_scan),
             ("tunnel_keeper_proxy", supports_tunnel_keeper_proxy),
             ("rbi_allow_supply_user", supports_rbi_allow_supply_user),
             ("rbi_clipboard_buffer_size", supports_rbi_clipboard_buffer_size),

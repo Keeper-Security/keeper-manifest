@@ -333,6 +333,40 @@ class _VaultMixin:
     ) -> str:
         return self._vault_handler().nsf_convert(record_uids, folder_uid=folder_uid)
 
+    def _convert_folder_to_nsf(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> str:
+        return self._vault_handler().convert_folder_to_nsf(
+            source,
+            folder_uid=folder_uid,
+            dry_run=dry_run,
+            force=force,
+            retry=retry,
+        )
+
+    def _nsf_convert_folder(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> str:
+        return self._vault_handler().nsf_convert_folder(
+            source,
+            folder_uid=folder_uid,
+            dry_run=dry_run,
+            force=force,
+            retry=retry,
+        )
+
     def _delete_folder(self, *, path_or_uid: str) -> None:
         return self._vault_handler().delete_folder(path_or_uid=path_or_uid)
 

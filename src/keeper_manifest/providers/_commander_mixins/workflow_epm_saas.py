@@ -253,6 +253,32 @@ def discover_saas_rotation(provider: Any, manifest_source: Any) -> dict[str, Any
                 data = raw
             else:
                 continue
+            if isinstance(data, dict) and data.get("error"):
+                # Commander 18.1.11+ (KC-1543) prints {"error": ...} JSON on failed
+                # `pam action saas config --format json` lookups instead of plain text.
+                # Fail closed rather than treating an error envelope as an empty list.
+                err_val = data["error"]
+                err_text = (
+                    json.dumps(err_val, ensure_ascii=False)
+                    if isinstance(err_val, (dict, list))
+                    else str(err_val)
+                )
+                clean_err = redact_command_output(
+                    None,
+                    err_text,
+                    extra_secrets=extract_structured_secrets(source_dict),
+                )
+                raise CapabilityError(
+                    reason=(
+                        "Commander SaaS rotation discovery failed for gateway "
+                        f"{gw_uid}: {clean_err}"
+                    ),
+                    next_action=(
+                        "verify the gateway UID exists, has a single unambiguous PAM "
+                        "configuration, and Commander can list SaaS rotation configs"
+                    ),
+                    live_identifier=gw_uid,
+                )
             rows = data.get("configs") or [] if isinstance(data, dict) else data
             for cfg in rows:
                 if not isinstance(cfg, dict):
