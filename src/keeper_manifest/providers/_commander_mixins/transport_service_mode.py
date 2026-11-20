@@ -122,7 +122,26 @@ class _ServiceModeTransportMixin:
             self._service_start_timeout,
             name="service_start_timeout",
         )
-        probe_started = time.monotonic()
+        client = self._service_client
+        clock_fn = (
+            client._now
+            if (
+                client is not None
+                and getattr(client, "_clock", None) is not None
+                and callable(getattr(client, "_now", None))
+            )
+            else time.monotonic
+        )
+        sleep_fn = (
+            client._sleep
+            if (
+                client is not None
+                and getattr(client, "_sleep_fn", None) is not None
+                and callable(getattr(client, "_sleep", None))
+            )
+            else time.sleep
+        )
+        probe_started = float(clock_fn())
         probe_deadline = probe_started + max(0.05, start_budget)
         if self._service_mode_health_ok(
             deadline=probe_deadline,
@@ -140,7 +159,7 @@ class _ServiceModeTransportMixin:
                 ),
             )
         self._start_service_mode()
-        ready_started = time.monotonic()
+        ready_started = float(clock_fn())
         deadline = ready_started + start_budget
         while True:
             if self._service_mode_health_ok(
@@ -150,10 +169,10 @@ class _ServiceModeTransportMixin:
             ):
                 self._service_ready = True
                 return
-            remaining = deadline - time.monotonic()
+            remaining = deadline - float(clock_fn())
             if remaining <= 0:
                 break
-            time.sleep(min(0.25, remaining))
+            sleep_fn(min(0.25, remaining))
         raise CapabilityError(
             reason="Commander Service Mode did not become healthy after service-start",
             next_action=(

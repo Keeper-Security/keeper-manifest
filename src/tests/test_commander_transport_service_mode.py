@@ -283,6 +283,12 @@ def test_km23_transport_run_service_mode_cmd_enforces_shared_deadline(
         return _Resp(b'{"status":"success","stdout":"{\\"ok\\":true}"}')
 
     monkeypatch.setattr(sc, "safe_urlopen", fake_urlopen)
+    # Simulate a freshly booted VM (low monotonic uptime << fake clock 200.0) so
+    # readiness probing must honor the injected client clock rather than VM uptime.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.transport_service_mode.time.monotonic",
+        lambda: 10.0,
+    )
     client = sc.CommanderServiceClient(
         base_url="http://127.0.0.1:4020",
         api_key=svc_key,
