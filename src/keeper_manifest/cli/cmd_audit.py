@@ -182,7 +182,7 @@ def audit_capability_gap_cmd(fmt: str, only_gaps: bool) -> None:
       0  all methods live (no gaps)
       5  one or more stub/not-implemented methods found
     """
-    from scripts.coverage.capability_audit import build_discover_gap_report  # noqa: PLC0415
+    from keeper_manifest.core.discover_gap import build_discover_gap_report  # noqa: PLC0415
 
     console = Console()
     err_console = Console(stderr=True)
