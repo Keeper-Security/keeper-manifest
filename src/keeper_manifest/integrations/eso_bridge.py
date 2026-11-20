@@ -21,6 +21,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -562,6 +563,11 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
         logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
         return None
+    uid_match = re.fullmatch(r"[A-Za-z0-9_.:@][A-Za-z0-9_.:@-]{0,255}", uid_ref)
+    if uid_match is None:
+        logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
+        return None
+    safe_uid = uid_match.group(0)
 
     deadline = _REQUEST_DEADLINE.get()
     if deadline is not None:
@@ -574,7 +580,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
         eff_timeout = float(_COMMANDER_TIMEOUT_SECONDS)
 
     env = os.environ.copy()
-    cmd = ["keeper", "get", "--format", "json", "--", uid_ref]
+    cmd = ["keeper", "get", "--format", "json", "--", safe_uid]
     if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
         try:
             result = subprocess.run(
@@ -590,7 +596,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
                 _DEADLINE_EXCEEDED.set(True)
             logger.warning(
                 "keeper get timed out for '%s' after %ss",
-                _sanitize_log(uid_ref),
+                _sanitize_log(safe_uid),
                 eff_timeout,
             )
             return None
@@ -604,7 +610,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
             return None
         try:
             proc = subprocess.Popen(
-                [keeper_exe, "get", "--format", "json", "--", uid_ref],
+                [keeper_exe, "get", "--format", "json", "--", safe_uid],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

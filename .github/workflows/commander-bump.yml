@@ -23,11 +23,11 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
       GH_REPO: ${{ github.repository }}
-      COMMANDER_DIR: ${{ runner.temp }}/Commander
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          persist-credentials: false
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           python-version: "3.12"
@@ -59,6 +59,7 @@ jobs:
         if: steps.upstream.outputs.changed == 'true'
         env:
           EXPECTED_PIN: ${{ steps.upstream.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
         run: |
           set -euo pipefail
           git init "$COMMANDER_DIR"
@@ -78,6 +79,7 @@ jobs:
         env:
           VERSION: ${{ steps.upstream.outputs.version }}
           SHA: ${{ steps.upstream.outputs.sha }}
+          COMMANDER_DIR: ${{ runner.temp }}/Commander
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -105,7 +107,7 @@ jobs:
           PY
           uv lock
           PYTHONPATH="$COMMANDER_DIR" uv run python scripts/sync_upstream.py --commander "$COMMANDER_DIR"
-      - name: Commit bump and create or update PR
+      - name: Commit bump via GraphQL (verified signature) and create or update PR
         if: steps.upstream.outputs.changed == 'true'
         env:
           VERSION: ${{ steps.upstream.outputs.version }}
@@ -113,14 +115,105 @@ jobs:
         run: |
           set -euo pipefail
           branch="chore/commander-bump-${VERSION}"
+          export BRANCH_NAME="$branch"
           # Repeated schedules retain the existing branch and manual review work.
-          if ! git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            git switch -c "$branch"
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add .commander-pin pyproject.toml examples/deploy/requirements-pinned.txt mkdocs.yml docs/documentation-index.md docs/capabilities/COMMANDER.md docs/capabilities/COMPATIBILITY.md uv.lock .internal/capability-snapshot.json docs/capabilities/CAPABILITY_MATRIX.md
-            git commit -s -m "chore(upstream): bump Keeper Commander to ${VERSION}"
-            git push -u origin "$branch"
+          # Use /branches/{branch} (exact match) rather than /git/ref/heads/{branch},
+          # which performs prefix matching and returns HTTP 200 arrays on partial matches.
+          if ! gh api "repos/${GH_REPO}/branches/${branch}" >/dev/null 2>&1; then
+            BASE_SHA="$(git rev-parse HEAD)"
+            export EXPECTED_HEAD_OID="$BASE_SHA"
+            PAYLOAD_FILE="${RUNNER_TEMP}/commander-bump-commit.json"
+            export PAYLOAD_FILE
+            python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          tracked_paths = (
+              ".commander-pin",
+              "pyproject.toml",
+              "examples/deploy/requirements-pinned.txt",
+              "mkdocs.yml",
+              "docs/documentation-index.md",
+              "docs/capabilities/COMMANDER.md",
+              "docs/capabilities/COMPATIBILITY.md",
+              "uv.lock",
+              ".internal/capability-snapshot.json",
+              "docs/capabilities/CAPABILITY_MATRIX.md",
+          )
+          diff = subprocess.run(
+              ["git", "diff", "--name-only", "--", *tracked_paths],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+          additions = []
+          deletions = []
+          for rel in changed:
+              path = Path(rel)
+              if path.is_file():
+                  additions.append(
+                      {
+                          "path": rel,
+                          "contents": base64.b64encode(path.read_bytes()).decode("ascii"),
+                      }
+                  )
+              else:
+                  deletions.append({"path": rel})
+          if not additions and not deletions:
+              raise SystemExit("No whitelisted files changed for Commander bump commit.")
+          file_changes = {}
+          if additions:
+              file_changes["additions"] = additions
+          if deletions:
+              file_changes["deletions"] = deletions
+
+          version = os.environ["VERSION"]
+          query = """
+          mutation($input: CreateCommitOnBranchInput!) {
+            createCommitOnBranch(input: $input) {
+              commit {
+                oid
+                url
+              }
+            }
+          }
+          """
+          payload = {
+              "query": query,
+              "variables": {
+                  "input": {
+                      "branch": {
+                          "repositoryNameWithOwner": os.environ["GH_REPO"],
+                          "branchName": os.environ["BRANCH_NAME"],
+                      },
+                      "expectedHeadOid": os.environ["EXPECTED_HEAD_OID"],
+                      "message": {
+                          "headline": f"chore(upstream): bump Keeper Commander to {version}",
+                          "body": "Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
+                      },
+                      "fileChanges": file_changes,
+                  }
+              },
+          }
+          Path(os.environ["PAYLOAD_FILE"]).write_text(json.dumps(payload), encoding="utf-8")
+          PY
+            # Create branch at the already-signed base SHA, then commit via GraphQL
+            # createCommitOnBranch so GitHub signs the commit (web-flow) and
+            # satisfies org Ruleset 226535 (Signed Commits on ~ALL).
+            gh api -X POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/heads/${branch}" \
+              -f sha="$BASE_SHA" >/dev/null
+            commit_oid=""
+            if ! commit_oid="$(gh api graphql --input "$PAYLOAD_FILE" --jq '.data.createCommitOnBranch.commit.oid')" || [[ ! "$commit_oid" =~ ^[0-9a-f]{40}$ ]]; then
+              gh api -X DELETE "repos/${GH_REPO}/git/refs/heads/${branch}" >/dev/null 2>&1 || true
+              echo "::error::createCommitOnBranch failed for ${branch}; rolled back empty branch ref."
+              exit 1
+            fi
+            echo "Created verified commit ${commit_oid} on ${branch}"
           fi
           cat > "$RUNNER_TEMP/commander-bump-body.md" <<BODY
           Updates the Commander pin to ${VERSION} (${SHA}) and regenerates the upstream capability contracts.

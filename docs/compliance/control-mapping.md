@@ -69,8 +69,9 @@ audited, or compliant with any framework.
 - OUTPUT_CONTRACT v1.2 detached minisign verification is opt-in via
   `--require-output-signature`; legacy migration signed fixture emission is still
   pending.
-- D1 real anonymized fixture is still operator-gated on c3po output.
-- GitHub-hosted Actions billing is blocked; local validation and self-hosted
-  runners are the current signal.
+- Additional anonymized migration-fixture validation remains operator-supplied
+  and opt-in; synthetic migration fixtures are verified in CI.
+- CI gates run on GitHub-hosted Actions runners alongside the committed
+  `scripts/local_gates/run_local_gates.sh` local validation harness.
 - Some older file/JSON read paths need explicit byte ceiling review.
 - Keeper Manifest has alignment evidence, not SOC 2 or NIST certification.

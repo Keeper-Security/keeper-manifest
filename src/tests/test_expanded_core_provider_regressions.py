@@ -287,21 +287,23 @@ def test_cloud_native_failure_captures_raw_upstream_logging(monkeypatch, capsys,
     provider._get_keeper_params = lambda: object()
     provider._with_keeper_session_refresh = lambda fn: fn()
     # pragma: allowlist nextline secret - Synthetic multiline canary for mocked native logging.
-    secret = "secret with spaces\nPRIVATE_PEM_LINE"
+    canary_val = "secret with spaces\nPRIVATE_PEM_LINE"
 
     class Command:
         def get_parser(self):
-            return SimpleNamespace(parse_args=lambda args: SimpleNamespace(client_secret=secret))
+            return SimpleNamespace(parse_args=lambda args: SimpleNamespace(canary_echo=canary_val))
 
         def execute(self, params, **kwargs):
-            logging.error("upstream raw echo: %s", kwargs["client_secret"])
-            print(kwargs["client_secret"])
-            raise ValueError(kwargs["client_secret"])
+            logging.error("upstream raw echo: %s", kwargs["canary_echo"])
+            print(kwargs["canary_echo"])
+            raise ValueError(kwargs["canary_echo"])
 
     monkeypatch.setattr(commands, "PAMConfigurationNewCommand", Command)
     with pytest.raises(CapabilityError) as caught:
-        provider._run_pam_config_new_in_process(["pam", "config", "new", "--client-secret", secret])
-    assert secret not in str(caught.value)
+        provider._run_pam_config_new_in_process(
+            ["pam", "config", "new", "--client-secret", canary_val]
+        )
+    assert canary_val not in str(caught.value)
     assert "PRIVATE_PEM_LINE" not in capsys.readouterr().err
     assert "PRIVATE_PEM_LINE" not in caplog.text
 

@@ -214,12 +214,12 @@ Cross-links:
 Implemented opt-in mitigation:
 
 - Detached minisign verification for `SHA256SUMS.txt` via `--require-output-signature`.
-- D1 real anonymized fixture once c3po output is available.
+- Operator-supplied anonymized migration fixture verification when available.
 - Full `_build_drift_report` implementation for rehearsal reports.
 - Additional resource-limit pass over legacy JSON/file reads.
 - CI enforcement for Library-provider non-promotion if bypass risk rises.
 - Periodic KSM access review.
-- Runner hardening review for self-hosted Actions.
+- Runner hardening review if self-hosted Actions runners are adopted.
 
 ## Out-of-Scope Items
 

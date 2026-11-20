@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlparse
 
 import pytest
 
@@ -673,9 +674,10 @@ def test_km27_restart_persistent_0600_dedup_and_row_intent_sensitivity(tmp_path)
 
         def _fake_urlopen(req, **_kw):
             url = req.full_url
-            if "slack.com" in url:
+            host = (urlparse(url).hostname or "").lower()
+            if host == "hooks.slack.com" or host.endswith(".slack.com"):
                 slack_Deliveries.append(url)
-            elif "service-now.com" in url:
+            elif host == "service-now.com" or host.endswith(".service-now.com"):
                 sn_Deliveries.append(url)
             return mock_http_cm
 
@@ -743,11 +745,12 @@ def test_km27_per_channel_retry_and_health_and_recovery_transitions(tmp_path) ->
     def _fake_urlopen(req, **_kw):
         nonlocal slack_attempts, sn_sends
         url = req.full_url
-        if "slack.com" in url:
+        host = (urlparse(url).hostname or "").lower()
+        if host == "hooks.slack.com" or host.endswith(".slack.com"):
             slack_attempts += 1
             if slack_should_fail:
                 raise OSError("temporary slack outage")
-        elif "service-now.com" in url:
+        elif host == "service-now.com" or host.endswith(".service-now.com"):
             sn_sends += 1
         cm = MagicMock()
         resp = MagicMock()

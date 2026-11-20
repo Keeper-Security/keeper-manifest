@@ -246,7 +246,7 @@ def test_permission_error_opening_lock_becomes_apply_lock_error(
     original_os_open = lock_module.os.open
     original_path_open = pathlib.Path.open
 
-    def deny_os_open(path: object, flags: int, mode: int = 0o777, **kwargs: object) -> int:
+    def deny_os_open(path: object, flags: int, mode: int = 0o600, **kwargs: object) -> int:
         if pathlib.Path(os.fsdecode(path)) == lock_path:  # type: ignore[arg-type]
             raise PermissionError("denied")
         return original_os_open(path, flags, mode, **kwargs)  # type: ignore[arg-type]
@@ -465,7 +465,7 @@ def test_lock_enforces_0600_mode_on_posix(tmp_path: pathlib.Path) -> None:
     manifest.write_text("family: test\n", encoding="utf-8")
     lock_path = pathlib.Path(str(manifest) + ".keeper-manifest-lock")
     lock_path.write_text("", encoding="utf-8")
-    os.chmod(lock_path, 0o644)
+    os.chmod(lock_path, 0o640)
 
     with FileLock(str(manifest)):
         assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600

@@ -199,8 +199,10 @@ def test_release_pr_sync_sets_minor_window_from_bumped_version(tmp_path, version
     )
     assert sync["if"] == "steps.rp.outputs.prs_created == 'true'"
     assert "uv lock" in sync["run"]
-    assert "git commit -s" in sync["run"]
-    assert "git push origin HEAD:release-please--branches--main" in sync["run"]
+    assert "createCommitOnBranch" in sync["run"]
+    assert "expectedHeadOid" in sync["run"]
+    assert "git commit" not in sync["run"]
+    assert "git push" not in sync["run"]
     manifests = (
         "pyproject.toml",
         "src/keeper-manifest-mcp-server/pyproject.toml",
