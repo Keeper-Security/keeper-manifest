@@ -173,6 +173,7 @@ class KsmHandler:
         desired = self._ksm_desired_indexes()
         app_refs_by_uid: dict[str, str] = {}
         app_refs_by_name: dict[str, str] = {}
+        app_markers_by_ref: dict[str, dict[str, Any]] = {}
 
         for row in self._app_rows():
             app_uid = str(row.get("app_uid") or "")
@@ -191,15 +192,17 @@ class KsmHandler:
             app_refs_by_uid[app_uid] = app_uid_ref
             if app_name:
                 app_refs_by_name[app_name.casefold()] = app_uid_ref
-            state["apps"].append(
-                {
-                    "uid_ref": uid_ref,
-                    "name": app_name or uid_ref,
-                    "keeper_uid": app_uid,
-                    "scopes": [],
-                    "allowed_ips": [],
-                }
-            )
+            app_entry: dict[str, Any] = {
+                "uid_ref": uid_ref,
+                "name": app_name or uid_ref,
+                "keeper_uid": app_uid,
+                "scopes": [],
+                "allowed_ips": [],
+            }
+            if marker:
+                app_entry["marker"] = dict(marker)
+                app_markers_by_ref[app_uid_ref] = dict(marker)
+            state["apps"].append(app_entry)
 
             detail = self.ksm_app_detail(app_uid)
             if detail:
@@ -212,10 +215,17 @@ class KsmHandler:
                 state["clients"].extend(client_rows)
                 if not share_rows:
                     share_rows = self._app_share_rows(app_uid, uid_ref)
+                if marker:
+                    for share_row in share_rows:
+                        share_row["marker"] = dict(marker)
                 state["record_shares"].extend(share_rows)
                 state["shares"].extend(summary_rows)
             else:
-                state["record_shares"].extend(self._app_share_rows(app_uid, uid_ref))
+                fallback_shares = self._app_share_rows(app_uid, uid_ref)
+                if marker:
+                    for share_row in fallback_shares:
+                        share_row["marker"] = dict(marker)
+                state["record_shares"].extend(fallback_shares)
         state["clients"] = _ksm_merge_client_rows(
             [
                 *state["clients"],
@@ -226,6 +236,10 @@ class KsmHandler:
                 ),
             ]
         )
+        for client_row in state["clients"]:
+            app_mk = app_markers_by_ref.get(str(client_row.get("app_uid_ref") or ""))
+            if app_mk:
+                client_row["marker"] = dict(app_mk)
         return state
 
     def _ksm_desired_indexes(self) -> dict[str, Any]:

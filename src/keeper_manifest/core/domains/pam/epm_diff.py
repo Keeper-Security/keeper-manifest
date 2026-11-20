@@ -13,6 +13,10 @@ from keeper_manifest.core.domains.pam.models_epm import (
     EpmManifestV1,
     EpmPolicyManifestV1,
 )
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 
 _BLOCK_ORDER = ("watchlists", "policies", "approvers", "audit_config")
 _RESOURCE_BY_BLOCK = {
@@ -96,6 +100,29 @@ def compute_epm_diff(
     for key, live_obj in live.items():
         if key in desired or key in duplicate_live:
             continue
+        owned = _owned_by_current_manifest(
+            live_obj.marker,
+            uid_ref=live_obj.uid_ref,
+            manifest_name=manifest_name,
+            resource_type=live_obj.resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_obj.uid_ref,
+                    resource_type=live_obj.resource_type,
+                    title=live_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_obj.payload,
+                    reason=(
+                        f"unmanaged {live_obj.resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
             Change(
@@ -130,14 +157,16 @@ def compute_epm_diff(
 class _EpmObject:
     def __init__(self, *, block: str, payload: dict[str, Any]) -> None:
         self.block = block
+        raw_keeper_uid = payload.get("keeper_uid")
+        raw_marker = _extract_live_marker(payload)
+        self.marker = dict(raw_marker) if raw_marker else None
         self.payload = _normalise_payload(block, payload)
         self.resource_type = _RESOURCE_BY_BLOCK[block]
         self.key_field = "uid_ref"
         self.key = _key_for(block, self.payload)
         self.uid_ref = _uid_ref_for(block, self.payload)
         self.title = _title_for(block, self.payload)
-        keeper_uid = self.payload.get("keeper_uid")
-        self.keeper_uid = str(keeper_uid) if keeper_uid is not None else None
+        self.keeper_uid = str(raw_keeper_uid) if raw_keeper_uid is not None else None
 
 
 def _payload_from_manifest(manifest: EpmManifestV1) -> dict[str, Any]:
@@ -197,6 +226,8 @@ def _index_live(
 def _normalise_payload(block: str, payload: dict[str, Any]) -> dict[str, Any]:
     out = {key: _normalise_value(value) for key, value in payload.items() if value is not None}
     out.pop("keeper_uid", None)
+    out.pop("marker", None)
+    out.pop("manager", None)
     if block == "watchlists":
         out.setdefault("description", "")
         out.setdefault("entries", [])
@@ -235,7 +266,7 @@ def _change_sort_key(change: Change) -> tuple[int, int, str]:
 
 
 _EPM_POLICY_DOC_KEYS = frozenset(
-    {"uid_ref", "keeper_uid", "policy_uid", "policy", "id", "description"}
+    {"uid_ref", "keeper_uid", "policy_uid", "policy", "id", "description", "marker", "manager"}
 )
 _EPM_POLICY_CONTROL_KEYS = frozenset({"control", "controls", "default_effect"})
 _EPM_POLICY_IMPLICIT_DEFAULTS: dict[str, Any] = {
@@ -359,26 +390,71 @@ def compute_epm_policy_diff(
                         manifest_name=manifest_name,
                     )
                 )
-    if allow_delete:
-        for uid_ref, live_entry in live.items():
-            if uid_ref not in seen:
-                live_dict = dict(live_entry) if isinstance(live_entry, Mapping) else {}
-                keeper_uid_raw = live_dict.get("keeper_uid") or live_dict.get("policy_uid")
-                changes.append(
-                    Change(
-                        kind=ChangeKind.DELETE,
-                        uid_ref=uid_ref,
-                        resource_type="epm_policy_rule",
-                        title=uid_ref,
-                        keeper_uid=str(keeper_uid_raw)
-                        if keeper_uid_raw not in (None, "")
-                        else None,
-                        before=live_dict,
-                        after={},
-                        reason=None,
-                        manifest_name=manifest_name,
-                    )
+    resolved_manifest_name = (
+        manifest.name
+        if manifest_name == EPM_POLICY_FAMILY and manifest.name
+        else (manifest_name or manifest.name or EPM_POLICY_FAMILY)
+    )
+    for uid_ref, live_entry in live.items():
+        if uid_ref in seen:
+            continue
+        live_dict = dict(live_entry) if isinstance(live_entry, Mapping) else {}
+        live_marker = _extract_live_marker(live_dict)
+        clean_before = {k: v for k, v in live_dict.items() if k not in {"marker", "manager"}}
+        keeper_uid_raw = live_dict.get("keeper_uid") or live_dict.get("policy_uid")
+        keeper_uid_str = str(keeper_uid_raw) if keeper_uid_raw not in (None, "") else None
+        owned = _owned_by_current_manifest(
+            live_marker,
+            uid_ref=uid_ref,
+            manifest_name=resolved_manifest_name,
+            resource_type="epm_policy_rule",
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=uid_ref,
+                    resource_type="epm_policy_rule",
+                    title=uid_ref,
+                    keeper_uid=keeper_uid_str,
+                    before=clean_before,
+                    after={},
+                    reason=(
+                        "unmanaged epm_policy_rule "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
                 )
+            )
+            continue
+        if allow_delete:
+            changes.append(
+                Change(
+                    kind=ChangeKind.DELETE,
+                    uid_ref=uid_ref,
+                    resource_type="epm_policy_rule",
+                    title=uid_ref,
+                    keeper_uid=keeper_uid_str,
+                    before=clean_before,
+                    after={},
+                    reason=None,
+                    manifest_name=manifest_name,
+                )
+            )
+        else:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=uid_ref,
+                    resource_type="epm_policy_rule",
+                    title=uid_ref,
+                    keeper_uid=keeper_uid_str,
+                    before=clean_before,
+                    after={},
+                    reason=_DELETE_SKIP_REASON,
+                    manifest_name=manifest_name,
+                )
+            )
     return changes
 
 

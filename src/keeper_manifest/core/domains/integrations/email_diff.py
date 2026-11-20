@@ -154,11 +154,14 @@ def _owned_email_payload(
     payload: Mapping[str, Any], manifest_name: str, uid_ref: str | None = None
 ) -> bool:
     marker = payload.get("_ownership")
+    marker_manifest = marker.get("manifest") if isinstance(marker, Mapping) else None
     return (
         isinstance(marker, Mapping)
         and marker.get("manager") == MANAGER_NAME
         and marker.get("version") == MARKER_VERSION
-        and marker.get("manifest") == manifest_name
+        and isinstance(marker_manifest, str)
+        and bool(marker_manifest.strip())
+        and marker_manifest == manifest_name
         and bool(marker.get("uid_ref"))
         and (uid_ref is None or marker.get("uid_ref") == uid_ref)
         and payload.get("_current_owner") is True

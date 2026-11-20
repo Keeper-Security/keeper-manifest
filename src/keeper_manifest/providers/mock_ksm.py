@@ -30,14 +30,21 @@ class KsmMockProvider:
         self._ksm_state: dict[str, dict[str, dict[str, Any]]] = {block: {} for block in _KSM_BLOCKS}
         self._ksm_markers: dict[str, dict[str, Any]] = {}
 
+    def _with_ksm_marker(self, row: dict[str, Any]) -> dict[str, Any]:
+        out = deepcopy(row)
+        keeper_uid = str(out.get("keeper_uid") or "")
+        if keeper_uid and keeper_uid in self._ksm_markers:
+            out["marker"] = deepcopy(self._ksm_markers[keeper_uid])
+        return out
+
     def discover_ksm_apps(self) -> list[dict[str, Any]]:
         """Return the live mock app rows; fresh providers return ``[]``."""
-        return [deepcopy(row) for row in self._ksm_state["apps"].values()]
+        return [self._with_ksm_marker(row) for row in self._ksm_state["apps"].values()]
 
     def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
         """Return a Commander-like keeper-ksm.v1 live snapshot."""
         return {
-            block: [deepcopy(row) for row in self._ksm_state[block].values()]
+            block: [self._with_ksm_marker(row) for row in self._ksm_state[block].values()]
             for block in _KSM_BLOCKS
         }
 
@@ -191,6 +198,7 @@ class KsmMockProvider:
         for block in _KSM_BLOCKS:
             for row in rows.get(block) or []:
                 payload = deepcopy(row)
+                raw_seed_marker = payload.pop("marker", None)
                 keeper_uid = str(
                     payload.get("keeper_uid")
                     or _stable_uid(
@@ -199,11 +207,14 @@ class KsmMockProvider:
                     )
                 )
                 payload["keeper_uid"] = keeper_uid
-                marker = encode_marker(
-                    uid_ref=_ksm_uid_ref_for_payload(block, payload),
-                    manifest=self._manifest_name,
-                    resource_type=_KSM_RESOURCE_BY_BLOCK[block],
-                )
+                if isinstance(raw_seed_marker, dict) and raw_seed_marker:
+                    marker = deepcopy(raw_seed_marker)
+                else:
+                    marker = encode_marker(
+                        uid_ref=_ksm_uid_ref_for_payload(block, payload),
+                        manifest=self._manifest_name,
+                        resource_type=_KSM_RESOURCE_BY_BLOCK[block],
+                    )
                 self._ksm_state[block][_ksm_key_for_payload(block, payload)] = payload
                 self._ksm_markers[keeper_uid] = marker
 

@@ -16,6 +16,7 @@ from keeper_manifest.core.diff import Change
 from keeper_manifest.core.enterprise_api_key_diff import compute_enterprise_api_key_diff
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.manifest import load_declarative_manifest_string
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_enterprise_api_key import EnterpriseApiKeyManifestV1
 from keeper_manifest.core.schema import validate_manifest
 from keeper_manifest.providers._commander_handlers.enterprise_api_key import EnterpriseApiKeyHandler
@@ -183,11 +184,19 @@ def test_enterprise_api_key_apply_delete_calls_revoke_force(
 
     _install_fake_api_key_module(monkeypatch, generate=FakeGenerate, revoke=FakeRevoke)
     provider = _provider(monkeypatch)
+    owned_row = {
+        **_live_row(),
+        "marker": encode_marker(
+            uid_ref="SIEM API",
+            manifest="keeper-enterprise-api-key",
+            resource_type="enterprise_api_key",
+        ),
+    }
     changes = compute_enterprise_api_key_diff(
         EnterpriseApiKeyManifestV1.model_validate(
             {"schema": "keeper-enterprise-api-key.v1", "api_keys": []}
         ),
-        {"api_keys": [_live_row()]},
+        {"api_keys": [owned_row]},
         allow_delete=True,
     )
 

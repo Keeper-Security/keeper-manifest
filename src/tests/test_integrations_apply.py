@@ -15,6 +15,7 @@ from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.integrations_events_diff import compute_events_diff
 from keeper_manifest.core.integrations_identity_diff import compute_identity_diff
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_integrations_events import (
     EVENTS_FAMILY,
     EventsAutomationRule,
@@ -318,7 +319,18 @@ def test_events_diff_duplicate_live_and_allow_delete_paths() -> None:
         ]
     }
     live_orphan = {
-        "event_routes": [{"uid_ref": "route.old", "name": "Old", "webhook_url": "https://old.test"}]
+        "event_routes": [
+            {
+                "uid_ref": "route.old",
+                "name": "Old",
+                "webhook_url": "https://old.test",
+                "marker": encode_marker(
+                    uid_ref="route.old",
+                    manifest="empty",
+                    resource_type="events_event_route",
+                ),
+            }
+        ]
     }
 
     duplicate_changes = compute_events_diff(manifest, live_duplicate)

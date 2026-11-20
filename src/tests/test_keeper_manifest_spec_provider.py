@@ -211,7 +211,7 @@ def test_apply_noop_when_sha_matches() -> None:
 
 
 def test_apply_delete_on_omission_with_allow_delete() -> None:
-    """A live record omitted from the manifest is removed when ``--allow-delete``."""
+    """A live record omitted from the manifest is removed when ``--allow-delete`` and owned."""
     backend = InMemorySpecBackend()
     backend.seed(
         LiveSpecRecord(
@@ -220,6 +220,11 @@ def test_apply_delete_on_omission_with_allow_delete() -> None:
             title="Removed spec",
             manifest_yaml=_SAMPLE_YAML,
             sha256=canonical_sha256(_SAMPLE_YAML),
+            marker=encode_marker(
+                uid_ref="spec.omitted",
+                manifest="test-manifest",
+                resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+            ),
         )
     )
     provider = KeeperManifestSpecProvider(backend=backend)
@@ -236,6 +241,37 @@ def test_apply_delete_on_omission_with_allow_delete() -> None:
     actions = sorted(o.action for o in outcomes)
     assert actions == ["create", "delete"]
     assert backend.delete_calls == ["kuid-omitted"]
+
+
+def test_apply_skips_unmarked_omitted_spec_even_with_allow_delete() -> None:
+    """Unmarked omitted spec records stay SKIP and are never deleted."""
+    backend = InMemorySpecBackend()
+    backend.seed(
+        LiveSpecRecord(
+            keeper_uid="kuid-unmarked",
+            uid_ref="spec.unmarked",
+            title="Unmanaged spec",
+            manifest_yaml=_SAMPLE_YAML,
+            sha256=canonical_sha256(_SAMPLE_YAML),
+        )
+    )
+    provider = KeeperManifestSpecProvider(backend=backend)
+    manifest = _build_manifest(
+        {
+            "uid_ref": "spec.x",
+            "title": "New spec",
+            "manifest_yaml": _SAMPLE_YAML,
+        }
+    )
+
+    plan = provider.plan(manifest, allow_delete=True)
+    skips = [c for c in plan.changes if c.kind is ChangeKind.SKIP]
+    assert len(skips) == 1
+    assert "unmanaged" in (skips[0].reason or "").lower()
+
+    outcomes = provider.apply(manifest, allow_delete=True)
+    assert backend.delete_calls == []
+    assert [o.action for o in outcomes] == ["create"]
 
 
 def test_apply_skip_on_omission_without_allow_delete() -> None:

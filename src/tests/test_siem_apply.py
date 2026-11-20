@@ -15,6 +15,7 @@ import pytest
 
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_siem import (
     SIEM_FAMILY,
     SiemAlertRule,
@@ -270,9 +271,26 @@ def test_siem_diff_live_only_alert_is_skip_by_default() -> None:
 
 
 def test_siem_diff_allow_delete_produces_delete() -> None:
-    """allow_delete=True converts the SKIP to DELETE for unmanaged live alerts."""
+    """allow_delete=True emits DELETE only for owned live alerts and SKIP for unmarked ones."""
     desired = _alert_manifest()
-    live = _alert_manifest({"name": "old-alert"})
+    unmarked_changes = compute_siem_diff(
+        desired, live_siem=_alert_manifest({"name": "old-alert"}), allow_delete=True
+    )
+    assert [c.kind for c in unmarked_changes] == [ChangeKind.SKIP]
+
+    live = {
+        "alerts": [
+            {
+                "uid_ref": "old-alert",
+                "name": "old-alert",
+                "marker": encode_marker(
+                    uid_ref="old-alert",
+                    manifest="test-siem",
+                    resource_type="siem_alert",
+                ),
+            }
+        ]
+    }
     changes = compute_siem_diff(desired, live_siem=live, allow_delete=True)
     deletes = [c for c in changes if c.kind is ChangeKind.DELETE]
     assert len(deletes) == 1
@@ -309,10 +327,22 @@ def test_mock_apply_siem_create() -> None:
 
 
 def test_mock_apply_siem_delete() -> None:
-    """Mock provider records a delete outcome when allow_delete=True."""
+    """Mock provider records a delete outcome when allow_delete=True and alert is owned."""
     provider = MockProvider()
     desired = _alert_manifest()
-    live = _alert_manifest({"name": "old-alert"})
+    live = {
+        "alerts": [
+            {
+                "uid_ref": "old-alert",
+                "name": "old-alert",
+                "marker": encode_marker(
+                    uid_ref="old-alert",
+                    manifest="test-siem",
+                    resource_type="siem_alert",
+                ),
+            }
+        ]
+    }
     changes = compute_siem_diff(desired, live_siem=live, allow_delete=True)
     plan = build_plan(SIEM_FAMILY, changes, [])
     outcomes = provider.apply_siem_plan(plan)

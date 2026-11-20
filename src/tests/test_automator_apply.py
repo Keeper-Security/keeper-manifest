@@ -15,6 +15,7 @@ from keeper_manifest.core.automator_diff import (
     _normalise_row,
     compute_automator_diff,
 )
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_automator import AutomatorEntry, AutomatorManifestV1
 from keeper_manifest.core.schema import validate_manifest
 from keeper_manifest.providers._commander_handlers.automator import AutomatorHandler
@@ -189,7 +190,19 @@ def test_automator_diff_skip_orphan_by_default() -> None:
 
 def test_automator_diff_delete_orphan_with_allow_delete() -> None:
     m = AutomatorManifestV1.model_validate({"schema": "keeper-automator.v1", "automators": []})
-    live = [_live_row()]
+    unmarked = compute_automator_diff(m, live=[_live_row()], allow_delete=True)
+    assert len(unmarked) == 1
+    assert unmarked[0].kind is ChangeKind.SKIP
+
+    live = [
+        _live_row(
+            marker=encode_marker(
+                uid_ref="Device Automator",
+                manifest="keeper-automator",
+                resource_type="automator",
+            )
+        )
+    ]
     changes = compute_automator_diff(m, live=live, allow_delete=True)
     assert len(changes) == 1
     assert changes[0].kind is ChangeKind.DELETE
@@ -295,7 +308,16 @@ def test_mock_apply_automator_noop() -> None:
 
 def test_mock_apply_automator_delete() -> None:
     m = AutomatorManifestV1.model_validate({"schema": "keeper-automator.v1", "automators": []})
-    changes = compute_automator_diff(m, live=[_live_row()], allow_delete=True)
+    live = [
+        _live_row(
+            marker=encode_marker(
+                uid_ref="Device Automator",
+                manifest="keeper-automator",
+                resource_type="automator",
+            )
+        )
+    ]
+    changes = compute_automator_diff(m, live=live, allow_delete=True)
     plan = _plan(changes)
     provider = MockProvider("automator-test")
     outcomes = provider.apply_automator_plan(plan, dry_run=False)

@@ -7,6 +7,10 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.automation.models_automator import AutomatorManifestV1
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 
 _RESOURCE_TYPE = "automator"
 _DELETE_SKIP_REASON = "unmanaged automator; pass allow_delete=True to remove"
@@ -34,7 +38,11 @@ def compute_automator_diff(
 ) -> list[Change]:
     """Classify desired automators against Commander ``automator list`` output."""
     manifest_name = manifest_name or "keeper-automator"
-    live_rows = _live_rows(live)
+    raw_rows = _raw_live_rows(live)
+    live_rows_with_meta = [
+        (_normalise_row(r), _extract_live_marker(r), str(r.get("uid_ref") or "")) for r in raw_rows
+    ]
+    live_rows = [item[0] for item in live_rows_with_meta]
     live_by_name = _index_by_name(live_rows)
     desired_names = {_name_key(a.name) for a in manifest.automators}
 
@@ -93,17 +101,41 @@ def compute_automator_diff(
                 )
             )
 
-    for live_row in live_rows:
+    for live_row, live_marker, raw_uid_ref in live_rows_with_meta:
         automator_id = str(live_row.get("automator_id") or "")
         name = str(live_row.get("name") or "")
         name_key = _name_key(name)
         if automator_id in matched_ids or name_key in desired_names:
             continue
+        uid_ref = raw_uid_ref or str(live_row.get("uid_ref") or name)
+        owned = _owned_by_current_manifest(
+            live_marker,
+            uid_ref=uid_ref,
+            manifest_name=manifest_name,
+            resource_type=_RESOURCE_TYPE,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=uid_ref,
+                    resource_type=_RESOURCE_TYPE,
+                    title=name,
+                    keeper_uid=automator_id,
+                    before=live_row,
+                    after={},
+                    reason=(
+                        "unmanaged automator (no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         if allow_delete:
             changes.append(
                 Change(
                     kind=ChangeKind.DELETE,
-                    uid_ref=str(live_row.get("uid_ref") or name),
+                    uid_ref=uid_ref,
                     resource_type=_RESOURCE_TYPE,
                     title=name,
                     keeper_uid=automator_id,
@@ -116,7 +148,7 @@ def compute_automator_diff(
             changes.append(
                 Change(
                     kind=ChangeKind.SKIP,
-                    uid_ref=str(live_row.get("uid_ref") or name),
+                    uid_ref=uid_ref,
                     resource_type=_RESOURCE_TYPE,
                     title=name,
                     keeper_uid=automator_id,
@@ -130,18 +162,24 @@ def compute_automator_diff(
     return changes
 
 
-def _live_rows(
+def _raw_live_rows(
     live: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None,
-) -> list[dict[str, Any]]:
+) -> list[Mapping[str, Any]]:
     if live is None:
         return []
     if isinstance(live, Mapping):
         for key in ("automators", "rows", "result"):
             rows = live.get(key)
             if isinstance(rows, Sequence) and not isinstance(rows, str | bytes | bytearray):
-                return [_normalise_row(row) for row in rows if isinstance(row, Mapping)]
+                return [row for row in rows if isinstance(row, Mapping)]
         return []
-    return [_normalise_row(row) for row in live if isinstance(row, Mapping)]
+    return [row for row in live if isinstance(row, Mapping)]
+
+
+def _live_rows(
+    live: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    return [_normalise_row(row) for row in _raw_live_rows(live)]
 
 
 def _normalise_row(row: Mapping[str, Any]) -> dict[str, Any]:

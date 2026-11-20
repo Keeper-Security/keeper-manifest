@@ -14,6 +14,10 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, ClassVar, Literal
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 from keeper_manifest.core.errors import SchemaError
 
 POLICY_FAMILY: Literal["keeper-policy.v1"] = "keeper-policy.v1"
@@ -531,8 +535,9 @@ def _unmatched_live_row_changes(
     matched: set[int],
     *,
     allow_delete: bool,
-    manifest_name: str,
+    manifest_name: str | None,
 ) -> list[Change]:
+    resolved_manifest_name = manifest_name or POLICY_FAMILY
     changes: list[Change] = []
     for row in live_rows:
         if id(row) in matched:
@@ -541,11 +546,37 @@ def _unmatched_live_row_changes(
         if resource_type not in _POLICY_BLOCK_BY_RESOURCE:
             continue
         title = str(row.get("name") or row.get("title") or row.get("uid_ref") or resource_type)
+        uid_ref = str(row.get("uid_ref") or "")
+        live_marker = _extract_live_marker(row)
+        owned = _owned_by_current_manifest(
+            live_marker,
+            uid_ref=uid_ref or title,
+            manifest_name=resolved_manifest_name,
+            resource_type=resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                    title=title,
+                    keeper_uid=str(row.get("keeper_uid") or ""),
+                    before=_normalise_live_payload(row),
+                    after={},
+                    reason=(
+                        f"unmanaged {resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
+            continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
             Change(
                 kind=kind,
-                uid_ref=str(row.get("uid_ref") or ""),
+                uid_ref=uid_ref,
                 resource_type=resource_type,
                 title=title,
                 keeper_uid=str(row.get("keeper_uid") or ""),

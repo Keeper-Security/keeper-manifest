@@ -42,6 +42,7 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _extract_live_marker,
     _extract_uid_ref,
     _live_keeper_uid,
+    _owned_by_current_manifest,
     _unwrap_row_payload,
     _with_encoded_marker,
 )
@@ -225,6 +226,7 @@ def _compute_record_types_changes(
                 )
             )
             continue
+        _check_marker_supported(marker, uid_ref=uid_ref, resource_type=_RECORD_TYPE_RESOURCE)
 
         live_payload = _record_type_payload(live)
         diff_fields = _field_diff(live_payload, desired_payload)
@@ -267,7 +269,12 @@ def _compute_record_types_changes(
                 )
             )
             continue
-        if marker.get("manifest") and manifest_name and marker.get("manifest") != manifest_name:
+        _check_marker_supported(marker, uid_ref=uid_ref, resource_type=_RECORD_TYPE_RESOURCE)
+        if manifest_name and (
+            not isinstance(marker.get("manifest"), str)
+            or not str(marker.get("manifest")).strip()
+            or marker.get("manifest") != manifest_name
+        ):
             continue
         if allow_delete:
             changes.append(
@@ -397,13 +404,22 @@ def _attachment_desired_marker(payload: dict[str, Any], manifest_name: str) -> d
     }
 
 
-def _attachment_is_managed(marker: dict[str, Any] | None) -> bool:
-    return bool(marker and marker.get("manager") == MANAGER_NAME)
+def _attachment_is_managed(marker: dict[str, Any] | None, uid_ref: str | None) -> bool:
+    if not marker or marker.get("manager") != MANAGER_NAME:
+        return False
+    _check_marker_supported(marker, uid_ref=uid_ref, resource_type=_ATTACHMENT_RESOURCE_TYPE)
+    return True
 
 
 def _attachment_manifest_matches(marker: dict[str, Any] | None, manifest_name: str) -> bool:
     marker_manifest = (marker or {}).get("manifest")
-    return not marker_manifest or marker_manifest == manifest_name
+    if not manifest_name:
+        return True
+    return (
+        isinstance(marker_manifest, str)
+        and bool(marker_manifest.strip())
+        and marker_manifest == manifest_name
+    )
 
 
 def _compute_attachment_changes(
@@ -455,7 +471,7 @@ def _compute_attachment_changes(
         matched.add(key)
         marker = _attachment_marker(matched_live)
         live_payload = live_payload_by_key[key]
-        if not _attachment_is_managed(marker):
+        if not _attachment_is_managed(marker, uid_ref=_attachment_uid_ref(desired)):
             changes.append(
                 Change(
                     kind=ChangeKind.SKIP,
@@ -503,11 +519,12 @@ def _compute_attachment_changes(
             continue
         marker = _attachment_marker(live)
         live_payload = live_payload_by_key[key]
-        if not _attachment_is_managed(marker):
+        uid_ref = _attachment_uid_ref(live_payload, marker)
+        if not _attachment_is_managed(marker, uid_ref=uid_ref):
             changes.append(
                 Change(
                     kind=ChangeKind.SKIP,
-                    uid_ref=_attachment_uid_ref(live_payload, marker),
+                    uid_ref=uid_ref,
                     resource_type=_ATTACHMENT_RESOURCE_TYPE,
                     title=_attachment_title(live_payload),
                     keeper_uid=_attachment_keeper_uid(live),
@@ -644,40 +661,25 @@ def _compute_keeper_fill_changes(
         ]
 
     marker = _keeper_fill_marker(live_block)
-    if marker is None:
-        return [
-            _keeper_fill_change(
-                kind=ChangeKind.SKIP,
-                uid_ref=_KEEPER_FILL_UID_REF,
-                title="tenant",
-                keeper_uid=_keeper_fill_keeper_uid(live_block),
-                before=live_block,
-                reason="unmanaged keeper_fill",
-                manifest_name=manifest_name,
-            )
-        ]
-
-    manager = marker.get("manager")
-    if manager and manager != MANAGER_NAME:
-        return [
-            _keeper_fill_change(
-                kind=ChangeKind.CONFLICT,
-                uid_ref=_KEEPER_FILL_UID_REF,
-                title="tenant",
-                keeper_uid=_keeper_fill_keeper_uid(live_block),
-                reason=f"keeper_fill managed by '{manager}', refusing to touch",
-                manifest_name=manifest_name,
-            )
-        ]
-    _check_marker_supported(
-        marker,
-        uid_ref=_KEEPER_FILL_UID_REF,
-        resource_type=_KEEPER_FILL_RESOURCE_TYPE,
-        live_identifier=_keeper_fill_keeper_uid(live_block),
-        require_manager=False,
-    )
-
     if not desired_defined:
+        owned = _owned_by_current_manifest(
+            marker,
+            uid_ref=_KEEPER_FILL_UID_REF,
+            manifest_name=manifest_name,
+            resource_type=_KEEPER_FILL_RESOURCE_TYPE,
+        )
+        if not owned:
+            return [
+                _keeper_fill_change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=_KEEPER_FILL_UID_REF,
+                    title="tenant",
+                    keeper_uid=_keeper_fill_keeper_uid(live_block),
+                    before=live_block,
+                    reason="unmanaged keeper_fill",
+                    manifest_name=manifest_name,
+                )
+            ]
         if allow_delete:
             return [
                 _keeper_fill_change(
@@ -697,6 +699,69 @@ def _compute_keeper_fill_changes(
                 keeper_uid=_keeper_fill_keeper_uid(live_block),
                 before=live_block,
                 reason="managed keeper_fill missing from manifest; pass --allow-delete to remove",
+                manifest_name=manifest_name,
+            )
+        ]
+
+    if marker is None:
+        return [
+            _keeper_fill_change(
+                kind=ChangeKind.SKIP,
+                uid_ref=_KEEPER_FILL_UID_REF,
+                title="tenant",
+                keeper_uid=_keeper_fill_keeper_uid(live_block),
+                before=live_block,
+                reason="unmanaged keeper_fill",
+                manifest_name=manifest_name,
+            )
+        ]
+
+    manager = marker.get("manager")
+    if not isinstance(manager, str) or not manager.strip():
+        return [
+            _keeper_fill_change(
+                kind=ChangeKind.SKIP,
+                uid_ref=_KEEPER_FILL_UID_REF,
+                title="tenant",
+                keeper_uid=_keeper_fill_keeper_uid(live_block),
+                before=live_block,
+                reason="unmanaged keeper_fill",
+                manifest_name=manifest_name,
+            )
+        ]
+    if manager != MANAGER_NAME:
+        return [
+            _keeper_fill_change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=_KEEPER_FILL_UID_REF,
+                title="tenant",
+                keeper_uid=_keeper_fill_keeper_uid(live_block),
+                reason=f"keeper_fill managed by '{manager}', refusing to touch",
+                manifest_name=manifest_name,
+            )
+        ]
+    _check_marker_supported(
+        marker,
+        uid_ref=_KEEPER_FILL_UID_REF,
+        resource_type=_KEEPER_FILL_RESOURCE_TYPE,
+        live_identifier=_keeper_fill_keeper_uid(live_block),
+        require_manager=False,
+    )
+    marker_manifest = marker.get("manifest")
+    if (
+        not isinstance(marker_manifest, str)
+        or not marker_manifest.strip()
+        or (bool(manifest_name) and marker_manifest != manifest_name)
+    ):
+        return [
+            _keeper_fill_change(
+                kind=ChangeKind.CONFLICT,
+                uid_ref=_KEEPER_FILL_UID_REF,
+                title="tenant",
+                keeper_uid=_keeper_fill_keeper_uid(live_block),
+                reason=(
+                    f"keeper_fill managed by manifest {marker_manifest!r}, not {manifest_name!r}"
+                ),
                 manifest_name=manifest_name,
             )
         ]

@@ -129,7 +129,7 @@ class LiveSpecRecord:
 
     def as_live_row(self) -> dict[str, Any]:
         """Return the dict shape that ``compute_keeper_manifest_spec_diff`` consumes."""
-        return {
+        row: dict[str, Any] = {
             "uid_ref": self.uid_ref,
             "keeper_uid": self.keeper_uid,
             "title": self.title,
@@ -141,6 +141,9 @@ class LiveSpecRecord:
             "last_synced": self.last_synced,
             "notes": self.notes,
         }
+        if self.marker:
+            row["marker"] = dict(self.marker)
+        return row
 
 
 class SpecRecordBackend(Protocol):

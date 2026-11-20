@@ -12,6 +12,7 @@ import keeper_manifest.providers._commander_mixins.workflow_epm as workflow_epm
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.integrations_identity_diff import compute_identity_diff
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_integrations_identity import IDENTITY_FAMILY, IdentityManifestV1
 from keeper_manifest.core.models_policy import AUDIT_POLICY, PASSWORD_POLICY
 from keeper_manifest.core.planner import Plan
@@ -133,11 +134,24 @@ def test_identity_diff_normalises_readback_conflicts_and_delete_paths() -> None:
     assert by_uid["sso.main"].kind is ChangeKind.CREATE
     assert by_uid["outbound_email"].kind is ChangeKind.NOOP
     assert by_uid["auto.old"].kind is ChangeKind.SKIP
-    assert "allow_delete=True" in (by_uid["auto.old"].reason or "")
+    assert "unmanaged" in (by_uid["auto.old"].reason or "").lower()
 
     delete_changes = compute_identity_diff(
         IdentityManifestV1.model_validate({"schema": IDENTITY_FAMILY}),
-        {"automators": [{"uid_ref": "auto.old", "name": "Old Automator", "node_id": "123"}]},
+        {
+            "automators": [
+                {
+                    "uid_ref": "auto.old",
+                    "name": "Old Automator",
+                    "node_id": "123",
+                    "marker": encode_marker(
+                        uid_ref="auto.old",
+                        manifest="keeper-integrations-identity",
+                        resource_type="identity_automator",
+                    ),
+                }
+            ]
+        },
         allow_delete=True,
     )
     assert [(change.kind, change.uid_ref) for change in delete_changes] == [

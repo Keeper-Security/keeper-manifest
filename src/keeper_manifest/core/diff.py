@@ -1398,7 +1398,11 @@ def _classify_orphans(
         marker = live.marker or {}
         if marker.get("manager") not in {MANAGER_NAME, "keeper-manifest"}:
             continue
-        if marker.get("manifest") and manifest_name and marker.get("manifest") != manifest_name:
+        if manifest_name and (
+            not isinstance(marker.get("manifest"), str)
+            or not str(marker.get("manifest")).strip()
+            or marker.get("manifest") != manifest_name
+        ):
             continue
         _raise_unsupported_marker_version(
             marker=marker,

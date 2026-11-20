@@ -37,6 +37,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 from keeper_manifest.core.errors import SchemaError
 
 KEEPER_MANIFEST_SPEC_FAMILY: Literal["keeper-manifest-spec.v1"] = "keeper-manifest-spec.v1"
@@ -225,10 +229,14 @@ def compute_keeper_manifest_spec_diff(
     changes: list[Change] = []
 
     live_by_uid_ref: dict[str, dict[str, Any]] = {}
+    live_markers_by_uid_ref: dict[str, dict[str, Any] | None] = {}
     if live is not None:
         for row in live.get("specs") or []:
             if isinstance(row, Mapping) and row.get("uid_ref"):
-                live_by_uid_ref[str(row["uid_ref"])] = dict(row)
+                row_uid_ref = str(row["uid_ref"])
+                live_markers_by_uid_ref[row_uid_ref] = _extract_live_marker(row)
+                clean_row = {k: v for k, v in row.items() if k != "marker"}
+                live_by_uid_ref[row_uid_ref] = clean_row
 
     manifest_uid_refs: set[str] = set()
     for entry in manifest.specs:
@@ -280,6 +288,27 @@ def compute_keeper_manifest_spec_diff(
 
     for live_uid_ref, live_row in live_by_uid_ref.items():
         if live_uid_ref in manifest_uid_refs:
+            continue
+        owned = _owned_by_current_manifest(
+            live_markers_by_uid_ref.get(live_uid_ref),
+            uid_ref=live_uid_ref,
+            manifest_name=plan_name,
+            resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_uid_ref,
+                    resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                    title=str(live_row.get("title") or live_uid_ref),
+                    keeper_uid=str(live_row.get("keeper_uid") or "") or None,
+                    before=dict(live_row),
+                    after={},
+                    reason="unmanaged manifest spec (no keeper-manifest ownership marker); never deleted",
+                    manifest_name=plan_name,
+                )
+            )
             continue
         if allow_delete:
             changes.append(

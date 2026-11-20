@@ -9,6 +9,11 @@ from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.enterprise.models_enterprise import EnterpriseManifestV1
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _marker_value,
+    _owned_by_current_manifest,
+)
 from keeper_manifest.core.metadata import MANAGER_NAME
 
 _BLOCK_ORDER = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
@@ -157,9 +162,17 @@ def compute_enterprise_diff(
 
 
 class _EnterpriseObject:
-    def __init__(self, *, block: str, payload: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        *,
+        block: str,
+        payload: dict[str, Any],
+        marker: dict[str, Any] | None = None,
+    ) -> None:
         self.block = block
         keeper_uid = payload.get("keeper_uid")
+        raw_marker = marker or _extract_live_marker(payload)
+        self.marker = dict(raw_marker) if raw_marker else None
         self.manager = _manager_from_payload(payload)
         # ``external`` is read from the raw payload before normalisation strips
         # ``None``-valued fields. Default ``False`` matches the schema default.
@@ -200,11 +213,22 @@ def _index_live(
     payload: Mapping[str, Any],
 ) -> tuple[dict[str, _EnterpriseObject], dict[str, list[_EnterpriseObject]]]:
     grouped: dict[str, list[_EnterpriseObject]] = defaultdict(list)
+    top_markers = payload.get("_markers") if isinstance(payload.get("_markers"), Mapping) else {}
     for block in _BLOCK_ORDER:
         for row in payload.get(block) or []:
             if not isinstance(row, Mapping):
                 continue
-            obj = _EnterpriseObject(block=block, payload=dict(row))
+            raw_uid_ref = str(row.get("uid_ref") or "")
+            fallback_marker = (
+                _marker_value(top_markers.get(f"{block}:{raw_uid_ref}"))
+                if top_markers and raw_uid_ref
+                else None
+            )
+            obj = _EnterpriseObject(
+                block=block,
+                payload=dict(row),
+                marker=_extract_live_marker(row) or fallback_marker,
+            )
             grouped[obj.uid_ref].append(obj)
 
     live: dict[str, _EnterpriseObject] = {}
@@ -501,6 +525,29 @@ def _orphan_live_changes(
     changes: list[Change] = []
     for key, live_obj in live.items():
         if key in desired or key in duplicate_live or key in matched_live_keys:
+            continue
+        owned = _owned_by_current_manifest(
+            live_obj.marker,
+            uid_ref=live_obj.uid_ref,
+            manifest_name=manifest_name,
+            resource_type=live_obj.resource_type,
+        )
+        if not owned:
+            changes.append(
+                Change(
+                    kind=ChangeKind.SKIP,
+                    uid_ref=live_obj.uid_ref,
+                    resource_type=live_obj.resource_type,
+                    title=live_obj.title,
+                    keeper_uid=live_obj.keeper_uid,
+                    before=live_obj.payload,
+                    reason=(
+                        f"unmanaged {live_obj.resource_type} "
+                        "(no keeper-manifest ownership marker); never deleted"
+                    ),
+                    manifest_name=manifest_name,
+                )
+            )
             continue
         kind = ChangeKind.DELETE if allow_delete else ChangeKind.SKIP
         changes.append(
