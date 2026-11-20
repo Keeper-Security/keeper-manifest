@@ -134,20 +134,33 @@ def canonical_sha256(text: str) -> str:
 
 def resolve_source_path(source_path: str, trusted_root: Path) -> Path:
     """Resolve a pull destination beneath an explicit, symlink-safe root."""
+    if not source_path:
+        raise ValueError("source_path cannot be empty")
     raw = Path(source_path)
     if raw.is_absolute() or ".." in raw.parts:
         raise ValueError("source_path must be relative and must not contain '..'")
+
+    for segment in source_path.split("/"):
+        if segment.startswith("."):
+            raise ValueError("source_path cannot contain hidden segments")
+
+    suffix = raw.suffix.lower()
+    if suffix not in (".yaml", ".yml"):
+        raise ValueError("source_path must have a .yaml or .yml extension")
+
     root = trusted_root.resolve()
     target = (root / raw).resolve(strict=False)
     if not target.is_relative_to(root):
         raise ValueError("source_path resolves outside the trusted pull root")
+
     current = root
     for part in raw.parts:
         current = current / part
-        if current.exists() and current.is_symlink():
+        if current.is_symlink():
             raise ValueError("source_path traverses a symlink")
-    if target.exists() and target.is_symlink():
+    if target.is_symlink():
         raise ValueError("source_path targets a symlink")
+
     return target
 
 

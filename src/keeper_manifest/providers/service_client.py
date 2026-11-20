@@ -225,8 +225,16 @@ def _is_readonly_service_command(command: str) -> bool:
 
 def _validate_base_url(base_url: str) -> str:
     """Reject non-http(s) schemes, missing hosts, and IMDS endpoints."""
+    parsed = urllib.parse.urlparse(base_url)
+    is_loopback_http = parsed.hostname in ("localhost", "127.0.0.1", "::1")
     try:
-        _require_safe_url(base_url, context="Commander Service Mode base_url")
+        _require_safe_url(
+            base_url,
+            context="Commander Service Mode base_url",
+            allow_http=is_loopback_http,
+            allow_localhost=True,
+            allow_private_targets=True,
+        )
     except ValueError as exc:
         raise CapabilityError(
             reason=str(exc),

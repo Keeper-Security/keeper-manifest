@@ -17,7 +17,7 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 
 import click
 import yaml
@@ -25,7 +25,7 @@ import yaml
 from keeper_manifest.core.errors import CapabilityError, ManifestError
 from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.schema import validate_manifest
-from keeper_manifest.core.url_guard import require_safe_url
+from keeper_manifest.core.url_guard import _is_localhost, require_safe_url
 from keeper_manifest.migrate.output import (
     publish_migration_bundle,
     reject_symlink_path,
@@ -72,10 +72,14 @@ def build_cyberark_import_kwargs(
     concurrency: int | None = None,
 ) -> dict[str, Any]:
     """Construct exact keyword arguments for ``CyberArkPAMImportCommand.execute``."""
+    url_to_check = server if "://" in server else "https://" + server
+    parsed_cyb = urlparse(url_to_check)
+    is_loopback_cyb = _is_localhost(parsed_cyb.hostname or "")
     validated = require_safe_url(
-        server if "://" in server else "https://" + server,
+        url_to_check,
         context="CyberArk server",
-        allow_http=True,
+        allow_http=is_loopback_cyb,
+        allow_localhost=True,
         allow_private_targets=True,
     )
     parsed = urlsplit(validated)

@@ -210,9 +210,9 @@ def require_safe_url(
     *,
     context: str = "URL",
     allowed_schemes: frozenset[str] = ALLOWED_SCHEMES,
-    allow_http: bool = True,
+    allow_http: bool = False,
     allow_localhost: bool = False,
-    allow_private_targets: bool = True,
+    allow_private_targets: bool = False,
 ) -> str:
     """Validate *url* for safe outbound HTTP use and return *url* unchanged."""
     validate_outbound_url(
@@ -272,7 +272,6 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 _SAFE_URL_OPENER = urllib.request.build_opener(
     urllib.request.ProxyHandler({}), _NoRedirectHandler(), _PinnedHTTPSHandler()
 )
-_STDLIB_URLOPEN = urllib.request.urlopen
 
 
 def safe_urlopen(
@@ -298,9 +297,6 @@ def safe_urlopen(
         allow_private_targets=allow_private_targets,
     )
     original_host = parsed.hostname or ""
-
-    if urllib.request.urlopen is not _STDLIB_URLOPEN:
-        return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 - scheme validated by validate_outbound_url above; test monkeypatch hook
 
     # Resolve to IP to prevent DNS rebinding TOCTOU
     try:

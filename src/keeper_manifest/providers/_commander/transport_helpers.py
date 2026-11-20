@@ -224,21 +224,155 @@ def _build_batch_stdin_payload(command_lines: list[list[str]]) -> str:
     return "\n".join(lines_to_feed) + "\n"
 
 
+_VAULT_CMD_FLAG_ARITY: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "mkdir": (
+        frozenset(
+            {
+                "-h",
+                "--help",
+                "-sf",
+                "--shared-folder",
+                "-uf",
+                "--user-folder",
+                "-a",
+                "--all",
+                "-u",
+                "--manage-users",
+                "-r",
+                "--manage-records",
+                "-s",
+                "--can-share",
+                "-e",
+                "--can-edit",
+            }
+        ),
+        frozenset({"--color"}),
+    ),
+    "mv": (
+        frozenset(
+            {
+                "-h",
+                "--help",
+                "-f",
+                "--force",
+                "-s",
+                "--can-reshare",
+                "-e",
+                "--can-edit",
+                "--shared-folder",
+                "--user-folder",
+            }
+        ),
+        frozenset(),
+    ),
+    "rmdir": (frozenset({"-h", "--help", "-f", "--force", "-q", "--quiet"}), frozenset()),
+    "rm": (frozenset({"-h", "--help", "-f", "--force", "--purge"}), frozenset()),
+    "share-folder": (
+        frozenset({"-h", "--help", "-roe", "--rotate-on-expiration", "-f", "--force"}),
+        frozenset(
+            {
+                "-a",
+                "--action",
+                "-e",
+                "--email",
+                "-p",
+                "--manage-records",
+                "-o",
+                "--manage-users",
+                "--expire-at",
+                "--expire-in",
+                "-r",
+                "--record",
+                "-s",
+                "--can-share",
+                "-d",
+                "--can-edit",
+            }
+        ),
+    ),
+    "share-record": (
+        frozenset(
+            {
+                "-h",
+                "--help",
+                "--contacts-only",
+                "-f",
+                "--force",
+                "-s",
+                "--share",
+                "-w",
+                "--write",
+                "-R",
+                "--recursive",
+                "--dry-run",
+                "-roe",
+                "--rotate-on-expiration",
+            }
+        ),
+        frozenset({"-e", "--email", "-a", "--action", "--expire-at", "--expire-in"}),
+    ),
+    "record-add": (
+        frozenset({"-h", "--help", "--syntax-help", "-f", "--force"}),
+        frozenset(
+            {
+                "-t",
+                "--title",
+                "-rt",
+                "--record-type",
+                "--labels",
+                "-n",
+                "--notes",
+                "--folder",
+                "--self-destruct",
+                "--pam-config",
+                "--send-email",
+                "--email-config",
+                "--email-message",
+                "--format",
+            }
+        ),
+    ),
+    "record-update": (
+        frozenset({"-h", "--help", "--syntax-help", "-f", "--force"}),
+        frozenset({"-t", "--title", "-rt", "--record-type", "-n", "--notes", "-r", "--record"}),
+    ),
+}
+_DEFAULT_VAULT_CMD_FLAG_ARITY: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
+
+
 def _prepare_share_or_vault_argv(args: list[str]) -> list[str]:
-    """Insert ``--`` before 22-char dash-prefixed Keeper UIDs in vault/share argv."""
-    share_argv: list[str] = []
-    for index, token in enumerate(args[1:]):
+    """Separate known Commander flags from positionals and insert ``--`` before positionals."""
+    if len(args) <= 1:
+        return []
+    bool_flags, value_flags = _VAULT_CMD_FLAG_ARITY.get(args[0], _DEFAULT_VAULT_CMD_FLAG_ARITY)
+    raw_args = args[1:]
+    flags: list[str] = []
+    positionals: list[str] = []
+    index = 0
+    while index < len(raw_args):
+        token = raw_args[index]
         if token == "--":  # nosec B105 - POSIX option terminator, not a password
-            share_argv.extend(args[1 + index :])
+            positionals.extend(raw_args[index + 1 :])
             break
-        if token.startswith("-") and len(token) == _KEEPER_UID_LEN:
-            share_argv.append("--")
-            share_argv.extend(args[1 + index :])
-            break
-        share_argv.append(token)
-    else:
-        share_argv = list(args[1:])
-    return share_argv
+        if token in value_flags:
+            if index + 1 < len(raw_args):
+                flags.extend([token, raw_args[index + 1]])
+                index += 2
+            else:
+                flags.append(token)
+                index += 1
+            continue
+        if "=" in token and token.split("=", 1)[0] in value_flags:
+            flags.append(token)
+            index += 1
+            continue
+        if token in bool_flags:
+            flags.append(token)
+            index += 1
+            continue
+        positionals.append(token)
+        index += 1
+    return flags + (["--"] + positionals if positionals else [])
 
 
 def _parse_secrets_manager_share_argv(args: list[str]) -> tuple[str, str, str, bool]:

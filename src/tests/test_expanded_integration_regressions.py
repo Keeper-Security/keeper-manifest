@@ -401,7 +401,7 @@ def test_cyberark_rejects_imds_but_preserves_explicit_onprem_host():
 
     assert build_cyberark_import_kwargs(server="10.20.30.40")["server"] == "10.20.30.40"
     with pytest.raises(ValueError, match="IMDS|link-local"):
-        build_cyberark_import_kwargs(server="http://169.254.169.254")
+        build_cyberark_import_kwargs(server="https://169.254.169.254")
 
 
 def test_vault_operator_configured_local_target_is_preserved():
@@ -409,7 +409,7 @@ def test_vault_operator_configured_local_target_is_preserved():
 
     assert VaultHttpClient("http://127.0.0.1:8200", "unused").address == "http://127.0.0.1:8200"
     with pytest.raises(ValueError, match="IMDS|link-local"):
-        VaultHttpClient("http://169.254.169.254", "unused")
+        VaultHttpClient("https://169.254.169.254", "unused")
 
 
 def test_live_write_evidence_cannot_be_hidden_by_manifest_read_only_tier():

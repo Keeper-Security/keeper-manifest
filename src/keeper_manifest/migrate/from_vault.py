@@ -44,6 +44,7 @@ class VaultHttpClient:
             address.rstrip("/"),
             context="Vault address",
             allow_http=True,
+            allow_localhost=True,
             allow_private_targets=True,
         )
         self.kv_version = kv_version

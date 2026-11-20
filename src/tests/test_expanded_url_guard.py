@@ -18,7 +18,9 @@ def test_shared_address_space_is_private_unless_explicitly_allowed():
     assert url_guard.is_private_host("100.64.1.2")
     with pytest.raises(ValueError):
         url_guard.validate_outbound_url("https://100.64.1.2", allow_private_targets=False)
-    assert url_guard.require_safe_url("http://127.0.0.1:8200")
+    assert url_guard.require_safe_url(
+        "http://127.0.0.1:8200", allow_http=True, allow_localhost=True, allow_private_targets=True
+    )
 
 
 def test_guard_rejects_explicit_proxy_requests(monkeypatch):

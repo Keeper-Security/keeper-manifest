@@ -117,7 +117,8 @@ def pull_cmd(
         sys.exit(EXIT_CAPABILITY)
 
     written: list[dict[str, str]] = []
-    pull_root = Path(os.environ.get("KEEPER_MANIFEST_PULL_ROOT", Path.cwd()))
+    env_pull_root = os.environ.get("KEEPER_MANIFEST_PULL_ROOT", "").strip()
+    pull_root = Path(env_pull_root).resolve() if env_pull_root else manifest_path.resolve().parent
     pending: list[tuple[dict[str, Any], Path]] = []
     for row in results:
         source_path = row.get("source_path")

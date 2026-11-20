@@ -168,7 +168,7 @@ def test_notify_slack_with_channel_override() -> None:
         slack_webhook_url="https://hooks.slack.com/fake",
         slack_channel="#ops",
     )
-    with patch("urllib.request.urlopen") as mock_open:
+    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_open:
         mock_open.return_value.__enter__ = lambda s: s
         mock_open.return_value.__exit__ = MagicMock(return_value=False)
         _notify_slack(drift, cfg)
@@ -1036,3 +1036,12 @@ def test_km27_plan_to_dict_structured_recreate_warnings_round_trip_and_invalid_w
         bad_doc["warnings"] = bad_warnings
         with pytest.raises(ValueError):
             _validate_plan_envelope(bad_doc, returncode=2, manifest_path=mf)
+
+
+@pytest.fixture(autouse=True)
+def mock_dns(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))]
+    )
