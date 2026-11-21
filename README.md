@@ -13,7 +13,7 @@ Keeper Manifest models your entire Keeper tenant in one reviewable GitOps workfl
 - **KeeperPAM:** Gateways, PAM configurations, machines, databases, directories, Remote Browser Isolation (RBI), connections, tunnels, discovery, rotation, and JIT access.
 - **Endpoint Privilege Management (KEPM):** Elevated `sudo` and UAC privilege policies.
 - **Multi-Tenant MSP:** Automated Managed Company provisioning, add-on allocation, and target-admin bootstrapping.
-- **Zero-Knowledge state & AI safety:** Uses encrypted Keeper Vault state and per-object ownership markers (`no marker, no edit`) instead of plaintext state files, detects live tenant drift (`drift-watch`), blocks hardcoded secrets on commit, and ships a read-only / propose-only MCP server (`keeper-manifest-mcp-server`) for AI assistants.
+- **Zero-Knowledge state & AI safety:** Uses encrypted Keeper Vault state and per-object ownership markers (`no marker, no edit`) instead of plaintext state files, detects live tenant drift ([Drift Watch](https://docs.keeper.io/keeperpam/keeper-manifest/command-reference/drift-watch)), blocks hardcoded secrets on commit, and ships a read-only / propose-only MCP server ([AI Assistant (MCP Server)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/ai-assistant)) for AI assistants.
 
 ## How it fits with Keeper Terraform Providers
 
@@ -23,7 +23,7 @@ Keeper Manifest complements Keeper's official Terraform Providers (`Keeper-Secur
 - Use **Keeper Manifest** to govern Keeper tenant configuration across Enterprise Password Manager, Vault, KSM, PAM, EPM, and MSP with Zero-Knowledge Vault state, ownership markers, and no plaintext `.tfstate` exposure.
 - Coordinate both cleanly with single-writer boundaries and `keeper-terraform.v1` mappings.
 
-See [Keeper Terraform Providers vs. Keeper Manifest](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/about/TERRAFORM_INTEROP.md) and [Which Tool When](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/integrations/WHICH_TOOL_WHEN.md).
+See [Terraform & OpenTofu (Terraform Providers vs. Keeper Manifest)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/terraform-and-opentofu).
 
 ## Installation
 
@@ -78,25 +78,30 @@ Switch `--provider mock` to `--provider commander` once you are ready to reconci
 
 ## Documentation
 
-- [Quick Start](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/start/QUICK_START.md)
-- [Keeper Terraform Providers vs. Keeper Manifest](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/about/TERRAFORM_INTEROP.md)
-- [Which Tool When](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/integrations/WHICH_TOOL_WHEN.md)
-- [Capability Status](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/capabilities/CAPABILITY_STATUS.md)
-- [Credential Handling](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/security/credential-handling.md)
-- [Modes](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/start/MODES.md)
-- [CLI Reference](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/CLI_REFERENCE.md)
-- [Examples](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/EXAMPLES.md)
+- [Keeper Manifest Documentation Home](https://docs.keeper.io/keeperpam/keeper-manifest/overview)
+- [Installation & Setup](https://docs.keeper.io/keeperpam/keeper-manifest/installation-and-setup)
+- [Quick Start](https://docs.keeper.io/keeperpam/keeper-manifest/quick-start)
+- [Core Concepts & Provider Modes](https://docs.keeper.io/keeperpam/keeper-manifest/core-concepts)
+- [Manifest Families](https://docs.keeper.io/keeperpam/keeper-manifest/manifest-families)
+- [Family Maturity](https://docs.keeper.io/keeperpam/keeper-manifest/core-concepts/family-maturity)
+- [Command Reference](https://docs.keeper.io/keeperpam/keeper-manifest/command-reference)
+- [Terraform & OpenTofu (Terraform Providers vs. Keeper Manifest)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/terraform-and-opentofu)
+- [AI Assistant (MCP Server)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/ai-assistant)
+- [Drift Watch](https://docs.keeper.io/keeperpam/keeper-manifest/command-reference/drift-watch)
+- [Credential Handling & Security](https://docs.keeper.io/keeperpam/keeper-manifest/security/credential-handling)
+- [Role Guides & Use Cases](https://docs.keeper.io/keeperpam/keeper-manifest/use-cases)
+- [All Keeper Documentation](https://docs.keeper.io/)
+
+Repository governance and community links:
+
 - [Contributing](https://github.com/Keeper-Security/keeper-manifest/blob/main/CONTRIBUTING.md)
-- [Security](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md)
-
-Full product documentation is at <https://docs.keeper.io/keeperpam/keeper-manifest/>.
-
-- Community OSS support: [Support](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md)
-- Project governance: [Maintainers](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md)
+- [Security Policy](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md)
+- [Support](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md)
+- [Maintainers](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md)
 
 ## Security
 
-Plaintext credentials do not belong in manifests. Use `generate: true`, KSM references (`*_ksm_ref`), environment references (`*_env_ref`), or one-time acknowledged imports (`sealed: true`). See [SECURITY.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md) and [Credential Handling](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/security/credential-handling.md) for vulnerability disclosure and credential-safety patterns.
+Plaintext credentials do not belong in manifests. Use `generate: true`, KSM references (`*_ksm_ref`), environment references (`*_env_ref`), or one-time acknowledged imports (`sealed: true`). See [SECURITY.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md) and [Credential Handling](https://docs.keeper.io/keeperpam/keeper-manifest/security/credential-handling) for vulnerability disclosure and credential-safety patterns.
 
 ## License
 
@@ -105,3 +110,11 @@ Keeper Manifest is licensed under the [MIT License](https://github.com/Keeper-Se
 ## About Keeper Security
 
 Keeper Security delivers a zero-trust, zero-knowledge cybersecurity platform protecting passwords, passkeys, secrets, privileged access, and endpoints across Enterprise Password Manager, Keeper Secrets Manager, KeeperPAM, Endpoint Privilege Management, and Keeper Connection Manager.
+
+- [Keeper Security Homepage](https://www.keepersecurity.com/)
+- [Enterprise Password Manager](https://www.keepersecurity.com/enterprise-password-management/)
+- [Keeper Secrets Manager](https://www.keepersecurity.com/secrets-manager/)
+- [Privileged Access Management (KeeperPAM)](https://www.keepersecurity.com/privileged-access-management/)
+- [Endpoint Privilege Management](https://www.keepersecurity.com/endpoint-privilege-management/)
+- [Encryption and Security Model](https://docs.keeper.io/enterprise-guide/keeper-encryption-model)
+- [Downloads](https://www.keepersecurity.com/download.html?t=d)
