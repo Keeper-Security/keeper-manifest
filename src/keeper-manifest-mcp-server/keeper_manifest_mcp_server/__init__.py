@@ -10,7 +10,7 @@ def _package_version() -> str:
         return metadata.version("keeper-manifest-mcp-server")
     except metadata.PackageNotFoundError:
         pass
-    return "0.3.0"  # x-release-please-version
+    return "0.4.0"  # x-release-please-version
 
 
 __version__ = _package_version()
