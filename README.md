@@ -112,8 +112,8 @@ Keeper Manifest is licensed under the [MIT License](https://github.com/Keeper-Se
 Keeper Security delivers a zero-trust, zero-knowledge cybersecurity platform protecting passwords, passkeys, secrets, privileged access, and endpoints across Enterprise Password Manager, Keeper Secrets Manager, KeeperPAM, Endpoint Privilege Management, and Keeper Connection Manager.
 
 - [Keeper Security Homepage](https://www.keepersecurity.com/)
-- [Enterprise Password Manager](https://www.keepersecurity.com/enterprise-password-management/)
-- [Keeper Secrets Manager](https://www.keepersecurity.com/secrets-manager/)
+- [Enterprise Password Manager](https://www.keepersecurity.com/enterprise.html)
+- [Keeper Secrets Manager](https://www.keepersecurity.com/secrets-manager.html)
 - [Privileged Access Management (KeeperPAM)](https://www.keepersecurity.com/privileged-access-management/)
 - [Endpoint Privilege Management](https://www.keepersecurity.com/endpoint-privilege-management/)
 - [Encryption and Security Model](https://docs.keeper.io/enterprise-guide/keeper-encryption-model)
