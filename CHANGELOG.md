@@ -5,6 +5,13 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.3.0...keeper-manifest-v0.4.0) (2026-11-21)
+
+
+### Features
+
+* **release:** v1.0.0 public readiness, Commander 18.1.11 unlock, security remediations, and signed-commit CI ([#19](https://github.com/Keeper-Security/keeper-manifest/issues/19)) ([0d0483c](https://github.com/Keeper-Security/keeper-manifest/commit/0d0483c58871417c689e2148a3e7b01be78460c2))
+
 ## [Unreleased]
 
 ### Changed
