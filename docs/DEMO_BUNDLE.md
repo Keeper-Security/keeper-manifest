@@ -1,6 +1,6 @@
 # Keeper Manifest Reviewer Guide
 
-**Maintained by Keeper Security Engineering**, Pre-release, MIT License
+**Maintained by Keeper Security Engineering**, v1.0, MIT License
 
 You have fifteen minutes and a laptop - that's enough to prove Keeper Manifest isn't slides.
 
@@ -10,7 +10,7 @@ Pick a review path below, run the mock loop first (no vault login, no Keeper Com
 
 ## What this is
 
-Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families - **58** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through the pinned Keeper Commander release (see `pyproject.toml`, pinned to **18.1.9**) - with every change starting as a human-readable plan. Post-tag `upstream/release` surfaces (tree JSON share ACLs, etc.) are probe-gated; see `docs/capabilities/COMPATIBILITY.md` and `docs/capabilities/COMMANDER_18.1.9_DELTA.md`.
+Keeper Manifest is a declarative control plane for Keeper tenants. Operators write YAML describing the desired state of their vault records, PAM environments, KSM apps, enterprise structure, MSP topology, and the other registered manifest families - **58** total (see [`docs/capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) for the authoritative list). The tool validates, diffs, and applies those declarations through the pinned Keeper Commander release (see `pyproject.toml`, pinned to **18.1.11**) - with every change starting as a human-readable plan. Post-tag `upstream/release` surfaces (tree JSON share ACLs, etc.) are probe-gated; see `docs/capabilities/COMPATIBILITY.md` and `docs/capabilities/COMMANDER_18.1.11_DELTA.md`.
 
 ```
 YAML manifest  →  validate  →  plan (diff)  →  apply (via Commander)
@@ -24,7 +24,7 @@ YAML manifest  →  validate  →  plan (diff)  →  apply (via Commander)
 
 ```bash
 # Install
-uv sync --extra dev
+uv sync --all-packages --extra dev
 
 # Validate a manifest (offline)
 keeper-manifest validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
@@ -35,7 +35,6 @@ keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 # Apply against live tenant
 keeper-manifest apply manifests/pam-baseline.yaml --provider commander --folder-uid <UID>
 
-# → http://127.0.0.1:8765  (bearer token printed to stderr)
 ```
 
 Health check:
@@ -73,9 +72,9 @@ Captured from the `chore/initial-drop` release snapshot. Run `git log` for exact
 |--------|-------|
 | Tests | **4,441 non-live tests passing** |
 | Live tests | Opt-in lab PAM smoke: **7/7** scenarios (create/verify/NOOP re-plan/destroy) |
-| Manifest families | **58** registered (see matrix) - 21 Commander-backed, 17 partial, 2 REST/env, 2 external CLI shim, 16 upstream-gap |
-| Commander pin | `keepercommander==18.1.9` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
-| Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes + WebUI migrate ack) |
+| Manifest families | Current registry; see the canonical capability matrix for per-family behavior |
+| Commander pin | `keepercommander==18.1.11` (see `pyproject.toml`; verify runtime with `keeper-manifest doctor`) |
+| Dogfood | `bash scripts/dogfood/run_dogfood.sh` (offline + alignment probes) |
 | CLI commands | **28** |
 | New capabilities | **24** (W17-W21 - none require Keeper platform changes) |
 | Bugs closed | **17** (BUG-04 through BUG-37) |
@@ -104,15 +103,9 @@ keeper-manifest plan "$MANIFEST" --provider mock
 keeper-manifest plan "$MANIFEST" --provider mock --explain
 keeper-manifest apply "$MANIFEST" --provider mock --dry-run
 
-# Open http://127.0.0.1:8765 - browse Manifests, Plan, Diff tabs
 ```
 
 
-
-<details><summary>Dark mode</summary>
-
-
-</details>
 
 **What to look for:** Field-level diff table, ownership markers, exit codes in terminal, YAML redaction on sealed fields.
 
@@ -163,17 +156,12 @@ Covers: MSP topology manifests under `examples/msp-demo/`.
 ```bash
 keeper-manifest mcp serve
 # Register with Claude Desktop or Cursor via mcp.json
-# 14 read/propose-only tools; apply is structurally blocked
+# Current read/propose-only tool registry; apply is structurally blocked
 ```
 
 **What to look for:** `assert_no_apply()` in `src/keeper-manifest-mcp-server/keeper_manifest_mcp_server/server.py` - verify `keepercommander` is not even imported in the MCP process. The block is structural, not conditional.
 
 
-```bash
-```
-
-1. Open **Migrate** tab → enter a source path → **Scan** → review severity-badged findings table
-2. Open **Timeline** tab → run an apply → refresh → see the operation timeline
 
 ---
 
@@ -185,7 +173,7 @@ Three modes share one `Provider` protocol:
 
 | Mode | When | Notes |
 |------|------|-------|
-| `mock` | Default (safe) | In-memory; full plan/diff/validate offline; 3,313-line mock covers all 55 families |
+| `mock` | Default (safe) | In-memory; full plan/diff/validate offline; mock behavior varies by family; see the canonical matrix |
 | `commander` | Live writes | Imports `keepercommander` in-process; pin `>=18.0,<19`. **High-scale applies** coalesce mutation verbs into stdin-fed `keeper --batch-mode`, apply ~1.1 s bucket pacing (10 mutations / 10 s), reuse MC contexts, and obey the Enforcement API envelopes described above. |
 | `service` | Remote daemon | HTTPS to a hosted Commander daemon |
 
@@ -265,23 +253,9 @@ Security posture is summarized in [`SECURITY.md`](https://github.com/Keeper-Secu
 
 Run `python3 scripts/coverage/capability_audit.py` for the authoritative current state.
 
-### Commander-backed apply (21 families)
+### Current capability posture
 
-See `docs/capabilities/CAPABILITY_STATUS.md` / capability audit for the live list
-(PAM, vault, sharing, KSM, enterprise, MSP, workflow, rotation, SIEM, EPM, etc.).
-
-### Partial - apply path exists, field limits apply (17 families)
-
-Connection profiles, Drive, privileged access, PAM extended, JIT, Gateway HA,
-integrations, compliance evidence, scanner/CSPM bridges, and related rows retain
-explicit field or readback limits. See `docs/capabilities/CAPABILITY_STATUS.md`.
-
-### Upstream-gap - validate and mock-plan only (16 families)
-
-NHI agent, AI agent, cloud-JIT, DB access policy, MCP allowlist, MCP secrets binding,
-PQC policy, CSPM, CSPM remediation, secret scanner bridge, Keeper Bridge, ARAM, and others.
-Schemas ship today as forward-compatible declarations. Apply paths land when Commander APIs land.
-See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency per family.
+Use [CAPABILITY_STATUS.md](capabilities/CAPABILITY_STATUS.md) and the generated capability matrix for the current family registry and operation-level support. Command-backed operations require a real session and explicit scope. Policy artifact persistence/readback does not imply native enforcement. Schema-only or roadmap operations fail closed for live apply. Offline tests and mock convergence do not establish current live-tenant proof.
 
 ---
 
@@ -302,7 +276,7 @@ See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency pe
 | Architecture and data flow | `docs/architecture/data-flow.md` |
 | Threat model | `docs/security/threat-model.md` |
 | Release operations | `docs/operations/RELEASING.md` |
-| Versioning and pre-1.0 policy | `docs/reference/SEMVER.md` |
+| Versioning and 1.x compatibility | `docs/reference/SEMVER.md` |
 
 ---
 
@@ -322,7 +296,7 @@ See `docs/capabilities/COMPATIBILITY.md` for the Commander version dependency pe
 
 1. **Commander API timeline.** Sixteen upstream-gap families unlock when Commander APIs land. Each is a prepared wave of ~2h work. What is the ship target for those surfaces?
 
-2. **GA support tier.** README says "Keeper Security Engineering pre-release." When this moves to GA - is it an officially supported Keeper product with SLA, or a Keeper-published community tool?
+2. **Support scope.** These Keeper-published tools use the Community OSS model described in [SUPPORT.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md).
 
 3. **PR strategy.** The repo has one squash commit against the current release line. Recommend opening as a single PR to `Keeper-Security/keeper-manifest` with this review document attached. Or split into logical phases - schema work, security hardening, new capabilities - for a staged review.
 

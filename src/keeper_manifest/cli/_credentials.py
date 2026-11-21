@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import sys
@@ -14,26 +15,29 @@ from typing import Any
 import click
 import yaml
 
-from keeper_manifest.core.resource_limits import read_text_limited
+from keeper_manifest.core.manifest_loader import _max_manifest_bytes, _parse
+from keeper_manifest.core.resource_limits import expanded_node_count, read_text_limited
 
 _MAX_MANIFEST_BYTES = 10 * 1024 * 1024
+
+
+def _read_credential_manifest(manifest_path: Path) -> Any:
+    raw = read_text_limited(
+        manifest_path,
+        max_bytes=min(_MAX_MANIFEST_BYTES, _max_manifest_bytes()),
+        label="manifest",
+        limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+    )
+    document = _parse(raw, manifest_path.suffix)
+    expanded_node_count(document)
+    return document or {}
 
 
 def scan_credential_leakage(manifest_path: Path) -> tuple[bool, list[Any]]:
     """Return sealed status and plain-text credential findings for a manifest."""
     from keeper_manifest.core.sealed import find_credential_values, is_sealed
 
-    raw = (
-        yaml.safe_load(
-            read_text_limited(
-                manifest_path,
-                max_bytes=_MAX_MANIFEST_BYTES,
-                label="manifest",
-                limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
-            )
-        )
-        or {}
-    )
+    raw = _read_credential_manifest(manifest_path)
     if not isinstance(raw, dict):
         return False, []
     return is_sealed(raw, manifest_path), find_credential_values(raw)
@@ -104,26 +108,19 @@ def resolve_credential_refs_to_tmpfile(runtime: ModuleType, manifest_path: Path)
     try:
         from keeper_manifest.core.credential_refs import (
             CredentialResolver,
+            ResolutionPolicy,
             has_credential_refs,
             resolve_manifest_credentials,
         )
 
-        raw = (
-            yaml.safe_load(
-                read_text_limited(
-                    manifest_path,
-                    max_bytes=_MAX_MANIFEST_BYTES,
-                    label="manifest",
-                    limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
-                )
-            )
-            or {}
-        )
+        raw = _read_credential_manifest(manifest_path)
         if not isinstance(raw, dict) or not has_credential_refs(raw):
             return manifest_path
 
         resolver = CredentialResolver()
-        resolved = resolve_manifest_credentials(raw, resolver)
+        resolved = resolve_manifest_credentials(
+            raw, resolver, policy=ResolutionPolicy(purpose="apply-temporary-manifest")
+        )
 
         suffix = manifest_path.suffix or ".yaml"
         work_dir = tempfile.mkdtemp(prefix=".km-resolved-")
@@ -137,7 +134,12 @@ def resolve_credential_refs_to_tmpfile(runtime: ModuleType, manifest_path: Path)
         os.chmod(tmp_path_obj, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fd = None
-            yaml.dump(resolved, fh, default_flow_style=False, sort_keys=False, allow_unicode=True)
+            if suffix.lower() == ".json":
+                json.dump(resolved, fh, ensure_ascii=False)
+            else:
+                yaml.dump(
+                    resolved, fh, default_flow_style=False, sort_keys=False, allow_unicode=True
+                )
 
         if work_dir is not None:
             atexit.register(shutil.rmtree, work_dir, True)

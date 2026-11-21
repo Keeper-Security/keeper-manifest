@@ -27,13 +27,156 @@ jobs:
       # would never fire publish.yml or sbom.yml's `release: published`
       # trigger (confirmed on the v0.2.0 release: no such runs were queued).
       # RELEASE_PLEASE_TOKEN must be a PAT (classic: repo scope; fine-grained:
-      # Contents read/write + Pull requests read/write) from an account with
-      # write access, stored as a repo or org secret. Without it, GA releases
-      # still get created and tagged correctly, but publish.yml/sbom.yml must
-      # be triggered manually via their workflow_dispatch (tag input) instead
-      # of firing automatically.
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      # Contents read/write + Pull requests read/write) or GitHub App token from
+      # an account/app with write access, stored as a repo or org secret. Without
+      # it, GA releases still get created and tagged correctly, but publish.yml
+      # and sbom.yml must be triggered manually via their workflow_dispatch (tag
+      # input) instead of firing automatically.
+      - id: rp
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      - name: Verify release PR branch
+        if: steps.rp.outputs.prs_created == 'true'
+        env:
+          RP_PR_JSON: ${{ steps.rp.outputs.pr }}
+          RP_PRS_JSON: ${{ steps.rp.outputs.prs }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+
+          expected = "release-please--branches--main--components--keeper-manifest"
+          branch = ""
+          raw_pr = os.environ.get("RP_PR_JSON", "").strip()
+          if raw_pr:
+              pr_obj = json.loads(raw_pr)
+              if isinstance(pr_obj, dict):
+                  branch = str(pr_obj.get("headBranchName") or "").strip()
+          if not branch:
+              raw_prs = os.environ.get("RP_PRS_JSON", "").strip()
+              if raw_prs:
+                  prs_list = json.loads(raw_prs)
+                  if isinstance(prs_list, list) and prs_list and isinstance(prs_list[0], dict):
+                      branch = str(prs_list[0].get("headBranchName") or "").strip()
+          if branch and branch != expected:
+              raise SystemExit(f"Unexpected release PR branch: {branch!r} != {expected!r}")
+          PY
+
+      - name: Check out release PR branch
+        if: steps.rp.outputs.prs_created == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: release-please--branches--main--components--keeper-manifest
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+
+      - name: Set up uv for release constraints
+        if: steps.rp.outputs.prs_created == 'true'
+        uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Sync workspace sibling constraints and lockfile
+        if: steps.rp.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_BRANCH: release-please--branches--main--components--keeper-manifest
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:rc\d+)?", version)
+          if match is None:
+              raise SystemExit(f"Invalid release version: {version}")
+          upper = f"{match[1]}.{int(match[2]) + 1}.0"
+          for filename in ("pyproject.toml", "src/keeper-manifest-mcp-server/pyproject.toml", "src/keeper-manifest-drift-watch/pyproject.toml"):
+              path = Path(filename)
+              source = path.read_text()
+              source = re.sub(
+                  r'"(keeper-manifest(?:-mcp-server|-drift-watch)?)[><=!~][^"\n]*"',
+                  lambda item: f'"{item[1]}>={version},<{upper}"',
+                  source,
+              )
+              path.write_text(source)
+          PY
+          uv lock
+          if ! git diff --quiet -- pyproject.toml src/keeper-manifest-mcp-server/pyproject.toml src/keeper-manifest-drift-watch/pyproject.toml uv.lock; then
+            EXPECTED_HEAD_OID="$(git rev-parse HEAD)"
+            export EXPECTED_HEAD_OID
+            PAYLOAD_FILE="${RUNNER_TEMP}/release-please-sync-commit.json"
+            export PAYLOAD_FILE
+            python3 - <<'PY_COMMIT'
+          import base64
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          tracked_paths = (
+              "pyproject.toml",
+              "src/keeper-manifest-mcp-server/pyproject.toml",
+              "src/keeper-manifest-drift-watch/pyproject.toml",
+              "uv.lock",
+          )
+          diff = subprocess.run(
+              ["git", "diff", "--name-only", "--", *tracked_paths],
+              check=True,
+              capture_output=True,
+              text=True,
+          )
+          changed = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+          additions = [
+              {
+                  "path": rel,
+                  "contents": base64.b64encode(Path(rel).read_bytes()).decode("ascii"),
+              }
+              for rel in changed
+              if Path(rel).is_file()
+          ]
+          if not additions:
+              raise SystemExit("Expected modified workspace constraint/lockfile changes, found none.")
+          query = """
+          mutation($input: CreateCommitOnBranchInput!) {
+            createCommitOnBranch(input: $input) {
+              commit {
+                oid
+                url
+              }
+            }
+          }
+          """
+          payload = {
+              "query": query,
+              "variables": {
+                  "input": {
+                      "branch": {
+                          "repositoryNameWithOwner": os.environ["GH_REPO"],
+                          "branchName": os.environ["PR_BRANCH"],
+                      },
+                      "expectedHeadOid": os.environ["EXPECTED_HEAD_OID"],
+                      "message": {
+                          "headline": "chore(release): sync workspace sibling constraints and uv.lock",
+                          "body": "Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
+                      },
+                      "fileChanges": {"additions": additions},
+                  }
+              },
+          }
+          Path(os.environ["PAYLOAD_FILE"]).write_text(json.dumps(payload), encoding="utf-8")
+          PY_COMMIT
+            # Commit via GitHub GraphQL createCommitOnBranch so GitHub signs the
+            # commit (web-flow) and satisfies org Ruleset 226535 (Signed Commits).
+            commit_oid="$(gh api graphql --input "$PAYLOAD_FILE" --jq '.data.createCommitOnBranch.commit.oid')"
+            [[ "$commit_oid" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::createCommitOnBranch returned invalid OID"; exit 1; }
+            echo "Synced release PR ${PR_BRANCH} with verified commit ${commit_oid}"
+          fi

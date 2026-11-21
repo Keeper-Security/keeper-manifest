@@ -5,54 +5,11 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.2.0...keeper-manifest-v0.3.0) (2026-11-16)
-
-
-### Features
-
-* **capabilities,ci:** promote 7 Commander-wired bridge families to Supported, wire cloud secrets import & PAMCloudGenerateCredentialsCommand, fix uv.lock and detect-secrets CI ([f9df786](https://github.com/Keeper-Security/keeper-manifest/commit/f9df7867aeb50b8290f9f495009b60498f56263e))
-* **capabilities,mcp,deps:** promote CNAPP/NHI/MCP/skill schemas, add MCP proposal helpers, bump lockfiles, and add live smoke test ([6173d30](https://github.com/Keeper-Security/keeper-manifest/commit/6173d30f84dfc5c125129d733208e88f81b71886))
-* **capabilities:** close Drive/PAM-extended CRUD gaps and promote 24 Preview families to Supported (37 Commander-backed) ([0c66110](https://github.com/Keeper-Security/keeper-manifest/commit/0c66110a2ff40889dfefd0a0f1c87b6e500d8228))
-* **commander:** upgrade pin to 18.1.9 (ba6c3a94) and wire 18.1.7-18.1.9 capabilities ([bd48dab](https://github.com/Keeper-Security/keeper-manifest/commit/bd48dabe240f4743e6b711366f7b0f0c7637ace6))
-* **m4:** complete F20 repo/docs hygiene, resolve Issue [#14](https://github.com/Keeper-Security/keeper-manifest/issues/14) symbolic node_uid_ref, and add Tier 1-5 E2E acceptance suite ([3af6742](https://github.com/Keeper-Security/keeper-manifest/commit/3af674225743f33d22a6c2e342d0490ba66474f1))
-* **manifest:** unblock live diff, discovery, and apply for all live-env-gated families ([52dffa7](https://github.com/Keeper-Security/keeper-manifest/commit/52dffa74aae8a4c3b4227b115309fa4217fd53ba))
-* **nhi,cli,mcp:** add NHI tier audit & optimization, import --from-cyberark, doctor 18.1.9 probes, and +msplab live tests ([0364e35](https://github.com/Keeper-Security/keeper-manifest/commit/0364e35d1ca3bf04d4a684d01745165b2b625748))
-* **provider,migrate,schemas:** wire pam cnapp, keeper-ss, notification center, cyberark-import, NHI/AI schemas, and apply-state optimizations ([be7b18e](https://github.com/Keeper-Security/keeper-manifest/commit/be7b18ea9e0c16f83988b72cf2d764c746be3ab4))
-* **providers:** unblock partial and roadmap families via direct Commander SDK/protobuf/DAG APIs ([5c7bca0](https://github.com/Keeper-Security/keeper-manifest/commit/5c7bca0c89c6e3f00eea8ce140abe2a6bf981d4f))
-* **security:** harden outbound URLs, bridges, temp file permissions, and MCP input validation (F10-F13) ([b15a88c](https://github.com/Keeper-Security/keeper-manifest/commit/b15a88c156c1ba2f15b907517d847ffdca41ee17))
-
-
-### Bug Fixes
-
-* align tests, capability audit, and mkdocs nav with public release layout ([cf97ea4](https://github.com/Keeper-Security/keeper-manifest/commit/cf97ea4e2616db65094a782fac1810bb04a304c1))
-* **capabilities:** support secrets-sync configs alias, saas probe stub fallback, and dict marker readback ([c296fc5](https://github.com/Keeper-Security/keeper-manifest/commit/c296fc5226591161c127ceed0cbc15328ca6996f))
-* **ci:** normalize argparse positional required flag across Python 3.12/3.14 in sync_upstream and annotate 3 bandit false positives ([c661cd1](https://github.com/Keeper-Security/keeper-manifest/commit/c661cd1cf02637100f106df0530f0a47f4252f6e))
-* **ci:** unblock the release-please -&gt; publish/sbom cascade ([#7](https://github.com/Keeper-Security/keeper-manifest/issues/7)) ([2ba23a3](https://github.com/Keeper-Security/keeper-manifest/commit/2ba23a391abde191b11564b88beb099113af5d15))
-* **cli:** support online provider seam in _pam_stage4_gateway_check and default label in vault_health ([5876e8c](https://github.com/Keeper-Security/keeper-manifest/commit/5876e8c2cc6e6b6a02d5146d7fc213f93063fbc5))
-* **cnapp,migrate,audit:** close second-pass review gaps on CNAPP diff, keeper-ss apply, and discover audit ([252d458](https://github.com/Keeper-Security/keeper-manifest/commit/252d4587873d7a2e6a5ea2cb1dc67356a948c8a6))
-* **epm:** pass force=True to PedmPolicyDeleteCommand for non-interactive apply ([1eeff73](https://github.com/Keeper-Security/keeper-manifest/commit/1eeff730ec44ffc7c7c548c46261dc331d475912))
-* **providers,cli:** align transport_helpers, privileged_access, and plan_context shims ([b464dd5](https://github.com/Keeper-Security/keeper-manifest/commit/b464dd5ae70496d5e1c89138d2fd72d941b8c62b))
-* **security:** patch all 17 code-scanning alerts ([#9](https://github.com/Keeper-Security/keeper-manifest/issues/9)) ([efc7392](https://github.com/Keeper-Security/keeper-manifest/commit/efc7392e5d769c19592e9bb9aaf4ed3c87a6885f))
-* **security:** resolve 2 remaining code-scanning alerts ([#10](https://github.com/Keeper-Security/keeper-manifest/issues/10)) ([7bedd55](https://github.com/Keeper-Security/keeper-manifest/commit/7bedd55f105012ba105c01b09940da2dfb030230))
-* **security:** resolve CodeQL alert [#25](https://github.com/Keeper-Security/keeper-manifest/issues/25) (py/clear-text-logging-sensitive-data) in cmd_migrate ([6c69916](https://github.com/Keeper-Security/keeper-manifest/commit/6c69916a2527df0ee5092014d8a92c19761ec14d))
-* **security:** unwrap IPv4-mapped IPv6 IMDS in url_guard and fix MCP repo root paths ([4c5d1b3](https://github.com/Keeper-Security/keeper-manifest/commit/4c5d1b395d676fed611d8518c907b098ffc54e2b))
-* **uss:** unwrap nested configs/sync_configs mapping in compute_secrets_sync_diff ([4024ee9](https://github.com/Keeper-Security/keeper-manifest/commit/4024ee9fea709c101273405cbe2d261db1dfcefe))
-
-
-### Documentation
-
-* **assets:** remove Web UI box from architecture overview diagram ([0c791cf](https://github.com/Keeper-Security/keeper-manifest/commit/0c791cfde2fd0b71bbad635542445013e4df7ac2))
-* **ksm:** update secrets-ksm-owner and companion KSM/migrate/run docs ([e59931b](https://github.com/Keeper-Security/keeper-manifest/commit/e59931b4a5216755174a4f248bc77ae0238fd396))
-* sync 44/14/0 family maturity counts in index and family-maturity ([18e4682](https://github.com/Keeper-Security/keeper-manifest/commit/18e4682b979d5fde2a96ab6535c3c3c045bb8669))
-
-## [0.2.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.1.0...keeper-manifest-v0.2.0) (2026-08-14)
-
-
-### Features
-
-* Enhance security audits and address findings from Codex ([#3](https://github.com/Keeper-Security/keeper-manifest/issues/3)) ([0e117bc](https://github.com/Keeper-Security/keeper-manifest/commit/0e117bce9cf68c10edc9aa9fecfaf2c602318b94))
-
 ## [Unreleased]
+
+### Changed
+- Upgrade Commander to `keepercommander==18.1.11` (`ff5baded1b53a905c0bbe4e5fcca5bde74436766`); inventory the 26 upstream commits in `docs/capabilities/COMMANDER_18.1.11_DELTA.md`.
+- Prepare v1.0.0 public readiness: governance and Community OSS support, packaging/license metadata, release lockstep automation, clean-wheel SBOM and Manifest Cyber tracks, PyPI attestations, and TestPyPI dry-run routing.
 
 ### Removed
 - Removed the `keeper-manifest-webui` distribution ahead of the public release.
@@ -92,17 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enterprise discover accepts both Commander 18.0.13 verbose strings and Commander 18.1.0 verbose node/team/role objects.
 - Commander claim hygiene: 18.1.9 is the published pin (PyPI + GitHub Latest); obsolete "pin 18.0.8" / "not on PyPI" guidance removed from review + CMP.
 - Service-mode HTTP 429 `next_action` prefers JSON `error` / `result_code` (Commander #2226).
-- **WebUI P2 platform pack:** family×capability dashboard
-  (`/api/capability-dashboard`), Vault Spec browse/inspect/pull
-  (`keeper-manifest-spec.v1`), opt-in in-process CLI via
-  `KEEPER_MANIFEST_WEBUI_INPROCESS=1` (Click CliRunner; streaming stays
-  subprocess).
-- **WebUI manage/visualize pack:** in-browser manifest editor (gated writes),
-  structured Diff from `plan --json` with field tables + drill-down drawer,
-  Graph / Blast / Ops (discover,export,adopt dry-run,orient) / Coverage /
-  History views; Interactive CLI blocks `apply`/`import`/`run`. New routes:
-  `/api/blast-radius`, `/api/graph`, `/api/families`, `/api/discover`,
-  `/api/export`, `/api/adopt`, `/api/capability-matrix`.
 - **Safer recreate + blast radius:** plan/apply emit UID continuity warnings when
   the same `uid_ref` is deleted and recreated; `blast_radius` can attach optional
   live consumer hints and a recreate note. Customer docs:
@@ -203,6 +149,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Commander runtime pin bumped 18.0.10 -> 18.0.13 (`.commander-pin` + `pyproject.toml`); capability docs synced and offline capability audit remains clean.
 - **`keeper-drive.v1` wiring:** Commander integration now uses `nested_share_folder` helpers (`create_folder_v3`, `create_record_v3`, `share_record_v3`) to match the 18.0.7 command surface.
+
+## [0.3.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.2.0...keeper-manifest-v0.3.0) (2026-11-16)
+
+
+### Features
+
+* **capabilities,ci:** promote 7 Commander-wired bridge families to Supported, wire cloud secrets import & PAMCloudGenerateCredentialsCommand, fix uv.lock and detect-secrets CI ([f9df786](https://github.com/Keeper-Security/keeper-manifest/commit/f9df7867aeb50b8290f9f495009b60498f56263e))
+* **capabilities,mcp,deps:** promote CNAPP/NHI/MCP/skill schemas, add MCP proposal helpers, bump lockfiles, and add live smoke test ([6173d30](https://github.com/Keeper-Security/keeper-manifest/commit/6173d30f84dfc5c125129d733208e88f81b71886))
+* **capabilities:** close Drive/PAM-extended CRUD gaps and promote 24 Preview families to Supported (37 Commander-backed) ([0c66110](https://github.com/Keeper-Security/keeper-manifest/commit/0c66110a2ff40889dfefd0a0f1c87b6e500d8228))
+* **commander:** upgrade pin to 18.1.9 (ba6c3a94) and wire 18.1.7-18.1.9 capabilities ([bd48dab](https://github.com/Keeper-Security/keeper-manifest/commit/bd48dabe240f4743e6b711366f7b0f0c7637ace6))
+* **m4:** complete F20 repo/docs hygiene, resolve Issue [#14](https://github.com/Keeper-Security/keeper-manifest/issues/14) symbolic node_uid_ref, and add Tier 1-5 E2E acceptance suite ([3af6742](https://github.com/Keeper-Security/keeper-manifest/commit/3af674225743f33d22a6c2e342d0490ba66474f1))
+* **manifest:** unblock live diff, discovery, and apply for all live-env-gated families ([52dffa7](https://github.com/Keeper-Security/keeper-manifest/commit/52dffa74aae8a4c3b4227b115309fa4217fd53ba))
+* **nhi,cli,mcp:** add NHI tier audit & optimization, import --from-cyberark, doctor 18.1.9 probes, and +msplab live tests ([0364e35](https://github.com/Keeper-Security/keeper-manifest/commit/0364e35d1ca3bf04d4a684d01745165b2b625748))
+* **provider,migrate,schemas:** wire pam cnapp, keeper-ss, notification center, cyberark-import, NHI/AI schemas, and apply-state optimizations ([be7b18e](https://github.com/Keeper-Security/keeper-manifest/commit/be7b18ea9e0c16f83988b72cf2d764c746be3ab4))
+* **providers:** unblock partial and roadmap families via direct Commander SDK/protobuf/DAG APIs ([5c7bca0](https://github.com/Keeper-Security/keeper-manifest/commit/5c7bca0c89c6e3f00eea8ce140abe2a6bf981d4f))
+* **security:** harden outbound URLs, bridges, temp file permissions, and MCP input validation (F10-F13) ([b15a88c](https://github.com/Keeper-Security/keeper-manifest/commit/b15a88c156c1ba2f15b907517d847ffdca41ee17))
+
+
+### Bug Fixes
+
+* align tests, capability audit, and mkdocs nav with public release layout ([cf97ea4](https://github.com/Keeper-Security/keeper-manifest/commit/cf97ea4e2616db65094a782fac1810bb04a304c1))
+* **capabilities:** support secrets-sync configs alias, saas probe stub fallback, and dict marker readback ([c296fc5](https://github.com/Keeper-Security/keeper-manifest/commit/c296fc5226591161c127ceed0cbc15328ca6996f))
+* **ci:** normalize argparse positional required flag across Python 3.12/3.14 in sync_upstream and annotate 3 bandit false positives ([c661cd1](https://github.com/Keeper-Security/keeper-manifest/commit/c661cd1cf02637100f106df0530f0a47f4252f6e))
+* **ci:** unblock the release-please -&gt; publish/sbom cascade ([#7](https://github.com/Keeper-Security/keeper-manifest/issues/7)) ([2ba23a3](https://github.com/Keeper-Security/keeper-manifest/commit/2ba23a391abde191b11564b88beb099113af5d15))
+* **cli:** support online provider seam in _pam_stage4_gateway_check and default label in vault_health ([5876e8c](https://github.com/Keeper-Security/keeper-manifest/commit/5876e8c2cc6e6b6a02d5146d7fc213f93063fbc5))
+* **cnapp,migrate,audit:** close second-pass review gaps on CNAPP diff, keeper-ss apply, and discover audit ([252d458](https://github.com/Keeper-Security/keeper-manifest/commit/252d4587873d7a2e6a5ea2cb1dc67356a948c8a6))
+* **epm:** pass force=True to PedmPolicyDeleteCommand for non-interactive apply ([1eeff73](https://github.com/Keeper-Security/keeper-manifest/commit/1eeff730ec44ffc7c7c548c46261dc331d475912))
+* **providers,cli:** align transport_helpers, privileged_access, and plan_context shims ([b464dd5](https://github.com/Keeper-Security/keeper-manifest/commit/b464dd5ae70496d5e1c89138d2fd72d941b8c62b))
+* **security:** patch all 17 code-scanning alerts ([#9](https://github.com/Keeper-Security/keeper-manifest/issues/9)) ([efc7392](https://github.com/Keeper-Security/keeper-manifest/commit/efc7392e5d769c19592e9bb9aaf4ed3c87a6885f))
+* **security:** resolve 2 remaining code-scanning alerts ([#10](https://github.com/Keeper-Security/keeper-manifest/issues/10)) ([7bedd55](https://github.com/Keeper-Security/keeper-manifest/commit/7bedd55f105012ba105c01b09940da2dfb030230))
+* **security:** resolve CodeQL alert [#25](https://github.com/Keeper-Security/keeper-manifest/issues/25) (py/clear-text-logging-sensitive-data) in cmd_migrate ([6c69916](https://github.com/Keeper-Security/keeper-manifest/commit/6c69916a2527df0ee5092014d8a92c19761ec14d))
+* **security:** unwrap IPv4-mapped IPv6 IMDS in url_guard and fix MCP repo root paths ([4c5d1b3](https://github.com/Keeper-Security/keeper-manifest/commit/4c5d1b395d676fed611d8518c907b098ffc54e2b))
+* **uss:** unwrap nested configs/sync_configs mapping in compute_secrets_sync_diff ([4024ee9](https://github.com/Keeper-Security/keeper-manifest/commit/4024ee9fea709c101273405cbe2d261db1dfcefe))
+
+
+### Documentation
+
+* **assets:** remove Web UI box from architecture overview diagram ([0c791cf](https://github.com/Keeper-Security/keeper-manifest/commit/0c791cfde2fd0b71bbad635542445013e4df7ac2))
+* **ksm:** update secrets-ksm-owner and companion KSM/migrate/run docs ([e59931b](https://github.com/Keeper-Security/keeper-manifest/commit/e59931b4a5216755174a4f248bc77ae0238fd396))
+* sync 44/14/0 family maturity counts in index and family-maturity ([18e4682](https://github.com/Keeper-Security/keeper-manifest/commit/18e4682b979d5fde2a96ab6535c3c3c045bb8669))
+
+## [0.2.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.1.0...keeper-manifest-v0.2.0) (2026-08-14)
+
+
+### Features
+
+* Enhance security audits and address findings from Codex ([#3](https://github.com/Keeper-Security/keeper-manifest/issues/3)) ([0e117bc](https://github.com/Keeper-Security/keeper-manifest/commit/0e117bce9cf68c10edc9aa9fecfaf2c602318b94))
 
 ## [0.1.0] - 2026-06-03
 

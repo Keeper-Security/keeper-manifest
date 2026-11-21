@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "Keeper Security Engineering" }]
-maintainers = [{ name = "Keeper Security Engineering" }]
+maintainers = [{ name = "Martin Sawczyn" }, { name = "Jeremy London" }]
 keywords = [
     "keeper",
     "vault",
@@ -24,7 +24,7 @@ keywords = [
     "terraform-like",
 ]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -43,7 +43,7 @@ dependencies = [
     "pyyaml>=6.0",
     "rich>=13.0",
     "jsonschema>=4.21",
-    "keepercommander==18.1.9",
+    "keepercommander==18.1.11",
     "protobuf>=4.25,<7",
     "pyotp",
 ]
@@ -51,7 +51,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://github.com/Keeper-Security/keeper-manifest"
 Repository = "https://github.com/Keeper-Security/keeper-manifest"
-Documentation = "https://github.com/Keeper-Security/keeper-manifest#readme"
+Documentation = "https://docs.keeper.io/keeperpam/keeper-manifest/"
 Issues = "https://github.com/Keeper-Security/keeper-manifest/issues"
 Changelog = "https://github.com/Keeper-Security/keeper-manifest/blob/main/CHANGELOG.md"
 Security = "https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md"
@@ -97,8 +97,8 @@ service = [
 ]
 integrations = []
 mcp = [
-    "mcp[cli]>=1.0.0",
-    "keeper-manifest-mcp-server>=0.1.0,<0.2.0",
+    "mcp[cli]>=1.0.0,<2",
+    "keeper-manifest-mcp-server>=0.3.0,<0.4.0",
 ]
 full = ["keeper-manifest[integrations,hcl,spiffe,slack,langchain,ksm,mcp]"]
 

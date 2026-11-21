@@ -1,8 +1,7 @@
 # Releasing
 
 Keeper Manifest follows a [ReleaseFlow](http://releaseflow.org/)-style model.
-`main` is trunk. All four distributions in this repo (`keeper-manifest`,
-`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`,
+`main` is trunk. All three distributions in this repository (`keeper-manifest`, `keeper-manifest-mcp-server`, and `keeper-manifest-drift-watch`) share a single version number and ship together.
 
 ## The flow
 
@@ -33,11 +32,22 @@ main ──●──●──●────────────────
    single-package config, not a bare `vX.Y.Z`) and a GitHub Release.
 6. **Publish (automatic, requires `RELEASE_PLEASE_TOKEN`)**: that GitHub
    Release's `published` event triggers `.github/workflows/publish.yml`,
-   which builds sdist + wheels for all four distributions, runs `twine check
-   --strict`, attaches the artifacts to the Release, and publishes
-   `keeper-manifest` to PyPI via the existing OIDC Trusted Publisher.
+   which resolves and records the exact selected tag commit SHA, verifies
+   tag-to-manifest version lockstep across all three `pyproject.toml` files,
+   runs canonical source QA (`scripts/local_gates/run_local_gates.sh`) with the
+   pinned `.commander-pin` checkout on that frozen commit, builds sdist + wheels
+   for all three distributions (`uv build --all-packages`), audits the complete
+   bundle with `scripts/coverage/release_artifact_audit.py --verify-completeness --expected-version`,
+   runs `twine check --strict`, executes clean-venv three-wheel installed smoke
+   outside the repository checkout, generates `SHA256SUMS.txt`, attaches the
+   archives and checksums to the GitHub Release, and publishes the package
+   archives to PyPI via the OIDC Trusted Publisher, with PEP 740 attestations
+   (`attestations: true`). The clean-wheel smoke explicitly runs `keeper-manifest doctor`.
    `.github/workflows/sbom.yml` also fires on the same event and attaches a
-   CycloneDX SBOM.
+   CycloneDX SBOM to GitHub Releases and uploads it to Manifest Cyber when configured.
+   SBOMs inventory all three shipped wheels and runtime dependencies in a clean venv;
+   releases/tagged dispatches use the `prod` track, while pushes to `main` and
+   untagged dispatches use `next` with a 12-character commit version.
 
    This cascade only fires if `release-please.yml` authenticates with a real
    PAT via the `RELEASE_PLEASE_TOKEN` repo/org secret. GitHub Actions never
@@ -58,18 +68,26 @@ main ──●──●──●────────────────
 ## RC tags are internal only
 
 `vX.Y.Z-rcN` tags pushed by `cut_release.sh` are plain git tags - no GitHub
-Release object is created for them. `publish.yml` and `sbom.yml` only trigger
-on `release: published`, so an rc tag never reaches PyPI or the SBOM
-pipeline. Use rc tags for internal testing (`uv pip install git+...@vX.Y.Z-rc1`
+Release object is created for them. Tag pushes do not trigger production publication. `publish.yml` responds to
+`release: published` or explicit dispatch; `sbom.yml` additionally inventories
+`main` pushes on the `next` track. An RC tag alone never publishes packages. Use rc tags for internal testing (`uv pip install git+...@vX.Y.Z-rc1`
 style installs, or checking out the tag directly) before the single PR into
 `main`.
 
 ## What `cut_release.sh` touches
 
-The script only ever rewrites the top-level `version = "..."` line in each of
-the four `pyproject.toml` files. It never touches the pinned
-the `keepercommander` runtime dependency in `pyproject.toml` - that pin is bumped separately,
-on its own schedule, via `scripts/sync_upstream.py`.
+The script updates the top-level `version = "..."` line in each of
+the three `pyproject.toml` files (`pyproject.toml`,
+`src/keeper-manifest-mcp-server/pyproject.toml`, and
+`src/keeper-manifest-drift-watch/pyproject.toml`). It never touches the pinned
+`keepercommander` runtime dependency in `pyproject.toml` - that pin is bumped separately,
+on its own schedule. The script also synchronizes the sibling dependency ranges
+(`>=X.Y.Z,<X.(Y+1).0`, with RC lower bounds when applicable), source fallback
+versions, and `uv.lock`; all are included in the RC/finalize commit.
+`release-please.yml` performs the same sibling-range and lockfile synchronization
+on `release-please--branches--main` after creating or updating its PR.
+For the GA cut, `Release-As: 1.0.0` produces `>=1.0.0,<1.1.0` sibling constraints
+and a matching lockfile automatically.
 
 The version written to the release branch during rc/finalize is a
 convenience for anyone testing that branch directly; it is not the
@@ -91,21 +109,41 @@ The PyPI Trusted Publisher must be configured at
 
 | Field | Value |
 | --- | --- |
-| PyPI Project Name | `keeper-manifest` |
-| Owner | `Keeper-Security` |
+| PyPI projects (organization `keeper_security`) | `keeper-manifest`, `keeper-manifest-mcp-server`, `keeper-manifest-drift-watch` |
+| GitHub owner | `Keeper-Security` |
 | Repository name | `keeper-manifest` |
 | Workflow filename | `publish.yml` |
-| Environment name | `pypi` |
+| Production OIDC environment | `pypi`; protect `keeper-manifest-v*` tags and require maintainer approval |
+| TestPyPI OIDC environment | `testpypi`; configure a Trusted Publisher for each of the same three projects on TestPyPI |
+| Release automation | `RELEASE_PLEASE_TOKEN`, with Contents and Pull requests read/write; required for automatic downstream workflow triggers |
+| Manifest Cyber | `MANIFEST_API_KEY` (legacy `MANIFEST_TOKEN` fallback) and repository variable `MANIFEST_PRODUCT_ID` |
+| Manifest Cyber track overrides | `MANIFEST_PRODUCT_ID_PROD` / `MANIFEST_PRODUCT_ID_NEXT`, falling back to `MANIFEST_PRODUCT_ID` |
 
-A matching environment named `pypi` must exist at
-<https://github.com/Keeper-Security/keeper-manifest/settings/environments>.
+Create the matching protected environments in the repository settings. Configure
+Trusted Publishers separately for all three projects; publication requires those
+external entries and environment approval. For a project that does not yet exist,
+register a pending publisher in the appropriate PyPI service first.
 
-## First-time publish (pre-1.x of the publish pipeline)
+## TestPyPI dry-run
 
-For the first publish before the PyPI project exists, add the Trusted
-Publisher as a **pending publisher** via the PyPI publishing page above.
-After the first successful publish, PyPI creates the project automatically
-and transitions the publisher from pending to active.
+```bash
+gh workflow run publish.yml -f tag=keeper-manifest-v1.0.0 -f testpypi=true
+```
+
+This runs the same frozen-tag build, canonical source QA, bundle audit, strict
+Twine check, installed-wheel smoke and checksum verification. Only the
+`publish-testpypi` job publishes, with attestations, to TestPyPI; production
+publication and GitHub Release attachment are skipped.
+
+## Scheduled Commander pin review
+
+`.github/workflows/commander-bump.yml` checks the latest upstream release each
+Monday at 13:00 UTC and on manual dispatch. It verifies PyPI availability,
+resolves the exact tag commit, updates pin metadata and lockfile, runs
+`scripts/sync_upstream.py`, and opens a DCO-signed bump PR for owner review.
+Before merge, maintainers author the release delta, update pin contract tests,
+and run canonical gates under the **5-business-day** SLA in
+[MAINTAINERS.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md).
 
 ## Verifying
 
@@ -115,3 +153,9 @@ After the workflow finishes:
 uv pip install keeper-manifest
 keeper-manifest --version
 ```
+
+## Distribution and publisher checks
+
+The release workflow runs canonical source QA on the frozen tag commit, builds all three distributions (`keeper-manifest`, `keeper-manifest-mcp-server`, and `keeper-manifest-drift-watch`), enforces bundle completeness (`--verify-completeness --expected-version`), runs strict Twine metadata checks, executes clean-venv three-wheel smoke (`--smoke-python`), and records `SHA256SUMS.txt` before attaching assets or publishing to PyPI. Artifact paths use an explicit absolute output directory, and both sibling builds emit core metadata 2.4 for compatibility with the release metadata checker.
+
+Trusted Publisher configuration is external to this repository: each of the three PyPI projects must authorize this repository, `publish.yml`, and the `pypi` environment. Repository changes do not establish that those publisher entries exist. Local offline builds verify artifacts; they do not publish a release.

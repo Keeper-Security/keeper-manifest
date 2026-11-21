@@ -50,34 +50,24 @@
       "required": [
         "email"
       ],
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "email": {
           "type": "string",
           "minLength": 1
-        },
-        "notify": {
-          "type": "string",
-          "enum": [
-            "email",
-            "push",
-            "both"
-          ]
-        },
-        "fallback_email": {
-          "type": "string"
         }
       }
     },
     "workflow_step": {
       "type": "object",
-      "additionalProperties": true,
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
       "properties": {
         "name": {
-          "type": "string"
-        },
-        "step_type": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "approval_type": {
           "type": "string",
@@ -88,57 +78,49 @@
             "auto"
           ]
         },
-        "timeout_minutes": {
-          "type": "integer"
-        },
-        "auto_deny_on_timeout": {
-          "type": "boolean"
-        },
         "approvers": {
           "type": "array",
           "items": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "$ref": "#/$defs/workflow_approver"
-              }
-            ]
+            "$ref": "#/$defs/workflow_approver"
           }
         }
       }
     },
     "workflow_trigger": {
       "type": "object",
-      "additionalProperties": true,
+      "required": [
+        "pam_configuration_uid_ref"
+      ],
+      "additionalProperties": false,
       "properties": {
-        "pam_config_uid_ref": {
-          "type": "string"
-        },
-        "record_uid_ref": {
-          "type": "string"
-        },
-        "resource_uid_ref": {
-          "type": "string"
+        "pam_configuration_uid_ref": {
+          "type": "string",
+          "minLength": 1
         },
         "require_justification": {
           "type": "boolean"
         },
         "max_session_minutes": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 1440
         }
       }
     },
     "workflow_gate": {
       "type": "object",
-      "additionalProperties": true,
+      "required": [
+        "name",
+        "trigger"
+      ],
+      "additionalProperties": false,
       "properties": {
         "uid_ref": {
           "$ref": "#/$defs/uid_ref"
         },
         "name": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "description": {
           "type": "string"
@@ -146,32 +128,12 @@
         "trigger": {
           "$ref": "#/$defs/workflow_trigger"
         },
-        "record_uid_ref": {
-          "type": "string"
-        },
         "steps": {
           "type": "array",
+          "maxItems": 1,
           "items": {
             "$ref": "#/$defs/workflow_step"
           }
-        },
-        "approvers": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "approvals_needed": {
-          "type": "integer"
-        },
-        "audit_log": {
-          "type": "boolean"
-        },
-        "notify_requester": {
-          "type": "boolean"
-        },
-        "require_reason": {
-          "type": "boolean"
         }
       }
     }

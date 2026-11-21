@@ -99,7 +99,34 @@ def _managed_by_manifest(
     if marker.get("manager") != MANAGER_NAME:
         return False
     marker_manifest = marker.get("manifest")
-    return not marker_manifest or marker_manifest == manifest_name
+    if not manifest_name:
+        return True
+    return (
+        isinstance(marker_manifest, str)
+        and bool(marker_manifest.strip())
+        and marker_manifest == manifest_name
+    )
+
+
+def _owned_by_current_manifest(
+    marker: Mapping[str, Any] | None,
+    *,
+    uid_ref: str | None,
+    manifest_name: str,
+    resource_type: str,
+) -> bool:
+    """Return ``True`` only when *marker* proves ownership by this manager and *manifest_name*."""
+    if not isinstance(marker, Mapping) or not marker:
+        return False
+    if marker.get("manager") != MANAGER_NAME:
+        return False
+    _check_marker_supported(marker, uid_ref=uid_ref, resource_type=resource_type)
+    marker_manifest = marker.get("manifest")
+    if not isinstance(marker_manifest, str) or not marker_manifest.strip():
+        return False
+    if manifest_name:
+        return marker_manifest == manifest_name
+    return True
 
 
 def _live_keeper_uid(
@@ -179,6 +206,7 @@ __all__ = [
     "_live_keeper_uid",
     "_managed_by_manifest",
     "_marker_value",
+    "_owned_by_current_manifest",
     "_unwrap_row_payload",
     "_with_encoded_marker",
 ]

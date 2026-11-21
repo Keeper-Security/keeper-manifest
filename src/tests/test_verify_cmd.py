@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import CliRunner
 
 from keeper_manifest.cli.main import main
@@ -176,3 +177,159 @@ def test_verify_rejects_sha256sums_mismatch(tmp_path: Path) -> None:
 
     assert result.exit_code == 5
     assert "sha256 fail" in result.output
+
+
+@pytest.mark.parametrize("signed", [False, True], ids=["strict", "strict-signed"])
+@pytest.mark.parametrize("mutation", ["none", "replace", "remove"])
+def test_km19_verify_consumes_checked_csv_or_refuses(
+    tmp_path, monkeypatch, signed, mutation
+) -> None:
+    import keeper_manifest.cli.cmd_verify as mod
+    from tests.test_adopt import _km19_sign_checksums
+
+    run_dir = _write_run_dir(tmp_path / "run")
+    args = [str(run_dir), "--strict"]
+    if signed:
+        pubkey = _km19_sign_checksums(run_dir, tmp_path)
+        args += ["--require-output-signature", "--signature-pubkey", str(pubkey)]
+    verify = mod._verify_sha256sums
+    parse = mod._parse_manifest_csv
+    consumed = []
+    checked = []
+
+    def verify_then_change(*args, **kwargs):
+        ok = verify(*args, **kwargs)
+        assert ok, "fixture failed real checksum verification"
+        checked.append(True)
+        csv_path = run_dir / "manifest.csv"
+        if mutation == "replace":
+            csv_path.write_text(
+                csv_path.read_text(encoding="utf-8").replace("TGT1", "ATTACKER"), encoding="utf-8"
+            )
+        elif mutation == "remove":
+            csv_path.unlink()
+        return ok
+
+    def capture_consumed_rows(path):
+        rows = parse(path)
+        consumed.extend(row["target_uid"] for row in rows)
+        return rows
+
+    monkeypatch.setattr(mod, "_verify_sha256sums", verify_then_change)
+    monkeypatch.setattr(mod, "_parse_manifest_csv", capture_consumed_rows)
+    result = _run(*args)
+
+    assert checked == [True]
+    if mutation == "none":
+        assert result.exit_code == 0, result.output
+        assert consumed == ["TGT1"]
+    elif result.exit_code == 0:
+        assert consumed == ["TGT1"], "verify parsed replacement bytes after checksum success"
+    else:
+        assert result.exit_code in (1, 5), result.output
+        assert consumed == []
+
+
+def test_km19_verify_signature_binds_checksum_bytes_across_path_verifier(
+    tmp_path, monkeypatch
+) -> None:
+    import keeper_manifest.cli.cmd_verify as mod
+    import keeper_manifest.core.adoption.integrity as integrity
+    from tests.test_adopt import _km19_sign_checksums
+
+    run_dir = _write_run_dir(tmp_path / "run")
+    pubkey = _km19_sign_checksums(run_dir, tmp_path)
+    verify_signature = integrity.verify_sha256sums_signature
+    parse = mod._parse_manifest_csv
+    verified = []
+    consumed = []
+
+    def verify_then_replace(*args, **kwargs):
+        result = verify_signature(*args, **kwargs)
+        assert result.verified
+        verified.append(True)
+        (run_dir / "manifest.csv").write_text(
+            "source_uid,target_uid,title,status,type\nSRC1,ATTACKER,One,paired,login\n",
+            encoding="utf-8",
+        )
+        (run_dir / "manifest.csv.sha256").write_text(
+            f"{_sha256(run_dir / 'manifest.csv')}  manifest.csv\n", encoding="utf-8"
+        )
+        _write_sha256sums(
+            run_dir,
+            [
+                "inventory.json",
+                "manifest.csv",
+                "records_import.json",
+                "manifest.csv.sha256",
+                "audit.log",
+            ],
+        )
+        return result
+
+    def capture_parse(path):
+        rows = parse(path)
+        consumed.extend(row["target_uid"] for row in rows)
+        return rows
+
+    monkeypatch.setattr(integrity, "verify_sha256sums_signature", verify_then_replace)
+    monkeypatch.setattr(mod, "_parse_manifest_csv", capture_parse)
+    result = _run(
+        str(run_dir), "--strict", "--require-output-signature", "--signature-pubkey", str(pubkey)
+    )
+
+    assert verified == [True]
+    if result.exit_code == 0:
+        assert consumed == ["TGT1"], "accepted unsigned replacement of the signed checksum set"
+    else:
+        assert result.exit_code in (1, 5), result.output
+        assert consumed == []
+
+
+@pytest.mark.parametrize(
+    "problem", ["missing-signature", "bad-signature", "uncovered-csv", "duplicate-row"]
+)
+def test_km19_verify_strict_signed_failure_precedes_csv_parse(
+    tmp_path, monkeypatch, problem
+) -> None:
+    import keeper_manifest.cli.cmd_verify as mod
+    from tests.test_adopt import _km19_sign_checksums
+
+    run_dir = _write_run_dir(tmp_path / "run")
+    checksums = run_dir / "SHA256SUMS.txt"
+    if problem == "uncovered-csv":
+        checksums.write_text(
+            "".join(
+                line
+                for line in checksums.read_text(encoding="utf-8").splitlines(True)
+                if not line.endswith("  manifest.csv\n")
+            ),
+            encoding="utf-8",
+        )
+    elif problem == "duplicate-row":
+        checksums.write_text(
+            checksums.read_text(encoding="utf-8")
+            + f"{_sha256(run_dir / 'manifest.csv')}  manifest.csv\n",
+            encoding="utf-8",
+        )
+    pubkey = _km19_sign_checksums(run_dir, tmp_path)
+    if problem == "missing-signature":
+        (run_dir / "SHA256SUMS.txt.minisig").unlink()
+    elif problem == "bad-signature":
+        checksums.write_text(
+            checksums.read_text(encoding="utf-8") + "# unsigned change\n", encoding="utf-8"
+        )
+    parsed = []
+    parse = mod._parse_manifest_csv
+
+    def capture_parse(path):
+        parsed.append(True)
+        return parse(path)
+
+    monkeypatch.setattr(mod, "_parse_manifest_csv", capture_parse)
+    result = _run(
+        str(run_dir), "--strict", "--require-output-signature", "--signature-pubkey", str(pubkey)
+    )
+
+    assert result.exit_code in (1, 5), result.output
+    assert parsed == []

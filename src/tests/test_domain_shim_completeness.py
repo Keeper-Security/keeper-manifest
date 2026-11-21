@@ -245,3 +245,20 @@ def test_domain_package_imports_in_isolation(domain: str) -> None:
     """keeper_manifest.core.domains.<d> must be importable without errors."""
     pkg = _import_fresh(f"keeper_manifest.core.domains.{domain}")
     assert isinstance(pkg, ModuleType)
+
+
+def test_km29_core_exports_prepared_plan_and_verification_types() -> None:
+    import keeper_manifest.core as core
+    from keeper_manifest.core.interfaces import VerificationState, VerifiedOutcome
+    from keeper_manifest.core.planner import PreparedPlan, PreparedStep
+
+    expected = {
+        "PreparedStep": PreparedStep,
+        "PreparedPlan": PreparedPlan,
+        "VerificationState": VerificationState,
+        "VerifiedOutcome": VerifiedOutcome,
+    }
+    assert set(expected) <= set(core.__all__)
+    for name, value in expected.items():
+        assert getattr(core, name) is value
+        assert core.__all__.count(name) == 1

@@ -56,6 +56,9 @@ from __future__ import annotations
 import copy
 import os
 import re
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -126,6 +129,81 @@ class EnvRef:
 CredentialRef = KsmRef | EnvRef
 
 
+@dataclass(frozen=True)
+class ResolutionPolicy:
+    """Source permissions and caller purpose for one resolution operation."""
+
+    purpose: str = "direct-resolution"
+    allowed_sources: frozenset[str] = frozenset({"env", "ksm"})
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "allowed_sources", frozenset(self.allowed_sources))
+        if not self.allowed_sources <= {"env", "ksm"}:
+            raise ValueError("unknown credential source kind")
+
+    def check(self, ref: CredentialRef) -> None:
+        source = "env" if isinstance(ref, EnvRef) else "ksm"
+        if source not in self.allowed_sources:
+            raise CapabilityError(reason=f"credential source {source!r} denied for {self.purpose}")
+
+
+@dataclass
+class _ResolutionOperation:
+    resolver: CredentialResolver
+    policy: ResolutionPolicy
+    store: Any = None
+    records: dict[str, Any] | None = None
+
+
+_RESOLUTION_OPERATION: ContextVar[_ResolutionOperation | None] = ContextVar(
+    "credential_resolution_operation", default=None
+)
+
+
+def validate_credential_notations(
+    notations: Sequence[str], policy: ResolutionPolicy
+) -> list[CredentialRef]:
+    refs = [parse_ref(notation) for notation in notations]
+    for ref in refs:
+        policy.check(ref)
+    return refs
+
+
+@contextmanager
+def credential_resolution_operation(
+    resolver: CredentialResolver, notations: Sequence[str], *, policy: ResolutionPolicy
+) -> Iterator[None]:
+    refs = validate_credential_notations(notations, policy)
+    operation = _ResolutionOperation(resolver, policy)
+    token = _RESOLUTION_OPERATION.set(operation)
+    try:
+        uids = list(dict.fromkeys(ref.uid for ref in refs if isinstance(ref, KsmRef)))
+        if (
+            uids
+            and getattr(resolver.resolve, "__func__", None)
+            is CredentialResolver._resolve_implementation
+        ):
+            from keeper_manifest.secrets.ksm import KsmSecretStore
+
+            store = resolver._ksm_store()
+            if (
+                isinstance(store, KsmSecretStore)
+                and getattr(store.field, "__func__", None) is KsmSecretStore._field_implementation
+            ):
+                operation.store = store
+                try:
+                    operation.records = store.get_records(uids)
+                except CapabilityError as exc:
+                    resolver._scrub_ksm_capability_error(exc)
+                    raise
+        yield
+    finally:
+        if operation.records is not None:
+            operation.records.clear()
+        operation.store = None
+        _RESOLUTION_OPERATION.reset(token)
+
+
 def parse_ref(notation: str) -> CredentialRef:
     """Parse a credential reference notation string.
 
@@ -140,6 +218,8 @@ def parse_ref(notation: str) -> CredentialRef:
     strings; env var names are UPPER_SNAKE_CASE.  When ambiguous, prefer KSM
     unless the notation contains only uppercase letters, digits, and underscores.
     """
+    if not isinstance(notation, str):
+        raise ValueError("credential ref notation must be a string")
     if not notation or not notation.strip():
         raise ValueError("credential ref notation must not be empty")
 
@@ -189,6 +269,23 @@ class CredentialResolver:
         self._ksm_config_path = ksm_config_path
         self._store: Any | None = None
 
+    def _known_ksm_secrets(self) -> set[str]:
+        from keeper_manifest.secrets.ksm import _ksm_known_secrets
+
+        secrets = _ksm_known_secrets(self._ksm_config_path)
+        if self._store is not None and hasattr(self._store, "_known_config_secrets"):
+            secrets.update(self._store._known_config_secrets())
+        return secrets
+
+    def _scrub_ksm_capability_error(self, exc: CapabilityError) -> None:
+        from keeper_manifest.core.redact import redact_command_output, scrub_diagnostic_context
+
+        known = self._known_ksm_secrets()
+        exc.reason = redact_command_output(None, exc.reason, extra_secrets=known)
+        if exc.next_action:
+            exc.next_action = redact_command_output(None, exc.next_action, extra_secrets=known)
+        exc.context = scrub_diagnostic_context(exc.context, command=None, extra_secrets=known)
+
     def _ksm_store(self) -> Any:
         if self._store is None:
             from keeper_manifest.secrets.ksm import KsmSecretStore
@@ -196,17 +293,23 @@ class CredentialResolver:
             self._store = KsmSecretStore(config_path=self._ksm_config_path)
         return self._store
 
-    def resolve(self, ref: CredentialRef) -> str:
+    def resolve(self, ref: CredentialRef, *, policy: ResolutionPolicy | None = None) -> str:
         """Fetch the actual credential value for *ref*.
 
         Raises :class:`CapabilityError` (provider-grade) if resolution fails.
         Never returns ``None`` or ``""`` - missing values are an error.
         """
+        operation = _RESOLUTION_OPERATION.get()
+        if operation is not None and operation.resolver is self:
+            operation.policy.check(ref)
+        (policy or ResolutionPolicy()).check(ref)
         if isinstance(ref, EnvRef):
             return self._resolve_env(ref)
         if isinstance(ref, KsmRef):
             return self._resolve_ksm(ref)
         raise TypeError(f"unknown ref type: {type(ref)!r}")
+
+    _resolve_implementation = resolve
 
     def _resolve_env(self, ref: EnvRef) -> str:
         value = os.environ.get(ref.var_name)
@@ -221,8 +324,38 @@ class CredentialResolver:
         return value
 
     def _resolve_ksm(self, ref: KsmRef) -> str:
-        store = self._ksm_store()
-        value = store.field(ref.uid, ref.field_type, label=ref.label)
+        from keeper_manifest.core.redact import redact_command_output
+
+        try:
+            store = self._ksm_store()
+            operation = _RESOLUTION_OPERATION.get()
+            if (
+                operation is not None
+                and operation.resolver is self
+                and operation.store is store
+                and operation.records is not None
+            ):
+                value = store._field_from_record(
+                    operation.records[ref.uid], ref.field_type, label=ref.label
+                )
+            else:
+                value = store.field(ref.uid, ref.field_type, label=ref.label)
+        except CapabilityError as exc:
+            self._scrub_ksm_capability_error(exc)
+            raise
+        except Exception as exc:
+            clean = redact_command_output(
+                None,
+                str(exc),
+                extra_secrets=self._known_ksm_secrets(),
+            )
+            raise CapabilityError(
+                reason=(
+                    f"KSM credential resolution failed for {ref.uid[:8]}...: "
+                    f"{type(exc).__name__}: {clean}"
+                ),
+                next_action="check KSM config and application shared-folder permissions",
+            ) from exc
         if not value:
             label_hint = f" label={ref.label!r}" if ref.label else ""
             raise CapabilityError(
@@ -241,12 +374,22 @@ class CredentialResolver:
         Used by ``keeper-manifest ksm-ref list``.  No credential values
         are returned - only UIDs, titles, and available field shapes.
         """
-        store = self._ksm_store()
+        from keeper_manifest.core.redact import redact_command_output
+
         try:
+            store = self._ksm_store()
             records = store.client().get_secrets()
+        except CapabilityError as exc:
+            self._scrub_ksm_capability_error(exc)
+            raise
         except Exception as exc:
+            clean = redact_command_output(
+                None,
+                str(exc),
+                extra_secrets=self._known_ksm_secrets(),
+            )
             raise CapabilityError(
-                reason=f"KSM list failed: {exc}",
+                reason=f"KSM list failed: {clean}",
                 next_action="check KSM config and application permissions",
             ) from exc
         rows = []
@@ -305,15 +448,21 @@ def describe_refs(manifest_dict: dict[str, Any]) -> list[dict[str, Any]]:
 def resolve_manifest_credentials(
     manifest_dict: dict[str, Any],
     resolver: CredentialResolver,
+    *,
+    policy: ResolutionPolicy | None = None,
 ) -> dict[str, Any]:
     """Return a deep copy of *manifest_dict* with all credential refs resolved.
 
     Resolves in place on the copy.  Original is untouched.
     Raises :class:`CapabilityError` on the first resolution failure.
     """
-    result = copy.deepcopy(manifest_dict)
-    _resolve_node(result, resolver, "")
-    return result
+    notations = [entry["notation"] for entry in _collect_refs(manifest_dict)]
+    with credential_resolution_operation(
+        resolver, notations, policy=policy or ResolutionPolicy(purpose="manifest-apply")
+    ):
+        result = copy.deepcopy(manifest_dict)
+        _resolve_node(result, resolver, "")
+        return result
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
@@ -324,7 +473,8 @@ def _collect_refs(node: Any, path: str = "") -> list[dict[str, Any]]:
     if isinstance(node, dict):
         for ref_key in (*_SIBLING_REF_KEYS, *_VALUE_REF_KEYS):
             if ref_key in node:
-                notation = str(node[ref_key] or "")
+                notation = node[ref_key]
+                parse_ref(notation)
                 findings.append(
                     {
                         "path": f"{path}.{ref_key}" if path else ref_key,
@@ -358,9 +508,7 @@ def _resolve_dict(d: dict[str, Any], resolver: CredentialResolver, path: str) ->
     for ref_key in _SIBLING_REF_KEYS:
         if ref_key not in d:
             continue
-        notation = str(d.pop(ref_key))
-        if not notation.strip():
-            continue
+        notation = d.pop(ref_key)
         target = _REF_TARGET[ref_key]
         ref = parse_ref(notation)
         d[target] = resolver.resolve(ref)
@@ -372,9 +520,7 @@ def _resolve_dict(d: dict[str, Any], resolver: CredentialResolver, path: str) ->
     for ref_key in _VALUE_REF_KEYS:
         if ref_key not in d:
             continue
-        notation = str(d.pop(ref_key))
-        if not notation.strip():
-            continue
+        notation = d.pop(ref_key)
         ref = parse_ref(notation)
         resolved = resolver.resolve(ref)
         d["value"] = [resolved]

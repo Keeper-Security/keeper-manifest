@@ -275,7 +275,7 @@ def ksm_ref_scan(manifest: str, emit_json: bool, show_linked: bool) -> None:
             for f in fields
         ]
         print(json.dumps(data, indent=2))  # noqa: T201
-        sys.exit(EXIT_OK)
+        sys.exit(2 if any(f.current_pattern == "plain" for f in fields) else EXIT_OK)
 
     if not fields:
         _console.print("[green]✓ All credential fields are already linked or commit-safe.[/green]")

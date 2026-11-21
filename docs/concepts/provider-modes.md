@@ -38,11 +38,11 @@ Use it for real applies from your desktop. Start with [Authentication](../start/
 
 ### Advanced: Service Mode
 
-`service` talks to a running Commander Service Mode daemon over HTTP. Same capability set as `commander`.
+`service` talks to a running Commander Service Mode daemon over HTTP. It supports a narrower, verified subset of basic record CRUD in an explicit folder. Credentials, PAM configuration/gateway lifecycle, relationships and advanced settings require `commander`. See [Service Mode limits](../capabilities/COMMANDER_SERVICE_MODE.md).
 
 ```bash
 export KEEPER_MANIFEST_PROVIDER=service
-keeper-manifest plan my-pam.yaml
+keeper-manifest --folder-uid FOLDER_UID plan basic-records.yaml
 ```
 
 Use it only when that daemon is already part of your setup.

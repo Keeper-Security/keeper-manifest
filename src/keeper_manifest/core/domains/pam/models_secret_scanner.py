@@ -11,6 +11,10 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class _StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
 class SecretScannerSource(StrEnum):
     github = "github"  # GitHub Advanced Security
     gitlab = "gitlab"  # GitLab Ultimate secret detection
@@ -26,7 +30,7 @@ class RotationSeverity(StrEnum):
     low = "low"  # rotate at next scheduled window
 
 
-class AlertPatternMapping(BaseModel):
+class AlertPatternMapping(_StrictModel):
     """Map a scanner secret type to a Keeper rotation target."""
 
     secret_type: str = Field(
@@ -54,7 +58,7 @@ class AlertPatternMapping(BaseModel):
     )
 
 
-class WebhookConfig(BaseModel):
+class WebhookConfig(_StrictModel):
     path: str = Field("/webhook/secret-scanner", description="HTTP path for the webhook receiver")
     hmac_secret_env: str = Field(
         "SECRET_SCANNER_WEBHOOK_SECRET",
@@ -63,10 +67,10 @@ class WebhookConfig(BaseModel):
     port: int = Field(8443, ge=1024, le=65535)
 
 
-class SecretScannerBridgeManifestV1(BaseModel):
+class SecretScannerBridgeManifestV1(_StrictModel):
     """Root model for a secret-scanner-bridge.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     schema_: str = Field("secret-scanner-bridge.v1", alias="schema")
     name: str

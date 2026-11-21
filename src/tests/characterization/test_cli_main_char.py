@@ -136,10 +136,13 @@ def test_plan_json_exit_codes_and_summary_keys_for_changed_and_clean_mock(
     }
     assert changed_payload["order"] == ["rec.login"]
     assert changed_payload["changes"][0]["kind"] == "create"
-    assert {"schema", "command", "tenant_hash"}.isdisjoint(changed_payload)
+    assert changed_payload["schema"] == "keeper-plan-result.v1"
+    assert {"command", "tenant_hash"}.isdisjoint(changed_payload)
 
     assert clean.exit_code == cli_main.EXIT_OK, clean.output
     clean_payload = json.loads(clean.output)
+    assert clean_payload["schema"] == "keeper-plan-result.v1"
+    assert {"command", "tenant_hash"}.isdisjoint(clean_payload)
     assert clean_payload["summary"] == {
         "create": 0,
         "update": 0,

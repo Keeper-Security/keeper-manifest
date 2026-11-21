@@ -15,15 +15,18 @@ from __future__ import annotations
 
 # ``tempfile`` is re-exported for the test contract: tests reach the temp-file
 # seam as ``pam_core.tempfile.NamedTemporaryFile`` (see test_commander_cli_cov_a).
+import inspect
 import tempfile  # noqa: F401
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from keeper_manifest.core import outcome_helpers
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
+from keeper_manifest.core.outcome_helpers import assert_outcomes_postconditions
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.rotation import (
     _rotation_apply_is_enabled,
@@ -43,6 +46,8 @@ from keeper_manifest.providers.commander_cli import (
     LOGGER,
     _manifest_source_dict,
 )
+
+_ORIGINAL_ASSERT_OUTCOMES_POSTCONDITIONS = assert_outcomes_postconditions
 
 if TYPE_CHECKING:
     pass
@@ -157,6 +162,21 @@ class _PamCoreMixin:
     # Handler factory
     # ------------------------------------------------------------------
 
+    def _vault_handler(self) -> Any:
+        from keeper_manifest.providers._commander.provider_helpers import _bind_pilot_handler
+
+        return _bind_pilot_handler(getattr(super(), "_vault_handler")(), self)
+
+    def _sharing_handler(self) -> Any:
+        from keeper_manifest.providers._commander.provider_helpers import _bind_pilot_handler
+
+        return _bind_pilot_handler(getattr(super(), "_sharing_handler")(), self)
+
+    def _gateway_ha_handler(self) -> Any:
+        from keeper_manifest.providers._commander.provider_helpers import _bind_pilot_handler
+
+        return _bind_pilot_handler(getattr(super(), "_gateway_ha_handler")(), self)
+
     def _pam_core_handler(self) -> PamCoreHandler:
         """Build a PamCoreHandler bound to this provider.
 
@@ -167,206 +187,223 @@ class _PamCoreMixin:
         globals at call time so both ``pam_core_mixin.<name>`` and
         ``commander_cli.<name>`` monkeypatch routes keep working.
         """
-        return PamCoreHandler(
-            run_cmd=lambda args: self._run_cmd(args),
-            run_enterprise_info_cmd=(
-                lambda args, *, command, **kw: self._run_enterprise_info_cmd(
-                    args, command=command, **kw
-                )
-            ),
-            run_pam_gateway_in_process=lambda args: self._run_pam_gateway_in_process(args),
-            get_keeper_params=lambda: self._get_keeper_params(),
-            get_cached_keeper_params=lambda: self._keeper_params,
-            invalidate_keeper_params=lambda: self._invalidate_keeper_params(),
-            with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
-            with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
-            get_manifest_source=lambda: self._manifest_source,
-            get_manifest_name=lambda: self._manifest_name,
-            get_apply_manifest_path=lambda: getattr(self, "_apply_manifest_path", None),
-            set_folder_uid=lambda uid: setattr(self, "_folder_uid", uid),
-            get_last_resolved_folder_uid=lambda: self.last_resolved_folder_uid,
-            set_last_resolved_folder_uid=(
-                lambda uid: setattr(self, "last_resolved_folder_uid", uid)
-            ),
-            get_last_resolved_users_folder_uid=lambda: self.last_resolved_users_folder_uid,
-            set_last_resolved_users_folder_uid=(
-                lambda uid: setattr(self, "last_resolved_users_folder_uid", uid)
-            ),
-            set_resolved_resources_folder_uid=(
-                lambda uid: setattr(self, "_resolved_resources_folder_uid", uid)
-            ),
-            get_provider_attr=lambda name: getattr(self, name, None),
-            set_provider_attr=lambda name, value: setattr(self, name, value),
-            clear_pam_config_rows_cache=lambda: (
-                delattr(self, "_pam_config_rows_cache")
-                if hasattr(self, "_pam_config_rows_cache")
-                else None
-            ),
-            discover_folder_uids=lambda: self._discover_folder_uids(),
-            discover_sharing_rows=lambda: self._discover_sharing_rows(),
-            apply_sharing_plan=(
-                lambda plan, *, dry_run, checkpoint: self._apply_sharing_plan(
-                    plan, dry_run=dry_run, checkpoint=checkpoint
-                )
-            ),
-            apply_vault_plan=(
-                lambda plan, *, dry_run, checkpoint: self._apply_vault_plan(
-                    plan, dry_run=dry_run, checkpoint=checkpoint
-                )
-            ),
-            apply_rotation_settings=(
-                lambda plan, live_records: self._apply_rotation_settings(plan, live_records)
-            ),
-            apply_rotation_scripts=(
-                lambda live_records: self._apply_rotation_scripts(live_records)
-            ),
-            apply_resource_attachments=(
-                lambda live_records: self._apply_resource_attachments(live_records)
-            ),
-            apply_pam_user_saas_plugins=(
-                lambda plan, live_records: self._apply_pam_user_saas_plugins(plan, live_records)
-            ),
-            ensure_folder_exists=lambda path: self._ensure_folder_exists(path),
-            ensure_shared_folder_exists=lambda path: self._ensure_shared_folder_exists(path),
-            write_marker=lambda keeper_uid, marker: self._write_marker(keeper_uid, marker),
-            share_folder_to_ksm_app=lambda **kw: self._share_folder_to_ksm_app(**kw),
-            share_folder_to_grantee=lambda **kw: self._share_folder_to_grantee(**kw),
-            gateway_bound_app_name=lambda row: self._gateway_bound_app_name(row),
-            create_ksm_app=lambda app_name: self._create_ksm_app(app_name),
-            ksm_app_rows=lambda: self._ksm_app_rows(),
-            ksm_app_marker=lambda app_uid: self._ksm_app_marker(app_uid),
-            ksm_app_share_rows=(
-                lambda app_uid, *, app_uid_ref: self._ksm_app_share_rows(
-                    app_uid, app_uid_ref=app_uid_ref
-                )
-            ),
-            manifest_source_is_ai_agent=lambda plan: self._manifest_source_is_ai_agent(plan),
-            manifest_source_is_nhi=lambda plan: self._manifest_source_is_nhi(plan),
-            apply_privileged_access_plan=(
-                lambda plan, *, dry_run: self.apply_privileged_access_plan(plan, dry_run=dry_run)
-            ),
-            apply_workflow_plan=(
-                lambda plan, *, dry_run: self.apply_workflow_plan(plan, dry_run=dry_run)
-            ),
-            apply_saas_rotation_plan=(
-                lambda plan, *, dry_run: self.apply_saas_rotation_plan(plan, dry_run=dry_run)
-            ),
-            apply_pam_extended_plan=(
-                lambda plan, *, dry_run: self.apply_pam_extended_plan(plan, dry_run=dry_run)
-            ),
-            apply_epm_policy_plan=(
-                lambda plan, *, dry_run: self.apply_epm_policy_plan(plan, dry_run=dry_run)
-            ),
-            apply_ai_agent_plan=(
-                lambda plan, *, dry_run: self.apply_ai_agent_plan(plan, dry_run=dry_run)
-            ),
-            apply_nhi_plan=lambda plan, *, dry_run: self.apply_nhi_plan(plan, dry_run=dry_run),
-            apply_gateway_ha_plan=(
-                lambda plan, *, dry_run: self.apply_gateway_ha_plan(plan, dry_run=dry_run)
-            ),
-            manifest_has_resource_entries=lambda: self._manifest_has_resource_entries(),
-            discover=lambda: self.discover(),
-            discover_enterprise=lambda **kw: self.discover_enterprise(**kw),
-            synthetic_reference_configuration_record=(
-                lambda: self._synthetic_reference_configuration_record()
-            ),
-            keeper_uid_reference_pam_config_records=(
-                lambda: self._keeper_uid_reference_pam_config_records()
-            ),
-            resolve_pam_configuration_keeper_uid=(
-                lambda live, records: self._resolve_pam_configuration_keeper_uid(live, records)
-            ),
-            enrich_pam_remote_browser_dag_options=(
-                lambda records: self._enrich_pam_remote_browser_dag_options(records)
-            ),
-            enrich_pam_user_rotation_settings=(
-                lambda records: self._enrich_pam_user_rotation_settings(records)
-            ),
-            get_pam_rotation_state=lambda uid: self._get_pam_rotation_state(uid),
-            pam_gateway_rows=lambda: self._pam_gateway_rows(),
-            pam_config_rows=lambda: self._pam_config_rows(),
-            apply_gateway_lifecycle_changes=(
-                lambda plan, changes, *, dry_run, checkpoint=None: (
-                    self._apply_gateway_lifecycle_changes(
-                        plan, changes, dry_run=dry_run, checkpoint=checkpoint
+        from keeper_manifest.providers._commander.provider_helpers import _bind_pilot_handler
+
+        return _bind_pilot_handler(
+            PamCoreHandler(
+                run_cmd=lambda args: self._run_cmd(args),
+                run_enterprise_info_cmd=(
+                    lambda args, *, command, **kw: self._run_enterprise_info_cmd(
+                        args, command=command, **kw
                     )
-                )
-            ),
-            apply_with_checkpoint=(
-                lambda fn, plan, *, dry_run, checkpoint: self._apply_with_checkpoint(
-                    fn, plan, dry_run=dry_run, checkpoint=checkpoint
-                )
-            ),
-            pam_gateway_new=(
-                lambda name, ksm_app_name, node_id=None: self._pam_gateway_new(
-                    name, ksm_app_name, node_id=node_id
-                )
-            ),
-            pam_gateway_edit=(
-                lambda *, gateway, name=None, node_id=None: self._pam_gateway_edit(
-                    gateway=gateway, name=name, node_id=node_id
-                )
-            ),
-            pam_gateway_remove=lambda gateway: self._pam_gateway_remove(gateway),
-            invalidate_pam_gateway_rows_cache=(lambda: self._invalidate_pam_gateway_rows_cache()),
-            resolve_pam_config_by_keeper_uid=(
-                lambda keeper_uid: self._resolve_pam_config_by_keeper_uid(keeper_uid)
-            ),
-            ensure_reference_project_scaffold=(
-                lambda **kw: self._ensure_reference_project_scaffold(**kw)
-            ),
-            resolve_project_resources_folder=(
-                lambda project_name: self._resolve_project_resources_folder(project_name)
-            ),
-            pam_apply_manifest_shared_folder_permissions=(
-                lambda *, resources_uid, users_uid: (
-                    self._pam_apply_manifest_shared_folder_permissions(
-                        resources_uid=resources_uid, users_uid=users_uid
+                ),
+                run_pam_gateway_in_process=lambda args: self._run_pam_gateway_in_process(args),
+                get_keeper_params=lambda: self._get_keeper_params(),
+                get_cached_keeper_params=lambda: self._keeper_params,
+                invalidate_keeper_params=lambda: self._invalidate_keeper_params(),
+                with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
+                with_mc_context=lambda mc, fn: self._with_mc_context(mc, fn),
+                get_manifest_source=lambda: self._manifest_source,
+                get_manifest_name=lambda: self._manifest_name,
+                get_apply_manifest_path=lambda: getattr(self, "_apply_manifest_path", None),
+                set_folder_uid=lambda uid: setattr(self, "_folder_uid", uid),
+                get_last_resolved_folder_uid=lambda: self.last_resolved_folder_uid,
+                set_last_resolved_folder_uid=(
+                    lambda uid: setattr(self, "last_resolved_folder_uid", uid)
+                ),
+                get_last_resolved_users_folder_uid=lambda: self.last_resolved_users_folder_uid,
+                set_last_resolved_users_folder_uid=(
+                    lambda uid: setattr(self, "last_resolved_users_folder_uid", uid)
+                ),
+                set_resolved_resources_folder_uid=(
+                    lambda uid: setattr(self, "_resolved_resources_folder_uid", uid)
+                ),
+                get_provider_attr=lambda name: getattr(self, name, None),
+                set_provider_attr=lambda name, value: setattr(self, name, value),
+                clear_pam_config_rows_cache=lambda: (
+                    delattr(self, "_pam_config_rows_cache")
+                    if hasattr(self, "_pam_config_rows_cache")
+                    else None
+                ),
+                discover_folder_uids=lambda: self._discover_folder_uids(),
+                discover_sharing_rows=lambda: self._discover_sharing_rows(),
+                apply_sharing_plan=(
+                    lambda plan, *, dry_run, checkpoint: self._apply_sharing_plan(
+                        plan, dry_run=dry_run, checkpoint=checkpoint
                     )
-                )
-            ),
-            all_gateways_reference_existing=lambda: self._all_gateways_reference_existing(),
-            existing_gateway_for_import_payload=(
-                lambda payload, *, require_existing: self._existing_gateway_for_import_payload(
-                    payload, require_existing=require_existing
-                )
-            ),
-            resolve_reference_configuration=(
-                lambda payload: self._resolve_reference_configuration(payload)
-            ),
-            extend_config_name_for_create=(
-                lambda payload: self._extend_config_name_for_create(payload)
-            ),
-            resolve_reference_gateway=lambda payload: self._resolve_reference_gateway(payload),
-            declared_managed_pam_configuration=(lambda: self._declared_managed_pam_configuration()),
-            create_pam_configuration_for_existing_gateway=(
-                lambda *, gateway, shared_folder_uid: (
-                    self._create_pam_configuration_for_existing_gateway(
-                        gateway=gateway, shared_folder_uid=shared_folder_uid
+                ),
+                apply_vault_plan=(
+                    lambda plan, *, dry_run, checkpoint: self._apply_vault_plan(
+                        plan, dry_run=dry_run, checkpoint=checkpoint
                     )
-                )
+                ),
+                apply_rotation_settings=(
+                    lambda plan, live_records: self._apply_rotation_settings(plan, live_records)
+                ),
+                apply_rotation_scripts=(
+                    lambda live_records: self._apply_rotation_scripts(live_records)
+                ),
+                apply_resource_attachments=(
+                    lambda live_records: self._apply_resource_attachments(live_records)
+                ),
+                apply_pam_user_saas_plugins=(
+                    lambda plan, live_records: self._apply_pam_user_saas_plugins(plan, live_records)
+                ),
+                ensure_folder_exists=lambda path: self._ensure_folder_exists(path),
+                ensure_shared_folder_exists=lambda path: self._ensure_shared_folder_exists(path),
+                write_marker=lambda keeper_uid, marker: self._write_marker(keeper_uid, marker),
+                share_folder_to_ksm_app=lambda **kw: self._share_folder_to_ksm_app(**kw),
+                share_folder_to_grantee=lambda **kw: self._share_folder_to_grantee(**kw),
+                gateway_bound_app_name=lambda row: self._gateway_bound_app_name(row),
+                create_ksm_app=lambda app_name: self._create_ksm_app(app_name),
+                ksm_app_rows=lambda: self._ksm_app_rows(),
+                ksm_app_marker=lambda app_uid: self._ksm_app_marker(app_uid),
+                ksm_app_share_rows=(
+                    lambda app_uid, *, app_uid_ref: self._ksm_app_share_rows(
+                        app_uid, app_uid_ref=app_uid_ref
+                    )
+                ),
+                manifest_source_is_ai_agent=lambda plan: self._manifest_source_is_ai_agent(plan),
+                manifest_source_is_nhi=lambda plan: self._manifest_source_is_nhi(plan),
+                apply_privileged_access_plan=(
+                    lambda plan, *, dry_run: self.apply_privileged_access_plan(
+                        plan, dry_run=dry_run
+                    )
+                ),
+                apply_workflow_plan=(
+                    lambda plan, *, dry_run: self.apply_workflow_plan(plan, dry_run=dry_run)
+                ),
+                apply_saas_rotation_plan=(
+                    lambda plan, *, dry_run: self.apply_saas_rotation_plan(plan, dry_run=dry_run)
+                ),
+                apply_pam_extended_plan=(
+                    lambda plan, *, dry_run: self.apply_pam_extended_plan(plan, dry_run=dry_run)
+                ),
+                apply_epm_policy_plan=(
+                    lambda plan, *, dry_run: self.apply_epm_policy_plan(plan, dry_run=dry_run)
+                ),
+                apply_ai_agent_plan=(
+                    lambda plan, *, dry_run: self.apply_ai_agent_plan(plan, dry_run=dry_run)
+                ),
+                apply_nhi_plan=lambda plan, *, dry_run: self.apply_nhi_plan(plan, dry_run=dry_run),
+                apply_gateway_ha_plan=(
+                    lambda plan, *, dry_run, checkpoint=None: self.apply_gateway_ha_plan(
+                        plan, dry_run=dry_run, checkpoint=checkpoint
+                    )
+                ),
+                manifest_has_resource_entries=lambda: self._manifest_has_resource_entries(),
+                discover=lambda: self.discover(),
+                discover_enterprise=lambda **kw: self.discover_enterprise(**kw),
+                synthetic_reference_configuration_record=(
+                    lambda: self._synthetic_reference_configuration_record()
+                ),
+                keeper_uid_reference_pam_config_records=(
+                    lambda: self._keeper_uid_reference_pam_config_records()
+                ),
+                resolve_pam_configuration_keeper_uid=(
+                    lambda live, records: self._resolve_pam_configuration_keeper_uid(live, records)
+                ),
+                enrich_pam_remote_browser_dag_options=(
+                    lambda records: self._enrich_pam_remote_browser_dag_options(records)
+                ),
+                enrich_pam_user_rotation_settings=(
+                    lambda records: self._enrich_pam_user_rotation_settings(records)
+                ),
+                get_pam_rotation_state=lambda uid: self._get_pam_rotation_state(uid),
+                pam_gateway_rows=lambda: self._pam_gateway_rows(),
+                pam_config_rows=lambda: self._pam_config_rows(),
+                apply_gateway_lifecycle_changes=(
+                    lambda plan, changes, *, dry_run, checkpoint=None: (
+                        self._apply_gateway_lifecycle_changes(
+                            plan, changes, dry_run=dry_run, checkpoint=checkpoint
+                        )
+                    )
+                ),
+                apply_with_checkpoint=(
+                    lambda fn, plan, *, dry_run, checkpoint: self._apply_with_checkpoint(
+                        fn, plan, dry_run=dry_run, checkpoint=checkpoint
+                    )
+                ),
+                pam_gateway_new=(
+                    lambda name, ksm_app_name, node_id=None: self._pam_gateway_new(
+                        name, ksm_app_name, node_id=node_id
+                    )
+                ),
+                pam_gateway_edit=(
+                    lambda *, gateway, name=None, node_id=None: self._pam_gateway_edit(
+                        gateway=gateway, name=name, node_id=node_id
+                    )
+                ),
+                pam_gateway_remove=lambda gateway: self._pam_gateway_remove(gateway),
+                invalidate_pam_gateway_rows_cache=(
+                    lambda: self._invalidate_pam_gateway_rows_cache()
+                ),
+                resolve_pam_config_by_keeper_uid=(
+                    lambda keeper_uid: self._resolve_pam_config_by_keeper_uid(keeper_uid)
+                ),
+                ensure_reference_project_scaffold=(
+                    lambda **kw: self._ensure_reference_project_scaffold(**kw)
+                ),
+                resolve_project_resources_folder=(
+                    lambda project_name: self._resolve_project_resources_folder(project_name)
+                ),
+                pam_apply_manifest_shared_folder_permissions=(
+                    lambda *, resources_uid, users_uid: (
+                        self._pam_apply_manifest_shared_folder_permissions(
+                            resources_uid=resources_uid, users_uid=users_uid
+                        )
+                    )
+                ),
+                all_gateways_reference_existing=lambda: self._all_gateways_reference_existing(),
+                existing_gateway_for_import_payload=(
+                    lambda payload, *, require_existing: self._existing_gateway_for_import_payload(
+                        payload, require_existing=require_existing
+                    )
+                ),
+                resolve_reference_configuration=(
+                    lambda payload: self._resolve_reference_configuration(payload)
+                ),
+                extend_config_name_for_create=(
+                    lambda payload: self._extend_config_name_for_create(payload)
+                ),
+                resolve_reference_gateway=lambda payload: self._resolve_reference_gateway(payload),
+                declared_managed_pam_configuration=(
+                    lambda: self._declared_managed_pam_configuration()
+                ),
+                create_pam_configuration_for_existing_gateway=(
+                    lambda *, gateway, shared_folder_uid: (
+                        self._create_pam_configuration_for_existing_gateway(
+                            gateway=gateway, shared_folder_uid=shared_folder_uid
+                        )
+                    )
+                ),
+                resolve_project_scaffold_folders=(
+                    lambda project_name: self._resolve_project_scaffold_folders(project_name)
+                ),
+                pam_gateway_rows_with_params=(
+                    lambda params: self._pam_gateway_rows_with_params(params)
+                ),
+                pam_gateway_cache_attr=lambda target_mc: self._pam_gateway_cache_attr(target_mc),
+                pam_gateway_rows_from_payload=(
+                    lambda data: self._pam_gateway_rows_from_payload(data)
+                ),
+                ensure_keepercommander_version_for_apply=(
+                    lambda: _ensure_keepercommander_version_for_apply()
+                ),
+                detect_unsupported_capabilities=(
+                    lambda manifest, *, allow_nested_rotation=False: (
+                        _detect_unsupported_capabilities(
+                            manifest, allow_nested_rotation=allow_nested_rotation
+                        )
+                    )
+                ),
+                rotation_apply_is_enabled=lambda: _rotation_apply_is_enabled(),
+                utc_timestamp=lambda: utc_timestamp(),
+                to_pam_import_json=lambda source: to_pam_import_json(source),
+                supports_pam_project_export=lambda: _supports_pam_project_export(),
+                supports_rotation_info_json=lambda: _supports_rotation_info_json(),
             ),
-            resolve_project_scaffold_folders=(
-                lambda project_name: self._resolve_project_scaffold_folders(project_name)
-            ),
-            pam_gateway_rows_with_params=(
-                lambda params: self._pam_gateway_rows_with_params(params)
-            ),
-            pam_gateway_cache_attr=lambda target_mc: self._pam_gateway_cache_attr(target_mc),
-            pam_gateway_rows_from_payload=(lambda data: self._pam_gateway_rows_from_payload(data)),
-            ensure_keepercommander_version_for_apply=(
-                lambda: _ensure_keepercommander_version_for_apply()
-            ),
-            detect_unsupported_capabilities=(
-                lambda manifest, *, allow_nested_rotation=False: _detect_unsupported_capabilities(
-                    manifest, allow_nested_rotation=allow_nested_rotation
-                )
-            ),
-            rotation_apply_is_enabled=lambda: _rotation_apply_is_enabled(),
-            utc_timestamp=lambda: utc_timestamp(),
-            to_pam_import_json=lambda source: to_pam_import_json(source),
-            supports_pam_project_export=lambda: _supports_pam_project_export(),
-            supports_rotation_info_json=lambda: _supports_rotation_info_json(),
+            self,
         )
 
     # ------------------------------------------------------------------
@@ -446,9 +483,29 @@ class _PamCoreMixin:
         dry_run: bool,
         checkpoint: Any | None,
     ) -> list[Any]:
-        """Call ``fn(plan, dry_run=dry_run)`` then clear the checkpoint if present."""
-        result = fn(plan, dry_run=dry_run)
-        if checkpoint:
+        """Forward supported checkpoint plumbing and clear only after postconditions."""
+        parameters = inspect.signature(fn).parameters
+        accepts_checkpoint = "checkpoint" in parameters or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+        )
+        pre_applied_refs = (
+            frozenset(e.uid_ref for e in getattr(checkpoint, "entries", ()))
+            if checkpoint is not None
+            else frozenset()
+        )
+        result = (
+            fn(plan, dry_run=dry_run, checkpoint=checkpoint)
+            if accepts_checkpoint
+            else fn(plan, dry_run=dry_run)
+        )
+        check = assert_outcomes_postconditions
+        if check is _ORIGINAL_ASSERT_OUTCOMES_POSTCONDITIONS:
+            check = outcome_helpers.assert_outcomes_postconditions
+        check(result, dry_run=dry_run)
+        outcome_helpers.assert_plan_actionable_outcomes_complete(
+            plan, result, dry_run=dry_run, pre_applied_uid_refs=pre_applied_refs
+        )
+        if checkpoint and not dry_run:
             checkpoint.clear()
         return result
 

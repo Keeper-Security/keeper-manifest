@@ -34,6 +34,8 @@ from keeper_manifest.providers._commander.msp import (
 )
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
+    _is_enterprise_session_invalidated,
+    _record_enterprise_session_queried,
 )
 from keeper_manifest.providers.commander_cli import (
     _MSP_APPLY_UNSUPPORTED_REASON,
@@ -220,7 +222,9 @@ class MspHandler:
             # fixtures that pass a bare ``object()`` for ``msp_params`` -
             # together with FakeSwitch implementations that never read
             # ``params.enterprise`` - are unaffected.
-            if hasattr(msp_params, "enterprise") and msp_params.enterprise is None:
+            if hasattr(msp_params, "enterprise") and (
+                msp_params.enterprise is None or _is_enterprise_session_invalidated(msp_params)
+            ):
                 try:
                     from keepercommander import api as _api_mc_warmup
                 except ImportError as exc:
@@ -228,12 +232,46 @@ class MspHandler:
                         reason=f"_with_mc_context requires keepercommander: {exc}",
                         next_action="pip install 'keepercommander>=18.0.0,<19'",
                     ) from exc
-                _api_mc_warmup.query_enterprise(msp_params)
+                try:
+                    _api_mc_warmup.query_enterprise(msp_params)
+                    _record_enterprise_session_queried(msp_params)
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
+                        reason=(
+                            f"MSP enterprise warmup before switching to {mc!r} failed: "
+                            f"{type(exc).__name__}: {exc}"
+                        ),
+                        next_action=(
+                            "verify MSP admin login and enterprise permissions before switching "
+                            "into a managed company"
+                        ),
+                        exc=exc,
+                    ) from exc
             result: Any = None
             original_exc: Exception | None = None
             try:
                 _MSP_THREAD_LOCAL.in_mc_context = True
-                SwitchToMcCommand().execute(msp_params, mc=str(mc))
+                try:
+                    SwitchToMcCommand().execute(msp_params, mc=str(mc))
+                except CapabilityError:
+                    raise
+                except Exception as exc:
+                    raise CapabilityError.from_command(
+                        family="msp-environment.v1",
+                        command="SwitchToMcCommand",
+                        reason=(
+                            f"Managed company switch failed for {mc!r}: {type(exc).__name__}: {exc}"
+                        ),
+                        next_action=(
+                            "verify the managed-company name/id is visible in `msp-info` and "
+                            "the MSP admin has permissions to switch into it"
+                        ),
+                        exc=exc,
+                    ) from exc
                 active_mc_id = getattr(_msp_mod, "current_mc_id", None)
                 if active_mc_id is None:
                     raise CapabilityError.from_command(
@@ -269,9 +307,10 @@ class MspHandler:
                 raise
             finally:
                 _MSP_THREAD_LOCAL.in_mc_context = False
-                # Always guarantee SwitchToMspCommand().execute() runs inside finally to ensure clean state routing
+                # A failed switch may leave the healthy parent session untouched.
                 try:
-                    SwitchToMspCommand().execute(msp_params)
+                    if getattr(_msp_mod, "current_mc_id", None) is not None:
+                        SwitchToMspCommand().execute(msp_params)
                 except Exception as restore_exc:
                     self._invalidate_keeper_params()
                     if original_exc is not None:

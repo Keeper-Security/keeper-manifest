@@ -21,6 +21,7 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _extract_uid_ref,
     _live_keeper_uid,
     _managed_by_manifest,
+    _owned_by_current_manifest,
     _unwrap_row_payload,
     _with_encoded_marker,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "_managed_by_manifest",
     "_marker_value",
     "_normalise_value",
+    "_owned_by_current_manifest",
     "_payload_for_delta",
     "_role_action_from_readback",
     "_roles_from_readback",

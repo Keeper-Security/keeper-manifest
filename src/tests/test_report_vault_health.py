@@ -30,9 +30,9 @@ def _install_list_records(
     def fake_run_keeper_batch(argv: list[str], **_kwargs: object) -> str:
         if calls is not None:
             calls.append(argv)
-        if argv[:2] == ["list-records", "--format"]:
+        if argv[:2] == ["list", "--format"]:
             return json.dumps(rows)
-        if argv[:2] == ["shared-folder-list", "--format"]:
+        if argv[:2] == ["list-sf", "--format"]:
             return json.dumps(sf_payload)
         raise AssertionError(f"unexpected keeper argv head: {argv[:4]}")
 

@@ -9,17 +9,26 @@ callables so class- or instance-level monkeypatches on
 
 from __future__ import annotations
 
+import copy
 import json
+import os
 from collections.abc import Callable, Mapping
+from dataclasses import fields, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
-from keeper_manifest.core.metadata import encode_marker
+from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, encode_marker
 from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.provider_helpers import (
+    _pilot_observation,
+    _pilot_row,
+    _pilot_session,
+)
 from keeper_manifest.providers._commander_cli_helpers import _load_json
 from keeper_manifest.providers._commander_pace import (
     commander_pace_scope,
@@ -60,6 +69,23 @@ EnsureCommanderVersion = Callable[[], None]
 ResolveRefRoute = Callable[..., str]
 GranteeRoute = Callable[..., None]
 RecordShareRoute = Callable[..., None]
+
+
+_SHARED_FOLDER_DEFAULT_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("default_manage_records", "manage_records", "-p"),
+    ("default_manage_users", "manage_users", "-o"),
+    ("default_can_edit", "can_edit", "-d"),
+    ("default_can_share", "can_share", "-s"),
+)
+_DUAL_KEY_DEFAULTS_CONFLICT_REASON = (
+    "authoritative shared-folder defaults conflict between native keys; refusing ACL normalization"
+)
+
+
+class _SharingExecutionChange(Change):
+    """Invocation-local intent; its complete payload must not be merged after intent."""
+
+    _requested_default_keys: frozenset[str] = frozenset()
 
 
 class SharingHandler:
@@ -104,9 +130,19 @@ class SharingHandler:
         sharing_delete_sidecar_route: Callable[..., Any] | None = None,
         sharing_sidecar_for_route: Callable[..., Any] | None = None,
         sharing_upsert_sidecar_route: Callable[..., Any] | None = None,
+        set_folder_uid: Callable[[str | None], None] | None = None,
+        resolve_folder_uid_by_path: Callable[[str], str] | None = None,
+        get_manifest_name: Callable[[], str | None] | None = None,
+        get_manifest_source: Callable[[], Any] | None = None,
+        state_owner: Any = None,
     ) -> None:
         self._run_cmd = run_cmd
         self._get_folder_uid = get_folder_uid
+        self._set_folder_uid = set_folder_uid
+        self._resolve_folder_uid_by_path = resolve_folder_uid_by_path
+        self._get_manifest_name = get_manifest_name
+        self._get_manifest_source = get_manifest_source
+        self._state_owner = state_owner
         self._ensure_operator_project_folder = ensure_operator_project_folder
         self._create_user_folder = create_user_folder
         self._create_shared_folder = create_shared_folder
@@ -144,8 +180,128 @@ class SharingHandler:
         # Cache for sidecar records - reset around each top-level apply call
         self._sharing_sidecars_cache: list[LiveRecord] | None = None
         # Optional one-shot tree --format=json ACL index (release tip / future tags)
-        self._tree_acl_index: dict[str, dict[str, Any]] | None = None
-        self._tree_acl_index_attempted: bool = False
+        self._local_tree_acl_index: dict[str, dict[str, Any]] | None = None
+        self._local_tree_acl_index_attempted: bool = False
+        self._local_discover_acl_cache: dict[str, dict[str, Any]] | None = None
+
+    # ------------------------------------------------------------------
+    # Shared invocation state across provider <-> handler route hops
+    # ------------------------------------------------------------------
+
+    @property
+    def _tree_acl_index(self) -> dict[str, dict[str, Any]] | None:
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            return getattr(owner, "_sharing_tree_acl_index", None)
+        return self.__dict__.get("_local_tree_acl_index")
+
+    @_tree_acl_index.setter
+    def _tree_acl_index(self, value: dict[str, dict[str, Any]] | None) -> None:
+        self.__dict__["_local_tree_acl_index"] = value
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            if value is None:
+                if hasattr(owner, "_sharing_tree_acl_index"):
+                    delattr(owner, "_sharing_tree_acl_index")
+            else:
+                setattr(owner, "_sharing_tree_acl_index", value)
+
+    @property
+    def _tree_acl_index_attempted(self) -> bool:
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            return bool(getattr(owner, "_sharing_tree_acl_index_attempted", False))
+        return bool(self.__dict__.get("_local_tree_acl_index_attempted", False))
+
+    @_tree_acl_index_attempted.setter
+    def _tree_acl_index_attempted(self, value: bool) -> None:
+        flag = bool(value)
+        self.__dict__["_local_tree_acl_index_attempted"] = flag
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            if not flag:
+                if hasattr(owner, "_sharing_tree_acl_index_attempted"):
+                    delattr(owner, "_sharing_tree_acl_index_attempted")
+            else:
+                setattr(owner, "_sharing_tree_acl_index_attempted", True)
+
+    def _invalidate_tree_acl_index(self) -> None:
+        self._tree_acl_index = None
+        self._tree_acl_index_attempted = False
+
+    @property
+    def _discover_acl_cache(self) -> dict[str, dict[str, Any]] | None:
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None and hasattr(owner, "_sharing_discover_acl_cache"):
+            return getattr(owner, "_sharing_discover_acl_cache")
+        return self.__dict__.get("_local_discover_acl_cache")
+
+    @_discover_acl_cache.setter
+    def _discover_acl_cache(self, value: dict[str, dict[str, Any]] | None) -> None:
+        self.__dict__["_local_discover_acl_cache"] = value
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            if value is None:
+                if hasattr(owner, "_sharing_discover_acl_cache"):
+                    delattr(owner, "_sharing_discover_acl_cache")
+            else:
+                setattr(owner, "_sharing_discover_acl_cache", value)
+
+    @property
+    def _journal_manifest_name(self) -> Any:
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None and hasattr(owner, "_sharing_journal_manifest_name"):
+            return getattr(owner, "_sharing_journal_manifest_name")
+        return self.__dict__.get("_local_journal_manifest_name", "")
+
+    @_journal_manifest_name.setter
+    def _journal_manifest_name(self, value: Any) -> None:
+        self.__dict__["_local_journal_manifest_name"] = value
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            setattr(owner, "_sharing_journal_manifest_name", value)
+
+    @property
+    def _journal_prior(self) -> LiveRecord | None:
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None and hasattr(owner, "_sharing_journal_prior"):
+            return getattr(owner, "_sharing_journal_prior")
+        return self.__dict__.get("_local_journal_prior")
+
+    @_journal_prior.setter
+    def _journal_prior(self, value: LiveRecord | None) -> None:
+        self.__dict__["_local_journal_prior"] = value
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            setattr(owner, "_sharing_journal_prior", value)
+
+    @property
+    def _journal_native_defaults(self) -> dict[str, bool] | None:
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None and hasattr(owner, "_sharing_journal_native_defaults"):
+            return getattr(owner, "_sharing_journal_native_defaults")
+        return self.__dict__.get("_local_journal_native_defaults")
+
+    @_journal_native_defaults.setter
+    def _journal_native_defaults(self, value: dict[str, bool] | None) -> None:
+        self.__dict__["_local_journal_native_defaults"] = value
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            setattr(owner, "_sharing_journal_native_defaults", value)
+
+    @property
+    def _journal_record_uid(self) -> str | None:
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None and hasattr(owner, "_sharing_journal_record_uid"):
+            return getattr(owner, "_sharing_journal_record_uid")
+        return self.__dict__.get("_local_journal_record_uid")
+
+    @_journal_record_uid.setter
+    def _journal_record_uid(self, value: str | None) -> None:
+        self.__dict__["_local_journal_record_uid"] = value
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            setattr(owner, "_sharing_journal_record_uid", value)
 
     # ------------------------------------------------------------------
     # Provider-routed dispatch helpers (fall back to local implementations)
@@ -164,24 +320,28 @@ class SharingHandler:
     def _route_share_folder_to_grantee(self, **kwargs: Any) -> None:
         if self._share_folder_to_grantee_route is not None:
             self._share_folder_to_grantee_route(**kwargs)
+            self._invalidate_tree_acl_index()
             return
         self._share_folder_to_grantee(**kwargs)
 
     def _route_revoke_folder_grantee(self, **kwargs: Any) -> None:
         if self._revoke_folder_grantee_route is not None:
             self._revoke_folder_grantee_route(**kwargs)
+            self._invalidate_tree_acl_index()
             return
         self._revoke_folder_grantee(**kwargs)
 
     def _route_share_record_to_shared_folder(self, **kwargs: Any) -> None:
         if self._share_record_to_shared_folder_route is not None:
             self._share_record_to_shared_folder_route(**kwargs)
+            self._invalidate_tree_acl_index()
             return
         self._share_record_to_shared_folder(**kwargs)
 
     def _route_set_shared_folder_default_record_share(self, **kwargs: Any) -> None:
         if self._set_shared_folder_default_record_share_route is not None:
             self._set_shared_folder_default_record_share_route(**kwargs)
+            self._invalidate_tree_acl_index()
             return
         self._set_shared_folder_default_record_share(**kwargs)
 
@@ -281,15 +441,32 @@ class SharingHandler:
         checkpoint: ApplyCheckpoint | None = None,
     ) -> list[ApplyOutcome]:
         """Apply ``keeper-vault-sharing.v1`` folder + ACL rows."""
-        self._ensure_keepercommander_version_for_apply()
+        saved_scope = self._enter_journal_scope(self._initial_plan_manifest(plan))
         self._sharing_sidecars_cache = None
         try:
+            if plan.conflicts and not dry_run:
+                return [
+                    conflict_outcome(change, details={"reason": change.reason or "blocked"})
+                    for change in plan.conflicts
+                ]
+            if any(
+                change.kind is ChangeKind.DELETE
+                and change.resource_type == "sharing_share_folder"
+                and (change.before or {}).get("kind") == "record"
+                for change in plan.changes
+            ):
+                raise CapabilityError(
+                    reason="shared-folder record membership removal requires a supported non-destructive unlink/readback contract",
+                    next_action="remove the record membership explicitly in Keeper before replanning; other sharing operations remain supported",
+                )
+            self._ensure_keepercommander_version_for_apply()
             with commander_pace_scope(pace_sec=sharing_pace_sec()), self._batch_commands_scope():
                 return self._route_apply_sharing_plan_paced(
                     plan, dry_run=dry_run, checkpoint=checkpoint
                 )
         finally:
             self._sharing_sidecars_cache = None
+            self._exit_journal_scope(saved_scope)
 
     def _apply_sharing_plan_paced(
         self,
@@ -298,24 +475,88 @@ class SharingHandler:
         dry_run: bool = False,
         checkpoint: ApplyCheckpoint | None = None,
     ) -> list[ApplyOutcome]:
+        saved_scope = self._enter_journal_scope(self._initial_plan_manifest(plan))
+        try:
+            return self._apply_sharing_plan_paced_body(plan, dry_run=dry_run, checkpoint=checkpoint)
+        finally:
+            self._exit_journal_scope(saved_scope)
+
+    def _apply_sharing_plan_paced_body(
+        self,
+        plan: Plan,
+        *,
+        dry_run: bool = False,
+        checkpoint: ApplyCheckpoint | None = None,
+    ) -> list[ApplyOutcome]:
+        session = _pilot_session(self)
+        if session is not None and not dry_run:
+            checkpoint = session.checkpoint
         folder_uid = self._get_folder_uid()
+        plan_resource_types = {change.resource_type for change in plan.ordered()} | {
+            change.resource_type for change in plan.deletes
+        }
+        record_share_only = plan_resource_types.issubset({"sharing_record_share"})
+        first_actionable = next(
+            (
+                c
+                for c in plan.ordered()
+                if c.kind in {ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE}
+            ),
+            None,
+        )
         if not folder_uid:
+            session_ctx: Any = getattr(session, "context", None) if session is not None else None
+            session_folder_uid = (
+                str(getattr(session_ctx, "folder_uid", "") or "") if session_ctx is not None else ""
+            )
+            bootstrapped_plan: Plan | None = None
+            if not dry_run:
+                if first_actionable is not None and first_actionable.kind is ChangeKind.CREATE:
+                    self._validate_create_row_preconditions(first_actionable, plan.manifest_name)
+                    if session is not None and session_folder_uid:
+                        bootstrapped_plan = self._bootstrap_plan(plan)
+                elif first_actionable is None:
+                    bootstrapped_plan = self._bootstrap_plan(plan)
             try:
-                self._ensure_operator_project_folder()
+                if dry_run:
+                    self._ensure_operator_project_folder()
+                elif first_actionable is not None and first_actionable.kind in {
+                    ChangeKind.UPDATE,
+                    ChangeKind.DELETE,
+                }:
+                    self._resolve_existing_operator_project_folder_readonly(session=session)
+                elif (
+                    first_actionable is not None
+                    and first_actionable.kind is ChangeKind.CREATE
+                    and (session is None or not session_folder_uid)
+                ):
+                    self._ensure_operator_project_folder()
+                    folder_uid = self._get_folder_uid()
+                    if folder_uid:
+                        self._sync_session_folder_context(session)
+                else:
+                    from keeper_manifest.providers._commander.provider_helpers import (
+                        _pilot_bootstrap,
+                    )
+
+                    with _pilot_bootstrap(
+                        self,
+                        bootstrapped_plan
+                        if bootstrapped_plan is not None
+                        else self._bootstrap_plan(plan),
+                    ):
+                        self._ensure_operator_project_folder()
                 folder_uid = self._get_folder_uid()
+                if folder_uid and not dry_run:
+                    self._sync_session_folder_context(session)
             except CapabilityError as exc:
                 LOGGER.warning(
                     "sharing apply: operator project folder bootstrap failed: %s",
                     exc,
                 )
 
-        plan_resource_types = {change.resource_type for change in plan.ordered()} | {
-            change.resource_type for change in plan.deletes
-        }
-        record_share_only = plan_resource_types.issubset({"sharing_record_share"})
-
         if not folder_uid:
-            if not record_share_only:
+            if not record_share_only or (session is not None and not dry_run):
                 raise CapabilityError.from_command(
                     family="keeper-vault-sharing.v1",
                     reason=(
@@ -337,100 +578,134 @@ class SharingHandler:
 
         outcomes: list[ApplyOutcome] = []
         for change in plan.ordered():
-            ck_uid = _checkpoint_uid(change)
-            if (
-                checkpoint
-                and not dry_run
-                and ck_uid
-                and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
-                and checkpoint.is_applied(ck_uid)
-            ):
-                LOGGER.info("apply checkpoint: skipping sharing uid_ref=%s", ck_uid)
-                outcomes.append(
-                    outcome(
+            if change.kind not in {ChangeKind.CREATE, ChangeKind.UPDATE}:
+                continue
+            if not dry_run:
+                row_manifest = self._active_sharing_manifest(change, plan.manifest_name)
+                self._journal_manifest_name = row_manifest
+                change = (
+                    self._execution_change(change, row_manifest)
+                    if session is not None
+                    else replace(
                         change,
-                        change.kind.value,
-                        {"checkpoint_skipped": True},
-                        uid_ref=ck_uid,
+                        manifest_name=row_manifest,
+                        before=copy.deepcopy(change.before),
+                        after=copy.deepcopy(change.after),
                     )
                 )
-                continue
-            if change.kind is ChangeKind.CREATE:
-                if dry_run:
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                ck_uid = _checkpoint_uid(change)
+                if (
+                    checkpoint
+                    and not dry_run
+                    and ck_uid
+                    and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+                    and checkpoint.is_applied(ck_uid)
+                ):
+                    LOGGER.info("apply checkpoint: skipping sharing uid_ref=%s", ck_uid)
+                    outcomes.append(
+                        outcome(
+                            change,
+                            change.kind.value,
+                            {"checkpoint_skipped": True},
+                            uid_ref=ck_uid,
+                        )
+                    )
+                    continue
+                if change.kind is ChangeKind.CREATE:
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "create",
+                                {"dry_run": True},
+                                keeper_uid="",
+                            )
+                        )
+                        continue
+                    keeper_uid = self._route_sharing_apply_create_or_update(change)
                     outcomes.append(
                         outcome(
                             change,
                             "create",
-                            {"dry_run": True},
-                            keeper_uid="",
+                            {"marker_sidecar_written": True},
+                            keeper_uid=keeper_uid,
                         )
                     )
-                    continue
-                keeper_uid = self._route_sharing_apply_create_or_update(change)
-                outcomes.append(
-                    outcome(
-                        change,
-                        "create",
-                        {"marker_sidecar_written": True},
-                        keeper_uid=keeper_uid,
-                    )
-                )
-                if checkpoint and ck_uid:
-                    checkpoint.mark_applied(ck_uid, "create")
-            elif change.kind is ChangeKind.UPDATE:
-                if dry_run:
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        checkpoint.mark_applied(ck_uid, "create")
+                elif change.kind is ChangeKind.UPDATE:
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "update",
+                                {"dry_run": True},
+                            )
+                        )
+                        continue
+                    keeper_uid = self._route_sharing_apply_create_or_update(change)
                     outcomes.append(
                         outcome(
                             change,
                             "update",
+                            {"marker_sidecar_written": True},
+                            keeper_uid=keeper_uid,
+                        )
+                    )
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        checkpoint.mark_applied(ck_uid, "update")
+
+        for change in _sharing_delete_order(plan.deletes):
+            if not dry_run:
+                row_manifest = self._active_sharing_manifest(change, plan.manifest_name)
+                self._journal_manifest_name = row_manifest
+                change = (
+                    self._execution_change(change, row_manifest)
+                    if session is not None
+                    else replace(
+                        change,
+                        manifest_name=row_manifest,
+                        before=copy.deepcopy(change.before),
+                        after=copy.deepcopy(change.after),
+                    )
+                )
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                ck_uid = _checkpoint_uid(change)
+                if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
+                    LOGGER.info("apply checkpoint: skipping sharing delete uid_ref=%s", ck_uid)
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {"checkpoint_skipped": True},
+                            uid_ref=ck_uid,
+                        )
+                    )
+                    continue
+                if dry_run:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
                             {"dry_run": True},
                         )
                     )
                     continue
-                keeper_uid = self._route_sharing_apply_create_or_update(change)
-                outcomes.append(
-                    outcome(
-                        change,
-                        "update",
-                        {"marker_sidecar_written": True},
-                        keeper_uid=keeper_uid,
-                    )
-                )
-                if checkpoint and ck_uid:
-                    checkpoint.mark_applied(ck_uid, "update")
-
-        for change in _sharing_delete_order(plan.deletes):
-            ck_uid = _checkpoint_uid(change)
-            if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
-                LOGGER.info("apply checkpoint: skipping sharing delete uid_ref=%s", ck_uid)
+                self._route_sharing_apply_delete(change)
                 outcomes.append(
                     outcome(
                         change,
                         "delete",
-                        {"checkpoint_skipped": True},
-                        uid_ref=ck_uid,
+                        {"removed": True},
                     )
                 )
-                continue
-            if dry_run:
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
-                        {"dry_run": True},
-                    )
-                )
-                continue
-            self._route_sharing_apply_delete(change)
-            outcomes.append(
-                outcome(
-                    change,
-                    "delete",
-                    {"removed": True},
-                )
-            )
-            if checkpoint and ck_uid:
-                checkpoint.mark_applied(ck_uid, "delete")
+                if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                    checkpoint.mark_applied(ck_uid, "delete")
 
         for change in plan.conflicts:
             outcomes.append(
@@ -447,6 +722,1253 @@ class SharingHandler:
                 )
             )
         return outcomes
+
+    def _owns_sharing_row(self, row: Any, change: Any) -> bool:
+        marker = row.marker or {}
+        raw_after = getattr(change, "after", None)
+        raw_marker = raw_after.get("marker") if isinstance(raw_after, Mapping) else None
+        marker_manifest = (
+            raw_marker.get("manifest", "").strip()
+            if isinstance(raw_marker, Mapping) and isinstance(raw_marker.get("manifest"), str)
+            else ""
+        )
+        change_manifest = (
+            change.manifest_name.strip()
+            if isinstance(change.manifest_name, str) and change.manifest_name.strip()
+            else ""
+        )
+        declared = self._declared_sharing_manifest()
+        if declared and (
+            (change_manifest and change_manifest != declared)
+            or (marker_manifest and marker_manifest != declared)
+        ):
+            return False
+        if change_manifest and marker_manifest and change_manifest != marker_manifest:
+            return False
+        manifest = (
+            declared
+            or change_manifest
+            or marker_manifest
+            or getattr(self, "_journal_manifest_name", "")
+            or "vault-sharing"
+        )
+        target = change.keeper_uid or (row.keeper_uid if change.kind is ChangeKind.CREATE else "")
+        row_payload = row.payload if isinstance(row.payload, Mapping) else {}
+        base_ok = bool(
+            manifest
+            and target
+            and row.keeper_uid == target
+            and row.resource_type == change.resource_type
+            and row.folder_uid == self._get_folder_uid()
+            and marker.get("manager") == MANAGER_NAME
+            and marker.get("version") == MARKER_VERSION
+            and marker.get("resource_type") == change.resource_type
+            and marker.get("manifest") == manifest
+            and str(row_payload.get("keeper_uid") or row.keeper_uid) == target
+        )
+        if not base_ok:
+            return False
+        if (
+            "_sidecar_uid" in row_payload
+            or marker.get("uid_ref") == change.uid_ref
+            and row_payload.get("uid_ref") == change.uid_ref
+        ):
+            return bool(
+                marker.get("uid_ref") == change.uid_ref
+                and row_payload.get("uid_ref") == change.uid_ref
+            )
+        if (
+            row.resource_type == "sharing_share_folder"
+            and change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}
+            and bool(change.keeper_uid)
+            and row.keeper_uid == change.keeper_uid
+            and isinstance(marker.get("uid_ref"), str)
+            and bool(marker["uid_ref"])
+            and marker.get("uid_ref") == row_payload.get("uid_ref")
+        ):
+            return self._synthesized_acl_identity_matches(row_payload, change)
+        return False
+
+    @staticmethod
+    def _synthesized_acl_identity_matches(row_payload: Mapping[str, Any], change: Any) -> bool:
+        from keeper_manifest.core.domains.vault.sharing_diff import (  # noqa: PLC0415
+            _share_folder_key,
+            _share_folder_payload,
+        )
+
+        try:
+            row_key = _share_folder_key(dict(row_payload))
+            row_g_kind, row_g_id = _sharing_grantee(row_payload)
+        except (CapabilityError, ValueError):
+            return False
+        for cand in (getattr(change, "after", None), getattr(change, "before", None)):
+            if not isinstance(cand, Mapping):
+                continue
+            if "shared_folder_uid_ref" in cand and cand.get(
+                "shared_folder_uid_ref"
+            ) != row_payload.get("shared_folder_uid_ref"):
+                return False
+            if "kind" in cand and cand.get("kind") != row_payload.get("kind"):
+                return False
+            if any(k in cand for k in ("grantee", "user_email", "team_uid_ref")):
+                try:
+                    cand_g_kind, cand_g_id = _sharing_grantee(cand)
+                except CapabilityError:
+                    return False
+                if cand_g_kind != row_g_kind:
+                    return False
+                if row_g_kind == "user" and cand_g_id.casefold() != row_g_id.casefold():
+                    return False
+                if row_g_kind == "team" and cand_g_id != row_g_id:
+                    return False
+            if (
+                "shared_folder_uid_ref" in cand
+                and "kind" in cand
+                and any(
+                    k in cand for k in ("grantee", "user_email", "team_uid_ref", "record_uid_ref")
+                )
+            ):
+                try:
+                    if _share_folder_key(_share_folder_payload(dict(cand))) != row_key:
+                        return False
+                except ValueError:
+                    return False
+        return True
+
+    @staticmethod
+    def _materialize_create_shared_folder_defaults(payload: dict[str, Any]) -> None:
+        for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+            raw_val = payload.get(default_key)
+            if raw_val is None:
+                payload[default_key] = True
+            elif type(raw_val) is not bool:
+                raise CapabilityError(reason=f"shared-folder {default_key} must be a boolean")
+
+    def _resolve_existing_operator_project_folder_readonly(self, *, session: Any) -> str | None:
+        existing_uid = self._get_folder_uid()
+        if existing_uid:
+            return existing_uid
+        resolver = getattr(self, "_resolve_folder_uid_by_path", None)
+        setter = getattr(self, "_set_folder_uid", None)
+        if callable(resolver):
+            name = os.environ.get("KEEPER_MANIFEST_PROJECT_FOLDER_NAME", "keeper-manifest")
+            uid = resolver(name)
+            if uid and callable(setter):
+                setter(uid)
+                self._sync_session_folder_context(session)
+            return uid or None
+        if session is None:
+            return self._ensure_operator_project_folder()
+        return None
+
+    def _sync_session_folder_context(self, session: Any) -> None:
+        if session is None:
+            return
+        journal_data = getattr(getattr(session, "journal", None), "_data", None)
+        events = journal_data.get("events", ()) if isinstance(journal_data, Mapping) else ()
+        run_id = getattr(getattr(session, "journal", None), "_run_id", None)
+        if any(isinstance(e, Mapping) and e.get("run_id") == run_id for e in events):
+            return
+        if not getattr(getattr(session, "context", None), "folder_uid", ""):
+            id_resolver = getattr(session, "_identity_resolver", None)
+            if callable(id_resolver):
+                new_ctx = id_resolver()
+                session.context = new_ctx
+                if getattr(session, "registry", None) is not None and hasattr(
+                    session.registry, "for_scope"
+                ):
+                    session.registry = session.registry.for_scope(new_ctx, session.family)
+        rt_resolver = getattr(session, "_runtime_resolver", None)
+        if callable(rt_resolver) and getattr(
+            getattr(session, "runtime_context", None), "folder_uid", None
+        ) in (None, ""):
+            session.runtime_context = rt_resolver()
+
+    def _enter_journal_scope(self, initial_manifest: str) -> tuple[bool, Any, bool, Any]:
+        had_local = "_local_journal_manifest_name" in self.__dict__
+        prev_local = self.__dict__.get("_local_journal_manifest_name")
+        owner = getattr(self, "_state_owner", None)
+        had_owner = owner is not None and hasattr(owner, "_sharing_journal_manifest_name")
+        prev_owner = getattr(owner, "_sharing_journal_manifest_name", None) if had_owner else None
+        self._journal_manifest_name = initial_manifest
+        return (had_local, prev_local, had_owner, prev_owner)
+
+    def _exit_journal_scope(
+        self, saved: tuple[bool, Any, bool, Any], *, clear_row_state: bool = True
+    ) -> None:
+        had_local, prev_local, had_owner, prev_owner = saved
+        if had_local:
+            self.__dict__["_local_journal_manifest_name"] = prev_local
+        else:
+            self.__dict__.pop("_local_journal_manifest_name", None)
+        if clear_row_state:
+            for local_attr in (
+                "_local_journal_prior",
+                "_local_journal_native_defaults",
+                "_local_journal_record_uid",
+            ):
+                self.__dict__.pop(local_attr, None)
+        owner = getattr(self, "_state_owner", None)
+        if owner is not None:
+            if had_owner:
+                setattr(owner, "_sharing_journal_manifest_name", prev_owner)
+            elif hasattr(owner, "_sharing_journal_manifest_name"):
+                delattr(owner, "_sharing_journal_manifest_name")
+            if clear_row_state:
+                for owner_attr in (
+                    "_sharing_journal_prior",
+                    "_sharing_journal_native_defaults",
+                    "_sharing_journal_record_uid",
+                ):
+                    if hasattr(owner, owner_attr):
+                        delattr(owner, owner_attr)
+
+    def _declared_sharing_manifest(self) -> str | None:
+        name_getter = getattr(self, "_get_manifest_name", None)
+        declared = name_getter() if callable(name_getter) else None
+        if isinstance(declared, str) and declared.strip():
+            return declared.strip()
+        src_getter = getattr(self, "_get_manifest_source", None)
+        source = src_getter() if callable(src_getter) else None
+        if isinstance(source, Mapping):
+            meta = source.get("metadata")
+            meta_name = meta.get("name") if isinstance(meta, Mapping) else None
+            for candidate in (meta_name, source.get("name"), source.get("project")):
+                if isinstance(candidate, str) and candidate.strip():
+                    return candidate.strip()
+        return None
+
+    def _expected_sharing_manifest(self, change: Change | None = None) -> str:
+        if (
+            change is not None
+            and isinstance(change.manifest_name, str)
+            and change.manifest_name.strip()
+        ):
+            return change.manifest_name.strip()
+        active = self._journal_manifest_name
+        if isinstance(active, str) and active.strip():
+            return active.strip()
+        declared = self._declared_sharing_manifest()
+        if declared is not None:
+            return declared
+        return "vault-sharing"
+
+    def _unscoped_cli_manifest_stem(self) -> str | None:
+        if self._declared_sharing_manifest() is not None or self._journal_manifest_name:
+            return None
+        try:
+            import click  # noqa: PLC0415
+        except ImportError:
+            return None
+        ctx = click.get_current_context(silent=True)
+        if ctx is None:
+            return None
+        obj = getattr(ctx, "obj", None)
+        if isinstance(obj, Mapping):
+            for key in ("_merged_manifest_base_path", "_prebuilt_manifest_path"):
+                candidate = obj.get(key)
+                if isinstance(candidate, (str, os.PathLike)):
+                    stem = Path(candidate).stem.strip()
+                    if stem:
+                        return stem
+        params = getattr(ctx, "params", None)
+        if isinstance(params, Mapping):
+            for key in ("manifest_path", "manifest"):
+                candidate = params.get(key)
+                if isinstance(candidate, (str, os.PathLike)):
+                    stem = Path(candidate).stem.strip()
+                    if stem:
+                        return stem
+        return None
+
+    def _initial_plan_manifest(self, plan: Plan) -> str:
+        declared = self._declared_sharing_manifest()
+        if declared is not None:
+            return declared
+        for row in plan.ordered():
+            if row.kind in {ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE}:
+                if isinstance(row.manifest_name, str) and row.manifest_name.strip():
+                    return row.manifest_name.strip()
+                if isinstance(row.after, Mapping):
+                    raw_marker = row.after.get("marker")
+                    if isinstance(raw_marker, Mapping):
+                        m_val = raw_marker.get("manifest")
+                        if isinstance(m_val, str) and m_val.strip():
+                            return m_val.strip()
+        for row in plan.changes:
+            if isinstance(row.manifest_name, str) and row.manifest_name.strip():
+                return row.manifest_name.strip()
+        plan_manifest = plan.manifest_name.strip() if isinstance(plan.manifest_name, str) else ""
+        return plan_manifest or "vault-sharing"
+
+    def _active_sharing_manifest(self, change: Change, plan_manifest: str) -> str:
+        change_manifest = (
+            change.manifest_name.strip()
+            if isinstance(change.manifest_name, str) and change.manifest_name.strip()
+            else ""
+        )
+        marker_manifest = ""
+        if isinstance(change.after, Mapping) and "marker" in change.after:
+            raw_marker = change.after.get("marker")
+            if raw_marker is not None:
+                if not isinstance(raw_marker, Mapping):
+                    raise CapabilityError(
+                        reason="sharing payload marker conflicts with active ownership"
+                    )
+                raw_m_val = raw_marker.get("manifest")
+                if not isinstance(raw_m_val, str) or not raw_m_val.strip():
+                    raise CapabilityError(
+                        reason="sharing payload marker conflicts with active ownership"
+                    )
+                marker_manifest = raw_m_val.strip()
+        if change_manifest and marker_manifest and change_manifest != marker_manifest:
+            raise CapabilityError(reason="sharing payload marker conflicts with active ownership")
+        declared = self._declared_sharing_manifest()
+        plan_name = plan_manifest.strip() if isinstance(plan_manifest, str) else ""
+        if declared is not None:
+            if change_manifest and change_manifest != declared:
+                raise CapabilityError(
+                    reason="sharing payload marker conflicts with active ownership"
+                )
+            if marker_manifest and marker_manifest != declared:
+                raise CapabilityError(
+                    reason="sharing payload marker conflicts with active ownership"
+                )
+            if not change_manifest and not marker_manifest and plan_name and plan_name != declared:
+                raise CapabilityError(
+                    reason="sharing payload marker conflicts with active ownership"
+                )
+            return declared
+        return change_manifest or marker_manifest or plan_name or "vault-sharing"
+
+    def _validate_create_row_preconditions(self, change: Change, plan_manifest: str) -> None:
+        manifest = self._active_sharing_manifest(change, plan_manifest)
+        payload = copy.deepcopy(change.after) if isinstance(change.after, Mapping) else {}
+        resource_type = change.resource_type
+        if resource_type == "sharing_folder":
+            _require_payload_str(payload, "path", change)
+        elif resource_type == "sharing_shared_folder":
+            _require_payload_str(payload, "path", change)
+            self._materialize_create_shared_folder_defaults(payload)
+        elif resource_type == "sharing_share_folder":
+            kind = _require_payload_str(payload, "kind", change)
+            if kind not in ("grantee", "record", "default"):
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
+                    command="share-folder",
+                    reason=f"unsupported share_folder ACL row kind/target: {kind}/{payload.get('target')}",
+                    uid_ref=change.uid_ref,
+                    resource_type=resource_type,
+                    next_action="use a grantee row or a default grantee/record row",
+                )
+            if kind == "default":
+                target = _require_payload_str(payload, "target", change)
+                if target not in ("grantee", "record"):
+                    raise CapabilityError.from_command(
+                        family="keeper-vault-sharing.v1",
+                        command="share-folder",
+                        reason=f"unsupported share_folder ACL row kind/target: {kind}/{target}",
+                        uid_ref=change.uid_ref,
+                        resource_type=resource_type,
+                        next_action="use a grantee row or a default grantee/record row",
+                    )
+            _require_payload_str(payload, "shared_folder_uid_ref", change)
+            if kind == "grantee":
+                _sharing_grantee(payload)
+                _payload_expiration_argv(payload, change=change)
+            elif kind == "record":
+                _require_payload_str(payload, "record_uid_ref", change)
+                _payload_expiration_argv(payload, change=change)
+        elif resource_type == "sharing_record_share":
+            _require_payload_str(payload, "record_uid_ref", change)
+            _require_payload_str(payload, "user_email", change)
+            _payload_expiration_argv(payload, change=change)
+        else:
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                reason=f"unsupported keeper-vault-sharing resource type {resource_type!r}",
+                uid_ref=change.uid_ref,
+                resource_type=resource_type,
+                next_action="remove the unsupported sharing row and retry",
+            )
+        self._sharing_marker_for_change(replace(change, manifest_name=manifest), payload)
+
+    def _sidecar_matches_scope(
+        self,
+        sidecar: LiveRecord,
+        uid_ref: str,
+        resource_type: str,
+        *,
+        manifest_override: str | None = None,
+    ) -> bool:
+        marker = sidecar.marker or {}
+        if marker.get("uid_ref") != uid_ref or marker.get("resource_type") != resource_type:
+            return False
+        session = _pilot_session(self)
+        active = self._journal_manifest_name
+        explicit_manifest = (
+            manifest_override
+            or (active.strip() if isinstance(active, str) and active.strip() else None)
+            or self._declared_sharing_manifest()
+        )
+        expected_manifest = explicit_manifest or "vault-sharing"
+        folder_getter = getattr(self, "_get_folder_uid", None)
+        expected_folder = folder_getter() if callable(folder_getter) else None
+        if session is not None:
+            if marker.get("manager") != MANAGER_NAME or marker.get("version") != MARKER_VERSION:
+                return False
+            if expected_manifest and marker.get("manifest") != expected_manifest:
+                return False
+            if expected_folder and sidecar.folder_uid != expected_folder:
+                return False
+            return True
+        if "manager" in marker and marker.get("manager") != MANAGER_NAME:
+            return False
+        if "version" in marker and marker.get("version") != MARKER_VERSION:
+            return False
+        if "manifest" in marker or (explicit_manifest and "manager" in marker):
+            if marker.get("manifest") != expected_manifest:
+                return False
+        if (
+            expected_folder
+            and sidecar.folder_uid is not None
+            and sidecar.folder_uid != expected_folder
+        ):
+            return False
+        return True
+
+    def _manifest_authored_shared_folder_defaults(
+        self, uid_ref: str | None
+    ) -> tuple[bool, dict[str, bool]]:
+        if not uid_ref:
+            return False, {}
+        src_getter = getattr(self, "_get_manifest_source", None)
+        source = src_getter() if callable(src_getter) else None
+        if not isinstance(source, Mapping):
+            return False, {}
+        raw_folders = source.get("shared_folders")
+        if not isinstance(raw_folders, list):
+            return False, {}
+        matches = [
+            item
+            for item in raw_folders
+            if isinstance(item, Mapping) and item.get("uid_ref") == uid_ref
+        ]
+        if len(matches) != 1:
+            return False, {}
+        entry = matches[0]
+        defaults_map = entry.get("defaults")
+        authored: dict[str, bool] = {}
+        for default_key, native_key, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+            val: Any = None
+            present = False
+            if (
+                isinstance(defaults_map, Mapping)
+                and native_key in defaults_map
+                and defaults_map[native_key] is not None
+            ):
+                val = defaults_map[native_key]
+                present = True
+            elif default_key in entry and entry[default_key] is not None:
+                val = entry[default_key]
+                present = True
+            if present:
+                if type(val) is not bool:
+                    raise CapabilityError(reason=f"shared-folder {default_key} must be a boolean")
+                authored[default_key] = val
+        return True, authored
+
+    def _bootstrap_plan(self, plan: Plan) -> Plan:
+        cloned_changes: list[Change] = []
+        for row in plan.changes:
+            if row.kind is ChangeKind.CREATE and row.resource_type == "sharing_shared_folder":
+                row_manifest = self._active_sharing_manifest(row, plan.manifest_name)
+                after_copy = copy.deepcopy(row.after) or {}
+                self._materialize_create_shared_folder_defaults(after_copy)
+                cloned_changes.append(
+                    replace(
+                        row,
+                        manifest_name=row_manifest,
+                        before=copy.deepcopy(row.before),
+                        after=after_copy,
+                    )
+                )
+            else:
+                cloned_changes.append(row)
+        return replace(plan, changes=cloned_changes)
+
+    def _read_native_shared_folder_defaults(self, keeper_uid: str) -> dict[str, bool]:
+        if not keeper_uid:
+            raise CapabilityError(
+                reason="authoritative shared-folder defaults unavailable; refusing before effects"
+            )
+        remote = _load_json(
+            self._run_cmd(["get", keeper_uid, "--format", "json"]),
+            command="get --format json",
+        )
+        if (
+            not isinstance(remote, dict)
+            or str(remote.get("folder_uid") or remote.get("shared_folder_uid") or "") != keeper_uid
+        ):
+            raise CapabilityError(
+                reason="authoritative shared-folder defaults unavailable; refusing before effects"
+            )
+        resolved: dict[str, bool] = {}
+        for default_key, native_key, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+            if native_key in remote:
+                native_val = remote[native_key]
+                if type(native_val) is not bool:
+                    raise CapabilityError(
+                        reason="authoritative shared-folder defaults unavailable; refusing before effects"
+                    )
+                if default_key in remote:
+                    prefixed_val = remote[default_key]
+                    if type(prefixed_val) is not bool or prefixed_val is not native_val:
+                        raise CapabilityError(
+                            reason="authoritative shared-folder defaults unavailable; refusing before effects"
+                        )
+                resolved[default_key] = native_val
+            elif default_key in remote:
+                prefixed_val = remote[default_key]
+                if type(prefixed_val) is not bool:
+                    raise CapabilityError(
+                        reason="authoritative shared-folder defaults unavailable; refusing before effects"
+                    )
+                resolved[default_key] = prefixed_val
+            else:
+                raise CapabilityError(
+                    reason="authoritative shared-folder defaults unavailable; refusing before effects"
+                )
+        return resolved
+
+    def _execution_change(self, change: Change, manifest: str) -> Change:
+        candidate = replace(
+            change,
+            manifest_name=manifest,
+            before=copy.deepcopy(change.before),
+            after=copy.deepcopy(change.after),
+        )
+        payload = copy.deepcopy(candidate.after) or {}
+        requested_keys: frozenset[str] = frozenset()
+        if candidate.kind is ChangeKind.CREATE:
+            if candidate.resource_type == "sharing_shared_folder":
+                self._materialize_create_shared_folder_defaults(payload)
+            self._sharing_marker_for_change(candidate, payload)
+        elif candidate.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
+            self._journal_preobserve(candidate)
+            if candidate.kind is ChangeKind.UPDATE:
+                prior = self._journal_prior
+                if prior is None:
+                    raise CapabilityError(reason="sharing UPDATE lacks its owned prior payload")
+                raw_after = copy.deepcopy(candidate.after) or {}
+                payload = copy.deepcopy(prior.payload)
+                payload.pop("_sidecar_uid", None)  # Observation locator, not mutation intent.
+                payload.update(raw_after)
+                if candidate.uid_ref:
+                    payload["uid_ref"] = candidate.uid_ref
+                if candidate.keeper_uid:
+                    payload.setdefault("keeper_uid", candidate.keeper_uid)
+                if candidate.resource_type == "sharing_shared_folder":
+                    live_defaults = getattr(self, "_journal_native_defaults", None)
+                    if not isinstance(live_defaults, dict):
+                        raise CapabilityError(
+                            reason="authoritative shared-folder defaults unavailable; refusing before effects"
+                        )
+                    found_in_manifest, authored_defaults = (
+                        self._manifest_authored_shared_folder_defaults(candidate.uid_ref)
+                    )
+                    for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                        if default_key in raw_after and raw_after[default_key] is not None:
+                            if type(raw_after[default_key]) is not bool:
+                                raise CapabilityError(
+                                    reason=f"shared-folder {default_key} must be a boolean"
+                                )
+                    req_set: set[str] = set()
+                    if found_in_manifest:
+                        for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                            if default_key in authored_defaults:
+                                req_set.add(default_key)
+                                payload[default_key] = authored_defaults[default_key]
+                            else:
+                                payload[default_key] = live_defaults[default_key]
+                    else:
+                        for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                            if default_key in raw_after and raw_after[default_key] is not None:
+                                req_set.add(default_key)
+                                payload[default_key] = raw_after[default_key]
+                            else:
+                                payload[default_key] = live_defaults[default_key]
+                    requested_keys = frozenset(req_set)
+                self._sharing_marker_for_change(candidate, payload)
+        values = {field.name: getattr(candidate, field.name) for field in fields(Change)}
+        values["after"] = payload
+        prepared_change = _SharingExecutionChange(**values)
+        prepared_change._requested_default_keys = requested_keys
+        return prepared_change
+
+    def _journal_preobserve(self, change: Any) -> Any:
+        saved_scope = (
+            self._enter_journal_scope(change.manifest_name.strip())
+            if not self._journal_manifest_name
+            and isinstance(change.manifest_name, str)
+            and change.manifest_name.strip()
+            else None
+        )
+        try:
+            self._journal_prior = None
+            self._journal_native_defaults = None
+            self._journal_record_uid = ""
+            session = _pilot_session(self)
+            if session is not None:
+                session._assert_identity()
+            if change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
+                rows = self._route_discover_sharing_sidecars()
+                matches = [r for r in rows if self._owns_sharing_row(r, change)]
+                if (
+                    not matches
+                    and change.resource_type == "sharing_share_folder"
+                    and sharing_discover_acl_enabled()
+                ):
+                    matches = [
+                        r
+                        for r in self._route_discover_share_folder_acl_rows(rows)
+                        if self._owns_sharing_row(r, change)
+                    ]
+                if len(matches) != 1:
+                    raise CapabilityError(
+                        reason="sharing journal target lacks fresh scoped ownership"
+                    )
+                self._journal_prior = matches[0]
+            if change.resource_type == "sharing_shared_folder" and change.kind is ChangeKind.UPDATE:
+                self._journal_native_defaults = self._read_native_shared_folder_defaults(
+                    str(change.keeper_uid or "")
+                )
+            if change.resource_type == "sharing_share_folder" and change.kind in {
+                ChangeKind.CREATE,
+                ChangeKind.UPDATE,
+                ChangeKind.DELETE,
+            }:
+                if change.kind is ChangeKind.DELETE:
+                    payload = dict(
+                        (self._journal_prior.payload if self._journal_prior is not None else None)
+                        or change.before
+                        or {}
+                    )
+                    payload.pop("_sidecar_uid", None)
+                else:
+                    payload = self._sharing_full_payload(change)
+                if payload.get("kind") != "grantee":
+                    raise CapabilityError(
+                        reason=(
+                            "sharing delete lacks authoritative absence readback; refusing before effects"
+                            if change.kind is ChangeKind.DELETE
+                            else "authoritative shared-folder ACL unavailable; refusing before effects"
+                        )
+                    )
+                uid = self._route_resolve_ref(
+                    _require_payload_str(payload, "shared_folder_uid_ref", change),
+                    expected_resource_type="sharing_shared_folder",
+                )
+                if (
+                    change.kind is ChangeKind.DELETE
+                    and payload.get("shared_folder_uid")
+                    and str(payload["shared_folder_uid"]) != uid
+                ):
+                    raise CapabilityError(
+                        reason="authoritative shared-folder ACL unavailable; refusing before effects"
+                    )
+                grantee = payload.get("grantee") or {}
+                grantee_kind = grantee.get("kind") if isinstance(grantee, Mapping) else None
+                if not isinstance(grantee_kind, str):
+                    if payload.get("user_email"):
+                        grantee_kind = "user"
+                    elif payload.get("team_uid_ref"):
+                        grantee_kind = "team"
+                collection = (
+                    {"user": "users", "team": "teams"}.get(grantee_kind)
+                    if isinstance(grantee_kind, str)
+                    else None
+                )
+                acl = self._route_discover_shared_folder_acl(shared_folder_uid=uid)
+                # Availability, not desired equality: CREATE may add a new grantee,
+                # UPDATE may change permissions, and DELETE requires authoritative ACL readback.
+                if (
+                    collection is None
+                    or not isinstance(acl, dict)
+                    or not isinstance(acl.get(collection), list)
+                    or (
+                        "default" in acl
+                        and (
+                            not isinstance(acl["default"], dict)
+                            or any(
+                                type(acl["default"].get(key)) is not bool
+                                for key in (
+                                    "manage_records",
+                                    "manage_users",
+                                    "can_edit",
+                                    "can_share",
+                                )
+                            )
+                        )
+                    )
+                ):
+                    raise CapabilityError(
+                        reason="authoritative shared-folder ACL unavailable; refusing before effects"
+                    )
+            if change.kind is ChangeKind.DELETE:
+                if change.resource_type not in {
+                    "sharing_folder",
+                    "sharing_shared_folder",
+                    "sharing_share_folder",
+                }:
+                    raise CapabilityError(
+                        reason="sharing delete lacks authoritative absence readback; refusing before effects"
+                    )
+                if change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
+                    remote = _load_json(
+                        self._run_cmd(["get", change.keeper_uid, "--format", "json"]),
+                        command="get --format json",
+                    )
+                    if (
+                        not isinstance(remote, dict)
+                        or str(remote.get("folder_uid") or remote.get("shared_folder_uid") or "")
+                        != change.keeper_uid
+                    ):
+                        raise CapabilityError(
+                            reason="sharing delete lacks authoritative exact UID readback; refusing before effects"
+                        )
+            if (
+                change.resource_type == "sharing_record_share"
+                and change.kind is not ChangeKind.DELETE
+            ):
+                payload = self._sharing_full_payload(change)
+                uid = self._route_resolve_record_ref(
+                    _require_payload_str(payload, "record_uid_ref", change)
+                )
+                _require_payload_str(payload, "user_email", change)
+                remote = _load_json(
+                    self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+                )
+                if (
+                    not isinstance(remote, dict)
+                    or remote.get("record_uid") != uid
+                    or not isinstance(remote.get("user_permissions"), list)
+                ):
+                    raise CapabilityError(
+                        reason="authoritative record ACL readback unavailable; refusing before effects"
+                    )
+                self._journal_record_uid = uid
+        finally:
+            if saved_scope is not None:
+                self._exit_journal_scope(saved_scope, clear_row_state=False)
+
+    def _active_observation_manifest(self, change: Any) -> str:
+        raw_after = getattr(change, "after", None)
+        raw_marker = raw_after.get("marker") if isinstance(raw_after, Mapping) else None
+        marker_manifest = (
+            raw_marker.get("manifest", "").strip()
+            if isinstance(raw_marker, Mapping) and isinstance(raw_marker.get("manifest"), str)
+            else ""
+        )
+        change_manifest = (
+            change.manifest_name.strip()
+            if isinstance(change.manifest_name, str) and change.manifest_name.strip()
+            else ""
+        )
+        declared = self._declared_sharing_manifest()
+        if declared and (
+            (change_manifest and change_manifest != declared)
+            or (marker_manifest and marker_manifest != declared)
+        ):
+            return ""
+        if change_manifest and marker_manifest and change_manifest != marker_manifest:
+            return ""
+        return (
+            declared
+            or change_manifest
+            or marker_manifest
+            or str(getattr(self, "_journal_manifest_name", "") or "").strip()
+            or "vault-sharing"
+        )
+
+    @staticmethod
+    def _sidecar_shared_folder_uid(
+        row_payload: Mapping[str, Any],
+        row_manifest: str,
+        all_rows: list[LiveRecord] | None,
+        expected_folder: str | None = None,
+    ) -> str:
+        direct = str(row_payload.get("shared_folder_uid") or "").strip()
+        raw_ref = str(row_payload.get("shared_folder_uid_ref") or "").strip()
+        if not raw_ref:
+            return direct
+        if all_rows:
+            try:
+                sf_uid_ref = _sharing_uid_ref_from_ref(raw_ref)
+            except CapabilityError:
+                return ""
+            parent_uids = [
+                str(r.keeper_uid or "").strip()
+                for r in all_rows
+                if r.resource_type == "sharing_shared_folder"
+                and (not expected_folder or r.folder_uid == expected_folder)
+                and isinstance(r.marker, Mapping)
+                and r.marker.get("manager") == MANAGER_NAME
+                and r.marker.get("version") == MARKER_VERSION
+                and r.marker.get("resource_type") == "sharing_shared_folder"
+                and isinstance(r.marker.get("manifest"), str)
+                and r.marker["manifest"].strip() == row_manifest
+                and r.marker.get("uid_ref") == sf_uid_ref
+                and str(r.keeper_uid or "").strip()
+            ]
+            if len(parent_uids) > 1:
+                return ""
+            if len(parent_uids) == 1:
+                if direct and direct != parent_uids[0]:
+                    return ""
+                return parent_uids[0]
+        return direct
+
+    def _is_unrelated_sibling_symbolic_sidecar(
+        self,
+        row: LiveRecord,
+        change: Any,
+        *,
+        active_manifest: str,
+        prior_sidecar_uid: str = "",
+        target_sf_uid: str = "",
+        all_rows: list[LiveRecord] | None = None,
+    ) -> bool:
+        if not active_manifest:
+            return False
+        if (
+            change.resource_type not in {"sharing_share_folder", "sharing_record_share"}
+            or row.resource_type != change.resource_type
+        ):
+            return False
+        row_payload = row.payload if isinstance(row.payload, Mapping) else {}
+        row_sidecar_uid = str(row_payload.get("_sidecar_uid") or "")
+        if prior_sidecar_uid and row_sidecar_uid == prior_sidecar_uid:
+            return False
+        if str(row_payload.get("keeper_uid") or "").strip() != str(row.keeper_uid or "").strip():
+            return False
+        expected_folder = self._get_folder_uid()
+        if expected_folder and row.folder_uid != expected_folder:
+            return False
+        marker = row.marker if isinstance(row.marker, Mapping) else None
+        if marker is None:
+            return False
+        raw_manifest = marker.get("manifest")
+        raw_uid_ref = marker.get("uid_ref")
+        if (
+            marker.get("manager") != MANAGER_NAME
+            or marker.get("version") != MARKER_VERSION
+            or marker.get("resource_type") != change.resource_type
+            or not isinstance(raw_uid_ref, str)
+            or not raw_uid_ref.strip()
+            or not isinstance(raw_manifest, str)
+            or not raw_manifest.strip()
+            or raw_manifest.strip() == active_manifest
+        ):
+            return False
+        row_manifest = raw_manifest.strip()
+        if change.resource_type == "sharing_share_folder":
+            row_sf_uid = self._sidecar_shared_folder_uid(
+                row_payload, row_manifest, all_rows, expected_folder=expected_folder
+            )
+            if not row_sf_uid or not target_sf_uid or row_sf_uid == target_sf_uid:
+                return False
+        elif not (
+            str(row_payload.get("record_uid_ref") or "").strip()
+            and str(row_payload.get("user_email") or "").strip()
+        ):
+            return False
+        return True
+
+    def _observe_journal_row(self, change: Any, result: Any) -> Any:
+        saved_scope = (
+            self._enter_journal_scope(change.manifest_name.strip())
+            if not self._journal_manifest_name
+            and isinstance(change.manifest_name, str)
+            and change.manifest_name.strip()
+            else None
+        )
+        try:
+            rows = self._route_discover_sharing_sidecars()
+            uid = result.keeper_uid or change.keeper_uid or ""
+            prior = getattr(self, "_journal_prior", None)
+            prior_sidecar_uid = (
+                str((prior.payload or {}).get("_sidecar_uid") or "") if prior is not None else ""
+            )
+            active_manifest = self._active_observation_manifest(change)
+            target_sf_uid = ""
+            if (
+                change.resource_type == "sharing_share_folder"
+                and change.kind is not ChangeKind.DELETE
+            ):
+                owned_direct = [
+                    r
+                    for r in rows
+                    if r.keeper_uid == uid
+                    and r.resource_type == change.resource_type
+                    and self._owns_sharing_row(r, change)
+                ]
+                if not owned_direct:
+                    rows = [*rows, *self._route_discover_share_folder_acl_rows(rows)]
+                    owned_direct = [
+                        r
+                        for r in rows
+                        if r.keeper_uid == uid
+                        and r.resource_type == change.resource_type
+                        and self._owns_sharing_row(r, change)
+                    ]
+                if len(owned_direct) == 1:
+                    target_sf_uid = str(
+                        (owned_direct[0].payload or {}).get("shared_folder_uid") or ""
+                    ).strip()
+                if not target_sf_uid:
+                    obs_payload = (
+                        (change.after if isinstance(change.after, Mapping) else None)
+                        or (prior.payload if prior is not None else None)
+                        or (change.before if isinstance(change.before, Mapping) else None)
+                        or {}
+                    )
+                    sf_ref = str(obs_payload.get("shared_folder_uid_ref") or "").strip()
+                    if sf_ref:
+                        try:
+                            target_sf_uid = self._route_resolve_ref(
+                                sf_ref, expected_resource_type="sharing_shared_folder"
+                            )
+                        except CapabilityError:
+                            target_sf_uid = str(obs_payload.get("shared_folder_uid") or "").strip()
+                    else:
+                        target_sf_uid = str(obs_payload.get("shared_folder_uid") or "").strip()
+            matches = [
+                r
+                for r in rows
+                if r.keeper_uid == uid
+                and r.resource_type == change.resource_type
+                and not self._is_unrelated_sibling_symbolic_sidecar(
+                    r,
+                    change,
+                    active_manifest=active_manifest,
+                    prior_sidecar_uid=prior_sidecar_uid,
+                    target_sf_uid=target_sf_uid,
+                    all_rows=rows,
+                )
+            ]
+            if change.kind is ChangeKind.DELETE:
+                absent = False
+                sf_uid = ""
+                if change.resource_type == "sharing_share_folder":
+                    payload = dict(
+                        (prior.payload if prior is not None else None) or change.before or {}
+                    )
+                    payload.pop("_sidecar_uid", None)
+                    if payload.get("kind") != "grantee":
+                        raise CapabilityError(
+                            reason="sharing delete recovery needs authoritative remote absence; manual verification required"
+                        )
+                    grantee_kind, identifier = _sharing_grantee(payload)
+                    collection = "users" if grantee_kind == "user" else "teams"
+                    sf_ref = str(payload.get("shared_folder_uid_ref") or "").strip()
+                    if sf_ref:
+                        try:
+                            sf_uid = self._route_resolve_ref(
+                                sf_ref, expected_resource_type="sharing_shared_folder"
+                            )
+                        except CapabilityError:
+                            sf_uid = str(payload.get("shared_folder_uid") or "").strip()
+                            if not sf_uid:
+                                raise
+                        else:
+                            if (
+                                payload.get("shared_folder_uid")
+                                and str(payload["shared_folder_uid"]) != sf_uid
+                            ):
+                                raise CapabilityError(
+                                    reason="authoritative shared-folder ACL unavailable; manual verification required"
+                                )
+                    else:
+                        sf_uid = str(payload.get("shared_folder_uid") or "").strip()
+                    if not sf_uid:
+                        raise CapabilityError(
+                            reason="sharing delete recovery needs authoritative remote absence; manual verification required"
+                        )
+                    try:
+                        acl = self._route_discover_shared_folder_acl(shared_folder_uid=sf_uid)
+                    except CapabilityError as exc:
+                        text = f"{exc.reason}\n{exc.context.get('stderr', '')}"
+                        absent = bool(
+                            sf_uid
+                            and any(
+                                line.strip().endswith(f"Cannot find any object with UID: {sf_uid}")
+                                for line in text.splitlines()
+                            )
+                        )
+                        if not absent:
+                            raise CapabilityError(
+                                reason="sharing delete recovery needs authoritative remote absence; manual verification required"
+                            ) from exc
+                    else:
+                        if (
+                            not isinstance(acl, dict)
+                            or not isinstance(acl.get(collection), list)
+                            or (
+                                "default" in acl
+                                and (
+                                    not isinstance(acl["default"], dict)
+                                    or any(
+                                        type(acl["default"].get(key)) is not bool
+                                        for key in (
+                                            "manage_records",
+                                            "manage_users",
+                                            "can_edit",
+                                            "can_share",
+                                        )
+                                    )
+                                )
+                            )
+                        ):
+                            raise CapabilityError(
+                                reason="authoritative shared-folder ACL unavailable; manual verification required"
+                            )
+                        if grantee_kind == "user":
+                            target_email = identifier.casefold()
+                            absent = not any(
+                                isinstance(u, Mapping)
+                                and str(u.get("username") or u.get("user_email") or "")
+                                .strip()
+                                .casefold()
+                                == target_email
+                                for u in acl[collection]
+                            )
+                        else:
+                            team_candidates = {identifier}
+                            raw_grantee = payload.get("grantee")
+                            if isinstance(raw_grantee, Mapping):
+                                for t_key in ("team_uid", "team_uid_ref"):
+                                    t_val = str(raw_grantee.get(t_key) or "").strip()
+                                    if t_val:
+                                        team_candidates.add(t_val)
+                            for t_key in ("team_uid", "team_uid_ref"):
+                                t_val = str(payload.get(t_key) or "").strip()
+                                if t_val:
+                                    team_candidates.add(t_val)
+                            absent = not any(
+                                isinstance(t, Mapping)
+                                and (
+                                    str(t.get("team_uid") or "").strip() in team_candidates
+                                    or str(t.get("team_uid_ref") or "").strip() in team_candidates
+                                    or str(t.get("name") or "").strip() in team_candidates
+                                )
+                                for t in acl[collection]
+                            )
+                else:
+                    try:
+                        self._run_cmd(["get", uid, "--format", "json"])
+                    except CapabilityError as exc:
+                        # Match only the pinned Get command's exact-UID absence diagnostic.
+                        text = f"{exc.reason}\n{exc.context.get('stderr', '')}"
+                        absent = bool(
+                            uid
+                            and any(
+                                line.strip().endswith(f"Cannot find any object with UID: {uid}")
+                                for line in text.splitlines()
+                            )
+                        )
+                        if not absent:
+                            raise CapabilityError(
+                                reason="sharing delete recovery needs authoritative remote absence; manual verification required"
+                            ) from exc
+                owned_sidecar_remains = any(
+                    self._owns_sharing_row(r, change)
+                    or (
+                        bool(prior_sidecar_uid)
+                        and str((r.payload or {}).get("_sidecar_uid") or "") == prior_sidecar_uid
+                    )
+                    for r in rows
+                )
+                del_target_sf_uid = sf_uid if change.resource_type == "sharing_share_folder" else ""
+                conflicting_sidecar = any(
+                    r.keeper_uid == uid
+                    and not self._owns_sharing_row(r, change)
+                    and not self._is_unrelated_sibling_symbolic_sidecar(
+                        r,
+                        change,
+                        active_manifest=active_manifest,
+                        prior_sidecar_uid=prior_sidecar_uid,
+                        target_sf_uid=del_target_sf_uid,
+                        all_rows=rows,
+                    )
+                    for r in rows
+                )
+                owned_del = (
+                    bool(prior.keeper_uid == uid and self._owns_sharing_row(prior, change))
+                    if prior is not None
+                    else bool(uid and not conflicting_sidecar)
+                )
+                return _pilot_observation(
+                    _pilot_session(self),
+                    change,
+                    result,
+                    rows,
+                    owned=owned_del,
+                    desired=bool(absent and not owned_sidecar_remains),
+                )
+            row = matches[0] if len(matches) == 1 else None
+            owned = bool(row and self._owns_sharing_row(row, change))
+            if (
+                owned
+                and change.kind is ChangeKind.UPDATE
+                and row is not None
+                and "_sidecar_uid" not in (row.payload or {})
+                and (row.marker or {}).get("uid_ref") != change.uid_ref
+            ):
+                owned = False
+            desired = bool(
+                row
+                and all(
+                    row.payload.get(k) == v
+                    for k, v in (change.after or {}).items()
+                    if k not in {"uid_ref", "keeper_uid", "marker"}
+                )
+            )
+            if change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
+                # Prove the real folder, not merely the sidecar describing one.
+                remote = _load_json(
+                    self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+                )
+                desired = bool(
+                    desired
+                    and isinstance(remote, dict)
+                    and str(
+                        remote.get("folder_uid")
+                        or remote.get("shared_folder_uid")
+                        or remote.get("uid")
+                        or ""
+                    )
+                    == uid
+                    and (remote.get("path") or remote.get("name"))
+                    == (change.after or {}).get("path")
+                )
+                if change.resource_type == "sharing_shared_folder":
+                    after_map = change.after or {}
+                    for default_key, native_key, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                        side_val = row.payload.get(default_key) if row is not None else None
+                        exp_val = after_map.get(default_key, side_val)
+                        if isinstance(remote, dict) and native_key in remote:
+                            act_val = remote[native_key]
+                            dual_ok = type(act_val) is bool and (
+                                default_key not in remote
+                                or (
+                                    type(remote[default_key]) is bool
+                                    and remote[default_key] is act_val
+                                )
+                            )
+                        elif isinstance(remote, dict) and default_key in remote:
+                            act_val = remote[default_key]
+                            dual_ok = type(act_val) is bool
+                        else:
+                            act_val = None
+                            dual_ok = False
+                        desired = bool(
+                            desired
+                            and type(exp_val) is bool
+                            and type(side_val) is bool
+                            and side_val is exp_val
+                            and dual_ok
+                            and act_val is exp_val
+                        )
+            elif change.resource_type == "sharing_share_folder":
+                desired = bool(desired and row and self._native_folder_acl_matches(change, row))
+            elif change.resource_type == "sharing_record_share":
+                desired = bool(desired and row and self._native_record_acl_matches(change, row))
+            else:
+                desired = False
+            return _pilot_observation(
+                _pilot_session(self), change, result, rows, owned=owned, desired=desired
+            )
+        finally:
+            if saved_scope is not None:
+                self._exit_journal_scope(saved_scope, clear_row_state=False)
+
+    def _native_folder_acl_matches(self, change: Any, row: Any) -> bool:
+        from keeper_manifest.core.sharing_diff import _normalize_expires_at
+
+        payload = row.payload
+        if payload.get("kind") != "grantee":
+            return False
+        grantee = payload.get("grantee") or {}
+        uid = self._route_resolve_ref(
+            str(payload.get("shared_folder_uid_ref") or ""),
+            expected_resource_type="sharing_shared_folder",
+        )
+        acl = self._route_discover_shared_folder_acl(shared_folder_uid=uid)
+        kind = grantee.get("kind")
+        if kind == "user":
+            matches = [
+                user
+                for user in acl.get("users", [])
+                if str(user.get("username") or user.get("user_email") or "").casefold()
+                == str(grantee.get("user_email") or "").casefold()
+            ]
+        elif kind == "team":
+            matches = [
+                team
+                for team in acl.get("teams", [])
+                if str(team.get("team_uid") or "") == str(grantee.get("team_uid") or "")
+            ]
+        else:
+            return False
+        if len(matches) != 1:
+            return False
+        native = matches[0]
+        return all(
+            type(native.get(key)) is bool and native[key] is bool(payload.get(key, False))
+            for key in ("manage_records", "manage_users")
+        ) and _normalize_expires_at(native.get("expiration")) == _normalize_expires_at(
+            payload.get("expires_at")
+        )
+
+    def _native_record_acl_matches(self, change: Any, row: Any) -> bool:
+        from keeper_manifest.core.sharing_diff import _normalize_expires_at
+
+        payload = row.payload
+        uid = str(
+            payload.get("record_uid") or getattr(self, "_journal_record_uid", "") or ""
+        ).strip()
+        if not uid and payload.get("record_uid_ref"):
+            try:
+                uid = self._route_resolve_record_ref(str(payload["record_uid_ref"]))
+            except CapabilityError:
+                return False
+        if not uid:
+            return False
+        remote = _load_json(
+            self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+        )
+        if not isinstance(remote, dict) or remote.get("record_uid") != uid:
+            return False
+        users = remote.get("user_permissions")
+        if not isinstance(users, list):
+            return False
+        matches = [
+            r
+            for r in users
+            if isinstance(r, dict)
+            and str(r.get("username") or "").casefold()
+            == str(payload.get("user_email") or "").casefold()
+        ]
+        if len(matches) != 1:
+            return False
+        user = matches[0]
+        return all(
+            type(user.get(native)) is bool and user[native] is bool(payload.get(requested, False))
+            for requested, native in (("can_edit", "editable"), ("can_share", "shareable"))
+        ) and _normalize_expires_at(user.get("expiration")) == _normalize_expires_at(
+            payload.get("expires_at")
+        )
 
     # ------------------------------------------------------------------
     # Create / update / delete helpers
@@ -469,21 +1991,86 @@ class SharingHandler:
             payload["keeper_uid"] = keeper_uid
         elif resource_type == "sharing_shared_folder":
             path = _require_payload_str(payload, "path", change)
-            keeper_uid = self._create_shared_folder(
-                path=path,
-                manage_records=_payload_bool(payload, "default_manage_records", True),
-                manage_users=_payload_bool(payload, "default_manage_users", True),
-                can_edit=_payload_bool(payload, "default_can_edit", True),
-                can_share=_payload_bool(payload, "default_can_share", True),
-            )
+            if change.kind is ChangeKind.UPDATE:
+                keeper_uid = str(change.keeper_uid or "")
+                if not keeper_uid:
+                    raise CapabilityError(reason="shared-folder defaults update requires exact UID")
+                if isinstance(change, _SharingExecutionChange):
+                    requested_keys = change._requested_default_keys
+                else:
+                    raw_after = change.after or {}
+                    live_defaults = self._read_native_shared_folder_defaults(keeper_uid)
+                    found_in_manifest, authored_defaults = (
+                        self._manifest_authored_shared_folder_defaults(change.uid_ref)
+                    )
+                    for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                        if default_key in raw_after and raw_after[default_key] is not None:
+                            if type(raw_after[default_key]) is not bool:
+                                raise CapabilityError(
+                                    reason=f"shared-folder {default_key} must be a boolean"
+                                )
+                    req_set: set[str] = set()
+                    if found_in_manifest:
+                        for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                            if default_key in authored_defaults:
+                                req_set.add(default_key)
+                                payload[default_key] = authored_defaults[default_key]
+                            else:
+                                payload[default_key] = live_defaults[default_key]
+                    else:
+                        for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                            if default_key in raw_after and raw_after[default_key] is not None:
+                                req_set.add(default_key)
+                                payload[default_key] = raw_after[default_key]
+                            else:
+                                payload[default_key] = live_defaults[default_key]
+                    requested_keys = frozenset(req_set)
+                for default_key, _, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                    if type(payload.get(default_key)) is not bool:
+                        raise CapabilityError(
+                            reason=f"shared-folder {default_key} must be a boolean"
+                        )
+                acct_args = [
+                    token
+                    for default_key, _, flag in _SHARED_FOLDER_DEFAULT_SPECS[:2]
+                    if default_key in requested_keys
+                    for token in (flag, _commander_on_off(payload[default_key]))
+                ]
+                rec_args = [
+                    token
+                    for default_key, _, flag in _SHARED_FOLDER_DEFAULT_SPECS[2:]
+                    if default_key in requested_keys
+                    for token in (flag, _commander_on_off(payload[default_key]))
+                ]
+                if acct_args or rec_args:
+                    args = [
+                        "share-folder",
+                        "-a",
+                        "grant",
+                        "-f",
+                        *(["-e", "*", *acct_args] if acct_args else []),
+                        *(["-r", "*", *rec_args] if rec_args else []),
+                        keeper_uid,
+                    ]
+                    self._run_cmd(args)
+            else:
+                self._materialize_create_shared_folder_defaults(payload)
+                keeper_uid = self._create_shared_folder(
+                    path=path,
+                    manage_records=payload["default_manage_records"],
+                    manage_users=payload["default_manage_users"],
+                    can_edit=payload["default_can_edit"],
+                    can_share=payload["default_can_share"],
+                )
+            self._invalidate_tree_acl_index()
             payload["keeper_uid"] = keeper_uid
             payload.setdefault("name", payload.get("path"))
         elif resource_type == "sharing_share_folder":
             self._route_sharing_apply_share_folder_acl(payload, change=change)
-            keeper_uid = (
-                str(payload.get("keeper_uid"))
-                if payload.get("keeper_uid")
-                else f"{payload.get('shared_folder_uid_ref')}:{change.uid_ref or change.title}"
+            keeper_uid = str(
+                payload.get("keeper_uid")
+                or change.keeper_uid
+                or f"{payload.get('shared_folder_uid_ref')}:{change.uid_ref or change.title}"
             )
             payload["keeper_uid"] = keeper_uid
         elif resource_type == "sharing_record_share":
@@ -508,16 +2095,56 @@ class SharingHandler:
         return str(payload["keeper_uid"])
 
     def _sharing_apply_delete(self, change: Change) -> None:
-        sidecar = self._route_sharing_sidecar_for(change.uid_ref, change.resource_type)
+        if change.manifest_name and not self._journal_manifest_name:
+            self._journal_manifest_name = change.manifest_name
+        prior = self._journal_prior
+        sidecar = (
+            prior
+            if prior is not None and self._owns_sharing_row(prior, change)
+            else self._route_sharing_sidecar_for(change.uid_ref, change.resource_type)
+        )
         payload = dict(sidecar.payload if sidecar is not None else change.before or {})
+        payload.pop("_sidecar_uid", None)
         if change.resource_type == "sharing_share_folder":
             self._sharing_revoke_share_folder_acl(payload, change=change)
         elif change.resource_type == "sharing_record_share":
             self._sharing_revoke_record_share(payload, change=change)
         elif change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
-            path_or_uid = str(payload.get("keeper_uid") or change.keeper_uid or payload.get("path"))
-            if path_or_uid:
-                self._delete_folder(path_or_uid=path_or_uid)
+            path_or_uid = str(
+                change.keeper_uid or payload.get("keeper_uid") or payload.get("path") or ""
+            )
+            if not path_or_uid:
+                raise CapabilityError(
+                    reason="sharing folder delete could not resolve an owned Keeper folder UID",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                )
+            if sidecar is None and self._expected_sharing_manifest(change):
+                for candidate in self._route_discover_sharing_sidecars_cached():
+                    c_marker = candidate.marker or {}
+                    if (
+                        c_marker.get("uid_ref") == change.uid_ref
+                        and c_marker.get("resource_type") == change.resource_type
+                        and not self._sidecar_matches_scope(
+                            candidate,
+                            str(change.uid_ref or ""),
+                            change.resource_type,
+                            manifest_override=self._expected_sharing_manifest(change),
+                        )
+                        and path_or_uid
+                        in {
+                            candidate.keeper_uid,
+                            str(candidate.payload.get("keeper_uid") or ""),
+                            str(candidate.payload.get("path") or ""),
+                        }
+                    ):
+                        raise CapabilityError(
+                            reason="refusing to delete foreign-owned sharing folder target",
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                        )
+            self._delete_folder(path_or_uid=path_or_uid)
+            self._invalidate_tree_acl_index()
         else:
             raise CapabilityError.from_command(
                 family="keeper-vault-sharing.v1",
@@ -530,21 +2157,60 @@ class SharingHandler:
 
     def _sharing_full_payload(self, change: Change) -> dict[str, Any]:
         payload = dict(change.after or {})
-        if change.kind is ChangeKind.UPDATE:
-            sidecar = self._route_sharing_sidecar_for(change.uid_ref, change.resource_type)
+        payload.pop("_sidecar_uid", None)
+        if change.kind is ChangeKind.UPDATE and not isinstance(change, _SharingExecutionChange):
+            prior = self._journal_prior
+            sidecar = (
+                prior
+                if prior is not None and self._owns_sharing_row(prior, change)
+                else self._route_sharing_sidecar_for(change.uid_ref, change.resource_type)
+            )
+            if (
+                sidecar is None
+                and change.resource_type == "sharing_share_folder"
+                and sharing_discover_acl_enabled()
+            ):
+                acl_matches = [
+                    r
+                    for r in self._route_discover_share_folder_acl_rows(
+                        self._route_discover_sharing_sidecars_cached()
+                    )
+                    if self._owns_sharing_row(r, change)
+                ]
+                if len(acl_matches) == 1:
+                    sidecar = acl_matches[0]
             if sidecar is not None:
                 merged = dict(sidecar.payload)
+                merged.pop("_sidecar_uid", None)
                 merged.update(payload)
+                if change.uid_ref:
+                    merged["uid_ref"] = change.uid_ref
+                if change.keeper_uid:
+                    merged.setdefault("keeper_uid", change.keeper_uid)
                 payload = merged
         return payload
 
     def _sharing_marker_for_change(self, change: Change, payload: dict[str, Any]) -> dict[str, Any]:
+        manifest = change.manifest_name or getattr(self, "_journal_manifest_name", "")
+        if not manifest:
+            raise CapabilityError(reason="sharing mutation lacks its active manifest identity")
         raw_marker = payload.get("marker")
         if isinstance(raw_marker, dict):
+            expected = {
+                "manager": MANAGER_NAME,
+                "version": MARKER_VERSION,
+                "uid_ref": change.uid_ref or change.title,
+                "manifest": manifest,
+                "resource_type": change.resource_type,
+            }
+            if any(raw_marker.get(key) != value for key, value in expected.items()):
+                raise CapabilityError(
+                    reason="sharing payload marker conflicts with active ownership"
+                )
             return dict(raw_marker)
         return encode_marker(
             uid_ref=change.uid_ref or change.title,
-            manifest=change.manifest_name or "vault-sharing",
+            manifest=manifest,
             resource_type=change.resource_type,
             parent_uid_ref=(
                 str(payload.get("shared_folder_uid_ref") or payload.get("record_uid_ref"))
@@ -657,6 +2323,11 @@ class SharingHandler:
             except CapabilityError as exc:
                 if not _sharing_missing_folder_error(exc):
                     raise
+        elif kind == "record":
+            raise CapabilityError(
+                reason="shared-folder record membership removal has no supported non-destructive unlink/readback contract",
+                uid_ref=change.uid_ref,
+            )
         elif kind == "default":
             try:
                 self._route_revoke_folder_grantee(shared_folder_uid=sf_uid, grantee_kind="default")
@@ -750,6 +2421,7 @@ class SharingHandler:
             args.extend(["--expire-at", expiration_iso])
         args.append(shared_folder_uid)
         self._run_cmd(args)
+        self._invalidate_tree_acl_index()
 
     def _revoke_folder_grantee(
         self,
@@ -763,6 +2435,7 @@ class SharingHandler:
             identifier=identifier,
         )
         self._run_cmd(["share-folder", "-a", "remove", "-e", grantee, "-f", shared_folder_uid])
+        self._invalidate_tree_acl_index()
 
     def _share_record_to_shared_folder(
         self,
@@ -789,6 +2462,7 @@ class SharingHandler:
             args.extend(["--expire-at", expiration_iso])
         args.append(shared_folder_uid)
         self._run_cmd(args)
+        self._invalidate_tree_acl_index()
 
     def _set_shared_folder_default_record_share(
         self,
@@ -812,6 +2486,7 @@ class SharingHandler:
                 shared_folder_uid,
             ]
         )
+        self._invalidate_tree_acl_index()
 
     def _share_folder_to_ksm_app(self, *, folder_uid: str, app_uid: str) -> None:
         try:
@@ -841,10 +2516,96 @@ class SharingHandler:
 
     def discover_sharing_rows(self) -> list[LiveRecord]:
         with commander_pace_scope(pace_sec=sharing_pace_sec()):
-            rows = self._route_discover_sharing_sidecars()
-            if sharing_discover_acl_enabled():
-                rows.extend(self._route_discover_share_folder_acl_rows(rows))
-            return rows
+            scoped_folder = False
+            if not self._get_folder_uid():
+                owner_dict = getattr(self._state_owner, "__dict__", {}) or {}
+                if (
+                    callable(self._resolve_folder_uid_by_path)
+                    and callable(self._set_folder_uid)
+                    and "_discover_sharing_sidecars" not in owner_dict
+                    and "_discover_marker_records" not in owner_dict
+                ):
+                    try:
+                        resolved_uid = self._resolve_folder_uid_by_path(
+                            os.environ.get("KEEPER_MANIFEST_PROJECT_FOLDER_NAME", "keeper-manifest")
+                        )
+                    except Exception:
+                        resolved_uid = ""
+                    if resolved_uid:
+                        self._set_folder_uid(resolved_uid)
+                        scoped_folder = True
+            acl_cache: dict[str, dict[str, Any]] = {}
+            self._discover_acl_cache = acl_cache
+            try:
+                expected_manifest = self._expected_sharing_manifest()
+                cli_stem = self._unscoped_cli_manifest_stem()
+                retained_manifests = ({expected_manifest} if expected_manifest else set()) | (
+                    {cli_stem} if cli_stem else set()
+                )
+                rows = [
+                    row
+                    for row in self._route_discover_sharing_sidecars()
+                    if not (
+                        retained_manifests
+                        and isinstance(row.marker, Mapping)
+                        and row.marker.get("manager") == MANAGER_NAME
+                        and row.marker.get("version") == MARKER_VERSION
+                        and isinstance(row.marker.get("manifest"), str)
+                        and bool(row.marker["manifest"].strip())
+                        and row.marker["manifest"].strip() not in retained_manifests
+                    )
+                ]
+                overlaid_rows: list[LiveRecord] = []
+                for row in rows:
+                    if row.resource_type == "sharing_shared_folder" and row.keeper_uid:
+                        sf_uid = str(row.keeper_uid)
+                        if sf_uid in acl_cache:
+                            acl: dict[str, Any] | None = acl_cache[sf_uid]
+                        else:
+                            try:
+                                acl = self._route_discover_shared_folder_acl(
+                                    shared_folder_uid=sf_uid
+                                )
+                                acl_cache[sf_uid] = acl
+                            except CapabilityError as exc:
+                                if exc.reason == _DUAL_KEY_DEFAULTS_CONFLICT_REASON:
+                                    raise
+                                acl = None
+                        defaults = acl.get("default") if isinstance(acl, Mapping) else None
+                        if isinstance(defaults, Mapping):
+                            updated_payload = dict(row.payload)
+                            for default_key, native_key, _ in _SHARED_FOLDER_DEFAULT_SPECS:
+                                val = defaults.get(native_key)
+                                if type(val) is bool:
+                                    updated_payload[default_key] = val
+                            row = replace(row, payload=updated_payload)
+                    overlaid_rows.append(row)
+                rows = overlaid_rows
+                if expected_manifest:
+                    rows.sort(
+                        key=lambda r: (
+                            0
+                            if (r.marker or {}).get("manager") == MANAGER_NAME
+                            and (r.marker or {}).get("manifest") == expected_manifest
+                            else 1
+                        )
+                    )
+                if sharing_discover_acl_enabled():
+                    rows.extend(self._route_discover_share_folder_acl_rows(rows))
+                    if expected_manifest:
+                        rows.sort(
+                            key=lambda r: (
+                                0
+                                if (r.marker or {}).get("manager") == MANAGER_NAME
+                                and (r.marker or {}).get("manifest") == expected_manifest
+                                else 1
+                            )
+                        )
+                return rows
+            finally:
+                self._discover_acl_cache = None
+                if scoped_folder and callable(self._set_folder_uid):
+                    self._set_folder_uid(None)
 
     def _discover_share_folder_acl_rows(self, sidecars: list[LiveRecord]) -> list[LiveRecord]:
         """Synthesize ``sharing_share_folder`` rows from live shared-folder ACLs."""
@@ -853,29 +2614,105 @@ class SharingHandler:
             _share_folder_key,
         )
 
+        session_bound = _pilot_session(self) is not None
+        expected_manifest = self._expected_sharing_manifest()
+        folder_getter = getattr(self, "_get_folder_uid", None)
+        expected_folder = folder_getter() if callable(folder_getter) else None
+
         existing_keys: set[tuple[str, str, str]] = set()
         for row in sidecars:
             if row.resource_type != "sharing_share_folder":
                 continue
+            row_marker = row.marker or {}
+            if session_bound:
+                if (
+                    row_marker.get("manager") != MANAGER_NAME
+                    or row_marker.get("version") != MARKER_VERSION
+                    or row_marker.get("resource_type") != "sharing_share_folder"
+                    or row_marker.get("manifest") != expected_manifest
+                    or (expected_folder and row.folder_uid != expected_folder)
+                ):
+                    continue
+            else:
+                if "manager" in row_marker and row_marker.get("manager") != MANAGER_NAME:
+                    continue
+                if "version" in row_marker and row_marker.get("version") != MARKER_VERSION:
+                    continue
+                if (
+                    "resource_type" in row_marker
+                    and row_marker.get("resource_type") != "sharing_share_folder"
+                ):
+                    continue
+                if (
+                    expected_manifest
+                    and ("manifest" in row_marker or "manager" in row_marker)
+                    and row_marker.get("manifest") != expected_manifest
+                ):
+                    continue
+                if (
+                    expected_folder
+                    and row.folder_uid is not None
+                    and row.folder_uid != expected_folder
+                ):
+                    continue
             payload = dict(row.payload)
             try:
                 existing_keys.add(_share_folder_key(payload))
             except ValueError:
                 continue
 
-        acl_rows: list[LiveRecord] = []
+        owned_parents: list[tuple[LiveRecord, dict[str, Any], str]] = []
+        owned_parent_counts: dict[str, int] = {}
         for row in sidecars:
             if row.resource_type != "sharing_shared_folder":
                 continue
             marker = row.marker or {}
-            sf_uid_ref = str(marker.get("uid_ref") or row.payload.get("uid_ref") or "")
+            manager_ok = (
+                marker.get("manager") == MANAGER_NAME
+                if (session_bound or "manager" in marker)
+                else True
+            )
+            version_ok = (
+                marker.get("version") == MARKER_VERSION
+                if (session_bound or "version" in marker)
+                else True
+            )
+            if session_bound and expected_folder:
+                folder_ok = row.folder_uid == expected_folder
+            elif expected_folder and row.folder_uid is not None:
+                folder_ok = row.folder_uid == expected_folder
+            else:
+                folder_ok = True
+            if (
+                not manager_ok
+                or not version_ok
+                or not folder_ok
+                or marker.get("resource_type") != "sharing_shared_folder"
+                or not isinstance(marker.get("manifest"), str)
+                or not marker["manifest"]
+                or (expected_manifest and marker.get("manifest") != expected_manifest)
+            ):
+                continue
+            sf_uid_ref = str(marker.get("uid_ref") or "")
             if not sf_uid_ref:
                 continue
-            shared_folder_uid_ref = f"keeper-vault-sharing:shared_folders:{sf_uid_ref}"
-            try:
-                acl = self._route_discover_shared_folder_acl(shared_folder_uid=str(row.keeper_uid))
-            except CapabilityError:
+            owned_parents.append((row, marker, sf_uid_ref))
+            owned_parent_counts[sf_uid_ref] = owned_parent_counts.get(sf_uid_ref, 0) + 1
+
+        acl_cache = getattr(self, "_discover_acl_cache", None)
+        acl_rows: list[LiveRecord] = []
+        for row, marker, sf_uid_ref in owned_parents:
+            if owned_parent_counts.get(sf_uid_ref, 0) != 1:
                 continue
+            shared_folder_uid_ref = f"keeper-vault-sharing:shared_folders:{sf_uid_ref}"
+            sf_key = str(row.keeper_uid)
+            if isinstance(acl_cache, Mapping) and sf_key in acl_cache:
+                acl = acl_cache[sf_key]
+            else:
+                try:
+                    acl = self._route_discover_shared_folder_acl(shared_folder_uid=sf_key)
+                except CapabilityError:
+                    continue
             for user in acl.get("users") or []:
                 if not isinstance(user, dict):
                     continue
@@ -910,7 +2747,7 @@ class SharingHandler:
                         payload=payload,
                         marker=encode_marker(
                             uid_ref=payload["uid_ref"],
-                            manifest=str(marker.get("manifest") or "vault-sharing"),
+                            manifest=str(marker["manifest"]),
                             resource_type="sharing_share_folder",
                             parent_uid_ref=shared_folder_uid_ref,
                         ),
@@ -953,10 +2790,22 @@ class SharingHandler:
             )
         return rows
 
+    def _has_active_apply_session(self) -> bool:
+        if _pilot_session(self) is not None:
+            return True
+        try:
+            import click  # noqa: PLC0415
+        except ImportError:
+            return False
+        ctx = click.get_current_context(silent=True)
+        obj = getattr(ctx, "obj", None) if ctx is not None else None
+        return isinstance(obj, Mapping) and obj.get("_apply_run_session") is not None
+
     def _discover_shared_folder_acl(self, *, shared_folder_uid: str) -> dict[str, Any]:
-        tree_acl = self._acl_from_tree_index(shared_folder_uid)
-        if tree_acl is not None:
-            return tree_acl
+        if not self._has_active_apply_session():
+            tree_acl = self._acl_from_tree_index(shared_folder_uid)
+            if tree_acl is not None:
+                return tree_acl
         payload = self._run_cmd(["get", shared_folder_uid, "--format", "json"])
         item = _load_json(payload, command="get --format json")
         if not isinstance(item, dict):
@@ -967,6 +2816,30 @@ class SharingHandler:
                 next_action=(
                     "upgrade Commander to >= 18.0 or check that the shared-folder UID is correct"
                 ),
+            )
+        for key in ("manage_records", "manage_users", "can_edit", "can_share"):
+            prefixed = "default_" + key
+            if key in item and prefixed in item:
+                native_val = item[key]
+                prefixed_val = item[prefixed]
+                if (
+                    type(native_val) is not bool
+                    or type(prefixed_val) is not bool
+                    or native_val is not prefixed_val
+                ):
+                    raise CapabilityError(
+                        reason=_DUAL_KEY_DEFAULTS_CONFLICT_REASON,
+                        live_identifier=shared_folder_uid,
+                    )
+        if _pilot_session(self) is not None and (
+            str(item.get("folder_uid") or item.get("shared_folder_uid") or "") != shared_folder_uid
+            or any(
+                type(item.get(key, item.get("default_" + key))) is not bool
+                for key in ("manage_records", "manage_users", "can_edit", "can_share")
+            )
+        ):
+            raise CapabilityError(
+                reason="authoritative exact shared-folder UID/defaults unavailable; refusing ACL normalization"
             )
         return {
             "users": _dict_items(item.get("users")),
@@ -1028,12 +2901,32 @@ class SharingHandler:
         marker: dict[str, Any],
         title: str,
     ) -> str:
-        self._route_sharing_delete_sidecar(
-            str(marker.get("uid_ref") or ""),
-            str(marker.get("resource_type") or ""),
-        )
+        marker_manifest = marker.get("manifest")
+        had_local = "_local_journal_manifest_name" in self.__dict__
+        prev_local = self.__dict__.get("_local_journal_manifest_name")
+        owner = getattr(self, "_state_owner", None)
+        had_owner = owner is not None and hasattr(owner, "_sharing_journal_manifest_name")
+        prev_owner = getattr(owner, "_sharing_journal_manifest_name", None) if had_owner else None
+        try:
+            if isinstance(marker_manifest, str) and marker_manifest.strip():
+                self._journal_manifest_name = marker_manifest.strip()
+            self._route_sharing_delete_sidecar(
+                str(marker.get("uid_ref") or ""),
+                str(marker.get("resource_type") or ""),
+            )
+        finally:
+            if had_local:
+                self.__dict__["_local_journal_manifest_name"] = prev_local
+            else:
+                self.__dict__.pop("_local_journal_manifest_name", None)
+            if owner is not None:
+                if had_owner:
+                    setattr(owner, "_sharing_journal_manifest_name", prev_owner)
+                elif hasattr(owner, "_sharing_journal_manifest_name"):
+                    delattr(owner, "_sharing_journal_manifest_name")
         payload_for_record = dict(payload)
         payload_for_record.pop("marker", None)
+        payload_for_record.pop("_sidecar_uid", None)
         sidecar_title = _sharing_sidecar_title(marker, title)
         payload_json = json.dumps(payload_for_record, separators=(",", ":"), sort_keys=True)
         folder_uid = self._get_folder_uid()
@@ -1058,14 +2951,14 @@ class SharingHandler:
             }
         )
         self._write_marker(sidecar_uid, marker)
-        cache = self._sharing_sidecars_cache
+        cache = getattr(self, "_sharing_sidecars_cache", None)
         if cache is not None:
             new_sidecar = LiveRecord(
-                keeper_uid=sidecar_uid,
+                keeper_uid=str(payload_for_record.get("keeper_uid") or sidecar_uid),
                 title=sidecar_title,
                 resource_type=str(marker.get("resource_type")),
                 folder_uid=folder_uid,
-                payload={_SHARING_PAYLOAD_FIELD_LABEL: [payload_json]},
+                payload={**payload_for_record, "_sidecar_uid": sidecar_uid},
                 marker=marker,
             )
             cache.append(new_sidecar)
@@ -1075,15 +2968,35 @@ class SharingHandler:
         if not uid_ref or not resource_type:
             return
         sidecars = self._route_discover_sharing_sidecars_cached()
-        for sidecar in list(sidecars):
-            marker = sidecar.marker or {}
-            if marker.get("uid_ref") != uid_ref or marker.get("resource_type") != resource_type:
-                continue
-            sidecar_uid = str(sidecar.payload.get("_sidecar_uid") or "")
-            if sidecar_uid:
-                self._run_cmd(["rm", "--force", sidecar_uid])
-                sidecars.remove(sidecar)
+        prior = self._journal_prior
+        if isinstance(prior, LiveRecord) and self._sidecar_matches_scope(
+            prior, uid_ref, resource_type
+        ):
+            prior_sidecar_uid = str((prior.payload or {}).get("_sidecar_uid") or "")
+            if prior_sidecar_uid:
+                self._run_cmd(["rm", "--force", prior_sidecar_uid])
+                for cached_row in list(sidecars):
+                    if (
+                        str((cached_row.payload or {}).get("_sidecar_uid") or "")
+                        == prior_sidecar_uid
+                    ):
+                        sidecars.remove(cached_row)
+                return
+        matches = [
+            sidecar
+            for sidecar in list(sidecars)
+            if self._sidecar_matches_scope(sidecar, uid_ref, resource_type)
+        ]
+        if not matches:
             return
+        if len(matches) > 1:
+            raise CapabilityError(reason="ambiguous sharing folder reference", uid_ref=uid_ref)
+        target_sidecar = matches[0]
+        sidecar_uid = str(target_sidecar.payload.get("_sidecar_uid") or "")
+        if sidecar_uid:
+            self._run_cmd(["rm", "--force", sidecar_uid])
+            if target_sidecar in sidecars:
+                sidecars.remove(target_sidecar)
 
     def _sharing_sidecar_for(
         self,
@@ -1092,17 +3005,31 @@ class SharingHandler:
     ) -> LiveRecord | None:
         if not uid_ref or not resource_type:
             return None
-        for sidecar in self._route_discover_sharing_sidecars_cached():
-            marker = sidecar.marker or {}
-            if marker.get("uid_ref") == uid_ref and marker.get("resource_type") == resource_type:
-                return sidecar
-        return None
+        matches = [
+            sidecar
+            for sidecar in self._route_discover_sharing_sidecars_cached()
+            if self._sidecar_matches_scope(sidecar, uid_ref, resource_type)
+        ]
+        if len(matches) > 1:
+            raise CapabilityError(reason="ambiguous sharing folder reference", uid_ref=uid_ref)
+        return matches[0] if matches else None
 
     # ------------------------------------------------------------------
     # Ref resolution
     # ------------------------------------------------------------------
 
     def _sharing_resolve_ref(self, ref: str, *, expected_resource_type: str) -> str:
+        expected_prefix = {
+            "sharing_folder": "keeper-vault-sharing:folders:",
+            "sharing_shared_folder": "keeper-vault-sharing:shared_folders:",
+        }.get(expected_resource_type)
+        if ref.startswith("keeper-") and (
+            expected_prefix is None or not ref.startswith(expected_prefix)
+        ):
+            raise CapabilityError(
+                reason="sharing reference namespace does not match expected resource type",
+                resource_type=expected_resource_type,
+            )
         uid_ref = _sharing_uid_ref_from_ref(ref)
         sidecar = self._route_sharing_sidecar_for(uid_ref, expected_resource_type)
         if sidecar is None:
@@ -1116,18 +3043,31 @@ class SharingHandler:
         return sidecar.keeper_uid
 
     def _sharing_resolve_record_ref(self, ref: str) -> str:
+        if ref.startswith("keeper-") and not ref.startswith("keeper-vault:records:"):
+            raise CapabilityError(reason="record reference requires keeper-vault:records namespace")
         uid_ref = _sharing_uid_ref_from_ref(ref)
-        for record in self._discover_marker_records():
-            marker = record.marker or {}
-            if marker.get("uid_ref") == uid_ref and marker.get("resource_type") == "login":
-                return record.keeper_uid
-        raise CapabilityError.from_command(
-            family="keeper-vault-sharing.v1",
-            reason=f"could not resolve record ref {ref} from scoped marker records",
-            uid_ref=uid_ref,
-            resource_type="sharing_record_share",
-            next_action="create the keeper-vault record in the same declarative scope first",
-        )
+        matches = [
+            record
+            for record in self._discover_marker_records()
+            if (record.marker or {}).get("uid_ref") == uid_ref
+            and (record.marker or {}).get("resource_type") == record.resource_type
+            and not record.resource_type.startswith("sharing_")
+        ]
+        if len(matches) != 1:
+            raise CapabilityError(
+                reason="ambiguous or unresolved record reference in scoped marker records",
+                uid_ref=uid_ref,
+            )
+        marker = matches[0].marker or {}
+        if marker.get("manager") not in (
+            None,
+            "keeper-pam-declarative",
+            "keeper-manifest",
+        ) or marker.get("version") not in (None, "1"):
+            raise CapabilityError(
+                reason="record reference ownership/version cannot be verified", uid_ref=uid_ref
+            )
+        return matches[0].keeper_uid
 
 
 # ---------------------------------------------------------------------------
@@ -1224,7 +3164,20 @@ def _sharing_grantee(
 
 
 def _sharing_uid_ref_from_ref(ref: str) -> str:
-    return ref.rsplit(":", 1)[-1]
+    for prefix in (
+        "keeper-vault:records:",
+        "keeper-vault-sharing:folders:",
+        "keeper-vault-sharing:shared_folders:",
+        "folder:",
+    ):
+        if ref.startswith(prefix):
+            value = ref[len(prefix) :]
+            if value:
+                return value
+            raise CapabilityError(reason="sharing reference has an empty identity")
+    if ref.startswith("keeper-"):
+        raise CapabilityError(reason="unsupported sharing reference namespace")
+    return ref
 
 
 def _sharing_sidecar_title(marker: Mapping[str, Any], fallback: str) -> str:

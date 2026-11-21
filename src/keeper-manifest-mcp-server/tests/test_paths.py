@@ -109,3 +109,12 @@ def test_blast_radius_uses_explicit_manifest_path(monkeypatch: pytest.MonkeyPatc
     payload = blast_radius("rec.blast", manifest_path=str(manifest))
 
     assert payload["record"]["uid"] == "rec.blast"
+
+
+def test_safe_paths_allow_explicit_scanner_suffix_without_widening_manifests(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(tmp_path))
+    findings = tmp_path / "findings.sarif"
+    findings.write_text("{}")
+    assert resolve_safe_manifest_path(findings, allowed_suffixes={".sarif", ".json"}) == findings
+    with pytest.raises(ValueError, match="unsupported manifest suffix"):
+        resolve_safe_manifest_path(findings)

@@ -67,10 +67,8 @@ def test_empty_inventory_rc1_empty_stdout_returns_empty_list(
 
     monkeypatch.setattr(CommanderCliProvider, "_run_cmd", fake_run)
 
-    rows = provider._ksm_app_rows()
-
-    assert rows == []
-    assert provider._ksm_app_rows_cache == []
+    with pytest.raises(CapabilityError):
+        provider._ksm_app_rows()
 
 
 def test_empty_inventory_rc1_only_whitespace_stderr_returns_empty_list(
@@ -91,8 +89,8 @@ def test_empty_inventory_rc1_only_whitespace_stderr_returns_empty_list(
         ),
     )
 
-    rows = provider._ksm_app_rows()
-    assert rows == []
+    with pytest.raises(CapabilityError):
+        provider._ksm_app_rows()
 
 
 @pytest.mark.parametrize(

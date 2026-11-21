@@ -14,7 +14,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import keeper_manifest.cli._report.runner as keeper_runner
@@ -22,9 +22,9 @@ from keeper_manifest.cli._report.common import build_envelope, prepare_report_ro
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.personal_shared_analyzer import analyze
 
-_AUDIT_COMMAND = "get-audit-report"
-_LIST_RECORDS_COMMAND = "list-records"
-_SF_COMMAND = "shared-folder-list"
+_AUDIT_COMMAND = "audit-report"
+_LIST_RECORDS_COMMAND = "list"
+_SF_COMMAND = "list-sf"
 
 
 def run_personal_shared_candidates(
@@ -40,9 +40,9 @@ def run_personal_shared_candidates(
 ) -> dict[str, Any]:
     """Detect personal-vault records exhibiting shared-secret behaviour.
 
-    Calls ``get-audit-report``, ``list-records``, and ``shared-folder-list``
-    via the Commander CLI subprocess wrapper, then scores each record with the
-    four-signal analyzer.  Returns a Keeper Manifest JSON envelope.
+    Calls ``audit-report``, ``list``, and ``list-sf`` via the Commander CLI
+    subprocess wrapper, then scores each record with the four-signal analyzer.
+    Returns a Keeper Manifest JSON envelope.
 
     Args:
         days: Audit lookback window.
@@ -55,8 +55,18 @@ def run_personal_shared_candidates(
         password: Commander password; falls back to ``$KEEPER_PASSWORD``.
         now: Override UTC now for deterministic tests.
     """
+    ref_now = now or datetime.now(UTC)
+    cutoff_date = (ref_now - timedelta(days=days)).strftime("%Y-%m-%d")
     audit_raw = keeper_runner.run_keeper_batch(
-        [_AUDIT_COMMAND, "--format", "json"],
+        [
+            _AUDIT_COMMAND,
+            "--report-type",
+            "raw",
+            "--created",
+            f">={cutoff_date}",
+            "--format",
+            "json",
+        ],
         keeper_bin=keeper_bin,
         config_file=config_file,
         password=password,
@@ -219,5 +229,9 @@ def _parse_json_list(raw: str, *, command: str) -> list[dict[str, Any]]:
             val = parsed.get(key)
             if isinstance(val, list):
                 return [item if isinstance(item, dict) else {"value": item} for item in val]
+        if "message" in parsed and not any(
+            k in parsed for k in ("record_uid", "shared_folder_uid", "uid", "username")
+        ):
+            return []
         return [parsed]
     return []

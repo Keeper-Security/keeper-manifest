@@ -2,18 +2,82 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Keeper-Security/keeper-manifest/schemas/agentic-skill-policy/agentic-skill-policy.v1.schema.json",
   "title": "agentic-skill-policy.v1",
-  "description": "Agentic skill policy \u2014 govern which Keeper vault skills and tools an AI agent may invoke. Offline validation; Commander apply awaits Keeper AI policy API GA.",
+  "description": "Agentic skill policy — govern which Keeper vault skills and tools an AI agent may invoke. Offline validation; Commander apply awaits Keeper AI policy API GA.",
   "x-keeper-live-proof": {
-    "status": "supported",
+    "status": "wired",
     "evidence": "memo:agentic-skill-policy.v1-schema",
     "since_pin": "0000000000000000000000000000000000000000",
-    "notes": "Reconciled with Desktop 18.7 MCP tool permission tiers (`read_only`, `modifies`, `high_risk`, AI-388) and KEPM v2.0-2.2 privilege policies (KPAM-1668); discover_agentic_skill_policy and apply_agentic_skill_policy_plan wired."
+    "notes": "Scoped versioned Vault policy artifact CRUD and verified stored-payload readback only. enforcement=false: no native governance or remediation enforcement. Offline injected-SDK regression proof; no new live-tenant proof."
   },
   "type": "object",
   "required": [
-    "schema"
+    "schema",
+    "name"
   ],
-  "additionalProperties": true,
+  "additionalProperties": false,
+  "$defs": {
+    "uid_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "permission_tier": {
+      "type": "string",
+      "enum": [
+        "read_only",
+        "modifies",
+        "high_risk"
+      ]
+    },
+    "kepm_enforcement_mode": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "disabled",
+        "audit",
+        "prompt",
+        "enforce",
+        null
+      ]
+    },
+    "kepm_privilege_policy": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "require_jit_elevation": {
+              "type": "boolean",
+              "default": false
+            },
+            "elevation_mfa_required": {
+              "type": "boolean",
+              "default": false
+            },
+            "session_recording": {
+              "type": "boolean",
+              "default": false
+            },
+            "max_elevation_minutes": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "enforcement_mode": {
+              "$ref": "#/$defs/kepm_enforcement_mode"
+            }
+          }
+        }
+      ],
+      "description": "KEPM v2.0-2.2 (KPAM-1668) endpoint privilege elevation and session recording policy"
+    }
+  },
   "properties": {
     "schema": {
       "type": "string",
@@ -29,15 +93,24 @@
       "default": [],
       "items": {
         "type": "object",
+        "required": [
+          "uid_ref",
+          "name",
+          "skill_id",
+          "platform"
+        ],
+        "additionalProperties": false,
         "properties": {
           "uid_ref": {
-            "type": "string"
+            "$ref": "#/$defs/uid_ref"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "skill_id": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "platform": {
             "type": "string",
@@ -51,41 +124,64 @@
               "any"
             ]
           },
-          "permission_tier": {
+          "version_constraint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256_pin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk_level": {
             "type": "string",
             "enum": [
-              "read_only",
-              "modifies",
-              "high_risk"
+              "low",
+              "medium",
+              "high",
+              "critical"
             ],
+            "default": "medium"
+          },
+          "permission_tier": {
+            "$ref": "#/$defs/permission_tier",
             "default": "read_only",
             "description": "Desktop 18.7 MCP (AI-388) permission tier: Read Only, Modifies, or High-Risk"
           },
           "tool_tiers": {
             "type": "object",
             "additionalProperties": {
-              "type": "string",
-              "enum": [
-                "read_only",
-                "modifies",
-                "high_risk"
-              ]
+              "$ref": "#/$defs/permission_tier"
             },
             "default": {}
           },
           "kepm_enforcement_mode": {
+            "$ref": "#/$defs/kepm_enforcement_mode",
+            "description": "KEPM v2.0-2.2 (KPAM-1668) endpoint privilege enforcement mode"
+          },
+          "kepm_privilege_policy": {
+            "$ref": "#/$defs/kepm_privilege_policy"
+          },
+          "kepm_policy_ref": {
             "type": [
               "string",
               "null"
-            ],
-            "enum": [
-              "disabled",
-              "audit",
-              "prompt",
-              "enforce",
-              null
-            ],
-            "description": "KEPM v2.0-2.2 (KPAM-1668) endpoint privilege enforcement mode"
+            ]
           },
           "approval_channel": {
             "type": [
@@ -99,6 +195,35 @@
               "itsm",
               null
             ]
+          },
+          "allowed_operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "denied_operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "requires_human_approval": {
+            "type": "boolean",
+            "default": false
+          },
+          "audit_log_enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "tags": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {}
           }
         }
       }
@@ -108,12 +233,41 @@
       "default": [],
       "items": {
         "type": "object",
+        "required": [
+          "uid_ref",
+          "role_name"
+        ],
+        "additionalProperties": false,
         "properties": {
           "uid_ref": {
-            "type": "string"
+            "$ref": "#/$defs/uid_ref"
           },
           "role_name": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
+          },
+          "allowed_skill_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "deny_unlisted": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_concurrent_skills": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_timeout_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "max_permission_tier": {
             "type": [

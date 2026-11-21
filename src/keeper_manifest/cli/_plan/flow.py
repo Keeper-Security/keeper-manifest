@@ -12,6 +12,51 @@ from typing import Any
 
 import click
 
+from keeper_manifest.core.planner import Plan
+
+
+def build_input_plan(
+    runtime: Any,
+    ctx: click.Context,
+    manifest_path: Path,
+    *,
+    allow_delete: bool,
+) -> Plan:
+    """Build library and CLI plans with the same input-family and lock handling."""
+    ctx.obj["_lock_plan_warn_only"] = os.environ.get("KEEPER_MANIFEST_LOCK_PLAN_WARN_ONLY") == "1"
+    typed = runtime.load_declarative_manifest(manifest_path)
+    state_from = ctx.obj.get("_plan_state_from")
+    if isinstance(typed, runtime.KeeperManifestSpecManifestV1):
+        from keeper_manifest.cli._plan_context_helpers import _read_plan_lock_intents
+        from keeper_manifest.providers.keeper_manifest_spec_provider import spec_provider_for_cli
+
+        state = runtime._load_spec_state_manifest_for_mock(ctx, state_from)
+        provider = spec_provider_for_cli(
+            provider_name=ctx.obj.get("provider", "mock"),
+            manifest_name=typed.name,
+            folder_uid=ctx.obj.get("folder_uid"),
+            state_manifest=state,
+        )
+        result = provider.plan(typed, allow_delete=allow_delete)
+        _read_plan_lock_intents(ctx, manifest_path, use_merged_document=False)
+        runtime._enforce_lock_gate(ctx, result, manifest_path)
+        return result
+    if isinstance(typed, runtime.ApplyEnvelopeManifestV1):
+        entries, cleanup_paths = runtime._build_envelope_plans(
+            ctx, typed, manifest_path, allow_delete=allow_delete, state_from=state_from
+        )
+        try:
+            return Plan(
+                typed.name or manifest_path.stem,
+                [change for entry in entries for change in entry.plan.changes],
+                [ref for entry in entries for ref in entry.plan.order],
+                allow_delete=allow_delete,
+            )
+        finally:
+            for path in cleanup_paths:
+                shutil.rmtree(path.parent, ignore_errors=True)
+    return runtime._build_plan(ctx, manifest_path, allow_delete=allow_delete)
+
 
 def dispatch_plan(
     runtime: ModuleType,
@@ -182,24 +227,9 @@ def _dispatch_spec_plan(
     notify_webhook: str | None,
     dry_run: bool,
 ) -> None:
-    state_manifest = runtime._load_spec_state_manifest_for_mock(ctx, state_from)
-    from keeper_manifest.providers.keeper_manifest_spec_provider import (
-        spec_provider_for_cli as spec_provider_for_cli_plan,
-    )
-
-    provider_name = ctx.obj.get("provider", "mock")
+    ctx.obj["_plan_state_from"] = state_from
     try:
-        spec_provider_plan = spec_provider_for_cli_plan(
-            provider_name=provider_name,
-            manifest_name=typed_early_plan.name,
-            folder_uid=ctx.obj.get("folder_uid"),
-            state_manifest=state_manifest,
-        )
-    except runtime.CapabilityError as exc:
-        runtime._echo_capability_error("capability error", exc)
-        sys.exit(runtime.EXIT_CAPABILITY)
-    try:
-        plan_obj = spec_provider_plan.plan(typed_early_plan, allow_delete=allow_delete)
+        plan_obj = build_input_plan(runtime, ctx, manifest_path, allow_delete=allow_delete)
     except runtime.CapabilityError as exc:
         runtime._echo_capability_error("provider error", exc)
         sys.exit(runtime.EXIT_CAPABILITY)

@@ -71,7 +71,7 @@ cd keeper-manifest
 uv sync --extra dev  # from git clone
 ```
 
-Expected output: `Successfully installed keeper-manifest-0.1.x`
+Expected output: `Successfully installed keeper-manifest-1.0.0`
 
 Verify the CLI:
 

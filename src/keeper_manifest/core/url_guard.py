@@ -20,8 +20,10 @@ Public surface
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,6 +57,7 @@ _LINK_LOCAL_V4 = ipaddress.IPv4Network("169.254.0.0/16")
 _LINK_LOCAL_V6 = ipaddress.IPv6Network("fe80::/10")
 # AWS/GCP-specific IPv6 IMDS prefix.
 _FD00_EC2 = ipaddress.IPv6Network("fd00:ec2::/32")
+_SHARED_ADDRESS_V4 = ipaddress.IPv4Network("100.64.0.0/10")
 
 
 def _parse_unwrapped_ip(bare: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -113,6 +116,7 @@ def is_private_host(host: str) -> bool:
         return False
     return bool(
         addr.is_private
+        or (isinstance(addr, ipaddress.IPv4Address) and addr in _SHARED_ADDRESS_V4)
         or addr.is_loopback
         or addr.is_reserved
         or addr.is_link_local
@@ -206,9 +210,9 @@ def require_safe_url(
     *,
     context: str = "URL",
     allowed_schemes: frozenset[str] = ALLOWED_SCHEMES,
-    allow_http: bool = True,
+    allow_http: bool = False,
     allow_localhost: bool = False,
-    allow_private_targets: bool = True,
+    allow_private_targets: bool = False,
 ) -> str:
     """Validate *url* for safe outbound HTTP use and return *url* unchanged."""
     validate_outbound_url(
@@ -229,8 +233,45 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
-_SAFE_URL_OPENER = urllib.request.build_opener(_NoRedirectHandler)
-_STDLIB_URLOPEN = urllib.request.urlopen
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to a validated IP while TLS verifies the original hostname."""
+
+    def __init__(self, host: str, *, pinned_ip: str, **kwargs: Any) -> None:
+        super().__init__(host, **kwargs)
+        create_connection = getattr(self, "_create_connection")
+
+        def connect_pinned(
+            address: tuple[str, int],
+            timeout: Any = None,
+            source_address: Any = None,
+        ) -> socket.socket:
+            return create_connection((pinned_ip, address[1]), timeout, source_address)
+
+        setattr(self, "_create_connection", connect_pinned)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self) -> None:
+        self._keeper_context = ssl.create_default_context()
+        super().__init__(context=self._keeper_context)
+
+    def https_open(self, req: urllib.request.Request) -> Any:
+        pinned_ip = getattr(req, "_keeper_pinned_ip", None)
+        if not pinned_ip:
+            raise ValueError("HTTPS request is missing its validated endpoint")
+
+        def connection(host: str, **kwargs: Any) -> _PinnedHTTPSConnection:
+            return _PinnedHTTPSConnection(host, pinned_ip=pinned_ip, **kwargs)
+
+        return self.do_open(connection, req, context=self._keeper_context)
+
+
+# An ambient HTTP(S)_PROXY would route the request through a separately
+# resolved endpoint and defeat pinning. This guarded opener always connects
+# directly; it also never forwards credential headers across redirects.
+_SAFE_URL_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _NoRedirectHandler(), _PinnedHTTPSHandler()
+)
 
 
 def safe_urlopen(
@@ -245,6 +286,8 @@ def safe_urlopen(
         req = urllib.request.Request(url_or_request)
     else:
         req = url_or_request
+    if req.has_proxy() or getattr(req, "_tunnel_host", None):
+        raise ValueError("explicit proxy requests are unsupported by the URL pinning guard")
 
     url = req.full_url
     parsed = validate_outbound_url(
@@ -254,9 +297,6 @@ def safe_urlopen(
         allow_private_targets=allow_private_targets,
     )
     original_host = parsed.hostname or ""
-
-    if urllib.request.urlopen is not _STDLIB_URLOPEN:
-        return urllib.request.urlopen(req, timeout=timeout)  # nosec B310 - scheme validated by validate_outbound_url above; test monkeypatch hook
 
     # Resolve to IP to prevent DNS rebinding TOCTOU
     try:
@@ -284,6 +324,7 @@ def safe_urlopen(
     # Preserve original hostname on https:// URLs so TLS SNI and certificate
     # hostname verification succeed against domain certificates.
     if parsed.scheme.lower() == "https":
+        setattr(req, "_keeper_pinned_ip", resolved_ips[0])
         return _SAFE_URL_OPENER.open(req, timeout=timeout)
 
     resolved_ip = resolved_ips[0]

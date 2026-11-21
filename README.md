@@ -1,4 +1,4 @@
-![Keeper Manifest](docs/assets/keeper-manifest-banner.png)
+![Keeper Manifest](https://raw.githubusercontent.com/Keeper-Security/keeper-manifest/main/docs/assets/keeper-manifest-banner.png)
 
 ### About Keeper Manifest
 
@@ -6,10 +6,15 @@ Keeper Manifest is a declarative validate / plan / apply control plane for Keepe
 
 ### Installation
 
-Keeper Manifest uses `uv` for supported installs. Install the latest release from <https://github.com/Keeper-Security/keeper-manifest/releases>, or install current source from `main`:
+Install the published packages from PyPI with `pip`, or use `uv tool` for an isolated CLI:
 
 ```bash
-uv pip install "git+https://github.com/Keeper-Security/keeper-manifest.git@main"
+pip install keeper-manifest
+# Or install an isolated CLI:
+uv tool install keeper-manifest
+
+# Optional companion packages:
+pip install keeper-manifest-mcp-server keeper-manifest-drift-watch
 ```
 
 Verify the install:
@@ -25,7 +30,7 @@ From a clone of this repository:
 
 ```bash
 cd keeper-manifest
-uv sync --extra dev
+uv sync --all-packages --extra dev
 ```
 
 Use this path for contributor work and local validation.
@@ -45,24 +50,27 @@ This validates the manifest, previews changes, exercises a dry-run apply, and ch
 
 ### Documentation
 
-- [Quick Start](docs/start/QUICK_START.md)
-- [Capability Status](docs/capabilities/CAPABILITY_STATUS.md)
-- [Credential Handling](docs/security/credential-handling.md)
-- [Modes](docs/start/MODES.md)
-- [CLI Reference](docs/reference/CLI_REFERENCE.md)
-- [Examples](docs/reference/EXAMPLES.md)
-- [Contributing](CONTRIBUTING.md)
-- [Security](SECURITY.md)
+- [Quick Start](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/start/QUICK_START.md)
+- [Capability Status](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/capabilities/CAPABILITY_STATUS.md)
+- [Credential Handling](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/security/credential-handling.md)
+- [Modes](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/start/MODES.md)
+- [CLI Reference](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/CLI_REFERENCE.md)
+- [Examples](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/EXAMPLES.md)
+- [Contributing](https://github.com/Keeper-Security/keeper-manifest/blob/main/CONTRIBUTING.md)
+- [Security](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md)
 
 Full product documentation is at <https://docs.keeper.io/keeperpam/keeper-manifest/>.
 
+Community OSS support: [Support](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md).
+Project governance: [Maintainers](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md).
+
 ### Security
 
-Credentials never live in manifests. See [SECURITY.md](SECURITY.md) and [credential handling](docs/security/credential-handling.md) for reporting guidance and supported credential-reference patterns.
+Credentials never live in manifests. See [SECURITY.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md) and [credential handling](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/security/credential-handling.md) for reporting guidance and supported credential-reference patterns.
 
 ### License
 
-Keeper Manifest is licensed under the [MIT License](LICENSE).
+Keeper Manifest is licensed under the [MIT License](https://github.com/Keeper-Security/keeper-manifest/blob/main/LICENSE).
 
 ### About Keeper Security
 

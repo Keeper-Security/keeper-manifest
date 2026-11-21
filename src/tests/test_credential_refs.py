@@ -15,6 +15,7 @@ Coverage:
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -33,6 +34,337 @@ from keeper_manifest.core.credential_refs import (
     score_title_match,
 )
 from keeper_manifest.core.errors import CapabilityError
+
+_KM20_A = "AbCdEfGhIjKlMnOpQrStUv"
+_KM20_B = "ZyXwVuTsRqPoNmLkJiHgFe"
+
+
+def _km20_records(revision="first"):
+    from tests._fakes.ksm import FakeRecord
+
+    return {
+        uid: FakeRecord(
+            uid=uid,
+            fields=[
+                {"type": "password", "value": [f"{revision}-{name}-password"]},
+                {"type": "login", "value": [f"{revision}-{name}-login"]},
+                {"type": "oneTimeCode", "value": [f"{revision}-{name}-otp"]},
+            ],
+            custom=[{"type": "text", "label": "api-key", "value": [f"{revision}-{name}-key"]}],
+        )
+        for uid, name in ((_KM20_A, "a"), (_KM20_B, "b"))
+    }
+
+
+def _km20_document():
+    return {
+        "records": [
+            {
+                "fields": [
+                    {"type": "password", "value_ksm_ref": f"{_KM20_A}:password"},
+                    {"type": "text", "value_ksm_ref": f"{_KM20_B}:text:api-key"},
+                ]
+            }
+        ],
+        "users": [
+            {"password_ksm_ref": f"{_KM20_A}:login", "otp_ksm_ref": f"{_KM20_B}:oneTimeCode"}
+        ],
+    }
+
+
+def _km20_resolver(monkeypatch, tmp_path):
+    from keeper_manifest.secrets.ksm import KsmSecretStore
+    from tests._fakes.ksm import install_fake_ksm_core
+
+    config = tmp_path / "synthetic-ksm.json"
+    config.write_text("{}", encoding="utf-8")
+    client_class = install_fake_ksm_core(monkeypatch, _km20_records())
+    get_secrets = client_class.get_secrets
+    calls = []
+
+    def fetch(self, uids=None):
+        assert uids is not None, "credential resolution must use bounded requested UIDs"
+        calls.append(tuple(uids))
+        return list(reversed(get_secrets(self, uids)))
+
+    monkeypatch.setattr(client_class, "get_secrets", fetch)
+    store = KsmSecretStore(config_path=config)
+    resolver = CredentialResolver(ksm_config_path=str(config))
+    resolver._store = store
+    return resolver, store, client_class, calls
+
+
+def test_km20_manifest_resolution_batches_unique_ids_and_maps_reordered_records(
+    monkeypatch, tmp_path
+):
+    import copy
+
+    resolver, _, _, calls = _km20_resolver(monkeypatch, tmp_path)
+    document = _km20_document()
+    original = copy.deepcopy(document)
+
+    resolved = resolve_manifest_credentials(document, resolver)
+
+    assert document == original
+    assert resolved["records"][0]["fields"][0]["value"] == ["first-a-password"]
+    assert resolved["records"][0]["fields"][1]["value"] == ["first-b-key"]
+    assert resolved["users"][0] == {
+        "password": "first-a-login",  # pragma: allowlist secret
+        "otp": "first-b-otp",
+    }
+    assert len(calls) == 1, f"expected one operation batch; fetched {calls}"
+    assert len(calls[0]) == 2 and set(calls[0]) == {_KM20_A, _KM20_B}
+
+
+def test_km20_same_resolver_fetches_fresh_values_next_operation(monkeypatch, tmp_path):
+    resolver, _, client_class, calls = _km20_resolver(monkeypatch, tmp_path)
+    first = resolve_manifest_credentials(_km20_document(), resolver)
+    client_class.records = _km20_records("second")
+    second = resolve_manifest_credentials(_km20_document(), resolver)
+
+    assert first["records"][0]["fields"][0]["value"] == ["first-a-password"]
+    assert second["records"][0]["fields"][0]["value"] == ["second-a-password"]
+    assert second["records"][0]["fields"][1]["value"] == ["second-b-key"]
+    assert len(calls) == 2
+    assert all(len(call) == 2 and set(call) == {_KM20_A, _KM20_B} for call in calls)
+
+
+@pytest.mark.parametrize("problem", ["missing", "duplicate", "unrequested"])
+def test_km20_manifest_resolution_rejects_invalid_batch_identity(monkeypatch, tmp_path, problem):
+    import copy
+
+    from tests._fakes.ksm import FakeRecord
+
+    resolver, _, client_class, _ = _km20_resolver(monkeypatch, tmp_path)
+    records = _km20_records()
+    response = list(records.values())
+    if problem == "missing":
+        response = [records[_KM20_A]]
+    elif problem == "duplicate":
+        response.append(records[_KM20_A])
+    else:
+        response.append(FakeRecord(uid="UnrequestedRecordUid001"))
+    monkeypatch.setattr(client_class, "get_secrets", lambda self, uids=None: response)
+    document = _km20_document()
+    original = copy.deepcopy(document)
+
+    with pytest.raises(CapabilityError):
+        resolve_manifest_credentials(document, resolver)
+    assert document == original
+
+
+@pytest.mark.parametrize("invalid", [":password", "env:", "   "])
+def test_km20_all_notations_validated_before_any_fetch(monkeypatch, tmp_path, invalid):
+    import copy
+
+    resolver, _, _, calls = _km20_resolver(monkeypatch, tmp_path)
+    document = {
+        "users": [{"password_ksm_ref": f"{_KM20_A}:password"}, {"password_ksm_ref": invalid}]
+    }
+    original = copy.deepcopy(document)
+
+    with pytest.raises((ValueError, CapabilityError)):
+        resolve_manifest_credentials(document, resolver)
+    assert document == original
+    assert calls == [], "a valid earlier reference fetched before validation of the whole operation"
+
+
+@pytest.mark.parametrize(
+    "allowed,notation",
+    [(frozenset({"env"}), f"{_KM20_A}:password"), (frozenset({"ksm"}), "env:KM20_DENIED")],
+)
+def test_km20_policy_denial_precedes_store_config_and_scrubbing(monkeypatch, allowed, notation):
+    from keeper_manifest.core.credential_refs import ResolutionPolicy
+    from keeper_manifest.secrets import ksm
+
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("denied policy touched KSM configuration or client")
+
+    resolver = CredentialResolver()
+    monkeypatch.setattr(resolver, "_ksm_store", forbidden)
+    monkeypatch.setattr(resolver, "_known_ksm_secrets", forbidden)
+    monkeypatch.setattr(ksm, "_ksm_known_secrets", forbidden)
+    monkeypatch.setattr(ksm, "_resolve_config_path", forbidden)
+    monkeypatch.setenv("KM20_DENIED", "synthetic-denied-value")
+    document = {"password_ksm_ref": notation}
+    policy = ResolutionPolicy(purpose="offline-preview", allowed_sources=allowed)
+
+    with pytest.raises(CapabilityError):
+        resolve_manifest_credentials(document, resolver, policy=policy)
+    assert calls == []
+    assert document == {"password_ksm_ref": notation}
+
+
+def test_km20_env_only_policy_performs_zero_ksm_reads(monkeypatch):
+    from keeper_manifest.core.credential_refs import ResolutionPolicy
+
+    resolver = CredentialResolver()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("env-only resolution touched KSM")
+
+    monkeypatch.setattr(resolver, "_ksm_store", forbidden)
+    monkeypatch.setattr(resolver, "_known_ksm_secrets", forbidden)
+    monkeypatch.setenv("KM20_LOCAL_PASSWORD", "synthetic-local-value")
+    policy = ResolutionPolicy(purpose="local-apply", allowed_sources=frozenset({"env"}))
+
+    resolved = resolve_manifest_credentials(
+        {"password_env_ref": "KM20_LOCAL_PASSWORD"},  # pragma: allowlist secret
+        resolver,
+        policy=policy,
+    )
+    assert resolved == {"password": "synthetic-local-value"}  # pragma: allowlist secret
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["success", "failure"])
+def test_km20_operation_releases_raw_records_and_recovers(monkeypatch, tmp_path, fail):
+    import gc
+    import weakref
+
+    from tests._fakes.ksm import FakeRecord
+
+    resolver, _, client_class, _ = _km20_resolver(monkeypatch, tmp_path)
+    refs = []
+
+    def fetch(self, uids=None):
+        records = [
+            FakeRecord(
+                uid=uid, fields=[{"type": "password", "value": ["" if fail else "synthetic-first"]}]
+            )
+            for uid in uids
+        ]
+        refs.extend(weakref.ref(record) for record in records)
+        return records
+
+    monkeypatch.setattr(client_class, "get_secrets", fetch)
+    document = {"password_ksm_ref": f"{_KM20_A}:password"}
+    if fail:
+        with pytest.raises(CapabilityError):
+            resolve_manifest_credentials(document, resolver)
+    else:
+        assert (
+            resolve_manifest_credentials(document, resolver)["password"]
+            == "synthetic-first"  # pragma: allowlist secret
+        )
+    gc.collect()
+    assert refs and all(ref() is None for ref in refs), "operation retained decrypted raw records"
+    client_class.records = _km20_records("fresh")
+    monkeypatch.setattr(
+        client_class,
+        "get_secrets",
+        lambda self, uids=None: [client_class.records[uid] for uid in uids],
+    )
+    assert (
+        resolve_manifest_credentials(document, resolver)["password"]
+        == "fresh-a-password"  # pragma: allowlist secret
+    )
+    assert document == {"password_ksm_ref": f"{_KM20_A}:password"}
+
+
+def test_km20_dynamic_mock_batch_attributes_do_not_bypass_field_override():
+    resolver = CredentialResolver()
+    store = MagicMock()
+    store.field.side_effect = ["synthetic-one", "synthetic-two"]
+    resolver._store = store
+
+    resolved = resolve_manifest_credentials(
+        {
+            "users": [
+                {
+                    "password_ksm_ref": (
+                        "abc:password"  # pragma: allowlist secret
+                    )
+                },
+                {
+                    "password_ksm_ref": (
+                        "def:password"  # pragma: allowlist secret
+                    )
+                },
+            ]
+        },
+        resolver,
+    )
+
+    assert [row["password"] for row in resolved["users"]] == ["synthetic-one", "synthetic-two"]
+    assert store.field.call_count == 2
+    assert [call[0] for call in store.method_calls] == ["field", "field"]
+
+
+def test_km20_overridden_resolve_preserves_nested_operation_and_freshness(monkeypatch, tmp_path):
+    resolver, _, client_class, _ = _km20_resolver(monkeypatch, tmp_path)
+    resolve = resolver.resolve
+    inner_values = []
+
+    def nested(ref):
+        if isinstance(ref, KsmRef) and ref.uid == _KM20_A:
+            inner_values.append(
+                resolve_manifest_credentials({"password_ksm_ref": f"{_KM20_B}:password"}, resolver)[
+                    "password"
+                ]
+            )
+        return resolve(ref)
+
+    monkeypatch.setattr(resolver, "resolve", nested)
+    document = {"password_ksm_ref": f"{_KM20_A}:password"}
+    assert (
+        resolve_manifest_credentials(document, resolver)["password"]
+        == "first-a-password"  # pragma: allowlist secret
+    )
+    client_class.records = _km20_records("next")
+    assert (
+        resolve_manifest_credentials(document, resolver)["password"]
+        == "next-a-password"  # pragma: allowlist secret
+    )
+    assert inner_values == ["first-b-password", "next-b-password"]
+
+
+def test_km20_batch_capability_error_scrubs_known_config_material(monkeypatch, tmp_path):
+    import json
+
+    resolver, store, client_class, _ = _km20_resolver(monkeypatch, tmp_path)
+    canary = "synthetic-low-entropy-batch-config-value"
+    store.config_path.write_text(json.dumps({"privateKey": canary}), encoding="utf-8")
+
+    def fail_fetch(self, uids=None):
+        raise CapabilityError(
+            reason=f"SDK rejected {canary}",
+            next_action=f"replace {canary}",
+            context={"detail": canary},
+        )
+
+    monkeypatch.setattr(client_class, "get_secrets", fail_fetch)
+    with pytest.raises(CapabilityError) as error:
+        resolve_manifest_credentials(_km20_document(), resolver)
+
+    assert canary not in str(error.value)
+    assert canary not in json.dumps(error.value.context)
+    assert canary not in (error.value.next_action or "")
+
+
+def test_km20_direct_call_cannot_broaden_active_operation_policy(monkeypatch, tmp_path):
+    from keeper_manifest.core.credential_refs import (
+        ResolutionPolicy,
+        credential_resolution_operation,
+    )
+
+    resolver, _, _, calls = _km20_resolver(monkeypatch, tmp_path)
+    monkeypatch.setenv("KM20_LOCAL_PASSWORD", "synthetic-local-value")
+    policy = ResolutionPolicy(purpose="local-only", allowed_sources=frozenset({"env"}))
+    with credential_resolution_operation(resolver, ["env:KM20_LOCAL_PASSWORD"], policy=policy):
+        with pytest.raises(CapabilityError):
+            resolver.resolve(KsmRef(_KM20_A), policy=ResolutionPolicy())
+        assert resolver.resolve(EnvRef("KM20_LOCAL_PASSWORD")) == "synthetic-local-value"
+    assert calls == []
+    assert (
+        resolve_manifest_credentials({"password_ksm_ref": f"{_KM20_A}:password"}, resolver)[
+            "password"
+        ]
+        == "first-a-password"
+    )
+
 
 # ── parse_ref ─────────────────────────────────────────────────────────────────
 
@@ -550,3 +882,139 @@ def test_credential_ref_keys_in_both_non_secret_sets():
     for key in CREDENTIAL_REF_KEYS:
         assert key in core_keys, f"{key} missing from core _NON_SECRET_KEYS"
         assert key in mcp_keys, f"{key} missing from MCP _NON_SECRET_KEYS"
+
+
+def test_b2_02_ksm_client_and_credential_resolver_wrap_sdk_errors_with_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+    import sys
+    import types
+
+    from keeper_manifest.core.credential_refs import (
+        CredentialResolver,
+        EnvRef,
+    )
+    from keeper_manifest.core.errors import CapabilityError
+
+    canary_secret = "correct-horse-battery-staple-battery-staple"  # pragma: allowlist secret
+    cfg_path = tmp_path / "ksm-cfg.json"
+    cfg_path.write_text(
+        json.dumps({"hostname": "keepersecurity.com", "clientKey": canary_secret}),
+        encoding="utf-8",
+    )
+
+    class ExplodingSM:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def get_secrets(self, *_args: object) -> list[object]:
+            raise RuntimeError(f"KSM HTTP 403 rejected client {canary_secret}")
+
+    core_mod = types.ModuleType("keeper_secrets_manager_core")
+    core_mod.SecretsManager = ExplodingSM  # type: ignore[attr-defined]
+    storage_mod = types.ModuleType("keeper_secrets_manager_core.storage")
+    storage_mod.FileKeyValueStorage = lambda p: p  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core", core_mod)
+    monkeypatch.setitem(sys.modules, "keeper_secrets_manager_core.storage", storage_mod)
+
+    resolver = CredentialResolver(ksm_config_path=cfg_path)
+    with pytest.raises(CapabilityError) as list_exc:
+        resolver.list_records()
+    assert isinstance(list_exc.value.__cause__, RuntimeError)
+    assert canary_secret not in str(list_exc.value)
+
+    with pytest.raises(CapabilityError) as res_exc:
+        resolver.resolve(parse_ref("RecUid1234567890abcdef:password"))
+    assert isinstance(res_exc.value.__cause__, RuntimeError)
+    assert canary_secret not in str(res_exc.value)
+
+    # EnvRef missing-var error still preserves non-secret variable name.
+    monkeypatch.delenv("KM_MISSING_SECRET_VAR_TEST", raising=False)
+    with pytest.raises(CapabilityError) as env_exc:
+        resolver.resolve(EnvRef(var_name="KM_MISSING_SECRET_VAR_TEST"))
+    assert "KM_MISSING_SECRET_VAR_TEST" in str(env_exc.value)
+
+
+@pytest.mark.parametrize("mode", ["default_probe", "env_var", "explicit_path"])
+def test_c1b_03_credential_resolver_scrubs_autodiscovered_env_and_explicit_ksm_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode: str,
+) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.credential_refs import CredentialResolver, parse_ref
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.secrets import ksm as ksm_mod
+
+    low_entropy_pk = "synthetic-low-entropy-secret-for-offline-review"  # pragma: allowlist secret
+    high_entropy_pk = (
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSyntheticKey99"  # pragma: allowlist secret
+    )
+
+    cfg_path = tmp_path / f"ksm-{mode}.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "hostname": "keepersecurity.example.test",
+                "privateKey": low_entropy_pk,
+                "clientKey": high_entropy_pk,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for env_key in ("KEEPER_MANIFEST_KSM_CONFIG", "KSM_CONFIG", "KSM_CONFIG_BASE64"):
+        monkeypatch.delenv(env_key, raising=False)
+
+    if mode == "default_probe":
+        monkeypatch.setattr(ksm_mod, "DEFAULT_CONFIG_PROBES", (cfg_path,))
+        resolver = CredentialResolver()
+    elif mode == "env_var":
+        monkeypatch.setattr(ksm_mod, "DEFAULT_CONFIG_PROBES", ())
+        monkeypatch.setenv("KEEPER_MANIFEST_KSM_CONFIG", str(cfg_path))
+        resolver = CredentialResolver()
+    else:
+        monkeypatch.setattr(ksm_mod, "DEFAULT_CONFIG_PROBES", ())
+        resolver = CredentialResolver(ksm_config_path=str(cfg_path))
+
+    class FailingSdk:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def get_secrets(self, *_args: object) -> list[object]:
+            raise RuntimeError(
+                f"configuration key rejected: {low_entropy_pk} and {high_entropy_pk}"
+            )
+
+    monkeypatch.setattr(
+        ksm_mod,
+        "_import_ksm_core",
+        lambda: (SimpleNamespace(SecretsManager=FailingSdk), lambda path: path),
+    )
+
+    with pytest.raises(CapabilityError) as list_exc_info:
+        resolver.list_records()
+
+    list_exc = list_exc_info.value
+    assert resolver._store._resolved_config_path == cfg_path
+    assert isinstance(list_exc.__cause__, RuntimeError)
+    for secret in (low_entropy_pk, high_entropy_pk):
+        assert secret not in list_exc.reason
+        assert secret not in json.dumps(list_exc.context, default=str)
+        assert secret not in (list_exc.next_action or "")
+        assert secret not in str(list_exc)
+
+    with pytest.raises(CapabilityError) as resolve_exc_info:
+        resolver.resolve(parse_ref("AbCdEfGhIjKlMnOpQrStUv:password"))
+
+    resolve_exc = resolve_exc_info.value
+    assert isinstance(resolve_exc.__cause__, RuntimeError)
+    for secret in (low_entropy_pk, high_entropy_pk):
+        assert secret not in resolve_exc.reason
+        assert secret not in json.dumps(resolve_exc.context, default=str)
+        assert secret not in (resolve_exc.next_action or "")
+        assert secret not in str(resolve_exc)

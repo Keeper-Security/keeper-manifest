@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -21,8 +22,19 @@ from rich.console import Console
 from rich.table import Table
 
 import keeper_manifest.cli._report.runner as keeper_runner
-from keeper_manifest.cli._report.common import prepare_report_rows
+from keeper_manifest.cli._report.common import (
+    PROTECTED_REPORT_SEMANTIC_KEYS,
+    _fingerprint_uid,
+    is_commander_cli_provider,
+    mapping_error_reason,
+    normalize_report_bool,
+    observation_to_meta_dict,
+    prepare_report_rows,
+    provider_report_source,
+    sanitize_report_text,
+)
 from keeper_manifest.cli._report.ksm_usage import run_ksm_usage_report
+from keeper_manifest.core.interfaces import ObservationStatus, ObservedSnapshot
 from keeper_manifest.core.manifest import read_manifest_document
 
 _NHI_REPORT_COMMAND = ["nhi-report", "--format", "json"]
@@ -40,21 +52,21 @@ def _infer_tier_for_count(count: int) -> tuple[str, int]:
     for name, limit in STANDARD_TIER_THRESHOLDS:
         if count <= limit:
             return name, limit
-    return "enterprise_plus", max(2500, count)
+    return "custom_capacity", count
 
 
-def _normalize_access_tier(raw_tier: Any, *, editable: bool = False) -> str:
+def _normalize_access_tier(raw_tier: Any, *, editable: bool | None = None) -> str:
     """Normalize access/risk level to Desktop 18.7 AI-388 tiers: read_only, modifies, high_risk."""
     val = str(raw_tier or "").strip().lower().replace("-", "_")
     if val in ("high_risk", "critical", "high", "admin", "privileged"):
         return "high_risk"
     if val in ("modifies", "write", "read_write", "medium", "editable"):
         return "modifies"
-    if val in ("read_only", "readonly", "read", "low"):
-        return "read_only"
     if editable:
         return "modifies"
-    return "read_only"
+    if val in ("read_only", "readonly", "read", "low"):
+        return "read_only"
+    return "read_only" if editable is False else "unknown"
 
 
 def _is_expired(expires_at: Any) -> bool:
@@ -236,8 +248,15 @@ def _extract_nhis_from_manifest_doc(
                 for s in shares
                 if str(s.get("app_uid_ref") or "").endswith(uid) or s.get("app_uid_ref") == uid
             ]
-            any_editable = any(bool(s.get("editable")) for s in app_shares) or bool(
-                app.get("editable")
+            permissions = [normalize_report_bool(share.get("editable")) for share in app_shares]
+            if "editable" in app:
+                permissions.append(normalize_report_bool(app.get("editable")))
+            any_editable = (
+                True
+                if any(p is True for p in permissions)
+                else None
+                if any(p is None for p in permissions)
+                else False
             )
             share_targets = tuple(
                 sorted(
@@ -349,6 +368,61 @@ def _extract_nhis_from_manifest_doc(
                 }
             )
 
+    identities: dict[str, Mapping[str, Any]] = {}
+
+    def collect(node: Any) -> None:
+        if isinstance(node, Mapping):
+            if node.get("uid_ref"):
+                identities[str(node["uid_ref"])] = node
+            for value in node.values():
+                collect(value)
+        elif isinstance(node, list):
+            for value in node:
+                collect(value)
+
+    collect(doc)
+    for row in rows:
+        declared = identities.get(str(row.get("nhi_id") or ""), {})
+        row["owner"] = declared.get(
+            "owner_email",
+            declared.get("owner", declared.get("approved_by", doc.get("manager", ""))),
+        )
+        # Manifest dictionaries are declarations, not evidence of deployed defaults.
+        # Preserve explicit false controls; absent approval/schedule stays unknown.
+        row["requires_human_approval"] = normalize_report_bool(
+            declared.get("requires_human_approval")
+        )
+        row["rotation_schedule_days"] = declared.get("rotation_schedule_days")
+        if "pinned" in declared:
+            row["pinned"] = normalize_report_bool(declared["pinned"])
+        elif row.get("nhi_type") not in {"mcp_server", "agentic_skill"}:
+            row["pinned"] = None
+        if "active" in declared:
+            row["active"] = normalize_report_bool(declared["active"])
+        elif "status" in declared:
+            status = str(declared["status"]).casefold()
+            row["active"] = (
+                True
+                if status == "active"
+                else False
+                if status in {"inactive", "dormant", "expired", "disabled"}
+                else None
+            )
+        elif row.get("category") != "ksm_applications":
+            row["active"] = None
+        raw_tier = (
+            declared.get("permission_tier")
+            or declared.get("access_tier")
+            or declared.get("risk_level")
+            or declared.get("risk_tier")
+        )
+        row["access_tier"] = _normalize_access_tier(
+            raw_tier, editable=normalize_report_bool(row.get("editable"))
+        )
+        row["uid_ref"] = declared.get("uid_ref")
+        row["keeper_uid"] = (
+            declared.get("keeper_uid") or declared.get("record_uid") or declared.get("app_uid")
+        )
     return rows
 
 
@@ -361,12 +435,55 @@ def _collect_live_commander_nhis(
     password: str | None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Collect live NHIs from Commander ``nhi-report`` + KSM app usage + provider discovery."""
+    rows, sources, _succeeded, _degraded, _includes_ksm = _collect_live_commander_nhis_with_status(
+        provider=provider,
+        created=created,
+        keeper_bin=keeper_bin,
+        config_file=config_file,
+        password=password,
+    )
+    return rows, sources
+
+
+def _collect_live_commander_nhis_with_status(
+    *,
+    provider: Any | None,
+    created: str,
+    keeper_bin: str | None,
+    config_file: str | None,
+    password: str | None,
+) -> tuple[list[dict[str, Any]], list[str], list[str], list[str], bool]:
+    """Collect live NHIs while tracking succeeded vs degraded discovery sources."""
     rows: list[dict[str, Any]] = []
     sources: list[str] = []
+    succeeded_sources: list[str] = []
+    degraded_sources: list[str] = []
 
-    # 1. PAM Users, PAM Resources, and Gateways from nhi-report or provider.discover_nhi()
+    # 1. PAM Users, PAM Resources, and Gateways from in-process NhiReportCommand,
+    #    provider.discover_nhi(), or batch CLI fallback.
     nhi_data: dict[str, Any] = {}
-    if provider is not None and hasattr(provider, "discover_nhi"):
+    in_process_attempted = False
+    nhi_primary_src = "commander:nhi-report"
+    nhi_primary_degraded = False
+    if (
+        provider is not None
+        and is_commander_cli_provider(provider)
+        and callable(getattr(provider, "_get_keeper_params", None))
+    ):
+        in_process_attempted = True
+        nhi_data, in_process_ok = _collect_commander_nhi_report_in_process_with_status(
+            provider, created=created
+        )
+        if in_process_ok:
+            if nhi_data:
+                sources.append("commander:nhi-report")
+        elif not hasattr(provider, "discover_nhi"):
+            nhi_primary_degraded = True
+            degraded_sources.append("commander:nhi-report")
+
+    if not nhi_data and provider is not None and hasattr(provider, "discover_nhi"):
+        detail_src = _nhi_detail_source(provider, "nhi-report")
+        nhi_primary_src = detail_src
         try:
             try:
                 discovered = provider.discover_nhi({})
@@ -374,9 +491,26 @@ def _collect_live_commander_nhis(
                 discovered = provider.discover_nhi()
             if isinstance(discovered, Mapping):
                 nhi_data = dict(discovered)
-                sources.append("provider:discover_nhi")
+                sources.append(detail_src)
+                if isinstance(nhi_data.get("agents"), (list, tuple)) and nhi_data.get("agents"):
+                    sources.append(_nhi_detail_source(provider, "vault-nhi"))
+            else:
+                nhi_primary_degraded = True
+                degraded_sources.append(detail_src)
         except Exception:
             nhi_data = {}
+            nhi_primary_degraded = True
+            degraded_sources.append(detail_src)
+    elif (
+        provider is not None and not in_process_attempted and not hasattr(provider, "discover_nhi")
+    ):
+        skipped_nhi_src = _nhi_detail_source(provider, "nhi-report")
+        nhi_primary_src = skipped_nhi_src
+        nhi_primary_degraded = True
+        degraded_sources.append(skipped_nhi_src)
+    elif in_process_attempted and not nhi_data and nhi_primary_degraded:
+        if "commander:nhi-report" not in degraded_sources:
+            degraded_sources.append("commander:nhi-report")
 
     if not nhi_data and provider is None:
         try:
@@ -386,81 +520,128 @@ def _collect_live_commander_nhis(
                 config_file=config_file,
                 password=password,
             )
-            parsed = json.loads(raw) if raw else {}
+            parsed = json.loads(raw) if (raw and raw.strip()) else None
             if isinstance(parsed, Mapping):
                 nhi_data = {"nhi_report": dict(parsed)}
                 sources.append("commander:nhi-report")
+            else:
+                nhi_primary_degraded = True
+                degraded_sources.append("commander:nhi-report")
         except Exception:
             nhi_data = {}
+            nhi_primary_degraded = True
+            degraded_sources.append("commander:nhi-report")
 
-    nhi_rep = (
-        nhi_data.get("nhi_report") if isinstance(nhi_data.get("nhi_report"), Mapping) else nhi_data
-    )
+    nhi_rep_source = _nhi_detail_source(provider, "nhi-report")
+    vault_nhi_source = _nhi_detail_source(provider, "vault-nhi")
+    nhi_rep: Mapping[str, Any] = nhi_data
+    if "nhi_report" in nhi_data:
+        if isinstance(nhi_data["nhi_report"], Mapping):
+            nhi_rep = nhi_data["nhi_report"]
+        else:
+            nhi_rep = {}
+            nhi_primary_degraded = True
+            if nhi_primary_src not in degraded_sources:
+                degraded_sources.append(nhi_primary_src)
+    nhi_extracted_count = 0
+    if isinstance(nhi_data, Mapping) and mapping_error_reason(nhi_data):
+        nhi_primary_degraded = True
+        if nhi_primary_src not in degraded_sources:
+            degraded_sources.append(nhi_primary_src)
     if isinstance(nhi_rep, Mapping):
-        for uid in nhi_rep.get("pam_users") or []:
-            rows.append(
-                {
-                    "nhi_id": str(uid),
-                    "name": f"pam-user:{uid}",
-                    "category": "pam_users",
-                    "nhi_type": "pam_user",
-                    "access_tier": "modifies",
-                    "owner": "pam-managed",
-                    "status": "active",
-                    "active": True,
-                    "rotation_schedule_days": 30,
-                    "requires_human_approval": True,
-                    "expires_at": None,
-                    "pinned": True,
-                    "key_count": 1,
-                    "source": "commander:nhi-report",
-                }
-            )
-        for uid in nhi_rep.get("pam_resources") or []:
-            rows.append(
-                {
-                    "nhi_id": str(uid),
-                    "name": f"pam-resource:{uid}",
-                    "category": "pam_resources",
-                    "nhi_type": "pam_resource",
-                    "access_tier": "high_risk",
-                    "owner": "pam-managed",
-                    "status": "active",
-                    "active": True,
-                    "rotation_schedule_days": 30,
-                    "requires_human_approval": True,
-                    "expires_at": None,
-                    "pinned": True,
-                    "key_count": 1,
-                    "source": "commander:nhi-report",
-                }
-            )
-        for gw in nhi_rep.get("gateways") or []:
-            rows.append(
-                {
-                    "nhi_id": str(gw),
-                    "name": f"gateway:{gw}",
-                    "category": "pam_gateways",
-                    "nhi_type": "pam_gateway",
-                    "access_tier": "high_risk",
-                    "owner": "pam-managed",
-                    "status": "active",
-                    "active": True,
-                    "rotation_schedule_days": 90,
-                    "requires_human_approval": True,
-                    "expires_at": None,
-                    "pinned": True,
-                    "key_count": 1,
-                    "source": "commander:nhi-report",
-                }
-            )
+        if mapping_error_reason(nhi_rep):
+            nhi_primary_degraded = True
+            if nhi_primary_src not in degraded_sources:
+                degraded_sources.append(nhi_primary_src)
+        for source_key, category, kind, default_tier in (
+            ("pam_users", "pam_users", "pam_user", "modifies"),
+            ("pam_resources", "pam_resources", "pam_resource", "high_risk"),
+            ("gateways", "pam_gateways", "pam_gateway", "high_risk"),
+        ):
+            if source_key not in nhi_rep:
+                continue
+            raw_seq = nhi_rep[source_key]
+            if not isinstance(raw_seq, (list, tuple)):
+                nhi_primary_degraded = True
+                if nhi_primary_src not in degraded_sources:
+                    degraded_sources.append(nhi_primary_src)
+                continue
+            for entry in raw_seq:
+                if not isinstance(entry, Mapping) and not (
+                    isinstance(entry, str) and entry.strip()
+                ):
+                    nhi_primary_degraded = True
+                    if nhi_primary_src not in degraded_sources:
+                        degraded_sources.append(nhi_primary_src)
+                    continue
+                metadata = dict(entry) if isinstance(entry, Mapping) else {"uid": entry.strip()}
+                identity_values = (
+                    metadata.get("keeper_uid"),
+                    metadata.get("uid"),
+                    metadata.get("uid_ref"),
+                )
+                uid = next(
+                    (v.strip() for v in identity_values if isinstance(v, str) and v.strip()), ""
+                )
+                if not uid:
+                    nhi_primary_degraded = True
+                    if nhi_primary_src not in degraded_sources:
+                        degraded_sources.append(nhi_primary_src)
+                    continue
+                nhi_extracted_count += 1
+                rows.append(
+                    {
+                        "nhi_id": uid,
+                        "keeper_uid": metadata.get("keeper_uid") or metadata.get("uid"),
+                        "uid_ref": metadata.get("uid_ref"),
+                        "name": str(metadata.get("name") or metadata.get("title") or uid),
+                        "category": category,
+                        "nhi_type": kind,
+                        "access_tier": _normalize_access_tier(metadata.get("access_tier")),
+                        "owner": metadata.get("owner"),
+                        "status": metadata.get("status", "active"),
+                        "active": metadata.get("active"),
+                        "rotation_schedule_days": metadata.get("rotation_schedule_days"),
+                        "requires_human_approval": metadata.get("requires_human_approval"),
+                        "expires_at": metadata.get("expires_at"),
+                        "pinned": metadata.get("pinned"),
+                        "key_count": metadata.get("key_count", 1),
+                        "source": nhi_rep_source,
+                        "unknown_fields": [
+                            key
+                            for key in (
+                                "owner",
+                                "rotation_schedule_days",
+                                "requires_human_approval",
+                                "pinned",
+                            )
+                            if key not in metadata
+                        ],
+                    }
+                )
 
-    for agent in nhi_data.get("agents") or []:
+    raw_agents = nhi_data.get("agents")
+    if "agents" in nhi_data:
+        if not isinstance(raw_agents, (list, tuple)):
+            nhi_primary_degraded = True
+            if vault_nhi_source not in degraded_sources:
+                degraded_sources.append(vault_nhi_source)
+            raw_agents = []
+        elif any(not isinstance(a, Mapping) for a in raw_agents):
+            nhi_primary_degraded = True
+            if vault_nhi_source not in degraded_sources:
+                degraded_sources.append(vault_nhi_source)
+    for agent in raw_agents or []:
         if not isinstance(agent, Mapping):
             continue
-        uid = str(agent.get("uid") or agent.get("uid_ref") or agent.get("name") or "")
+        identity_values = (agent.get("uid"), agent.get("uid_ref"), agent.get("name"))
+        uid = next((v.strip() for v in identity_values if isinstance(v, str) and v.strip()), "")
         if not uid:
+            nhi_primary_degraded = True
+            if vault_nhi_source not in degraded_sources:
+                degraded_sources.append(vault_nhi_source)
             continue
+        nhi_extracted_count += 1
         rows.append(
             {
                 "nhi_id": uid,
@@ -470,62 +651,222 @@ def _collect_live_commander_nhis(
                 "access_tier": _normalize_access_tier(
                     agent.get("access_tier") or agent.get("risk_level")
                 ),
-                "owner": str(agent.get("owner") or ""),
+                "owner": agent.get("owner"),
+                "unknown_fields": [
+                    key
+                    for key in (
+                        "owner",
+                        "rotation_schedule_days",
+                        "requires_human_approval",
+                        "pinned",
+                    )
+                    if key not in agent
+                ],
                 "status": str(agent.get("status") or "active").lower(),
-                "active": str(agent.get("status") or "active").lower() == "active",
-                "rotation_schedule_days": agent.get("rotation_schedule_days") or 90,
-                "requires_human_approval": True,
+                "active": agent.get(
+                    "active",
+                    (str(agent["status"]).lower() == "active") if "status" in agent else None,
+                ),
+                "rotation_schedule_days": agent.get("rotation_schedule_days"),
+                "requires_human_approval": agent.get("requires_human_approval"),
                 "expires_at": agent.get("expires_at"),
-                "pinned": True,
+                "pinned": agent.get("pinned"),
                 "key_count": 1,
-                "source": "commander:vault-nhi",
+                "source": vault_nhi_source,
             }
         )
 
-    # 2. KSM Applications (bridges Commander nhi-report's exclusion of KSM devices)
-    try:
-        ksm_payload = run_ksm_usage_report(
-            provider=provider,
-            sanitize_uids=False,
-            quiet=False,
-            keeper_bin=keeper_bin,
-            config_file=config_file,
-            password=password,
-        )
-        ksm_apps = ksm_payload.get("apps") or []
-        if ksm_apps:
-            sources.append(str((ksm_payload.get("meta") or {}).get("source") or "ksm-usage"))
-        for app in ksm_apps:
-            if not isinstance(app, Mapping):
-                continue
-            app_uid = str(app.get("app_uid") or app.get("uid_ref") or app.get("name") or "")
-            key_count = int(app.get("key_count") or 0)
-            last_access = app.get("last_access_at")
-            is_active = key_count > 0 or bool(last_access)
-            rows.append(
-                {
-                    "nhi_id": app_uid,
-                    "name": str(app.get("name") or app_uid),
-                    "category": "ksm_applications",
-                    "nhi_type": "ksm_application",
-                    "access_tier": "read_only",
-                    "owner": str(app.get("owner") or "ksm-managed"),
-                    "status": "active" if is_active else "dormant",
-                    "active": is_active,
-                    "rotation_schedule_days": 90,
-                    "requires_human_approval": False,
-                    "expires_at": None,
-                    "pinned": True,
-                    "editable": False,
-                    "key_count": key_count,
-                    "last_access_at": last_access,
-                    "source": "ksm-usage",
-                }
-            )
-    except Exception:
-        pass
+    if not nhi_primary_degraded or nhi_extracted_count > 0:
+        succeeded_sources.append(nhi_primary_src)
 
-    return rows, sources
+    # 2. KSM Applications (bridges Commander nhi-report's exclusion of KSM devices)
+    ksm_supported = (
+        provider is None
+        or (
+            is_commander_cli_provider(provider)
+            and callable(getattr(provider, "_get_keeper_params", None))
+        )
+        or hasattr(provider, "discover_ksm_state")
+        or hasattr(provider, "discover_ksm_apps")
+    )
+    includes_ksm_devices = bool(ksm_supported)
+    if not ksm_supported:
+        degraded_sources.append("ksm-usage")
+    else:
+        try:
+            ksm_payload = run_ksm_usage_report(
+                provider=provider,
+                sanitize_uids=False,
+                quiet=False,
+                keeper_bin=keeper_bin,
+                config_file=config_file,
+                password=password,
+            )
+            if ksm_payload.get("warning") == "ksm_unavailable":
+                degraded_sources.append("ksm-usage")
+                includes_ksm_devices = False
+            else:
+                ksm_obs = (ksm_payload.get("meta") or {}).get("observation") or {}
+                ksm_status = ksm_obs.get("status")
+                if ksm_status == "failed":
+                    degraded_sources.append("ksm-usage")
+                elif ksm_status == "partial":
+                    succeeded_sources.append("ksm-usage")
+                    degraded_sources.append("ksm-usage")
+                else:
+                    succeeded_sources.append("ksm-usage")
+                ksm_apps = ksm_payload.get("apps") or []
+                if ksm_apps:
+                    sources.append(
+                        str((ksm_payload.get("meta") or {}).get("source") or "ksm-usage")
+                    )
+                for app in ksm_apps:
+                    if not isinstance(app, Mapping):
+                        continue
+                    app_uid = str(app.get("app_uid") or app.get("uid_ref") or app.get("name") or "")
+                    raw_kc = app.get("key_count")
+                    key_count_known = bool(app.get("key_count_known", raw_kc is not None))
+                    key_count: int | None = int(raw_kc) if raw_kc is not None else None
+                    last_access = app.get("last_access_at")
+                    is_active = (
+                        True
+                        if (key_count is not None and key_count > 0) or last_access
+                        else False
+                        if key_count_known
+                        else None
+                    )
+                    rows.append(
+                        {
+                            "nhi_id": app_uid,
+                            "name": str(app.get("name") or app_uid),
+                            "category": "ksm_applications",
+                            "nhi_type": "ksm_application",
+                            "access_tier": (
+                                _normalize_access_tier(
+                                    app.get("access_tier"),
+                                    editable=normalize_report_bool(app.get("editable")),
+                                )
+                                if app.get("access_tier") is not None
+                                or app.get("editable") is not None
+                                else "unknown"
+                            ),
+                            "owner": app.get("owner"),
+                            "uid_ref": app.get("uid_ref"),
+                            "keeper_uid": app.get("app_uid"),
+                            "share_fingerprint": app.get("share_fingerprint"),
+                            "unknown_fields": app.get("unknown_fields", []),
+                            "status": "active"
+                            if is_active is True
+                            else "dormant"
+                            if is_active is False
+                            else "unknown",
+                            "active": is_active,
+                            "rotation_schedule_days": app.get("rotation_schedule_days"),
+                            "requires_human_approval": app.get("requires_human_approval"),
+                            "expires_at": None,
+                            "pinned": app.get("pinned"),
+                            "editable": normalize_report_bool(app.get("editable")),
+                            "key_count": key_count,
+                            "last_access_at": last_access,
+                            "source": "ksm-usage",
+                        }
+                    )
+        except Exception:
+            degraded_sources.append("ksm-usage")
+            includes_ksm_devices = False
+
+    return rows, sources, succeeded_sources, degraded_sources, includes_ksm_devices
+
+
+def _nhi_detail_source(provider: Any | None, detail: str) -> str:
+    base = provider_report_source(provider, commander_detail=detail)
+    return base if ":" in base else f"{base}:{detail}"
+
+
+def _collect_commander_nhi_report_in_process(
+    provider: Any,
+    *,
+    created: str,
+) -> dict[str, Any]:
+    """Execute ``NhiReportCommand`` in-process on shared ``KeeperParams`` (0 subprocesses)."""
+    data, _ok = _collect_commander_nhi_report_in_process_with_status(provider, created=created)
+    return data
+
+
+def _collect_commander_nhi_report_in_process_with_status(
+    provider: Any,
+    *,
+    created: str,
+) -> tuple[dict[str, Any], bool]:
+    """Execute ``NhiReportCommand`` in-process and report whether execution succeeded."""
+    import importlib as _importlib  # noqa: PLC0415
+
+    try:
+        nhi_mod: Any = _importlib.import_module("keepercommander.commands.nhi_report")
+        cmd_cls = getattr(nhi_mod, "NhiReportCommand", None)
+        if cmd_cls is None:
+            return {}, False
+
+        def _run_once() -> Any:
+            params = provider._get_keeper_params()
+            return cmd_cls().execute(params, created=created, format="json")
+
+        refresh = getattr(provider, "_with_keeper_session_refresh", None)
+        raw = refresh(_run_once) if callable(refresh) else _run_once()
+        if isinstance(raw, str) and raw.strip():
+            parsed = json.loads(raw)
+        elif isinstance(raw, Mapping):
+            parsed = dict(raw)
+        else:
+            return {}, False
+        if isinstance(parsed, Mapping):
+            return {"nhi_report": dict(parsed)}, True
+    except Exception:
+        return {}, False
+    return {}, False
+
+
+def _normalize_control_evidence(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep actual controls tri-state and mark every required evidence gap."""
+    row = dict(row)
+    unknown = set(row.get("unknown_fields") or [])
+    for key in ("requires_human_approval", "pinned", "editable", "active"):
+        row[key] = normalize_report_bool(row.get(key))
+    row["access_tier"] = _normalize_access_tier(
+        row.get("access_tier"), editable=normalize_report_bool(row.get("editable"))
+    )
+    rotation = row.get("rotation_schedule_days")
+    if isinstance(rotation, str) and rotation.strip().isdigit():
+        rotation = int(rotation.strip())
+    row["rotation_schedule_days"] = (
+        rotation
+        if isinstance(rotation, int) and not isinstance(rotation, bool) and rotation >= 0
+        else None
+    )
+    if not isinstance(row.get("owner"), str):
+        row["owner"] = None
+    required = {"owner", "access_tier", "active"}
+    if row["access_tier"] in {"modifies", "high_risk", "unknown"}:
+        required.add("rotation_schedule_days")
+    if row["access_tier"] in {"high_risk", "unknown"}:
+        required.add("requires_human_approval")
+    if row.get("nhi_type") in {"mcp_server", "agentic_skill"}:
+        required.add("pinned")
+    if row.get("category") == "ksm_applications":
+        required.add("editable")
+    # An explicit null or malformed value is just as unknown as an absent key.
+    unknown = {key for key in unknown if key in required}
+    unknown.update(
+        key
+        for key in required
+        if row.get(key) is None or (key == "access_tier" and row.get(key) == "unknown")
+    )
+    if row.get("active") is None:
+        row["status"] = "unknown"
+    elif row.get("active") is False and row.get("status") == "active":
+        row["status"] = "inactive"
+    row["unknown_fields"] = sorted(unknown)
+    return row
 
 
 def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -533,6 +874,8 @@ def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
     findings: list[dict[str, Any]] = []
     non_compliant_ids: set[str] = set()
     rule_counts: Counter[str] = Counter()
+    unknown_ids: set[str] = set()
+    evidence_gaps: list[dict[str, Any]] = []
 
     for row in rows:
         nhi_id = str(row.get("nhi_id") or row.get("name") or "unknown")
@@ -540,14 +883,19 @@ def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
         tier = str(row.get("access_tier") or "read_only")
         owner = str(row.get("owner") or "").strip()
         rot_days = row.get("rotation_schedule_days")
-        has_approval = bool(row.get("requires_human_approval"))
-        pinned = bool(row.get("pinned", True))
-        editable = bool(row.get("editable", False))
+        has_approval = normalize_report_bool(row.get("requires_human_approval"))
+        pinned = normalize_report_bool(row.get("pinned"))
+        editable = normalize_report_bool(row.get("editable"))
         expires_at = row.get("expires_at")
-        active = bool(row.get("active", True))
+        active = normalize_report_bool(row.get("active"))
 
+        unknown = set(row.get("unknown_fields") or [])
+        if unknown:
+            unknown_ids.add(nhi_id)
+            evidence_gaps.append({"nhi_id": nhi_id, "fields": sorted(unknown)})
+        # Unknown live metadata is an evidence gap, not proof of a violation.
         # NHI-001: Missing owner
-        if not owner:
+        if "owner" not in unknown and not owner:
             sev = "high" if tier in ("modifies", "high_risk") else "medium"
             findings.append(
                 {
@@ -565,7 +913,7 @@ def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
             rule_counts["NHI-001"] += 1
 
         # NHI-002: High-risk tier without human approval / Notification Center gate
-        if tier == "high_risk" and not has_approval:
+        if tier == "high_risk" and "requires_human_approval" not in unknown and not has_approval:
             findings.append(
                 {
                     "rule_id": "NHI-002",
@@ -582,7 +930,7 @@ def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
             rule_counts["NHI-002"] += 1
 
         # NHI-003: Modifies / high-risk tier without rotation policy (or > 90 days)
-        if tier in ("modifies", "high_risk"):
+        if tier in ("modifies", "high_risk") and "rotation_schedule_days" not in unknown:
             rot_int = int(rot_days) if isinstance(rot_days, int) and rot_days > 0 else None
             if rot_int is None or rot_int > 90:
                 findings.append(
@@ -618,7 +966,11 @@ def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
             rule_counts["NHI-004"] += 1
 
         # NHI-005: Unpinned MCP server or agentic skill
-        if row.get("nhi_type") in ("mcp_server", "agentic_skill") and not pinned:
+        if (
+            row.get("nhi_type") in ("mcp_server", "agentic_skill")
+            and "pinned" not in unknown
+            and not pinned
+        ):
             findings.append(
                 {
                     "rule_id": "NHI-005",
@@ -635,7 +987,7 @@ def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
             rule_counts["NHI-005"] += 1
 
         # NHI-006: Expired or dormant NHI consuming tier quota
-        if _is_expired(expires_at) or not active:
+        if _is_expired(expires_at) or active is False:
             findings.append(
                 {
                     "rule_id": "NHI-006",
@@ -653,11 +1005,14 @@ def _evaluate_tier_compliance(rows: Sequence[Mapping[str, Any]]) -> dict[str, An
 
     total = len(rows)
     non_compliant = len(non_compliant_ids)
-    compliant = max(0, total - non_compliant)
-    score = round((compliant / total) * 100.0, 1) if total > 0 else 100.0
+    compliant = max(0, total - len(non_compliant_ids | unknown_ids))
+    score = None if unknown_ids else (round((compliant / total) * 100.0, 1) if total > 0 else 100.0)
 
     return {
         "total_evaluated": total,
+        "unknown_nhis": len(unknown_ids),
+        "evidence_complete": not unknown_ids,
+        "evidence_gaps": evidence_gaps,
         "compliant_nhis": compliant,
         "non_compliant_nhis": non_compliant,
         "compliance_score_pct": score,
@@ -674,14 +1029,14 @@ def _evaluate_tier_optimization(
 ) -> dict[str, Any]:
     """Compute tier utilization, reclaimable NHIs, and license right-sizing recommendations."""
     provisioned = len(rows)
-    active = sum(1 for r in rows if r.get("active", True))
-    dormant_rows = [r for r in rows if not r.get("active", True)]
+    active = sum(1 for r in rows if r.get("active") is True)
+    dormant_rows = [r for r in rows if r.get("active") is False or _is_expired(r.get("expires_at"))]
 
     if tier_limit is not None and tier_limit > 0:
         current_tier = "custom"
         effective_limit = tier_limit
     else:
-        current_tier, effective_limit = _infer_tier_for_count(max(1, provisioned))
+        current_tier, effective_limit = "unknown", None
 
     recommendations: list[dict[str, Any]] = []
     reclaimable_ids: set[str] = set()
@@ -749,14 +1104,22 @@ def _evaluate_tier_optimization(
     recommended_tier, recommended_limit = _infer_tier_for_count(max(1, optimized_count))
 
     current_util_pct = (
-        round((provisioned / effective_limit) * 100.0, 1) if effective_limit > 0 else 0.0
+        round((provisioned / effective_limit) * 100.0, 1)
+        if effective_limit is not None and effective_limit > 0
+        else None
     )
     optimized_util_pct = (
-        round((optimized_count / effective_limit) * 100.0, 1) if effective_limit > 0 else 0.0
+        round((optimized_count / effective_limit) * 100.0, 1)
+        if effective_limit is not None and effective_limit > 0
+        else None
     )
-    headroom = max(0, effective_limit - provisioned)
+    headroom = max(0, effective_limit - provisioned) if effective_limit is not None else None
 
-    if recommended_limit < effective_limit and current_tier != "custom":
+    if (
+        effective_limit is not None
+        and recommended_limit < effective_limit
+        and current_tier != "custom"
+    ):
         recommendations.append(
             {
                 "action": "tier_rightsizing",
@@ -770,7 +1133,11 @@ def _evaluate_tier_optimization(
         )
 
     critical_violations = sum(1 for f in compliance_findings if f.get("severity") == "critical")
-    tier_compliant = (provisioned <= effective_limit) and (critical_violations == 0)
+    tier_compliant = (
+        ((provisioned <= effective_limit) and (critical_violations == 0))
+        if effective_limit is not None
+        else None
+    )
 
     return {
         "current_tier": current_tier,
@@ -784,7 +1151,10 @@ def _evaluate_tier_optimization(
         "current_utilization_pct": current_util_pct,
         "optimized_utilization_pct": optimized_util_pct,
         "headroom_nhis": headroom,
-        "over_limit_by": max(0, provisioned - effective_limit),
+        "over_limit_by": max(0, provisioned - effective_limit)
+        if effective_limit is not None
+        else None,
+        "entitlement_source": "explicit" if effective_limit is not None else "unknown",
         "tier_compliant": tier_compliant,
         "recommendations": recommendations,
     }
@@ -794,6 +1164,7 @@ def run_nhi_audit_report(
     *,
     provider: Any | None = None,
     manifest_paths: Sequence[str | Path] = (),
+    manifest_documents: Sequence[tuple[str, Mapping[str, Any]]] | None = None,
     tier_limit: int | None = None,
     created: str = "year_to_date",
     sanitize_uids: bool = False,
@@ -805,6 +1176,8 @@ def run_nhi_audit_report(
     """Run unified NHI inventory, tier compliance, and license optimization audit."""
     all_rows: list[dict[str, Any]] = []
     sources: list[str] = []
+    succeeded_sources: list[str] = []
+    degraded_sources: list[str] = []
 
     # 1. Load from declarative manifests if supplied
     for mp in manifest_paths:
@@ -812,11 +1185,31 @@ def run_nhi_audit_report(
         doc = read_manifest_document(path_obj)
         extracted = _extract_nhis_from_manifest_doc(doc, f"manifest:{path_obj.name}")
         all_rows.extend(extracted)
-        sources.append(f"manifest:{path_obj.name}")
+        src_label = f"manifest:{path_obj.name}"
+        sources.append(src_label)
+        succeeded_sources.append(src_label)
+
+    # Callers that already performed bounded reads can provide parsed documents
+    # without reopening a mutable source path. Even an empty supplied sequence
+    # explicitly selects offline reporting.
+    if manifest_documents is not None:
+        if not manifest_documents:
+            succeeded_sources.append("offline")
+        for source_label, supplied_doc in manifest_documents:
+            all_rows.extend(_extract_nhis_from_manifest_doc(supplied_doc, source_label))
+            sources.append(source_label)
+            succeeded_sources.append(source_label)
 
     # 2. Load from provider or live Commander when no manifests or in hybrid mode
-    if provider is not None or not manifest_paths:
-        live_rows, live_sources = _collect_live_commander_nhis(
+    includes_ksm_devices = True
+    if provider is not None or (not manifest_paths and manifest_documents is None):
+        (
+            live_rows,
+            live_sources,
+            live_succeeded,
+            live_degraded,
+            live_includes_ksm,
+        ) = _collect_live_commander_nhis_with_status(
             provider=provider,
             created=created,
             keeper_bin=keeper_bin,
@@ -825,22 +1218,70 @@ def run_nhi_audit_report(
         )
         all_rows.extend(live_rows)
         sources.extend(live_sources)
+        succeeded_sources.extend(live_succeeded)
+        degraded_sources.extend(live_degraded)
+        if not manifest_paths and manifest_documents is None:
+            includes_ksm_devices = live_includes_ksm
 
-    # Deduplicate by (category, nhi_id) preferring manifest metadata when both exist
-    deduped_map: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in all_rows:
-        key = (str(row.get("category") or ""), str(row.get("nhi_id") or ""))
-        if key not in deduped_map:
-            deduped_map[key] = dict(row)
+    all_rows = [_normalize_control_evidence(row) for row in all_rows]
+
+    # Unite only identities linked by concrete UID or declared marker handles.
+    # A matching display title is not proof that two NHIs are the same entity.
+    parents = list(range(len(all_rows)))
+    seen: dict[tuple[str, str], int] = {}
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    for index, row in enumerate(all_rows):
+        category = str(row.get("category") or "")
+        for alias in (row.get("nhi_id"), row.get("uid_ref"), row.get("keeper_uid")):
+            if alias in (None, ""):
+                continue
+            key = (category, str(alias))
+            if key in seen:
+                left, right = find(index), find(seen[key])
+                parents[max(left, right)] = min(left, right)
+            seen[key] = index
+    deduped_map: dict[int, dict[str, Any]] = {}
+    for index, row in enumerate(all_rows):
+        group_index = find(index)
+        if group_index not in deduped_map:
+            deduped_map[group_index] = dict(row)
         else:
-            existing = deduped_map[key]
-            for k, v in row.items():
-                if not existing.get(k) and v:
-                    existing[k] = v
-
+            existing = deduped_map[group_index]
+            unknown_fields = set(existing.get("unknown_fields") or []) & set(
+                row.get("unknown_fields") or []
+            )
+            for field, value in row.items():
+                if not existing.get(field) and value is not None:
+                    existing[field] = value
+            for control in ("requires_human_approval", "pinned", "active"):
+                if row.get(control) is False:
+                    existing[control] = False
+            existing["unknown_fields"] = sorted(unknown_fields)
+            # An observed permission is never hidden by a default manifest false.
+            if row.get("editable") is True:
+                existing["editable"] = True
+                existing["access_tier"] = _normalize_access_tier(
+                    existing.get("access_tier"), editable=True
+                )
     rows = sorted(
         deduped_map.values(),
         key=lambda r: (str(r.get("category") or ""), str(r.get("nhi_id") or "")),
+    )
+
+    overlap_groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        overlap_groups.setdefault(
+            (str(row.get("category") or ""), str(row.get("name") or "")), []
+        ).append(row)
+    possible_overlap = any(
+        name and len(group) > 1 and len({str(row.get("source") or "") for row in group}) > 1
+        for (_, name), group in overlap_groups.items()
     )
 
     by_category: dict[str, int] = {
@@ -862,8 +1303,10 @@ def run_nhi_audit_report(
         t = str(r.get("access_tier") or "read_only")
         by_tier[t] = by_tier.get(t, 0) + 1
 
-    active_count = sum(1 for r in rows if r.get("active", True))
-    dormant_count = len(rows) - active_count
+    active_count = sum(1 for r in rows if r.get("active") is True)
+    dormant_count = sum(
+        1 for r in rows if r.get("active") is False or _is_expired(r.get("expires_at"))
+    )
 
     compliance = _evaluate_tier_compliance(rows)
     optimization = _evaluate_tier_optimization(
@@ -872,11 +1315,30 @@ def run_nhi_audit_report(
         compliance_findings=compliance["findings"],
     )
 
+    optimization["capacity_compliant"] = (
+        (len(rows) <= tier_limit) if tier_limit is not None and tier_limit > 0 else None
+    )
+    optimization["control_compliant"] = (
+        False if compliance["non_compliant_nhis"] else None if compliance["unknown_nhis"] else True
+    )
+    if optimization["capacity_compliant"] is False or optimization["control_compliant"] is False:
+        optimization["tier_compliant"] = False
+    elif optimization["capacity_compliant"] is True and optimization["control_compliant"] is True:
+        optimization["tier_compliant"] = True
+    else:
+        optimization["tier_compliant"] = None
+    if possible_overlap:
+        optimization["tier_compliant"] = None
+        optimization["capacity_compliant"] = None
+        optimization["identity_count_note"] = (
+            "Matching display names across unlinked sources may overlap; total_nhis counts observed identities, not a proven unique tenant count."
+        )
+
     safe_rows = prepare_report_rows(
         rows,
         sanitize_uids=sanitize_uids,
         quiet=quiet,
-        fingerprint_keys=("nhi_id",),
+        fingerprint_keys=("nhi_id", "keeper_uid", "uid_ref"),
     )
     safe_findings = prepare_report_rows(
         compliance["findings"],
@@ -886,27 +1348,121 @@ def run_nhi_audit_report(
     )
     compliance_out = dict(compliance)
     compliance_out["findings"] = safe_findings
+    optimization_out = dict(optimization)
 
-    return {
+    if sanitize_uids or quiet:
+        safe_gaps: list[dict[str, Any]] = []
+        for gap in compliance_out.get("evidence_gaps") or []:
+            if not isinstance(gap, Mapping):
+                continue
+            gap_copy = dict(gap)
+            gap_id = gap_copy.get("nhi_id")
+            if isinstance(gap_id, str) and gap_id:
+                gap_copy["nhi_id"] = _fingerprint_uid(gap_id)
+            safe_gaps.append(gap_copy)
+        compliance_out["evidence_gaps"] = safe_gaps
+
+        safe_recs: list[dict[str, Any]] = []
+        for rec in optimization_out.get("recommendations") or []:
+            if not isinstance(rec, Mapping):
+                continue
+            rec_copy = dict(rec)
+            targets = rec_copy.get("target_nhis")
+            if isinstance(targets, list):
+                rec_copy["target_nhis"] = [
+                    _fingerprint_uid(item) if isinstance(item, str) and item else item
+                    for item in targets
+                ]
+            reason = rec_copy.get("reason")
+            if isinstance(reason, str) and reason:
+                rec_copy["reason"] = sanitize_report_text(reason)
+            safe_recs.append(rec_copy)
+        optimization_out["recommendations"] = safe_recs
+
+    deduped_degraded = tuple(dict.fromkeys(degraded_sources))
+    obs_status: ObservationStatus
+    if not deduped_degraded:
+        obs_status = "complete"
+        obs_verified_empty = len(rows) == 0
+        obs_reason = ""
+    elif succeeded_sources or len(rows) > 0:
+        obs_status = "partial"
+        obs_verified_empty = False
+        obs_reason = f"degraded_sources:{','.join(deduped_degraded)}"
+    else:
+        obs_status = "failed"
+        obs_verified_empty = False
+        obs_reason = f"all_sources_failed:{','.join(deduped_degraded)}"
+    if deduped_degraded:
+        compliance_out["evidence_complete"] = False
+        compliance_out["compliance_score_pct"] = None
+    obs = ObservedSnapshot(
+        items=tuple(safe_rows),
+        status=obs_status,
+        verified_empty=obs_verified_empty,
+        degraded_sources=deduped_degraded,
+        reason=obs_reason,
+        source=",".join(sorted(set(sources)) or ["offline"]),
+    )
+
+    payload = {
         "keeper_manifest_report_version": 1,
         "command": "nhi-audit",
         "summary": {
             "total_nhis": len(rows),
+            "identity_count_status": "possible_overlap"
+            if possible_overlap
+            else "deduplicated_by_proven_identity",
             "active_nhis": active_count,
             "dormant_or_orphan_nhis": dormant_count,
+            "unknown_activity_nhis": sum(1 for r in rows if r.get("active") is None),
             "by_category": by_category,
             "by_tier": by_tier,
-            "includes_ksm_devices": True,
+            "includes_ksm_devices": includes_ksm_devices,
         },
         "tier_compliance": compliance_out,
-        "tier_optimization": optimization,
+        "tier_optimization": optimization_out,
         "nhis": safe_rows,
         "meta": {
             "sources": sorted(set(sources)) or ["offline"],
             "created_window": created,
             "sanitize_uids": sanitize_uids,
+            "observation": observation_to_meta_dict(obs),
         },
     }
+
+    if sanitize_uids or quiet:
+        identities = {
+            str(value)
+            for row in rows
+            for key in ("nhi_id", "uid_ref", "keeper_uid")
+            if (value := row.get(key)) not in (None, "")
+        }
+        if identities:
+            pattern = re.compile(
+                r"(?<![A-Za-z0-9_.:-])(?:"
+                + "|".join(re.escape(v) for v in sorted(identities, key=len, reverse=True))
+                + r")(?![A-Za-z0-9_.:-])"
+            )
+
+            def scrub(value: Any, *, key: str | None = None) -> Any:
+                if key in PROTECTED_REPORT_SEMANTIC_KEYS:
+                    if isinstance(value, str):
+                        return value
+                    if isinstance(value, list):
+                        return [scrub(item) if isinstance(item, dict) else item for item in value]
+                if isinstance(value, str):
+                    if value.startswith("<uid:") and value.endswith(">"):
+                        return value
+                    return pattern.sub(lambda match: _fingerprint_uid(match.group(0)), value)
+                if isinstance(value, list):
+                    return [scrub(item) for item in value]
+                if isinstance(value, dict):
+                    return {k: scrub(item, key=str(k)) for k, item in value.items()}
+                return value
+
+            payload = scrub(payload)
+    return payload
 
 
 def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
@@ -984,7 +1540,12 @@ def render_nhi_audit_table(payload: Mapping[str, Any]) -> str:
         "Compliance Score",
         f"{compliance.get('compliance_score_pct', 100.0)}% ({compliance.get('compliant_nhis', 0)}/{compliance.get('total_evaluated', 0)} compliant)",
     )
-    opt_table.add_row("Tier Compliant", "YES" if optimization.get("tier_compliant") else "NO")
+    opt_table.add_row(
+        "Tier Compliant",
+        "UNKNOWN"
+        if optimization.get("tier_compliant") is None
+        else ("YES" if optimization.get("tier_compliant") else "NO"),
+    )
     console.print(opt_table)
 
     findings = compliance.get("findings") or []

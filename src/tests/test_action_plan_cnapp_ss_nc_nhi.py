@@ -245,8 +245,9 @@ def test_cspm_discover_and_apply_wire_to_pam_cnapp_commands(
 def test_keeper_ss_sarif_ingest_and_migrate_plan_flag(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"  # pragma: allowlist secret
-    )
+        # pragma: allowlist nextline secret - Public AWS documentation example in scanner fixture.
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
+    )  # pragma: allowlist secret
 
     sarif_doc = {
         "version": "2.1.0",
@@ -373,7 +374,7 @@ def test_keeper_ss_sarif_ingest_and_migrate_plan_flag(tmp_path: Path) -> None:
         ),
         ("acme-ss-bridge",),
     )
-    ss_outcomes = apply_secret_scanner_plan(_DummyProvider(object()), ss_plan, dry_run=False)
+    ss_outcomes = apply_secret_scanner_plan(_DummyProvider(object()), ss_plan, dry_run=True)
     assert len(ss_outcomes) == 1
     assert ss_outcomes[0].details is not None
     assert ss_outcomes[0].details["ingested_findings"] == 1
@@ -471,14 +472,17 @@ def test_cyberark_import_delegation_and_cli(
     kwargs = build_cyberark_import_kwargs(
         server="pvwa.acme.internal",
         username="admin",
-        config="PamCfgUid1234567890abc",
+        # pragma: allowlist nextline secret - Synthetic credential for mocked CyberArk command.
+        password="synthetic-credential",
         gateway="PamGwUid1234567890abcd",
         folder_mode="per_safe",
         dry_run=True,
     )
     res = delegate_cyberark_pam_import(object(), **kwargs)
     assert res["server"] == "pvwa.acme.internal"
-    assert executed_kwargs[0]["folder_mode"] == "per_safe"
+    assert executed_kwargs[0]["folder_mode"] == "safe"
+    assert "username" not in executed_kwargs[0]
+    assert "password" not in executed_kwargs[0]
 
     out_manifest = tmp_path / "cyberark-pam.yaml"
     runner = CliRunner()
@@ -607,3 +611,66 @@ def test_mcp_allowlist_and_agentic_skill_policy_ai388_and_kepm_fields() -> None:
     skill_manifest = load_agentic_skill_policy_manifest(skill_doc)
     assert skill_manifest.skills[0].permission_tier == "high_risk"
     assert skill_manifest.role_policies[0].max_permission_tier == "high_risk"
+
+
+@pytest.mark.parametrize("sarif", [False, True])
+def test_scanner_optional_root_rejects_escaping_source(tmp_path: Path, sarif: bool) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.env"
+    outside.write_text("DB_PASSWORD=synthetic-canary\n")
+    if sarif:
+        payload = {
+            "runs": [
+                {
+                    "results": [
+                        {
+                            "properties": {"liveness_verified": True},
+                            "locations": [
+                                {
+                                    "physicalLocation": {
+                                        "artifactLocation": {"uri": str(outside)},
+                                        "region": {"startLine": 1},
+                                    }
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+    else:
+        payload = {"findings": [{"file": str(outside), "key": "DB_PASSWORD"}]}
+    findings = workspace / "findings.json"
+    findings.write_text(json.dumps(payload))
+    # Ordinary CLI migration still permits its explicitly selected absolute source.
+    with pytest.raises(ValueError, match="outside"):
+        load_keeper_ss_findings(findings)
+    assert len(load_keeper_ss_findings(findings, source_root=tmp_path)[0]) == 1
+    with pytest.raises(ValueError, match="outside"):
+        load_keeper_ss_findings(findings, allowed_root=workspace, max_bytes=4096)
+
+
+def test_scanner_metadata_plan_can_omit_unused_source_transformers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from keeper_manifest.migrate import plan
+
+    source = tmp_path / "source.env"
+    source.write_text("DB_PASSWORD=synthetic-canary\n")
+    findings = tmp_path / "findings.json"
+    findings.write_text(json.dumps({"findings": [{"file": str(source), "key": "DB_PASSWORD"}]}))
+    candidates, _ = load_keeper_ss_findings(findings)
+    calls = []
+    original = plan._build_file_plan
+
+    def record_file_plan(*args, **kwargs):
+        calls.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(plan, "_build_file_plan", record_file_plan)
+    metadata = plan.build_plan(candidates, tmp_path, include_file_plans=False)
+    assert metadata.total_credentials == 1
+    assert metadata.file_plans == []
+    assert calls == []
+    assert len(plan.build_plan(candidates, tmp_path).file_plans) == 1

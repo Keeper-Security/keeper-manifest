@@ -41,7 +41,7 @@ def _make_plan_dict(creates: int = 0, updates: int = 0) -> dict[str, Any]:
 def test_webhook_fired_on_changes() -> None:
     """_maybe_notify_webhook must POST when the plan has non-NOOP changes."""
     plan = _make_plan_dict(creates=1)
-    with patch("urllib.request.urlopen") as mock_urlopen:
+    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_urlopen:
         mock_urlopen.return_value.__enter__ = MagicMock(return_value=MagicMock())
         mock_urlopen.return_value.__exit__ = MagicMock(return_value=False)
         _maybe_notify_webhook(plan, "https://hooks.example.com/drift")
@@ -107,7 +107,7 @@ def test_url_validated_accepts_http() -> None:
 def test_maybe_notify_webhook_rejects_unsafe_url_before_open(capsys) -> None:
     """Direct helper calls must not bypass the SSRF scheme guard."""
     plan = _make_plan_dict(creates=1)
-    with patch("urllib.request.urlopen") as mock_urlopen:
+    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_urlopen:
         _maybe_notify_webhook(plan, "file:///etc/passwd")
 
     mock_urlopen.assert_not_called()
@@ -121,7 +121,7 @@ def test_maybe_notify_webhook_rejects_unsafe_url_before_open(capsys) -> None:
 def test_timeout_respected() -> None:
     """urlopen must be called with timeout=10."""
     plan = _make_plan_dict(updates=2)
-    with patch("urllib.request.urlopen") as mock_urlopen:
+    with patch("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open") as mock_urlopen:
         mock_urlopen.return_value.__enter__ = MagicMock(return_value=MagicMock())
         mock_urlopen.return_value.__exit__ = MagicMock(return_value=False)
         _maybe_notify_webhook(plan, "https://hooks.example.com/drift")
@@ -138,7 +138,7 @@ def test_stderr_warning_on_connection_error(capsys) -> None:
     """Connection errors must log a WARNING to stderr and NOT raise."""
     plan = _make_plan_dict(creates=1)
     with patch(
-        "urllib.request.urlopen",
+        "keeper_manifest.core.url_guard._SAFE_URL_OPENER.open",
         side_effect=urllib.error.URLError("connection refused"),
     ):
         _maybe_notify_webhook(plan, "https://hooks.example.com/drift")
@@ -167,3 +167,12 @@ def test_dry_run_suppresses_webhook() -> None:
         fired.append({})
 
     assert fired == [], "dry_run=True must suppress the webhook POST"
+
+
+@pytest.fixture(autouse=True)
+def mock_dns(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))]
+    )

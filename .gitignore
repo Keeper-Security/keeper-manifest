@@ -52,7 +52,7 @@ src/tests/fixtures/minisign-rehearsal/signing_key.pem
 Thumbs.db
 
 # Co-Orchestrator watcher heartbeat log (per-machine; not source of truth)
-# See .internal/scripts/co-orchestrator-watcher/README.md + .internal/audits/watcher-pattern-audit-2026-05-14.md Q12
+# Internal watcher documentation is maintained separately.
 .internal/orchestration/co-orchestrator-watcher.log
 docs/co-orchestrator-watcher.log
 

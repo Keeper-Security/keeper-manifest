@@ -10,6 +10,7 @@ callables so class- or instance-level monkeypatches on
 from __future__ import annotations
 
 import importlib
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -375,15 +376,35 @@ class RotationHandler:
                         break
                 if matched is None:
                     continue
-                live_row = dict(dr)
+                live_row = {
+                    "uid_ref": uid_ref,
+                    "name": str(matched.get("name") or name),
+                    "gateway_uid_ref": gw_raw,
+                }
+                if cfg_raw:
+                    live_row["config_uid_ref"] = cfg_raw
+                statement = str(matched.get("rule") or "")
+                cidr_match = re.search(r"\bip\s+in\s*\[\s*['\"]([^'\"]+)['\"]\s*\]", statement)
+                if cidr_match:
+                    live_row["target_cidr"] = cidr_match.group(1)
+                type_match = re.search(r"recordType\s*==\s*['\"]([^'\"]+)['\"]", statement)
+                if type_match and dr.get("protocol"):
+                    from keeper_manifest.providers._commander.pam_extended import (
+                        _PROTOCOL_RECORD_TYPE,
+                    )
+
+                    if _PROTOCOL_RECORD_TYPE.get(str(dr["protocol"]).lower()) == type_match.group(
+                        1
+                    ):
+                        live_row["protocol"] = dr["protocol"]
                 rule_id_val = str(matched.get("rule_id") or "")
                 if rule_id_val:
                     live_row["keeper_uid"] = rule_id_val
-                    if "rule_id" in live_row:
+                    if "rule_id" in dr:
                         live_row["rule_id"] = rule_id_val
-                if "priority" in live_row and matched.get("priority") is not None:
+                if "priority" in dr and matched.get("priority") is not None:
                     live_row["priority"] = int(matched["priority"])
-                if "rule_action" in live_row and matched.get("action"):
+                if "rule_action" in dr and matched.get("action"):
                     live_row["rule_action"] = str(matched["action"]).lower()
                 live_discovery_rules.append(live_row)
 

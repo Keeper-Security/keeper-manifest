@@ -39,8 +39,17 @@ from keeper_manifest.core.outcome_helpers import (
 )
 from keeper_manifest.core.path_guard import confined_path
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import (
+    extract_structured_secrets,
+    redact_command_output,
+)
 from keeper_manifest.core.vault_models import (
     commander_vault_record_type,
+)
+from keeper_manifest.providers._commander.provider_helpers import (
+    _pilot_observation,
+    _pilot_row,
+    _pilot_session,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
     _extract_marker_field,
@@ -57,6 +66,9 @@ from keeper_manifest.providers._commander_facade import (
     pam_action_saas_set_command_class,
     record_add_command_class,
     record_edit_command_class,
+)
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_vault_session_synced,
 )
 from keeper_manifest.providers.commander_cli import (
     _RESOURCE_ATTACHMENT_RESOURCE_TYPES,
@@ -275,6 +287,11 @@ class VaultHandler:
         self, plan: Plan, *, dry_run: bool = False, checkpoint: ApplyCheckpoint | None = None
     ) -> list[ApplyOutcome]:
         """Apply ``keeper-vault.v1`` records via record-add + marker + ``rm``."""
+        self._journal_manifest_name = plan.manifest_name
+        self._journal_allow_delete = getattr(plan, "allow_delete", False) is True
+        session = _pilot_session(self)
+        if session is not None and not dry_run:
+            checkpoint = session.checkpoint
         hits = self._detect_unsupported_capabilities(
             self._get_manifest_source(),
             allow_nested_rotation=self._rotation_apply_is_enabled(),
@@ -304,7 +321,13 @@ class VaultHandler:
             # If the auto-discover/auto-create still can't produce a folder
             # (e.g. Commander session error), fall through to the historical
             # CapabilityError so the operator gets the same hint as before.
-            self._ensure_operator_project_folder()
+            if not dry_run:
+                from keeper_manifest.providers._commander.provider_helpers import _pilot_bootstrap
+
+                with _pilot_bootstrap(self, plan):
+                    self._ensure_operator_project_folder()
+            else:
+                self._ensure_operator_project_folder()
         if not self._get_folder_uid():
             raise CapabilityError.from_command(
                 family="keeper-vault.v1",
@@ -316,176 +339,217 @@ class VaultHandler:
         outcomes: list[ApplyOutcome] = []
         now = self._utc_timestamp()
         for change in plan.ordered():
-            ck_uid = _checkpoint_uid(change)
-            if (
-                checkpoint
-                and not dry_run
-                and ck_uid
-                and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
-                and checkpoint.is_applied(ck_uid)
-            ):
-                LOGGER.info("apply checkpoint: skipping vault uid_ref=%s", ck_uid)
-                outcomes.append(
-                    outcome(change, change.kind.value, {"checkpoint_skipped": True}, uid_ref=ck_uid)
-                )
+            if change.kind not in {ChangeKind.CREATE, ChangeKind.UPDATE}:
                 continue
-            if change.kind is ChangeKind.CREATE:
-                if dry_run:
-                    outcomes.append(outcome(change, "create", {"dry_run": True}))
-                    continue
-                if change.resource_type == "record_type":
-                    self._vault_apply_record_type_reject()
-                if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
-                    keeper_uid = self._vault_add_shared_folder(change.after or {})
-                    membership = self._vault_apply_shared_folder_membership_update(
-                        keeper_uid,
-                        before_members=[],
-                        after_members=change.after.get("members") if change.after else None,
-                    )
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                ck_uid = _checkpoint_uid(change)
+                if (
+                    checkpoint
+                    and not dry_run
+                    and ck_uid
+                    and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE)
+                    and checkpoint.is_applied(ck_uid)
+                ):
+                    LOGGER.info("apply checkpoint: skipping vault uid_ref=%s", ck_uid)
                     outcomes.append(
                         outcome(
-                            change,
-                            "create",
-                            {"marker_written": False, **membership},
-                            keeper_uid=keeper_uid,
-                        )
-                    )
-                    if checkpoint and ck_uid:
-                        checkpoint.mark_applied(ck_uid, "create")
-                    continue
-                if _is_keeper_fill_change(change):
-                    keeper_uid = self._vault_apply_keeper_fill_create(change.after or {})
-                    outcomes.append(
-                        outcome(change, "create", {"marker_written": False}, keeper_uid=keeper_uid)
-                    )
-                    if checkpoint and ck_uid:
-                        checkpoint.mark_applied(ck_uid, "create")
-                    continue
-                keeper_uid = self._vault_add_login_record(change.after or {})
-                marker = encode_marker(
-                    uid_ref=change.uid_ref or change.title,
-                    manifest=plan.manifest_name,
-                    resource_type=change.resource_type,
-                    last_applied_at=now,
-                )
-                self._write_marker(keeper_uid, marker)
-                outcomes.append(
-                    outcome(change, "create", {"marker_written": True}, keeper_uid=keeper_uid)
-                )
-                if checkpoint and ck_uid:
-                    checkpoint.mark_applied(ck_uid, "create")
-            elif change.kind is ChangeKind.UPDATE:
-                keeper_uid = change.keeper_uid or ""
-                if not keeper_uid:
-                    outcomes.append(
-                        outcome(
-                            change,
-                            "update",
-                            {"skipped": True, "reason": "no keeper_uid on update change"},
+                            change, change.kind.value, {"checkpoint_skipped": True}, uid_ref=ck_uid
                         )
                     )
                     continue
-                if dry_run:
-                    outcomes.append(
-                        outcome(change, "update", {"dry_run": True}, keeper_uid=keeper_uid)
-                    )
-                    continue
-                if change.resource_type == "record_type":
-                    self._vault_apply_record_type_reject()
-                patch = dict(change.after or {})
-                if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
-                    membership = self._vault_apply_shared_folder_membership_update(
-                        keeper_uid,
-                        before_members=change.before.get("members"),
-                        after_members=patch.get("members"),
-                    )
-                    default_permissions_updated = (
-                        self._vault_apply_shared_folder_permissions_update(
+                if change.kind is ChangeKind.CREATE:
+                    if dry_run:
+                        outcomes.append(outcome(change, "create", {"dry_run": True}))
+                        continue
+                    if change.resource_type == "record_type":
+                        self._vault_apply_record_type_reject()
+                    if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
+                        keeper_uid = self._vault_add_shared_folder(change.after or {})
+                        membership = self._vault_apply_shared_folder_membership_update(
                             keeper_uid,
-                            patch.get("permissions"),
+                            before_members=[],
+                            after_members=change.after.get("members") if change.after else None,
                         )
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "create",
+                                {"marker_written": False, **membership},
+                                keeper_uid=keeper_uid,
+                            )
+                        )
+                        if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                            checkpoint.mark_applied(ck_uid, "create")
+                        continue
+                    if _is_keeper_fill_change(change):
+                        keeper_uid = self._vault_apply_keeper_fill_create(change.after or {})
+                        outcomes.append(
+                            outcome(
+                                change, "create", {"marker_written": False}, keeper_uid=keeper_uid
+                            )
+                        )
+                        if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                            checkpoint.mark_applied(ck_uid, "create")
+                        continue
+                    keeper_uid = self._vault_add_login_record(change.after or {})
+                    marker = encode_marker(
+                        uid_ref=change.uid_ref or change.title,
+                        manifest=plan.manifest_name,
+                        resource_type=change.resource_type,
+                        last_applied_at=now,
                     )
-                    if patch.get("title") not in (None, ""):
-                        self._run_cmd(["rndir", "-n", str(patch["title"]), keeper_uid])
+                    self._write_marker(keeper_uid, marker)
+                    outcomes.append(
+                        outcome(change, "create", {"marker_written": True}, keeper_uid=keeper_uid)
+                    )
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        checkpoint.mark_applied(ck_uid, "create")
+                elif change.kind is ChangeKind.UPDATE:
+                    keeper_uid = change.keeper_uid or ""
+                    if not keeper_uid:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "update",
+                                {"skipped": True, "reason": "no keeper_uid on update change"},
+                            )
+                        )
+                        continue
+                    if dry_run:
+                        outcomes.append(
+                            outcome(change, "update", {"dry_run": True}, keeper_uid=keeper_uid)
+                        )
+                        continue
+                    if change.resource_type == "record_type":
+                        self._vault_apply_record_type_reject()
+                    patch = dict(change.after or {})
+                    if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
+                        membership = self._vault_apply_shared_folder_membership_update(
+                            keeper_uid,
+                            before_members=change.before.get("members"),
+                            after_members=patch.get("members"),
+                        )
+                        default_permissions_updated = (
+                            self._vault_apply_shared_folder_permissions_update(
+                                keeper_uid,
+                                patch.get("permissions"),
+                            )
+                        )
+                        if patch.get("title") not in (None, ""):
+                            self._run_cmd(["rndir", "-n", str(patch["title"]), keeper_uid])
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "update",
+                                {
+                                    "marker_written": False,
+                                    "record_updated": bool(patch),
+                                    **membership,
+                                    "default_permissions_updated": default_permissions_updated,
+                                },
+                                keeper_uid=keeper_uid,
+                            )
+                        )
+                        if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                            checkpoint.mark_applied(ck_uid, "update")
+                        continue
+                    if _is_keeper_fill_change(change):
+                        self._vault_apply_keeper_fill_update(keeper_uid, patch)
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "update",
+                                {"marker_written": False, "record_updated": bool(patch)},
+                                keeper_uid=keeper_uid,
+                            )
+                        )
+                        if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                            checkpoint.mark_applied(ck_uid, "update")
+                        continue
+                    if patch:
+                        self._vault_apply_login_body_update(keeper_uid, patch)
+                    marker = encode_marker(
+                        uid_ref=change.uid_ref or change.title,
+                        manifest=plan.manifest_name,
+                        resource_type=change.resource_type,
+                        last_applied_at=now,
+                    )
+                    self._write_marker(keeper_uid, marker)
                     outcomes.append(
                         outcome(
                             change,
                             "update",
-                            {
-                                "marker_written": False,
-                                "record_updated": bool(patch),
-                                **membership,
-                                "default_permissions_updated": default_permissions_updated,
-                            },
+                            {"marker_written": True, "record_updated": bool(patch)},
                             keeper_uid=keeper_uid,
                         )
                     )
-                    if checkpoint and ck_uid:
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
                         checkpoint.mark_applied(ck_uid, "update")
-                    continue
-                if _is_keeper_fill_change(change):
-                    self._vault_apply_keeper_fill_update(keeper_uid, patch)
-                    outcomes.append(
-                        outcome(
-                            change,
-                            "update",
-                            {"marker_written": False, "record_updated": bool(patch)},
-                            keeper_uid=keeper_uid,
-                        )
-                    )
-                    if checkpoint and ck_uid:
-                        checkpoint.mark_applied(ck_uid, "update")
-                    continue
-                if patch:
-                    self._vault_apply_login_body_update(keeper_uid, patch)
-                marker = encode_marker(
-                    uid_ref=change.uid_ref or change.title,
-                    manifest=plan.manifest_name,
-                    resource_type=change.resource_type,
-                    last_applied_at=now,
-                )
-                self._write_marker(keeper_uid, marker)
-                outcomes.append(
-                    outcome(
-                        change,
-                        "update",
-                        {"marker_written": True, "record_updated": bool(patch)},
-                        keeper_uid=keeper_uid,
-                    )
-                )
-                if checkpoint and ck_uid:
-                    checkpoint.mark_applied(ck_uid, "update")
 
         for change in plan.deletes:
-            ck_uid = _checkpoint_uid(change)
-            if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
-                LOGGER.info("apply checkpoint: skipping vault delete uid_ref=%s", ck_uid)
-                outcomes.append(
-                    outcome(change, "delete", {"checkpoint_skipped": True}, uid_ref=ck_uid)
-                )
-                continue
-            if not change.keeper_uid:
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
-                        {
-                            "skipped": True,
-                            "reason": "no keeper_uid on delete change",
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                ck_uid = _checkpoint_uid(change)
+                if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
+                    LOGGER.info("apply checkpoint: skipping vault delete uid_ref=%s", ck_uid)
+                    outcomes.append(
+                        outcome(change, "delete", {"checkpoint_skipped": True}, uid_ref=ck_uid)
+                    )
+                    continue
+                if not change.keeper_uid:
+                    outcomes.append(
+                        outcome(
+                            change,
+                            "delete",
+                            {
+                                "skipped": True,
+                                "reason": "no keeper_uid on delete change",
+                                "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
+                            },
+                        )
+                    )
+                    continue
+                if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
+                    if getattr(plan, "allow_delete", False) is not True:
+                        raise CapabilityError.from_command(
+                            family="keeper-vault.v1",
+                            reason="shared_folder delete requires --allow-delete",
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="rerun plan/apply with --allow-delete before deleting shared folders",
+                        )
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {
+                                    "dry_run": True,
+                                    "keeper_uid": change.keeper_uid,
+                                    "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
+                                },
+                                keeper_uid=change.keeper_uid,
+                            )
+                        )
+                        continue
+                    self._delete_folder(path_or_uid=change.keeper_uid)
+                    del_outcome = ApplyOutcome(
+                        uid_ref=change.uid_ref or "",
+                        keeper_uid=change.keeper_uid,
+                        action="delete",
+                        details={
+                            "keeper_uid": change.keeper_uid,
+                            "removed": True,
                             "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
                         },
                     )
-                )
-                continue
-            if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
-                if getattr(plan, "allow_delete", False) is not True:
-                    raise CapabilityError.from_command(
-                        family="keeper-vault.v1",
-                        reason="shared_folder delete requires --allow-delete",
-                        uid_ref=change.uid_ref,
-                        resource_type=change.resource_type,
-                        next_action="rerun plan/apply with --allow-delete before deleting shared folders",
-                    )
+                    outcomes.append(del_outcome)
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        checkpoint.mark_applied(ck_uid, "delete")
+                    continue
                 if dry_run:
                     outcomes.append(
                         outcome(
@@ -511,49 +575,242 @@ class VaultHandler:
                     },
                 )
                 outcomes.append(del_outcome)
-                self._delete_folder(path_or_uid=change.keeper_uid)
+                try:
+                    self._run_cmd(["rm", "--force", change.keeper_uid])
+                except CapabilityError:
+                    raise
                 del_outcome.details["removed"] = True
-                if checkpoint and ck_uid:
+                if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
                     checkpoint.mark_applied(ck_uid, "delete")
-                continue
-            if dry_run:
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
-                        {
-                            "dry_run": True,
-                            "keeper_uid": change.keeper_uid,
-                            "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
-                        },
-                        keeper_uid=change.keeper_uid,
-                    )
-                )
-                continue
-            del_outcome = ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid,
-                action="delete",
-                details={
-                    "keeper_uid": change.keeper_uid,
-                    "removed": False,
-                    "warning": "dependency checks are enforced by Keeper CLI/server, not client-side",
-                },
-            )
-            outcomes.append(del_outcome)
-            try:
-                self._run_cmd(["rm", "--force", change.keeper_uid])
-            except CapabilityError:
-                raise
-            del_outcome.details["removed"] = True
-            if checkpoint and ck_uid:
-                checkpoint.mark_applied(ck_uid, "delete")
 
         for change in plan.conflicts:
             outcomes.append(reason_conflict_outcome(change))
         for change in plan.noops:
             outcomes.append(noop_outcome(change, {}))
         return outcomes
+
+    def _journal_preobserve(self, change: Any) -> Any:
+        self._journal_prior: Any = None
+        if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
+            params, api = self._journal_shared_folder_authority()
+            self._journal_shared_folder_uids = frozenset(params.shared_folder_cache)
+            self._journal_shared_folder_parent = self._vault_shared_folder_create_parent(params)
+            if change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
+                self._journal_prior = self._journal_shared_folder_read(
+                    params, api, change.keeper_uid
+                )
+                if change.kind is ChangeKind.DELETE:
+                    if not self._journal_allow_delete:
+                        raise CapabilityError(reason="shared_folder delete requires --allow-delete")
+                    self._verify_folder_empty_before_delete(change.keeper_uid)
+            return
+        if change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
+            rows = self.discover_marker_records()
+            matches = [r for r in rows if r.keeper_uid == change.keeper_uid]
+            if len(matches) != 1:
+                raise CapabilityError(reason="vault journal target lacks fresh scoped ownership")
+            row = matches[0]
+            if (
+                not row.marker
+                or row.marker.get("uid_ref") != change.uid_ref
+                or row.marker.get("manifest") != self._journal_manifest_name
+            ):
+                raise CapabilityError(reason="vault journal target ownership mismatch")
+            self._journal_prior = row
+
+    def _observe_journal_row(self, change: Any, result: Any) -> Any:
+        if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
+            return self._observe_journal_shared_folder(change, result)
+        rows = self.discover_marker_records()
+        session = _pilot_session(self)
+        uid = result.keeper_uid or change.keeper_uid or ""
+        matches = [r for r in rows if r.keeper_uid == uid]
+        prior = getattr(self, "_journal_prior", None)
+        if change.kind is ChangeKind.DELETE:
+            owned = bool(prior and prior.keeper_uid == uid)
+            desired = not matches
+        else:
+            row = matches[0] if len(matches) == 1 else None
+            owned = bool(
+                row
+                and row.folder_uid == self._get_folder_uid()
+                and row.marker
+                and row.marker.get("uid_ref") == change.uid_ref
+                and row.marker.get("manifest") == self._journal_manifest_name
+            )
+            from keeper_manifest.core.diff import _compute_diff_fields_for_resource
+
+            payload = dict(change.after or {})
+            desired = bool(
+                row
+                and row.title == payload.get("title", row.title)
+                and row.resource_type == payload.get("type", change.resource_type)
+                and not _compute_diff_fields_for_resource(
+                    resource_type=change.resource_type,
+                    live=row,
+                    payload=payload,
+                    vault_login_diff=True,
+                    uid_ref=change.uid_ref or "",
+                )
+            )
+        from dataclasses import replace
+
+        result = replace(result, keeper_uid=uid)
+        return _pilot_observation(session, change, result, rows, owned=owned, desired=desired)
+
+    def _journal_shared_folder_authority(self, *, absent_owned_uid: str = "") -> tuple[Any, Any]:
+        """Hydrate native caches; a sidecar or a successful write is not authority."""
+
+        def read() -> tuple[Any, Any]:
+            params = self._get_keeper_params()
+            api = keeper_api_module()
+            api.sync_down(params)
+            folders = getattr(params, "folder_cache", None)
+            shared = getattr(params, "shared_folder_cache", None)
+            scope = self._get_folder_uid()
+            if (
+                not isinstance(folders, Mapping)
+                or not isinstance(shared, Mapping)
+                or not callable(getattr(api, "get_shared_folder", None))
+                or not (
+                    (
+                        scope in folders
+                        and getattr(folders[scope], "type", None)
+                        in {"/", "user_folder", "shared_folder", "shared_folder_folder"}
+                    )
+                    or (scope == absent_owned_uid and scope not in folders and scope not in shared)
+                )
+            ):
+                raise CapabilityError(reason="shared-folder native scoped authority unavailable")
+            return params, api
+
+        try:
+            return self._with_keeper_session_refresh(read)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError(
+                reason="shared-folder native scoped authority unavailable"
+            ) from exc
+
+    def _journal_shared_folder_read(self, params: Any, api: Any, uid: str) -> dict[str, Any]:
+        import base64
+
+        cached = params.shared_folder_cache.get(uid)
+        node = params.folder_cache.get(uid)
+        try:
+            native = api.get_shared_folder(params, uid)
+        except Exception as exc:
+            raise CapabilityError(
+                reason="shared-folder native defaults/member authority unavailable"
+            ) from exc
+        account = getattr(params, "account_uid_bytes", None)
+        account_uid = (
+            base64.urlsafe_b64encode(account).rstrip(b"=").decode()
+            if isinstance(account, bytes) and account
+            else ""
+        )
+        owner_uid = cached.get("owner_account_uid") if isinstance(cached, Mapping) else None
+        owner_name = cached.get("owner_username") if isinstance(cached, Mapping) else None
+        username = str(getattr(params, "user", "") or "").casefold()
+        owned = (
+            owner_uid == account_uid
+            if owner_uid and account_uid
+            else bool(username and owner_name and str(owner_name).casefold() == username)
+        )
+        if (
+            not native
+            or not isinstance(cached, Mapping)
+            or cached.get("shared_folder_uid") != uid
+            or native.shared_folder_uid != uid
+            or getattr(node, "uid", None) != uid
+            or getattr(node, "type", None) != "shared_folder"
+            or (getattr(node, "parent_uid", None) or "") != self._journal_shared_folder_parent
+            or not owned
+            or any(
+                type(getattr(native, key, None)) is not bool
+                for key in (
+                    "default_manage_records",
+                    "default_manage_users",
+                    "default_can_edit",
+                    "default_can_share",
+                )
+            )
+            or not isinstance(native.users, list)
+            or any(
+                not isinstance(user, Mapping)
+                or not user.get("username")
+                or any(
+                    type(user.get(key)) is not bool for key in ("manage_records", "manage_users")
+                )
+                for user in native.users
+            )
+        ):
+            raise CapabilityError(
+                reason="shared-folder native exact UID/parent/ownership/ACL proof unavailable"
+            )
+        return {
+            "uid": uid,
+            "title": native.name,
+            "manage_records": native.default_manage_records,
+            "manage_users": native.default_manage_users,
+            "users": [dict(user) for user in native.users],
+        }
+
+    def _observe_journal_shared_folder(self, change: Any, result: Any) -> Any:
+        from dataclasses import replace
+
+        uid = result.keeper_uid or change.keeper_uid or ""
+        prior = self._journal_prior
+        params, api = self._journal_shared_folder_authority(
+            absent_owned_uid=uid
+            if change.kind is ChangeKind.DELETE and prior and prior["uid"] == uid
+            else ""
+        )
+        if change.kind is ChangeKind.DELETE:
+            rows = []
+            owned = bool(prior and prior["uid"] == uid)
+            desired = uid not in params.folder_cache and uid not in params.shared_folder_cache
+        else:
+            row = self._journal_shared_folder_read(params, api, uid)
+            rows = [row]
+            owned = bool(
+                uid
+                and (
+                    uid not in self._journal_shared_folder_uids
+                    if change.kind is ChangeKind.CREATE
+                    else prior and prior["uid"] == uid
+                )
+            )
+            after = change.after or {}
+            desired = row["title"] == after.get("title", row["title"])
+            if isinstance(after.get("permissions"), Mapping):
+                desired = desired and (
+                    row["manage_records"],
+                    row["manage_users"],
+                ) == self._shared_folder_permissions(after["permissions"])
+            if isinstance(after.get("members"), list):
+                wanted = self._shared_folder_members_by_email(after["members"])
+                before = self._shared_folder_members_by_email((change.before or {}).get("members"))
+                for email, member in wanted.items():
+                    matches = [u for u in row["users"] if str(u["username"]).casefold() == email]
+                    desired = (
+                        desired
+                        and len(matches) == 1
+                        and (matches[0]["manage_records"], matches[0]["manage_users"])
+                        == self._shared_folder_role_permissions(member["permission"])
+                    )
+                desired = desired and not any(
+                    str(u["username"]).casefold() in set(before) - set(wanted) for u in row["users"]
+                )
+        return _pilot_observation(
+            _pilot_session(self),
+            change,
+            replace(result, keeper_uid=uid),
+            rows,
+            owned=owned,
+            desired=desired,
+        )
 
     def vault_guard_shared_folder_membership_removals(self, plan: Plan) -> None:
         removed_count = 0
@@ -875,6 +1132,8 @@ class VaultHandler:
                 next_action=_INSTALL_COMMANDER_NEXT_ACTION,
             ) from exc
 
+        known_secrets: set[str] = extract_structured_secrets(patch)
+
         def run_edit() -> None:
             params = self._get_keeper_params()
             api.sync_down(params)
@@ -910,7 +1169,9 @@ class VaultHandler:
                 )
             raw_str = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
             existing = json.loads(raw_str or "{}")
+            known_secrets.update(extract_structured_secrets(existing))
             merged = self._patch_login_record_data(existing, patch)
+            known_secrets.update(extract_structured_secrets(merged))
             if merged == existing:
                 return
             buf_out = io.StringIO()
@@ -924,7 +1185,11 @@ class VaultHandler:
                     return_result=return_result,
                 )
             if not return_result.get("update_record_v3"):
-                err_tail = (buf_err.getvalue() or "").strip()
+                err_tail = redact_command_output(
+                    None,
+                    (buf_err.getvalue() or "").strip(),
+                    extra_secrets=known_secrets,
+                )
                 reason = (
                     "vault update: RecordEditCommand returned without applying a v3 update "
                     "(Commander may have logged an error and exited)"
@@ -941,15 +1206,19 @@ class VaultHandler:
                     ),
                 )
 
-        @translates_commander_errors(
-            action_name="vault_apply_login_body_update",
-            command="record-update",
-            next_action="inspect Commander stderr/stdout and the manifest patch fields, then retry",
-        )
-        def _execute_update() -> Any:
-            return self._with_keeper_session_refresh(run_edit)
-
-        _execute_update()
+        try:
+            self._with_keeper_session_refresh(run_edit)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            clean_msg = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+            raise CapabilityError.from_command(
+                action="vault_apply_login_body_update",
+                command="record-update",
+                exc=exc,
+                reason=f"vault_apply_login_body_update failed: {type(exc).__name__}: {clean_msg}",
+                next_action="inspect Commander stderr/stdout and the manifest patch fields, then retry",
+            ) from exc
 
     def vault_add_login_record(self, after: dict[str, Any]) -> str:
         """Create a vault typed record in the configured shared folder (in-process)."""
@@ -973,6 +1242,7 @@ class VaultHandler:
         notes = after.get("notes")
         if isinstance(notes, str) and notes.strip():
             record_data["notes"] = notes
+        known_secrets = extract_structured_secrets(after) | extract_structured_secrets(record_data)
 
         def _run_add() -> Any:
             params = self._get_keeper_params()
@@ -988,15 +1258,19 @@ class VaultHandler:
                     labels=after.get("labels"),
                 )
 
-        @translates_commander_errors(
-            action_name="vault_add_login_record",
-            command="record-add",
-            next_action="verify folder permissions and login session, then retry",
-        )
-        def _execute_add_login() -> Any:
-            return self._with_keeper_session_refresh(_run_add)
-
-        uid = _execute_add_login()
+        try:
+            uid = self._with_keeper_session_refresh(_run_add)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            clean_msg = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+            raise CapabilityError.from_command(
+                action="vault_add_login_record",
+                command="record-add",
+                exc=exc,
+                reason=f"vault_add_login_record failed: {type(exc).__name__}: {clean_msg}",
+                next_action="verify folder permissions and login session, then retry",
+            ) from exc
 
         uid_str = ""
         if isinstance(uid, str):
@@ -1558,7 +1832,235 @@ class VaultHandler:
     ) -> str:
         return self.convert_records_to_v3(record_uids, folder_uid=folder_uid)
 
+    def convert_folder_to_nsf(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> str:
+        """Convert a Classic folder subtree to Nested Share Folders via ``nsf-convert-folder`` (18.1.11+)."""
+        from keeper_manifest.providers.commander_version import (  # noqa: PLC0415
+            supports_nsf_convert_folder,
+        )
+
+        if not supports_nsf_convert_folder():
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason=(
+                    "nsf-convert-folder requires keepercommander 18.1.11+ with "
+                    "NestedShareFolderConvertCommand"
+                ),
+                next_action="upgrade keepercommander to 18.1.11+ before running nsf-convert-folder",
+            )
+        source_val = str(source or "").strip()
+        if not source_val:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason="nsf-convert-folder requires a Classic folder UID, title, or path",
+                next_action="supply a Classic folder UID, title, or path to convert",
+            )
+        effective_force = (not dry_run and not retry) if force is None else bool(force)
+        if retry and effective_force:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason="--retry cannot be combined with --force in nsf-convert-folder",
+                next_action="run nsf-convert-folder with either --retry or --force, not both",
+            )
+        cmd = ["nsf-convert-folder"]
+        if effective_force:
+            cmd.append("--force")
+        if dry_run:
+            cmd.append("--dry-run")
+        if retry:
+            cmd.append("--retry")
+        if folder_uid:
+            cmd += ["--folder", str(folder_uid)]
+        cmd.append(source_val)
+        return self._run_cmd(cmd)
+
+    def nsf_convert_folder(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> str:
+        return self.convert_folder_to_nsf(
+            source,
+            folder_uid=folder_uid,
+            dry_run=dry_run,
+            force=force,
+            retry=retry,
+        )
+
+    def _verify_folder_empty_before_delete(self, path_or_uid: str) -> None:
+        """Ensure target folder exists in hydrated caches and has zero records/subfolders."""
+        target_label = str(path_or_uid or "").strip()
+        if not target_label:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="rmdir -f",
+                reason="refusing forced folder delete: empty folder identifier",
+                next_action="supply a valid folder UID or path before deleting",
+            )
+
+        def _load_hydrated_params() -> Any:
+            params = self._get_keeper_params()
+            _ensure_vault_session_synced(params)
+            return params
+
+        try:
+            params = self._with_keeper_session_refresh(_load_hydrated_params)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="rmdir -f",
+                exc=exc,
+                reason=(
+                    f"refusing forced folder delete for {target_label!r}: "
+                    f"could not verify live folder contents ({type(exc).__name__}: {exc})"
+                ),
+                next_action="verify Commander login and vault sync before deleting folders",
+            ) from exc
+
+        folder_cache = getattr(params, "folder_cache", None)
+        shared_folder_cache = getattr(params, "shared_folder_cache", None)
+        subfolder_record_cache = getattr(params, "subfolder_record_cache", None)
+        if not isinstance(folder_cache, Mapping):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="rmdir -f",
+                reason=(
+                    f"refusing forced folder delete for {target_label!r}: "
+                    "live folder_cache is unavailable to verify folder emptiness"
+                ),
+                next_action="sync the Commander vault session and verify the folder is empty first",
+            )
+
+        target_uid: str | None = None
+        if target_label in folder_cache or (
+            isinstance(shared_folder_cache, Mapping) and target_label in shared_folder_cache
+        ):
+            target_uid = target_label
+        else:
+            try:
+                get_folder_uids = keeper_subfolder_module().get_folder_uids
+                resolved = sorted(uid for uid in get_folder_uids(params, target_label) if uid)
+            except Exception as exc:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="rmdir -f",
+                    exc=exc,
+                    reason=(
+                        f"refusing forced folder delete for {target_label!r}: "
+                        f"could not resolve folder in live cache ({type(exc).__name__}: {exc})"
+                    ),
+                    next_action="verify the folder UID/path in Commander before deleting",
+                ) from exc
+            if len(resolved) > 1:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="rmdir -f",
+                    reason=(
+                        f"refusing forced folder delete for {target_label!r}: "
+                        f"path resolves to multiple folders ({resolved})"
+                    ),
+                    next_action="delete by explicit folder UID instead of an ambiguous path",
+                )
+            if len(resolved) == 1:
+                target_uid = str(resolved[0])
+
+        if not target_uid:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="rmdir -f",
+                reason=(
+                    f"refusing forced folder delete for {target_label!r}: "
+                    "target folder was not found in hydrated vault caches"
+                ),
+                next_action="sync the Commander vault session and confirm the folder UID exists",
+            )
+
+        child_subfolders: set[str] = set()
+        folder_node = folder_cache.get(target_uid)
+        raw_subfolders = (
+            getattr(folder_node, "subfolders", None) if folder_node is not None else None
+        )
+        if isinstance(raw_subfolders, Mapping):
+            child_subfolders.update(str(uid) for uid in raw_subfolders if uid)
+        elif isinstance(raw_subfolders, list | tuple | set | frozenset):
+            child_subfolders.update(str(uid) for uid in raw_subfolders if uid)
+        for uid, node in folder_cache.items():
+            if getattr(node, "parent_uid", None) == target_uid and uid:
+                child_subfolders.add(str(uid))
+
+        if child_subfolders:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="rmdir -f",
+                reason=(
+                    f"refusing forced folder delete for {target_uid!r}: "
+                    f"folder is non-empty ({len(child_subfolders)} child subfolder(s) present)"
+                ),
+                next_action="remove or relocate child subfolders before deleting the folder",
+            )
+
+        has_subfolder_records = isinstance(subfolder_record_cache, Mapping)
+        has_shared_records = (
+            isinstance(shared_folder_cache, Mapping)
+            and isinstance(shared_folder_cache.get(target_uid), Mapping)
+            and "records" in shared_folder_cache[target_uid]
+        )
+        if not has_subfolder_records and not has_shared_records:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="rmdir -f",
+                reason=(
+                    f"refusing forced folder delete for {target_uid!r}: "
+                    "live record membership cache is unavailable to verify folder emptiness"
+                ),
+                next_action="sync the Commander vault session and verify zero records remain",
+            )
+
+        record_uids: set[str] = set()
+        if isinstance(subfolder_record_cache, Mapping):
+            for rec_uid in subfolder_record_cache.get(target_uid) or ():
+                if rec_uid:
+                    record_uids.add(str(rec_uid))
+        if isinstance(shared_folder_cache, Mapping):
+            sf_entry = shared_folder_cache.get(target_uid)
+            if isinstance(sf_entry, Mapping):
+                for rec_item in sf_entry.get("records") or ():
+                    if isinstance(rec_item, Mapping):
+                        r_uid = rec_item.get("record_uid") or rec_item.get("uid")
+                        if r_uid:
+                            record_uids.add(str(r_uid))
+                    elif rec_item:
+                        record_uids.add(str(rec_item))
+
+        if record_uids:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="rmdir -f",
+                reason=(
+                    f"refusing forced folder delete for {target_uid!r}: "
+                    f"folder is non-empty ({len(record_uids)} record(s) present)"
+                ),
+                next_action="delete or unlink all records in the folder before deleting it",
+            )
+
     def delete_folder(self, *, path_or_uid: str) -> None:
+        self._verify_folder_empty_before_delete(path_or_uid)
         self._run_cmd(["rmdir", "-f", path_or_uid])
 
     def resolve_folder_uid_by_path(self, path: str) -> str:

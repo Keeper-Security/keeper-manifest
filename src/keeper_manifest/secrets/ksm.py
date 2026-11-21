@@ -60,6 +60,7 @@ inputs.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -70,6 +71,7 @@ from urllib.parse import parse_qs, urlparse
 
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.field_names import field_name_matches
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 
 KSM_CONFIG_ENV = "KEEPER_MANIFEST_KSM_CONFIG"
 """Primary env var an operator sets to point the SDK at a KSM app config.
@@ -97,6 +99,66 @@ ad-hoc runs.
 
 DEFAULT_CLIENT_FIRST_ACCESS_EXPIRES_IN_MIN = 60
 """Commander ``secrets-manager client add`` default first-access timeout."""
+
+
+def _decode_inline_ksm_json(raw: str) -> list[Any]:
+    """Best-effort decode of inline JSON or base64-encoded JSON KSM config values."""
+    import base64  # noqa: PLC0415
+
+    decoded: list[Any] = []
+    text = raw.strip()
+    if not text:
+        return decoded
+    try:
+        decoded.append(json.loads(text))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        padded = text + ("=" * (-len(text) % 4))
+        b64_text = base64.b64decode(padded, validate=False).decode("utf-8")
+        decoded.append(json.loads(b64_text))
+    except Exception:  # noqa: BLE001
+        pass
+    return decoded
+
+
+def _ksm_known_secrets(config_path: str | os.PathLike[str] | None = None) -> set[str]:
+    """Collect structural secret values from KSM config file/env for diagnostic scrubbing."""
+    secrets: set[str] = set()
+    candidates: list[Path] = []
+    if config_path:
+        candidates.append(Path(config_path).expanduser())
+    for env_name in (KSM_CONFIG_ENV, "KSM_CONFIG", "KSM_CONFIG_BASE64"):
+        env_val = os.environ.get(env_name)
+        if not env_val:
+            continue
+        maybe_path = Path(env_val).expanduser()
+        try:
+            is_file = maybe_path.is_file()
+        except OSError:
+            is_file = False
+        if is_file:
+            candidates.append(maybe_path)
+        else:
+            secrets.add(env_val)
+            for inline_obj in _decode_inline_ksm_json(env_val):
+                secrets.update(extract_structured_secrets(inline_obj))
+    if not config_path:
+        for probe in DEFAULT_CONFIG_PROBES:
+            probe_path = Path(probe).expanduser()
+            try:
+                if probe_path.is_file():
+                    candidates.append(probe_path)
+            except OSError:
+                continue
+    for path in candidates:
+        try:
+            raw = path.read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            continue
+        secrets.update(extract_structured_secrets(parsed))
+    return secrets
 
 
 def _resolve_config_path(config_path: str | os.PathLike[str] | None) -> Path:
@@ -364,6 +426,9 @@ class KsmSecretStore:
             self._resolved_config_path = _resolve_config_path(self._explicit_config_path)
         return self._resolved_config_path
 
+    def _known_config_secrets(self) -> set[str]:
+        return _ksm_known_secrets(self._resolved_config_path or self._explicit_config_path)
+
     def client(self) -> Any:
         """Return the cached :class:`SecretsManager` instance.
 
@@ -372,9 +437,21 @@ class KsmSecretStore:
         """
         if self._client is None:
             ksm_core, FileKeyValueStorage = _import_ksm_core()
-            self._client = ksm_core.SecretsManager(
-                config=FileKeyValueStorage(str(self.config_path))
-            )
+            cfg = self.config_path
+            try:
+                self._client = ksm_core.SecretsManager(config=FileKeyValueStorage(str(cfg)))
+            except CapabilityError:
+                raise
+            except Exception as exc:
+                clean = redact_command_output(
+                    None,
+                    str(exc),
+                    extra_secrets=self._known_config_secrets(),
+                )
+                raise CapabilityError(
+                    reason=f"KSM client initialization failed: {type(exc).__name__}: {clean}",
+                    next_action="verify the KSM client configuration JSON and file permissions",
+                ) from exc
         return self._client
 
     def get_record(self, uid: str) -> Any:
@@ -385,11 +462,44 @@ class KsmSecretStore:
         next-action - most "no record" errors are config-mismatch bugs
         the operator can fix in 30 seconds.
         """
-        records = self.client().get_secrets([uid])
-        if not records:
+        return self.get_records([uid])[uid]
+
+    def get_records(self, uids: Sequence[str]) -> dict[str, Any]:
+        """Fetch one bounded UID-keyed batch without retaining decrypted records."""
+        requested = list(dict.fromkeys(uids))
+        if len(requested) > 100_000 or any(not uid for uid in requested):
+            raise CapabilityError(
+                reason="KSM record batch exceeds the record budget or has an empty UID"
+            )
+        if not requested:
+            return {}
+        try:
+            records = self.client().get_secrets(requested)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            clean = redact_command_output(
+                None,
+                str(exc),
+                extra_secrets=self._known_config_secrets(),
+            )
+            raise CapabilityError(
+                reason=f"KSM record fetch failed: {type(exc).__name__}: {clean}",
+                next_action="check KSM config, network connectivity, and shared-folder permissions",
+            ) from exc
+        by_uid: dict[str, Any] = {}
+        expected = set(requested)
+        for record in records or []:
+            identity = getattr(record, "uid", None)
+            if not isinstance(identity, str) or identity not in expected:
+                raise CapabilityError(reason="KSM response contains an unrequested record identity")
+            if identity in by_uid:
+                raise CapabilityError(reason="KSM response contains a duplicate record identity")
+            by_uid[identity] = record
+        if set(by_uid) != expected:
             raise CapabilityError(
                 reason=(
-                    f"KSM record {uid[:6]}... not visible to client at {self.config_path} "
+                    "KSM response missing requested records "
                     "(wrong KSM application or no shared-folder grant)"
                 ),
                 next_action=(
@@ -397,7 +507,7 @@ class KsmSecretStore:
                     "point KEEPER_MANIFEST_KSM_CONFIG at the application that does"
                 ),
             )
-        return records[0]
+        return by_uid
 
     def field(
         self,
@@ -415,15 +525,39 @@ class KsmSecretStore:
         either the typed or the custom block.
         """
         record = self.get_record(uid)
-        if label is None:
-            return record.field(field_type, single=single)
-        for source in (record.dict.get("fields", []), record.dict.get("custom", [])):
-            for entry in source or []:
-                if field_name_matches(entry.get("type"), field_type) and field_name_matches(
-                    entry.get("label"), label
-                ):
-                    values = entry.get("value") or []
-                    return (values[0] if values else None) if single else values
+        return self._field_from_record(record, field_type, label=label, single=single)
+
+    _field_implementation = field
+
+    def _field_from_record(
+        self, record: Any, field_type: str, *, label: str | None = None, single: bool = True
+    ) -> Any:
+        uid = record.uid
+        try:
+            if label is None:
+                return record.field(field_type, single=single)
+            for source in (record.dict.get("fields", []), record.dict.get("custom", [])):
+                for entry in source or []:
+                    if field_name_matches(entry.get("type"), field_type) and field_name_matches(
+                        entry.get("label"), label
+                    ):
+                        values = entry.get("value") or []
+                        return (values[0] if values else None) if single else values
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            clean = redact_command_output(
+                None,
+                str(exc),
+                extra_secrets=self._known_config_secrets(),
+            )
+            raise CapabilityError(
+                reason=(
+                    f"KSM field read failed for {uid[:6]}... ({field_type!r}): "
+                    f"{type(exc).__name__}: {clean}"
+                ),
+                next_action="verify the KSM record schema and field type/label",
+            ) from exc
         raise CapabilityError(
             reason=(f"KSM record {uid[:6]}... has no field type={field_type!r} label={label!r}"),
             next_action=(
@@ -439,26 +573,39 @@ class KsmSecretStore:
         a record carries the expected fields before attempting a login.
         """
         record = self.get_record(uid)
-        return {
-            "uid_prefix": uid[:6] + "..." if len(uid) > 6 else uid,
-            "title_prefix": (record.title or "")[:8] + "..." if record.title else "(no title)",
-            "fields": [
-                {
-                    "type": entry.get("type"),
-                    "label": entry.get("label") or "",
-                    "has_value": bool(entry.get("value")),
-                }
-                for entry in record.dict.get("fields", [])
-            ],
-            "custom": [
-                {
-                    "type": entry.get("type"),
-                    "label": entry.get("label") or "",
-                    "has_value": bool(entry.get("value")),
-                }
-                for entry in record.dict.get("custom", [])
-            ],
-        }
+        try:
+            return {
+                "uid_prefix": uid[:6] + "..." if len(uid) > 6 else uid,
+                "title_prefix": (record.title or "")[:8] + "..." if record.title else "(no title)",
+                "fields": [
+                    {
+                        "type": entry.get("type"),
+                        "label": entry.get("label") or "",
+                        "has_value": bool(entry.get("value")),
+                    }
+                    for entry in record.dict.get("fields", [])
+                ],
+                "custom": [
+                    {
+                        "type": entry.get("type"),
+                        "label": entry.get("label") or "",
+                        "has_value": bool(entry.get("value")),
+                    }
+                    for entry in record.dict.get("custom", [])
+                ],
+            }
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            clean = redact_command_output(
+                None,
+                str(exc),
+                extra_secrets=self._known_config_secrets(),
+            )
+            raise CapabilityError(
+                reason=f"KSM record describe failed for {uid[:6]}...: {type(exc).__name__}: {clean}",
+                next_action="verify the KSM record format and permissions",
+            ) from exc
 
 
 def load_keeper_login_from_ksm(

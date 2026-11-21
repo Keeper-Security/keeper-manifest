@@ -64,6 +64,7 @@ from keeper_manifest.core.models_keeper_manifest_spec import (
     compute_keeper_manifest_spec_diff,
 )
 from keeper_manifest.core.planner import Plan, build_plan
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander_facade import (
     commander_attr,
     commander_module,
@@ -128,7 +129,7 @@ class LiveSpecRecord:
 
     def as_live_row(self) -> dict[str, Any]:
         """Return the dict shape that ``compute_keeper_manifest_spec_diff`` consumes."""
-        return {
+        row: dict[str, Any] = {
             "uid_ref": self.uid_ref,
             "keeper_uid": self.keeper_uid,
             "title": self.title,
@@ -140,6 +141,9 @@ class LiveSpecRecord:
             "last_synced": self.last_synced,
             "notes": self.notes,
         }
+        if self.marker:
+            row["marker"] = dict(self.marker)
+        return row
 
 
 class SpecRecordBackend(Protocol):
@@ -333,86 +337,184 @@ class KeeperManifestSpecProvider:
         plan = self.plan(manifest, allow_delete=allow_delete)
         return self.apply_plan(plan, dry_run=dry_run)
 
+    def _runtime_context_identity(self) -> Any:
+        from keeper_manifest.core.interfaces import ContextIdentity
+        from keeper_manifest.providers._commander_mixins._shared import (
+            _build_context_identity_for_params,
+        )
+
+        if not isinstance(self._backend, CommanderSpecBackend):
+            return ContextIdentity(provider="mock")
+        return _build_context_identity_for_params(
+            self._backend._params(),
+            provider_id=f"commander:{id(self)}",
+            folder_uid=self._backend._ensure_folder(),
+        )
+
+    def _durable_context_identity(self) -> Any:
+        import base64
+        import hashlib
+
+        from keeper_manifest.core.apply_state import DurableContextIdentity
+
+        if not isinstance(self._backend, CommanderSpecBackend):
+            return DurableContextIdentity(provider="mock")
+        params = self._backend._params()
+        account = getattr(params, "account_uid", None) or getattr(params, "account_uid_bytes", None)
+        if isinstance(account, bytes):
+            account = base64.urlsafe_b64encode(account).decode().rstrip("=")
+        server = str(getattr(getattr(params, "rest_context", None), "server_base", "") or "")
+        runtime = self._runtime_context_identity()
+        return DurableContextIdentity(
+            provider="commander",
+            principal=str(account or ""),
+            tenant_id=runtime.tenant_id,
+            target_mc=runtime.target_mc,
+            folder_uid=self._backend._ensure_folder(),
+            provider_scope=hashlib.sha256(server.encode()).hexdigest() if server else "",
+            account_binding_verified=bool(account and server),
+        )
+
+    def _journal_rows(self) -> Any:
+        if isinstance(self._backend, CommanderSpecBackend):
+            # Verification must bypass the backend's ordinary warm-cache shortcut.
+            keeper_api_module().sync_down(self._backend._params())
+        return self._backend.list_records()
+
+    def _journal_preobserve(self, change: Any) -> Any:
+        self._journal_prior = None
+        if change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
+            matches = [r for r in self._journal_rows() if r.keeper_uid == change.keeper_uid]
+            if (
+                len(matches) != 1
+                or matches[0].uid_ref != change.uid_ref
+                or matches[0].marker.get("manifest") != self._journal_manifest_name
+            ):
+                raise CapabilityError(reason="spec target lacks fresh exact owned UID")
+            self._journal_prior = matches[0]
+
+    def _observe_journal_row(self, change: Any, result: Any) -> Any:
+        from keeper_manifest.providers._commander.provider_helpers import _pilot_observation
+
+        rows = self._journal_rows()
+        matches = [r for r in rows if r.keeper_uid == result.keeper_uid]
+        prior = getattr(self, "_journal_prior", None)
+        if change.kind is ChangeKind.DELETE:
+            owned = bool(prior and prior.keeper_uid == result.keeper_uid)
+            desired = not matches
+        else:
+            row = matches[0] if len(matches) == 1 else None
+            owned = bool(
+                row
+                and row.uid_ref == change.uid_ref
+                and row.marker.get("manifest") == self._journal_manifest_name
+            )
+            desired = bool(
+                row
+                and all(
+                    row.as_live_row().get(k) == v
+                    for k, v in (change.after or {}).items()
+                    if k not in {"uid_ref", "keeper_uid", "last_synced"}
+                )
+                and row.sha256 == canonical_sha256(row.manifest_yaml)
+            )
+        return _pilot_observation(
+            getattr(self, "_apply_run_session", None),
+            change,
+            result,
+            rows,
+            owned=owned,
+            desired=desired,
+        )
+
     def apply_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply a pre-built plan. Lock-gate composition happens *before* this call."""
+        from keeper_manifest.providers._commander.provider_helpers import _pilot_row
+
+        self._journal_manifest_name = plan.manifest_name
         outcomes: list[ApplyOutcome] = []
         now = utc_timestamp()
         manifest_name = plan.manifest_name or KEEPER_MANIFEST_SPEC_FAMILY
 
         for change in plan.ordered():
-            if change.kind is ChangeKind.CREATE:
-                if dry_run:
+            if change.kind not in {ChangeKind.CREATE, ChangeKind.UPDATE}:
+                continue
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                if change.kind is ChangeKind.CREATE:
+                    if dry_run:
+                        outcomes.append(
+                            ApplyOutcome(
+                                uid_ref=change.uid_ref or "",
+                                keeper_uid="",
+                                action="create",
+                                details={"dry_run": True},
+                            )
+                        )
+                        continue
+                    payload = self._payload_for_backend(change.after, manifest_name=manifest_name)
+                    marker = encode_marker(
+                        uid_ref=change.uid_ref or change.title,
+                        manifest=manifest_name,
+                        resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                        last_applied_at=now,
+                    )
+                    payload["__marker__"] = marker
+                    keeper_uid = self._backend.create_record(payload)
                     outcomes.append(
                         ApplyOutcome(
                             uid_ref=change.uid_ref or "",
-                            keeper_uid="",
+                            keeper_uid=keeper_uid,
                             action="create",
-                            details={"dry_run": True},
+                            details={
+                                "marker_written": True,
+                                "marker": serialize_marker(marker),
+                                "sha256": payload.get("sha256"),
+                            },
                         )
                     )
-                    continue
-                payload = self._payload_for_backend(change.after, manifest_name=manifest_name)
-                marker = encode_marker(
-                    uid_ref=change.uid_ref or change.title,
-                    manifest=manifest_name,
-                    resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
-                    last_applied_at=now,
-                )
-                payload["__marker__"] = marker
-                keeper_uid = self._backend.create_record(payload)
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=keeper_uid,
-                        action="create",
-                        details={
-                            "marker_written": True,
-                            "marker": serialize_marker(marker),
-                            "sha256": payload.get("sha256"),
-                        },
-                    )
-                )
-            elif change.kind is ChangeKind.UPDATE:
-                keeper_uid = change.keeper_uid or ""
-                if not keeper_uid:
-                    outcomes.append(
-                        ApplyOutcome(
-                            uid_ref=change.uid_ref or "",
-                            keeper_uid="",
-                            action="update",
-                            details={"skipped": True, "reason": "no keeper_uid on update"},
+                elif change.kind is ChangeKind.UPDATE:
+                    keeper_uid = change.keeper_uid or ""
+                    if not keeper_uid:
+                        outcomes.append(
+                            ApplyOutcome(
+                                uid_ref=change.uid_ref or "",
+                                keeper_uid="",
+                                action="update",
+                                details={"skipped": True, "reason": "no keeper_uid on update"},
+                            )
                         )
+                        continue
+                    if dry_run:
+                        outcomes.append(
+                            ApplyOutcome(
+                                uid_ref=change.uid_ref or "",
+                                keeper_uid=keeper_uid,
+                                action="update",
+                                details={"dry_run": True},
+                            )
+                        )
+                        continue
+                    payload = self._payload_for_backend(change.after, manifest_name=manifest_name)
+                    payload["__marker__"] = encode_marker(
+                        uid_ref=change.uid_ref or change.title,
+                        manifest=manifest_name,
+                        resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+                        last_applied_at=now,
                     )
-                    continue
-                if dry_run:
+                    self._backend.update_record(keeper_uid, payload)
                     outcomes.append(
                         ApplyOutcome(
                             uid_ref=change.uid_ref or "",
                             keeper_uid=keeper_uid,
                             action="update",
-                            details={"dry_run": True},
+                            details={
+                                "record_updated": True,
+                                "sha256": payload.get("sha256"),
+                            },
                         )
                     )
-                    continue
-                payload = self._payload_for_backend(change.after, manifest_name=manifest_name)
-                payload["__marker__"] = encode_marker(
-                    uid_ref=change.uid_ref or change.title,
-                    manifest=manifest_name,
-                    resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
-                    last_applied_at=now,
-                )
-                self._backend.update_record(keeper_uid, payload)
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid=keeper_uid,
-                        action="update",
-                        details={
-                            "record_updated": True,
-                            "sha256": payload.get("sha256"),
-                        },
-                    )
-                )
         for change in plan.noops:
             outcomes.append(
                 ApplyOutcome(
@@ -424,36 +526,39 @@ class KeeperManifestSpecProvider:
             )
 
         for change in plan.deletes:
-            keeper_uid = change.keeper_uid or ""
-            if dry_run:
+            with _pilot_row(
+                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+            ):
+                keeper_uid = change.keeper_uid or ""
+                if dry_run:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid=keeper_uid,
+                            action="delete",
+                            details={"dry_run": True},
+                        )
+                    )
+                    continue
+                if not keeper_uid:
+                    outcomes.append(
+                        ApplyOutcome(
+                            uid_ref=change.uid_ref or "",
+                            keeper_uid="",
+                            action="delete",
+                            details={"skipped": True, "reason": "no keeper_uid on delete"},
+                        )
+                    )
+                    continue
+                self._backend.delete_record(keeper_uid)
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=change.uid_ref or "",
                         keeper_uid=keeper_uid,
                         action="delete",
-                        details={"dry_run": True},
+                        details={"removed": True},
                     )
                 )
-                continue
-            if not keeper_uid:
-                outcomes.append(
-                    ApplyOutcome(
-                        uid_ref=change.uid_ref or "",
-                        keeper_uid="",
-                        action="delete",
-                        details={"skipped": True, "reason": "no keeper_uid on delete"},
-                    )
-                )
-                continue
-            self._backend.delete_record(keeper_uid)
-            outcomes.append(
-                ApplyOutcome(
-                    uid_ref=change.uid_ref or "",
-                    keeper_uid=keeper_uid,
-                    action="delete",
-                    details={"removed": True},
-                )
-            )
 
         for change in plan.conflicts:
             outcomes.append(
@@ -625,6 +730,24 @@ class CommanderSpecBackend:
                 raise
         return self._folder_uid
 
+    def _ensure_vault_ready(self, params: Any) -> None:
+        if (
+            params is None
+            or getattr(params, "_km_vault_synced", False) is True
+            or bool(getattr(params, "subfolder_record_cache", None))
+            or bool(getattr(params, "record_cache", None))
+        ):
+            return
+        has_session = any(
+            bool(getattr(params, attr, None))
+            for attr in ("session_token", "client_key", "data_key", "user")
+        )
+        if not has_session:
+            return
+        api = keeper_api_module()
+        api.sync_down(params)
+        setattr(params, "_km_vault_synced", True)
+
     def _resolve_folder_uid_by_path(self, path: str) -> str:
         self._ensure_commander()
         params = self._params()
@@ -634,6 +757,7 @@ class CommanderSpecBackend:
             get_folder_uids = commander_attr("keepercommander.subfolder", "get_folder_uids")
 
             api.sync_down(params)
+            setattr(params, "_km_vault_synced", True)
             uids = sorted(uid for uid in get_folder_uids(params, path) if uid)
             return str(uids[0]) if uids else None
 
@@ -653,6 +777,7 @@ class CommanderSpecBackend:
         folder_uid = self._ensure_folder()
         params = self._params()
         try:
+            self._ensure_vault_ready(params)
             rows: list[LiveSpecRecord] = []
             for keeper_uid in self._candidate_record_uids(params, folder_uid):
                 record = self._load_cached_record(params, keeper_uid)
@@ -663,8 +788,11 @@ class CommanderSpecBackend:
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001
+            clean_exc = redact_command_output(None, str(exc))
             raise CapabilityError(
-                reason=f"keeper-manifest-spec live discover failed: {type(exc).__name__}: {exc}",
+                reason=(
+                    f"keeper-manifest-spec live discover failed: {type(exc).__name__}: {clean_exc}"
+                ),
                 next_action=(
                     "sync the Commander vault cache, verify the spec folder UID, "
                     "and retry list/plan"
@@ -705,14 +833,9 @@ class CommanderSpecBackend:
         RecordAddCommand = record_add_command_class()
 
         params = self._params()
-        # Ensure the folder cache is fully populated before trying to write.
-        # After in-process login the cache can be sparse; sync_down fixes it.
+        known_secrets = extract_structured_secrets(payload)
         try:
-            _kapi = keeper_api_module()
-            _kapi.sync_down(params)
-        except Exception:  # noqa: BLE001
-            pass
-        try:
+            self._ensure_vault_ready(params)
             uid = RecordAddCommand().execute(
                 params,
                 data=__import__("json").dumps(record_data),
@@ -720,9 +843,12 @@ class CommanderSpecBackend:
                 folder=folder_uid,
                 attach=[],
             )
+        except CapabilityError:
+            raise
         except Exception as exc:  # noqa: BLE001 - upstream raises bare Exception
+            clean_exc = redact_command_output(None, str(exc), extra_secrets=known_secrets)
             raise CapabilityError(
-                reason=f"keeper-manifest-spec record-add failed: {type(exc).__name__}: {exc}",
+                reason=f"keeper-manifest-spec record-add failed: {type(exc).__name__}: {clean_exc}",
                 next_action=(
                     "verify the operator can write to the spec folder, and that the "
                     "configured record_type exists in the tenant"
@@ -745,7 +871,9 @@ class CommanderSpecBackend:
         RecordEditCommand = record_edit_command_class()
 
         params = self._params()
+        known_secrets = extract_structured_secrets(payload)
         try:
+            self._ensure_vault_ready(params)
             return_result: dict[str, Any] = {}
             RecordEditCommand().execute(
                 params,
@@ -766,8 +894,11 @@ class CommanderSpecBackend:
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001
+            clean_exc = redact_command_output(None, str(exc), extra_secrets=known_secrets)
             raise CapabilityError(
-                reason=f"keeper-manifest-spec record-edit failed: {type(exc).__name__}: {exc}",
+                reason=(
+                    f"keeper-manifest-spec record-edit failed: {type(exc).__name__}: {clean_exc}"
+                ),
                 next_action="verify the record UID and that the operator has edit rights",
             ) from exc
 
@@ -783,10 +914,16 @@ class CommanderSpecBackend:
                 next_action="upgrade keepercommander or delete the spec record manually",
             ) from exc
         try:
+            self._ensure_vault_ready(params)
             RecordRemoveCommand().execute(params, records=[keeper_uid], force=True)
+        except CapabilityError:
+            raise
         except Exception as exc:  # noqa: BLE001
+            clean_exc = redact_command_output(None, str(exc))
             raise CapabilityError(
-                reason=f"keeper-manifest-spec record-remove failed: {type(exc).__name__}: {exc}",
+                reason=(
+                    f"keeper-manifest-spec record-remove failed: {type(exc).__name__}: {clean_exc}"
+                ),
                 next_action="verify the record UID and that the operator has delete rights",
             ) from exc
 
@@ -1062,12 +1199,17 @@ def spec_provider_for_cli(
         )
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
+    effective_folder = (
+        folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER", "")
+    ).strip() or None
     cli = CommanderCliProvider(
-        folder_uid=folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER", ""),
+        folder_uid=effective_folder or "",
     )
+    resolved_folder = (getattr(cli, "_folder_uid", "") or "").strip() or effective_folder
     return KeeperManifestSpecProvider.from_commander(
         manifest_name=manifest_name,
         keeper_params=cli._get_keeper_params(),
+        folder_uid=resolved_folder,
     )
 
 

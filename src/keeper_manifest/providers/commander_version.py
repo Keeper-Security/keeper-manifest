@@ -8,9 +8,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from functools import lru_cache
 from importlib import import_module
 from typing import Any, cast
+
+from keeper_manifest.core.capabilities import CapabilityProfile, parse_semver_tuple
 
 
 def commander_version() -> str:
@@ -108,6 +111,14 @@ def v18_or_later() -> bool:
 
 def _command_class(module_name: str, class_name: str) -> type[Any] | None:
     try:
+        if (
+            module_name == "keepercommander.commands.automator"
+            or module_name.startswith("keepercommander.commands.automator.")
+        ) and module_name not in sys.modules:
+            try:
+                import_module("keepercommander.commands.enterprise")
+            except ImportError:
+                pass
         module = import_module(module_name)
         cls = getattr(module, class_name)
     except Exception:  # noqa: BLE001 - intentional broad catch: optional Commander command probe
@@ -435,16 +446,122 @@ def supports_nsf_convert() -> bool:
     """Probe the imported package for ``nsf-convert`` support (18.1.7+)."""
     if get_commander_version() < (18, 1, 7):
         return False
-    command_cls = _command_class(
+    command_cls = None
+    for module_name in (
+        "keepercommander.commands.nested_share_folder",
+        "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
         "keepercommander.commands.nested_share_folder.conversion_commands",
-        "NestedShareConvertCommand",
-    )
+    ):
+        command_cls = _command_class(module_name, "NestedShareConvertCommand")
+        if command_cls is not None:
+            break
     if command_cls is None:
         return False
     parser = _command_parser(command_cls)
     if parser is None:
         return False
     return _parser_has_option(parser, "--folder") and _parser_has_option(parser, "--force")
+
+
+def supports_nsf_convert_folder() -> bool:
+    """Probe the imported package for ``nsf-convert-folder`` support (18.1.11+, KC-1530)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    command_cls = None
+    for module_name in (
+        "keepercommander.commands.nested_share_folder",
+        "keepercommander.commands.nested_share_folder.conversion.conversion_commands",
+        "keepercommander.commands.nested_share_folder.conversion.folder_conversion",
+    ):
+        command_cls = _command_class(module_name, "NestedShareFolderConvertCommand")
+        if command_cls is not None:
+            break
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--folder")
+        and _parser_has_option(parser, "--force")
+        and _parser_has_option(parser, "--dry-run")
+        and _parser_has_option(parser, "--retry")
+    )
+
+
+def supports_apply_membership_pam_project() -> bool:
+    """Probe the imported package for ``apply-membership --pam-project/--safes/--list-safes`` (18.1.10+)."""
+    if get_commander_version() < (18, 1, 10):
+        return False
+    command_cls = _command_class("keepercommander.importer.commands", "ApplyMembershipCommand")
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--pam-project")
+        and _parser_has_option(parser, "--safes")
+        and _parser_has_option(parser, "--list-safes")
+    )
+
+
+def supports_export_include_empty_folders() -> bool:
+    """Probe the imported package for ``export --include-empty-folders`` support (18.1.10+)."""
+    if get_commander_version() < (18, 1, 10):
+        return False
+    command_cls = _command_class("keepercommander.importer.commands", "RecordExportCommand")
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--include-empty-folders")
+
+
+def supports_ksm_federated_clients() -> bool:
+    """Probe the imported package for federated OIDC KSM client creation (18.1.11+, PR #2536)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    command_cls = _command_class("keepercommander.commands.ksm", "KSMCommand")
+    if command_cls is None:
+        return False
+    if not callable(getattr(command_cls, "add_federated_client", None)):
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return (
+        _parser_has_option(parser, "--federated")
+        and _parser_has_option(parser, "--oidc-issuer")
+        and _parser_has_option(parser, "--oidc-subject")
+        and _parser_has_option(parser, "--access-type")
+    )
+
+
+def supports_service_mode_federated_login() -> bool:
+    """Probe the imported package for Service Mode OIDC federated login (18.1.11+)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    try:
+        mod = import_module("keepercommander.federated_login")
+    except Exception:  # noqa: BLE001 - optional Commander module probe
+        return False
+    federated_cls = getattr(mod, "FederatedLogin", None)
+    return isinstance(federated_cls, type) and callable(getattr(mod, "from_environment", None))
+
+
+def supports_login_skip_scan() -> bool:
+    """Probe the imported package for ``login --skip-scan`` support (18.1.11+, KC-1480)."""
+    if get_commander_version() < (18, 1, 11):
+        return False
+    command_cls = _command_class("keepercommander.commands.utils", "LoginCommand")
+    if command_cls is None:
+        return False
+    parser = _command_parser(command_cls)
+    if parser is None:
+        return False
+    return _parser_has_option(parser, "--skip-scan")
 
 
 def supports_rbi_allow_supply_user() -> bool:
@@ -700,3 +817,163 @@ def supports_tree_format_json_shares() -> bool:
         or "--shares" in help_text
     )
     return has_format_json and has_share_perms
+
+
+def _proto_message_has_fields(
+    mod: Any,
+    msg_name: str,
+    required_fields: tuple[str, ...],
+) -> bool:
+    msg = getattr(mod, msg_name, None)
+    desc = getattr(msg, "DESCRIPTOR", None)
+    fields = getattr(desc, "fields_by_name", None)
+    if fields is None:
+        return False
+    try:
+        return all(field in fields for field in required_fields)
+    except TypeError:
+        return False
+
+
+def supports_proto_api_request() -> bool:
+    """Probe the imported package for consumed ``APIRequest_pb2`` messages, fields, and enums."""
+    try:
+        mod = import_module("keepercommander.proto.APIRequest_pb2")
+    except Exception:  # noqa: BLE001
+        return False
+    return (
+        hasattr(mod, "TWO_FA_CT_TOTP")
+        and _proto_message_has_fields(
+            mod,
+            "GetApplicationsSummaryResponse",
+            ("applicationSummary",),
+        )
+        and _proto_message_has_fields(mod, "GetAppInfoRequest", ("appRecordUid",))
+        and _proto_message_has_fields(mod, "GetAppInfoResponse", ("appInfo",))
+        and _proto_message_has_fields(
+            mod,
+            "TwoFactorAddRequest",
+            ("channelType", "channel_uid"),
+        )
+        and _proto_message_has_fields(
+            mod,
+            "TwoFactorValidateRequest",
+            ("channel_uid", "value"),
+        )
+    )
+
+
+def supports_proto_enterprise() -> bool:
+    """Probe the imported package for consumed ``enterprise_pb2`` device approval messages/fields."""
+    try:
+        mod = import_module("keepercommander.proto.enterprise_pb2")
+    except Exception:  # noqa: BLE001
+        return False
+    return (
+        _proto_message_has_fields(mod, "ApproveUserDevicesRequest", ("deviceRequests",))
+        and _proto_message_has_fields(
+            mod,
+            "ApproveUserDeviceRequest",
+            (
+                "encryptedDeviceToken",
+                "encryptedDeviceDataKey",
+                "enterpriseUserId",
+                "denyApproval",
+            ),
+        )
+        and _proto_message_has_fields(mod, "ApproveUserDevicesResponse", ("deviceResponses",))
+        and _proto_message_has_fields(
+            mod,
+            "ApproveUserDeviceResponse",
+            ("enterpriseUserId", "encryptedDeviceToken", "failed", "message"),
+        )
+    )
+
+
+def supports_proto_pam() -> bool:
+    """Probe the imported package for consumed ``pam_pb2`` rotation schedule messages/fields."""
+    try:
+        mod = import_module("keepercommander.proto.pam_pb2")
+    except Exception:  # noqa: BLE001
+        return False
+    return (
+        _proto_message_has_fields(mod, "PAMGenericUidsRequest", ("uids",))
+        and _proto_message_has_fields(mod, "PAMRotationSchedulesResponse", ("schedules",))
+        and _proto_message_has_fields(
+            mod,
+            "PAMRotationSchedule",
+            ("recordUid", "scheduleData"),
+        )
+    )
+
+
+def _sdk_package_importable() -> bool:
+    try:
+        return import_module("keepercommander") is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def build_commander_capability_profile(provider: str = "commander") -> CapabilityProfile:
+    """Build a runtime :class:`CapabilityProfile` from real imported-package probes.
+
+    Positive SDK capabilities derive exclusively from imported ``keepercommander``
+    modules, parsers, and protobuf descriptors when the package version is within
+    the supported ``>=18.0.0,<19`` window. Standalone ``keeper`` binary version
+    remains strictly diagnostic.
+    """
+    pkg_ver = commander_version()
+    ver_tuple = parse_semver_tuple(pkg_ver) or (0, 0, 0)
+    bin_ver = keeper_binary_version()
+    sdk_caps: set[str] = set()
+
+    if (18, 0, 0) <= ver_tuple < (19, 0, 0) and _sdk_package_importable():
+        sdk_caps.add("sdk_installed")
+        probe_table: tuple[tuple[str, Any], ...] = (
+            ("pam_project_export", supports_pam_project_export),
+            ("rotation_info_json", supports_rotation_info_json),
+            ("pam_connection_ai", supports_pam_connection_ai),
+            ("pam_project_kcm_commands", supports_pam_project_kcm_commands),
+            ("pam_project_cyberark_import", supports_pam_project_cyberark_import),
+            ("pam_config_github", supports_pam_config_github),
+            ("pam_config_hashicorp", supports_pam_config_hashicorp),
+            ("pam_cnapp", supports_pam_cnapp_commands),
+            ("notification_center", supports_notification_center_commands),
+            ("nhi_report", supports_nhi_report_command),
+            ("nested_share_folder", supports_nested_share_folder_commands),
+            ("nsf_move", supports_nsf_move),
+            ("nsf_convert", supports_nsf_convert),
+            ("nsf_convert_folder", supports_nsf_convert_folder),
+            ("export_owned_only", supports_export_owned_only),
+            ("export_include_empty_folders", supports_export_include_empty_folders),
+            ("apply_membership_pam_project", supports_apply_membership_pam_project),
+            ("ksm_federated_clients", supports_ksm_federated_clients),
+            ("service_mode_federated_login", supports_service_mode_federated_login),
+            ("login_skip_scan", supports_login_skip_scan),
+            ("tunnel_keeper_proxy", supports_tunnel_keeper_proxy),
+            ("rbi_allow_supply_user", supports_rbi_allow_supply_user),
+            ("rbi_clipboard_buffer_size", supports_rbi_clipboard_buffer_size),
+            ("rdp_drive_redirection_path", supports_rdp_drive_redirection_path),
+            ("pam_project_extend_folders", supports_pam_project_extend_folders),
+            ("uss_object_storage_bucket", supports_uss_object_storage_bucket),
+            ("saas_config_format_json", supports_saas_config_format_json),
+            ("secrets_manager_token_add", supports_secrets_manager_token_add),
+            ("secrets_manager_usage_report", supports_secrets_manager_usage_report),
+            ("proto_api_request", supports_proto_api_request),
+            ("proto_enterprise", supports_proto_enterprise),
+            ("proto_pam", supports_proto_pam),
+        )
+        for cap_name, probe_fn in probe_table:
+            try:
+                if bool(probe_fn()):
+                    sdk_caps.add(cap_name)
+            except Exception:  # noqa: BLE001
+                continue
+
+    return CapabilityProfile(
+        provider=provider,
+        package_version=pkg_ver,
+        version_tuple=ver_tuple,
+        sdk_capabilities=frozenset(sdk_caps),
+        binary_version=bin_ver,
+    )

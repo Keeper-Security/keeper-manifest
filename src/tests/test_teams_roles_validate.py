@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner, Result
 
 from keeper_manifest.cli import main
-from keeper_manifest.cli.main import EXIT_CAPABILITY, EXIT_OK, EXIT_SCHEMA
+from keeper_manifest.cli.main import EXIT_CAPABILITY, EXIT_SCHEMA
 from keeper_manifest.core import SchemaError
 from keeper_manifest.core.schema import PAM_FAMILY, validate_manifest
 
@@ -128,14 +127,17 @@ def test_enterprise_online_validate_requires_commander_provider(
     assert "--provider commander" in result.output
 
 
-@pytest.mark.xfail(
-    reason=(
-        "Phase 7 live team/role reads require future keeper-enterprise validate --online "
-        "discovery; offline worker must not touch a tenant."
-    ),
-    strict=True,
-)
-def test_future_validate_online_is_required_for_live_team_role_reads(tmp_path: Path) -> None:
+def test_enterprise_online_json_validate_requires_commander_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib
+
+    cli_main = importlib.import_module("keeper_manifest.cli.main")
+
+    def unexpected_provider(*_args, **_kwargs):
+        pytest.fail("mock --online validation must refuse before tenant discovery")
+
+    monkeypatch.setattr(cli_main, "_make_provider", unexpected_provider)
     path = _write_manifest(
         tmp_path,
         "enterprise-empty-teams-roles.yaml",
@@ -144,6 +146,6 @@ def test_future_validate_online_is_required_for_live_team_role_reads(tmp_path: P
 
     result = _run(["--provider", "mock", "validate", str(path), "--online", "--json"])
 
-    assert result.exit_code == EXIT_OK, result.output
-    payload = json.loads(result.output)
-    assert payload["online"] is True
+    assert result.exit_code == EXIT_CAPABILITY, result.output
+    assert "--online" in result.output
+    assert "--provider commander" in result.output

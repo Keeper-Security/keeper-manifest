@@ -16,14 +16,26 @@ Env (server): ESO_BRIDGE_PORT (default 8080)
 from __future__ import annotations
 
 import hmac
+import importlib.util
 import json
 import logging
+import math
 import os
+import re
+import shutil
+import signal
 import subprocess
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from http.server import BaseHTTPRequestHandler
+from http.server import HTTPServer as _StdlibHTTPServer
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     json_loads_limited,
@@ -32,20 +44,167 @@ from keeper_manifest.core.resource_limits import (
 
 logger = logging.getLogger(__name__)
 
+_STDLIB_SUBPROCESS_RUN = subprocess.run
+
 
 def _sanitize_log(value: object, max_len: int = 200) -> str:
-    """Strip control characters and truncate user-controlled values before logging/reflecting."""
-    raw = str(value)[:max_len].replace("\n", "\\n").replace("\r", "\\r")
+    """Strip control characters, redact secrets, and truncate values before logging."""
+    redacted_raw = redact(str(value))
+    for secret_env in (
+        "KEEPER_CREDENTIAL",
+        "ESO_BRIDGE_TOKEN",
+        "KEEPER_PASSWORD",
+        "KEEPER_TOTP_SECRET",
+    ):
+        secret_val = os.environ.get(secret_env, "")
+        if secret_val and len(secret_val) >= 8 and secret_val in redacted_raw:
+            redacted_raw = redacted_raw.replace(secret_val, "***REDACTED***")
+    raw = redacted_raw[:max_len].replace("\n", "\\n").replace("\r", "\\r")
+    return "".join(ch if (32 <= ord(ch) < 127 or ord(ch) > 159) else "?" for ch in raw)
+
+
+def _sanitize_prefetch_log(
+    value: object,
+    max_len: int = 200,
+    *,
+    extra_secret: str = "",
+) -> str:
+    """Sanitize pre-fetch log values without reading backend credential env vars."""
+    redacted_raw = redact(str(value))
+    for secret_val in (os.environ.get(_TOKEN_ENV, ""), extra_secret):
+        if secret_val and len(secret_val) >= 8 and secret_val in redacted_raw:
+            redacted_raw = redacted_raw.replace(secret_val, "***REDACTED***")
+    raw = redacted_raw[:max_len].replace("\n", "\\n").replace("\r", "\\r")
     return "".join(ch if (32 <= ord(ch) < 127 or ord(ch) > 159) else "?" for ch in raw)
 
 
 _COMMANDER_TIMEOUT_SECONDS = 60
 _MAX_SEGMENT_LENGTH = 256
 _TOKEN_ENV = "ESO_BRIDGE_TOKEN"  # nosec B105 - env var *name*, not a credential value
+_CLIENT_SCOPES_ENVS = ("ESO_BRIDGE_CLIENT_SCOPES", "KEEPER_ESO_CLIENT_SCOPES")
 # Minimum shared-secret length. 32 chars is `secrets.token_urlsafe(24)`-sized.
 _MIN_TOKEN_LENGTH = 32
 DEFAULT_RECORD_JSON_BYTES = 1_048_576
 DEFAULT_RECORD_JSON_DEPTH = 32
+DEFAULT_MAX_CONCURRENT_REQUESTS = 8
+DEFAULT_REQUEST_QUEUE_SIZE = 16
+DEFAULT_SOCKET_TIMEOUT_SECONDS = 5.0
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
+
+_REQUEST_DEADLINE: ContextVar[float | None] = ContextVar(
+    "eso_bridge_request_deadline", default=None
+)
+_DEADLINE_EXCEEDED: ContextVar[bool] = ContextVar("eso_bridge_deadline_exceeded", default=False)
+_KSM_BACKEND_FAILED: ContextVar[bool] = ContextVar("_eso_ksm_backend_failed", default=False)
+
+
+def _positive_int_env_multi(names: tuple[str, ...], default: int) -> int:
+    for name in names:
+        raw = os.environ.get(name)
+        if raw is not None and raw.strip() != "":
+            return positive_int_env(name, default)
+    return default
+
+
+def _nonnegative_int_env_multi(names: tuple[str, ...], default: int) -> int:
+    for name in names:
+        raw = os.environ.get(name)
+        if raw is not None and raw.strip() != "":
+            try:
+                parsed = int(raw.strip())
+            except ValueError as exc:
+                raise ResourceLimitError(f"{name} must be a non-negative integer") from exc
+            if parsed < 0:
+                raise ResourceLimitError(f"{name} must be >= 0")
+            return parsed
+    return default
+
+
+def _positive_float_env_multi(names: tuple[str, ...], default: float) -> float:
+    for name in names:
+        raw = os.environ.get(name)
+        if raw is not None and raw.strip() != "":
+            try:
+                parsed = float(raw.strip())
+            except ValueError as exc:
+                raise ResourceLimitError(f"{name} must be a positive finite number") from exc
+            if not math.isfinite(parsed) or parsed <= 0:
+                raise ResourceLimitError(f"{name} must be > 0 and finite")
+            return parsed
+    return default
+
+
+def _max_concurrent_requests() -> int:
+    return _positive_int_env_multi(
+        ("ESO_BRIDGE_MAX_CONCURRENT_REQUESTS", "KEEPER_ESO_MAX_CONCURRENT_REQUESTS"),
+        DEFAULT_MAX_CONCURRENT_REQUESTS,
+    )
+
+
+def _request_queue_size() -> int:
+    return _nonnegative_int_env_multi(
+        ("ESO_BRIDGE_REQUEST_QUEUE_SIZE", "KEEPER_ESO_REQUEST_QUEUE_SIZE"),
+        DEFAULT_REQUEST_QUEUE_SIZE,
+    )
+
+
+def _socket_timeout_seconds() -> float:
+    return _positive_float_env_multi(
+        ("ESO_BRIDGE_SOCKET_TIMEOUT_SECONDS", "KEEPER_ESO_SOCKET_TIMEOUT_SECONDS"),
+        DEFAULT_SOCKET_TIMEOUT_SECONDS,
+    )
+
+
+def _request_timeout_seconds() -> float:
+    return _positive_float_env_multi(
+        ("ESO_BRIDGE_REQUEST_TIMEOUT_SECONDS", "KEEPER_ESO_REQUEST_TIMEOUT_SECONDS"),
+        DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    )
+
+
+def _load_client_scopes() -> dict[str, dict[str, frozenset[str]]] | None:
+    raw: str | None = None
+    env_used = _CLIENT_SCOPES_ENVS[0]
+    for name in _CLIENT_SCOPES_ENVS:
+        candidate = os.environ.get(name)
+        if candidate is not None and candidate.strip() != "":
+            raw = candidate
+            env_used = name
+            break
+    if raw is None:
+        return None
+    parsed = json_loads_limited(
+        raw,
+        max_bytes=DEFAULT_RECORD_JSON_BYTES,
+        max_depth=16,
+        label=env_used,
+        byte_limit_name="KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_BYTES",
+        depth_limit_name="KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_DEPTH",
+    )
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{env_used} must be a JSON object mapping client tokens to UID scopes")
+    scopes: dict[str, dict[str, frozenset[str]]] = {}
+    for client_token, uid_map in parsed.items():
+        if not isinstance(client_token, str) or len(client_token) < _MIN_TOKEN_LENGTH:
+            raise ValueError(
+                f"{env_used} client tokens must be strings of at least {_MIN_TOKEN_LENGTH} chars"
+            )
+        if not isinstance(uid_map, dict):
+            raise ValueError(f"{env_used} entry must map uid_ref to allowed field list")
+        normalized_uids: dict[str, frozenset[str]] = {}
+        for uid_key, allowed_fields in uid_map.items():
+            if _validate_eso_segment(uid_key, label="uid_ref") is not None:
+                raise ValueError(f"{env_used} contains invalid uid_ref scope key")
+            if not isinstance(allowed_fields, list) or not allowed_fields:
+                raise ValueError(f"{env_used} allowed fields must be a non-empty list")
+            field_set: set[str] = set()
+            for fld_name in allowed_fields:
+                if not isinstance(fld_name, str) or not fld_name.strip():
+                    raise ValueError(f"{env_used} allowed field names must be non-empty strings")
+                field_set.add(fld_name.strip().lower())
+            normalized_uids[uid_key] = frozenset(field_set)
+        scopes[client_token] = normalized_uids
+    return scopes
 
 
 def _validate_eso_segment(value: object, *, label: str) -> str | None:
@@ -94,20 +253,121 @@ def _detect_fetch_mode() -> str:
     return "commander"
 
 
-def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
-    """
-    Fetch a Keeper record via KSM Python SDK.
-    uid_ref must be a Keeper record UID (22 chars) for KSM path.
-    """
+def _extract_record_fields(data: Any) -> dict[str, str]:
+    """Normalize KSM raw_json and Commander v2/v3 record JSON into lowered field map."""
+    if not isinstance(data, dict):
+        return {}
+    fields: dict[str, str] = {}
+
+    # Commander v2 top-level scalar fields
+    pw_val = data.get("password")
+    if isinstance(pw_val, str):
+        fields["password"] = pw_val
+    for scalar_key in ("login", "login_url", "totp", "notes"):
+        s_val = data.get(scalar_key)
+        if isinstance(s_val, str) and s_val != "":
+            fields[scalar_key] = s_val
+    if "login_url" in fields:
+        fields.setdefault("url", fields["login_url"])
+
+    # Commander v2 custom_fields: [{"name": "...", "value": "..."}]
+    custom_fields_v2 = data.get("custom_fields")
+    if isinstance(custom_fields_v2, list):
+        for item in custom_fields_v2:
+            if not isinstance(item, dict):
+                continue
+            raw_name = item.get("name") or item.get("label")
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                continue
+            c_val = item.get("value")
+            if isinstance(c_val, list):
+                c_val = c_val[0] if c_val else ""
+            if isinstance(c_val, str):
+                fields[raw_name.strip().lower()] = c_val
+            elif c_val is not None:
+                fields[raw_name.strip().lower()] = str(c_val)
+
+    # KSM and Commander v3 fields + custom arrays
+    for section in ("fields", "custom"):
+        arr = data.get(section)
+        if not isinstance(arr, list):
+            continue
+        for fld in arr:
+            if not isinstance(fld, dict):
+                continue
+            raw_label = fld.get("label")
+            raw_type = fld.get("type")
+            if isinstance(raw_label, str) and raw_label.strip():
+                primary_key = raw_label.strip().lower()
+            elif isinstance(raw_type, str) and raw_type.strip():
+                primary_key = raw_type.strip().lower()
+            else:
+                primary_key = "unknown"
+            value = fld.get("value", [])
+            if isinstance(value, list):
+                value = value[0] if value else ""
+            if isinstance(value, str):
+                fields[primary_key] = value
+                if section == "fields" and isinstance(raw_type, str) and raw_type.strip():
+                    fields.setdefault(raw_type.strip().lower(), value)
+
+    if "login" in fields:
+        fields.setdefault("username", fields["login"])
+    return fields
+
+
+def _reap_owned_process(proc: subprocess.Popen[str]) -> None:
+    """Terminate and reap an owned start_new_session child process group."""
+    pid = proc.pid
+    if proc.poll() is None:
+        if hasattr(os, "killpg") and pid > 1 and pid != os.getpid():
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        else:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=0.08)
+        except subprocess.TimeoutExpired:
+            if hasattr(os, "killpg") and pid > 1 and pid != os.getpid():
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            else:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+
+def _resolve_via_ksm_inproc(
+    uid_ref: str,
+    *,
+    config_file: str,
+    credential: str,
+) -> dict[str, str] | None:
     try:
         from keeper_secrets_manager_core import SecretsManager
         from keeper_secrets_manager_core.storage import FileKeyValueStorage
     except ImportError:
+        _KSM_BACKEND_FAILED.set(True)
         logger.warning("keeper_secrets_manager_core not installed - cannot use KSM path")
         return None
-
-    config_file = os.environ.get("KSM_CONFIG_FILE", "")
-    credential = os.environ.get("KEEPER_CREDENTIAL", "")
 
     try:
         if config_file:
@@ -121,24 +381,185 @@ def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
         if not secrets:
             return None
         record = secrets[0]
-        fields: dict[str, str] = {}
-        # Parse raw JSON - KSM SDK <17.3 lacks .fields attribute
         raw = (
             _load_record_json(record.raw_json, label="KSM record raw_json")
             if hasattr(record, "raw_json") and record.raw_json
             else {}
         )
-        for fld in raw.get("fields", []) + raw.get("custom", []):
-            label = (fld.get("label") or fld.get("type") or "unknown").lower()
-            value = fld.get("value", [])
-            if isinstance(value, list):
-                value = value[0] if value else ""
-            if isinstance(value, str):
-                fields[label] = value
+        fields = _extract_record_fields(raw)
         return fields if fields else None
     except Exception as exc:  # noqa: BLE001
+        _KSM_BACKEND_FAILED.set(True)
         logger.warning("KSM fetch failed for '%s': %s", _sanitize_log(uid_ref), _sanitize_log(exc))
         return None
+
+
+_KSM_WORKER_SCRIPT = (
+    "import json, sys\n"
+    "req = json.loads(sys.stdin.read())\n"
+    "sys.path[:] = list(dict.fromkeys([*(req.get('sys_path') or []), *sys.path]))\n"
+    "from keeper_secrets_manager_core import SecretsManager\n"
+    "from keeper_secrets_manager_core.storage import FileKeyValueStorage\n"
+    "cfg = req.get('config_file') or ''\n"
+    "cred = req.get('credential') or ''\n"
+    "uid = req.get('uid_ref') or ''\n"
+    "sm = SecretsManager(config=FileKeyValueStorage(cfg)) if cfg else SecretsManager(token=cred)\n"
+    "res = sm.get_secrets([uid])\n"
+    "raw = (getattr(res[0], 'raw_json', None) or '{}') if res else None\n"
+    "sys.stdout.write(json.dumps({'raw_json': raw}))\n"
+    "sys.stdout.flush()\n"
+)
+
+
+def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
+    """
+    Fetch a Keeper record via KSM Python SDK.
+    Uses an owned stdin-piped worker subprocess when KSM is a disk-backed package so
+    request deadlines can deterministically terminate and reap hung network calls.
+    """
+    config_file = os.environ.get("KSM_CONFIG_FILE", "")
+    credential = os.environ.get("KEEPER_CREDENTIAL", "")
+    has_ksm_config = bool(config_file or credential)
+
+    mod_file: str | None = None
+    if "keeper_secrets_manager_core" in sys.modules:
+        loaded_mod = sys.modules["keeper_secrets_manager_core"]
+        if loaded_mod is None:
+            if has_ksm_config:
+                _KSM_BACKEND_FAILED.set(True)
+            logger.warning("keeper_secrets_manager_core not installed - cannot use KSM path")
+            return None
+        mod_file = getattr(loaded_mod, "__file__", None)
+    else:
+        try:
+            spec = importlib.util.find_spec("keeper_secrets_manager_core")
+        except (ImportError, ValueError):
+            spec = None
+        if spec is None:
+            if has_ksm_config:
+                _KSM_BACKEND_FAILED.set(True)
+            logger.warning("keeper_secrets_manager_core not installed - cannot use KSM path")
+            return None
+        mod_file = spec.origin
+
+    if not has_ksm_config:
+        return None
+
+    deadline = _REQUEST_DEADLINE.get()
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _DEADLINE_EXCEEDED.set(True)
+            return None
+    else:
+        remaining = _request_timeout_seconds()
+
+    # In-memory test doubles (`__file__` absent) run in-process on the current slot-holding thread.
+    if not mod_file or mod_file in ("built-in", "frozen"):
+        inproc_res = _resolve_via_ksm_inproc(
+            uid_ref,
+            config_file=config_file,
+            credential=credential,
+        )
+        if deadline is not None and time.monotonic() >= deadline:
+            _DEADLINE_EXCEEDED.set(True)
+            return None
+        return inproc_res
+
+    child_env = os.environ.copy()
+    child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for scrub_key in (
+        "KEEPER_CREDENTIAL",
+        "KSM_CONFIG_FILE",
+        "ESO_BRIDGE_TOKEN",
+        "ESO_BRIDGE_CLIENT_SCOPES",
+        "KEEPER_ESO_CLIENT_SCOPES",
+    ):
+        child_env.pop(scrub_key, None)
+
+    worker_sys_path: list[str] = []
+    pp_env = os.environ.get("PYTHONPATH", "")
+    if pp_env:
+        worker_sys_path.extend(p for p in pp_env.split(os.pathsep) if p)
+    for p in sys.path:
+        if p and p not in worker_sys_path:
+            worker_sys_path.append(p)
+
+    stdin_payload = json.dumps(
+        {
+            "uid_ref": uid_ref,
+            "config_file": config_file,
+            "credential": credential,
+            "sys_path": worker_sys_path,
+        }
+    )
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-S", "-B", "-c", _KSM_WORKER_SCRIPT],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=child_env,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        _KSM_BACKEND_FAILED.set(True)
+        logger.warning(
+            "KSM worker spawn failed for '%s': %s", _sanitize_log(uid_ref), _sanitize_log(exc)
+        )
+        return None
+    try:
+        stdout_text, stderr_text = proc.communicate(input=stdin_payload, timeout=remaining)
+    except subprocess.TimeoutExpired:
+        _reap_owned_process(proc)
+        _DEADLINE_EXCEEDED.set(True)
+        logger.warning(
+            "KSM worker timed out for '%s' after %.2fs",
+            _sanitize_log(uid_ref),
+            remaining,
+        )
+        return None
+    finally:
+        if proc.poll() is None:
+            _reap_owned_process(proc)
+
+    if deadline is not None and time.monotonic() >= deadline:
+        _DEADLINE_EXCEEDED.set(True)
+        return None
+    if proc.returncode != 0:
+        _KSM_BACKEND_FAILED.set(True)
+        logger.warning(
+            "KSM worker failed for '%s': %s",
+            _sanitize_log(uid_ref),
+            _sanitize_log((stderr_text or "")[:100]),
+        )
+        return None
+    try:
+        worker_out = _load_record_json(stdout_text, label="KSM worker JSON")
+        if not isinstance(worker_out, dict):
+            _KSM_BACKEND_FAILED.set(True)
+            return None
+        raw_record_json = worker_out.get("raw_json")
+        if raw_record_json is None:
+            return None
+        if not isinstance(raw_record_json, str):
+            _KSM_BACKEND_FAILED.set(True)
+            return None
+        raw_obj = (
+            _load_record_json(raw_record_json, label="KSM record raw_json")
+            if raw_record_json
+            else {}
+        )
+        fields = _extract_record_fields(raw_obj)
+        return fields if fields else None
+    except (json.JSONDecodeError, ResourceLimitError, ValueError):
+        _KSM_BACKEND_FAILED.set(True)
+        return None
+
+
+_SAFE_ESO_UID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:@-"
+_SAFE_ESO_UID_CHAR_MAP: dict[str, str] = {ch: ch for ch in _SAFE_ESO_UID_CHARS}
 
 
 def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
@@ -146,40 +567,97 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
         logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
         return None
-    env = os.environ.copy()
-    try:
-        result = subprocess.run(
-            ["keeper", "get", "--format", "json", "--", uid_ref],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=_COMMANDER_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        logger.warning(
-            "keeper get timed out for '%s' after %ss",
-            _sanitize_log(uid_ref),
-            _COMMANDER_TIMEOUT_SECONDS,
-        )
+    if re.fullmatch(r"[A-Za-z0-9_.:@][A-Za-z0-9_.:@-]{0,255}", uid_ref) is None:
+        logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
         return None
-    if result.returncode != 0:
+    safe_uid = "".join(_SAFE_ESO_UID_CHAR_MAP[ch] for ch in uid_ref)
+
+    deadline = _REQUEST_DEADLINE.get()
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _DEADLINE_EXCEEDED.set(True)
+            return None
+        eff_timeout: float = min(float(_COMMANDER_TIMEOUT_SECONDS), remaining)
+    else:
+        eff_timeout = float(_COMMANDER_TIMEOUT_SECONDS)
+
+    env = os.environ.copy()
+    cmd = ["keeper", "get", "--format", "json", "--", safe_uid]
+    if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
+        try:
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=(_COMMANDER_TIMEOUT_SECONDS if deadline is None else eff_timeout),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            if deadline is not None:
+                _DEADLINE_EXCEEDED.set(True)
+            logger.warning(
+                "keeper get timed out for '%s' after %ss",
+                _sanitize_log(safe_uid),
+                eff_timeout,
+            )
+            return None
+        stdout_data = result.stdout
+        stderr_data = result.stderr
+        rc = result.returncode
+    else:
+        keeper_exe = shutil.which("keeper", path=env.get("PATH"))
+        if keeper_exe is None:
+            logger.warning("keeper CLI binary not found on PATH")
+            return None
+        try:
+            proc = subprocess.Popen(
+                [keeper_exe, "get", "--format", "json", "--", safe_uid],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            logger.warning(
+                "keeper get spawn failed for '%s': %s", _sanitize_log(uid_ref), _sanitize_log(exc)
+            )
+            return None
+        try:
+            stdout_data, stderr_data = proc.communicate(timeout=eff_timeout)
+            rc = proc.returncode
+        except subprocess.TimeoutExpired:
+            _reap_owned_process(proc)
+            if deadline is not None:
+                _DEADLINE_EXCEEDED.set(True)
+            logger.warning(
+                "keeper get timed out for '%s' after %.2fs",
+                _sanitize_log(uid_ref),
+                eff_timeout,
+            )
+            return None
+        finally:
+            if proc.poll() is None:
+                _reap_owned_process(proc)
+
+    if deadline is not None and time.monotonic() >= deadline:
+        _DEADLINE_EXCEEDED.set(True)
+        return None
+    if rc != 0:
         logger.warning(
             "keeper get failed for '%s': %s",
             _sanitize_log(uid_ref),
-            _sanitize_log(result.stderr[:100]),
+            _sanitize_log((stderr_data or "")[:100]),
         )
         return None
     try:
-        data = _load_record_json(result.stdout, label="Commander record JSON")
-        fields: dict[str, str] = {}
-        for field in data.get("fields", []):
-            label = field.get("label", field.get("type", "unknown")).lower()
-            value = field.get("value", [""])[0] if field.get("value") else ""
-            if isinstance(value, str):
-                fields[label] = value
+        data = _load_record_json(stdout_data, label="Commander record JSON")
+        fields = _extract_record_fields(data)
         return fields
-    except (json.JSONDecodeError, KeyError, ResourceLimitError):
+    except (json.JSONDecodeError, KeyError, ResourceLimitError, ValueError):
         return None
 
 
@@ -190,6 +668,7 @@ def _resolve_uid_ref(uid_ref: str) -> dict[str, str] | None:
     KSM: set KSM_CONFIG_FILE or KEEPER_CREDENTIAL.
     Commander: set KEEPER_EMAIL + KEEPER_PASSWORD + KEEPER_TOTP_SECRET.
     """
+    _KSM_BACKEND_FAILED.set(False)
     if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
         logger.warning("Refusing invalid uid_ref: '%s'", _sanitize_log(uid_ref))
         return None
@@ -199,12 +678,15 @@ def _resolve_uid_ref(uid_ref: str) -> dict[str, str] | None:
         result = _resolve_via_ksm(uid_ref)
         if result is not None:
             return result
+        if _DEADLINE_EXCEEDED.get():
+            return None
         if os.environ.get("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK") != "1":
             logger.warning(
                 "KSM fetch failed for '%s'; refusing ambient Commander fallback",
                 _sanitize_log(uid_ref),
             )
             return None
+        _KSM_BACKEND_FAILED.set(False)
         logger.warning(
             "KSM fetch failed, using explicitly opted-in Commander fallback for '%s'",
             _sanitize_log(uid_ref),
@@ -212,26 +694,184 @@ def _resolve_uid_ref(uid_ref: str) -> dict[str, str] | None:
     return _resolve_via_commander(uid_ref)
 
 
+class _FetchGate:
+    """Bounded concurrency + bounded wait-queue gate for backend secret fetches."""
+
+    def __init__(self, max_concurrent: int, queue_size: int) -> None:
+        self._max_concurrent = max(1, int(max_concurrent))
+        self._queue_size = max(0, int(queue_size))
+        self._cond = threading.Condition()
+        self._active = 0
+        self._waiting = 0
+
+    def try_acquire(self, *, deadline: float) -> str:
+        """Return 'acquired', 'busy', or 'timeout'."""
+        with self._cond:
+            if self._active < self._max_concurrent and self._waiting == 0:
+                self._active += 1
+                return "acquired"
+            if self._waiting >= self._queue_size:
+                return "busy"
+            self._waiting += 1
+            try:
+                while self._active >= self._max_concurrent:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return "timeout"
+                    self._cond.wait(timeout=remaining)
+                self._active += 1
+                return "acquired"
+            finally:
+                self._waiting -= 1
+                if self._active < self._max_concurrent and self._waiting > 0:
+                    self._cond.notify_all()
+
+    def release(self) -> None:
+        with self._cond:
+            if self._active > 0:
+                self._active -= 1
+            self._cond.notify_all()
+
+
+class _BoundedEsoHTTPServer(_StdlibHTTPServer):
+    """HTTPServer with bounded worker pool, socket timeout, and bounded fetch queue."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass: type[BaseHTTPRequestHandler],
+        bind_and_activate: bool = True,
+    ) -> None:
+        max_concurrent = _max_concurrent_requests()
+        queue_size = _request_queue_size()
+        self._socket_timeout = _socket_timeout_seconds()
+        self._fetch_gate = _FetchGate(max_concurrent=max_concurrent, queue_size=queue_size)
+        conn_budget = max(8, max_concurrent + queue_size + 8)
+        self.request_queue_size = conn_budget
+        self._conn_sem = threading.BoundedSemaphore(conn_budget)
+        self._executor = ThreadPoolExecutor(
+            max_workers=conn_budget,
+            thread_name_prefix="eso-bridge-http",
+        )
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
+
+    def _process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            self.finish_request(request, client_address)
+        except Exception:  # noqa: BLE001
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+            self._conn_sem.release()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._conn_sem.acquire(blocking=False):
+            try:
+                request.settimeout(min(0.5, self._socket_timeout))
+                body = b'{"error": "server busy"}'
+                resp = (
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Cache-Control: no-store\r\n"
+                    b"Connection: close\r\n"
+                    + f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+                    + body
+                )
+                request.sendall(resp)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            self._executor.submit(self._process_request_thread, request, client_address)
+        except RuntimeError:
+            self._conn_sem.release()
+            self.shutdown_request(request)
+
+    def server_close(self) -> None:
+        try:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001
+            pass
+        super().server_close()
+
+
+HTTPServer = _BoundedEsoHTTPServer
+
+
 class _EsoBridgeHandler(BaseHTTPRequestHandler):
     bridge_token: str = ""
+
+    def setup(self) -> None:
+        sock = getattr(self, "request", None)
+        if sock is not None and hasattr(sock, "settimeout"):
+            srv_timeout = getattr(getattr(self, "server", None), "_socket_timeout", None)
+            sock.settimeout(
+                float(srv_timeout) if srv_timeout is not None else _socket_timeout_seconds()
+            )
+        super().setup()
 
     def log_message(self, fmt: str, *args: object) -> None:
         logger.debug(fmt, *args)
 
-    def do_GET(self) -> None:
+    def _reject_method_not_allowed(self) -> None:
+        self._respond(405, {"error": "method not allowed"})
+
+    do_POST = _reject_method_not_allowed
+    do_PUT = _reject_method_not_allowed
+    do_DELETE = _reject_method_not_allowed
+    do_PATCH = _reject_method_not_allowed
+    do_HEAD = _reject_method_not_allowed
+    do_OPTIONS = _reject_method_not_allowed
+
+    def _authenticate_bearer(
+        self,
+        *,
+        client_scopes: dict[str, dict[str, frozenset[str]]] | None,
+    ) -> tuple[bool, str | None]:
         supplied = self.headers.get("Authorization", "")
-        expected = f"Bearer {self.bridge_token}"
-        if not self.bridge_token or not hmac.compare_digest(supplied, expected):
-            # Log at WARNING with the peer address: this endpoint serves Keeper
-            # secret material, so repeated auth failures are exactly the signal an
-            # operator needs. They were previously invisible (log_message -> debug).
+        matched_token: str | None = None
+        authenticated = False
+
+        if self.bridge_token:
+            expected_primary = f"Bearer {self.bridge_token}"
+            if hmac.compare_digest(supplied, expected_primary):
+                authenticated = True
+                matched_token = self.bridge_token
+
+        if client_scopes is not None:
+            for scoped_token in client_scopes:
+                if hmac.compare_digest(supplied, f"Bearer {scoped_token}"):
+                    authenticated = True
+                    matched_token = scoped_token
+
+        return authenticated, matched_token
+
+    def do_GET(self) -> None:
+        try:
+            client_scopes = _load_client_scopes()
+        except (ValueError, ResourceLimitError) as exc:
+            logger.error(
+                "Invalid ESO client scopes configuration: %s",
+                _sanitize_prefetch_log(exc),
+            )
+            self._respond(500, {"error": "invalid bridge client scope configuration"})
+            return
+
+        authenticated, matched_token = self._authenticate_bearer(client_scopes=client_scopes)
+        if not authenticated:
             logger.warning(
                 "ESO bridge rejected unauthenticated request from %s for %s",
                 (getattr(self, "client_address", None) or ("unknown",))[0],
-                _sanitize_log(self.path),
+                _sanitize_prefetch_log(urlparse(self.path).path),
             )
             self._respond(401, {"error": "bridge authentication required"})
             return
+
         parsed = urlparse(self.path)
         raw_parts = parsed.path.lstrip("/").split("/")
 
@@ -262,34 +902,102 @@ class _EsoBridgeHandler(BaseHTTPRequestHandler):
             if field_error is not None:
                 self._respond(400, {"error": field_error})
                 return
+
+        if parsed.query != "":
+            query_params = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=False)
+            if set(query_params.keys()) - {"field"}:
+                self._respond(400, {"error": "unsupported query parameter"})
+                return
+            if "field" in query_params:
+                q_vals = query_params["field"]
+                if len(q_vals) != 1:
+                    self._respond(400, {"error": "duplicate field query parameter"})
+                    return
+                q_field = q_vals[0]
+                q_err = _validate_eso_segment(q_field, label="field")
+                if q_err is not None:
+                    self._respond(400, {"error": q_err})
+                    return
+                if explicit_field and raw_field.lower() != q_field.lower():
+                    self._respond(400, {"error": "conflicting path and query field"})
+                    return
+                explicit_field = True
+                raw_field = q_field
+
         field = raw_field.lower()
 
-        fields = _resolve_uid_ref(uid_ref)
+        if client_scopes is not None:
+            allowed_uid_map = client_scopes.get(matched_token or "")
+            allowed_fields = allowed_uid_map.get(uid_ref) if allowed_uid_map is not None else None
+            if allowed_fields is None or field not in allowed_fields:
+                logger.warning(
+                    "ESO bridge denied scoped client request for '%s' field '%s'",
+                    _sanitize_prefetch_log(uid_ref, extra_secret=matched_token or ""),
+                    _sanitize_prefetch_log(field, extra_secret=matched_token or ""),
+                )
+                self._respond(
+                    403,
+                    {"error": "client token is not authorized for this secret or field"},
+                )
+                return
+
+        req_timeout = _request_timeout_seconds()
+        deadline = time.monotonic() + req_timeout
+        fetch_gate: _FetchGate | None = getattr(getattr(self, "server", None), "_fetch_gate", None)
+        if fetch_gate is not None:
+            gate_state = fetch_gate.try_acquire(deadline=deadline)
+            if gate_state == "busy":
+                self._respond(503, {"error": "server busy"})
+                return
+            if gate_state == "timeout":
+                self._respond(504, {"error": "secret resolution timed out"})
+                return
+
+        dl_tok = _REQUEST_DEADLINE.set(deadline)
+        ex_tok = _DEADLINE_EXCEEDED.set(False)
+        bf_tok = _KSM_BACKEND_FAILED.set(False)
+        try:
+            fields = _resolve_uid_ref(uid_ref)
+            timed_out = _DEADLINE_EXCEEDED.get() or (
+                fields is None and time.monotonic() >= deadline
+            )
+            ksm_backend_failed = _KSM_BACKEND_FAILED.get()
+        finally:
+            _KSM_BACKEND_FAILED.reset(bf_tok)
+            _DEADLINE_EXCEEDED.reset(ex_tok)
+            _REQUEST_DEADLINE.reset(dl_tok)
+            if fetch_gate is not None:
+                fetch_gate.release()
+
+        if timed_out:
+            self._respond(504, {"error": "secret resolution timed out"})
+            return
+
+        if fields is None and ksm_backend_failed:
+            self._respond(502, {"error": "upstream secret backend error"})
+            return
+
         if fields is None:
             self._respond(404, {"error": f"uid_ref '{_sanitize_log(uid_ref)}' not found"})
             return
 
         if explicit_field:
-            # An explicit field segment was requested. The field map is
-            # keyed by lower-cased labels; if the (now-normalized) field
-            # isn't present, fail closed with a 404 rather than silently
-            # falling back to the account password - a caller asking for
-            # e.g. `/secrets/<uid>/username` must never be handed the
-            # password instead.
             if field not in fields:
                 self._respond(404, {"error": f"field '{_sanitize_log(raw_field)}' not found"})
                 return
             value = fields[field]
         else:
-            # No field segment supplied - "whole record" case defaults to
-            # the password.
             value = fields.get("password", "")
         self._respond(200, {"value": value})
 
     def _respond(self, status: int, body: dict[str, str]) -> None:
-        payload = json.dumps(body).encode()
+        payload = json.dumps(body).encode("utf-8")
+        if hasattr(self, "close_connection"):
+            self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -308,13 +1016,20 @@ def run_bridge(port: int = 8080, host: str | None = None) -> None:
     token = os.environ.get(_TOKEN_ENV, "")
     if not token:
         raise RuntimeError(f"{_TOKEN_ENV} must be set; refusing to serve Keeper secret fields")
-    # A short token is guessable, and this listener returns Keeper secret values.
-    # There is no rate limiting here, so token entropy is the whole control.
     if len(token) < _MIN_TOKEN_LENGTH:
         raise RuntimeError(
             f"{_TOKEN_ENV} must be at least {_MIN_TOKEN_LENGTH} characters; "
             "generate one with `python -c 'import secrets; print(secrets.token_urlsafe(32))'`"
         )
+    try:
+        _max_concurrent_requests()
+        _request_queue_size()
+        _socket_timeout_seconds()
+        _request_timeout_seconds()
+        _load_client_scopes()
+    except (ValueError, ResourceLimitError) as exc:
+        raise RuntimeError(f"invalid ESO bridge configuration: {redact(str(exc))}") from exc
+
     if bind_host not in ("127.0.0.1", "::1", "localhost") and not os.environ.get(
         "ESO_BRIDGE_ALLOW_NONLOOPBACK"
     ):

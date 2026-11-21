@@ -18,6 +18,14 @@ from keeper_manifest.providers.commander_cli import _commander_on_off
 
 _EPM_VALID_POLICY_TYPES = {"elevation", "file_access", "command", "least_privilege"}
 _EPM_VALID_CONTROLS = {"allow", "deny", "audit", "notify", "mfa", "justify", "approval"}
+_EPM_VALID_DEFAULT_EFFECTS = {"allow", "deny", "audit"}
+_EPM_UNSUPPORTED_POLICY_KEYS = (
+    "rules",
+    "default_policies",
+    "default_policy_category",
+    "applies_to_groups",
+    "audit_log",
+)
 
 
 def _epm_policy_target(change: Change) -> str:
@@ -48,26 +56,67 @@ def _epm_policy_type(payload: Mapping[str, Any]) -> str:
     return value if value in _EPM_VALID_POLICY_TYPES else "elevation"
 
 
-def _epm_controls(payload: Mapping[str, Any]) -> list[str]:
+def _epm_controls(
+    payload: Mapping[str, Any],
+    *,
+    uid_ref: str | None = None,
+    resource_type: str | None = None,
+    default_control: str = "audit",
+) -> list[str]:
+    raw_elevation = payload.get("elevation_type")
+    if raw_elevation not in (None, ""):
+        elevation_type = str(raw_elevation).strip().lower()
+        if elevation_type == "auto":
+            return ["allow"]
+        if elevation_type == "approval":
+            return ["approval"]
+        if elevation_type == "denied":
+            return ["deny"]
+        raise CapabilityError(
+            reason=f"unsupported EPM elevation_type {raw_elevation!r}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action="use auto, approval, or denied in keeper-epm.v1",
+        )
+
     raw = payload.get("control", payload.get("controls"))
     values = _workflow_string_list(raw)
-    if not values:
-        elevation_type = str(payload.get("elevation_type") or "").lower()
-        if elevation_type == "approval":
-            values = ["approval"]
-        elif elevation_type == "denied":
-            values = ["deny"]
-        else:
-            effect = str(payload.get("default_effect") or "").lower()
-            values = [effect] if effect in {"allow", "deny", "audit"} else ["allow"]
-    out: list[str] = []
-    for value in values:
-        control = str(value).strip().replace("-", "_").lower()
-        if control == "elevate":
-            control = "allow"
-        if control in _EPM_VALID_CONTROLS and control not in out:
-            out.append(control)
-    return out or ["allow"]
+    raw_effect = payload.get("default_effect")
+    if values:
+        out: list[str] = []
+        for value in values:
+            control = str(value).strip().replace("-", "_").lower()
+            if control not in _EPM_VALID_CONTROLS:
+                raise CapabilityError(
+                    reason=f"unsupported EPM policy control {value!r}",
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                    next_action="use supported PEDM controls: allow, deny, audit, notify, mfa, justify, approval",
+                )
+            if control not in out:
+                out.append(control)
+        if raw_effect not in (None, ""):
+            effect_norm = str(raw_effect).strip().lower()
+            if effect_norm not in _EPM_VALID_DEFAULT_EFFECTS or out != [effect_norm]:
+                raise CapabilityError(
+                    reason="conflicting control and default_effect on EPM policy row",
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                    next_action="specify either control or a matching default_effect (allow, deny, audit)",
+                )
+        return out
+
+    if raw_effect in (None, ""):
+        return [default_control]
+    effect = str(raw_effect).strip().lower()
+    if effect in _EPM_VALID_DEFAULT_EFFECTS:
+        return [effect]
+    raise CapabilityError(
+        reason=f"unsupported EPM policy default_effect {raw_effect!r}",
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        next_action="use allow, deny, or audit for default_effect",
+    )
 
 
 def _epm_policy_name(change: Change) -> str:
@@ -86,12 +135,27 @@ def _epm_policy_name(change: Change) -> str:
 
 def _epm_policy_kwargs(change: Change, *, for_update: bool) -> dict[str, Any]:
     payload = change.after or change.before
+    unsupported = [key for key in _EPM_UNSUPPORTED_POLICY_KEYS if key in payload]
+    if unsupported:
+        raise CapabilityError(
+            reason="unsupported EPM policy fields for Commander PEDM: "
+            + ", ".join(sorted(unsupported)),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="remove unsupported EPM fields (Commander PEDM applies policy-level controls and filters only)",
+        )
+    default_ctrl = "allow" if change.resource_type == "epm_policy" else "audit"
     kwargs: dict[str, Any] = {}
     if for_update:
         kwargs["policy"] = _epm_policy_target(change)
     kwargs["policy_name"] = _epm_policy_name(change)
     kwargs["policy_type"] = _epm_policy_type(payload)
-    kwargs["control"] = _epm_controls(payload)
+    kwargs["control"] = _epm_controls(
+        payload,
+        uid_ref=change.uid_ref,
+        resource_type=change.resource_type,
+        default_control=default_ctrl,
+    )
     kwargs["status"] = str(payload.get("status") or "enforce")
     if payload.get("enable") not in (None, ""):
         kwargs["enable"] = _commander_on_off(_enterprise_bool(payload["enable"]))

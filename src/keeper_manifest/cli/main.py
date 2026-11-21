@@ -9,6 +9,7 @@ imports live in focused sibling modules so this file remains a thin shim.
 from __future__ import annotations
 
 from keeper_manifest.cli._main_runtime import *  # noqa: F403
+from keeper_manifest.core.planner import PreparedPlan
 
 _LOG = get_logger(__name__)
 
@@ -28,6 +29,10 @@ class ApplyOptions:
     folder_uid: str | None = None
     confirm: Callable[[str], bool] | None = None
     context_overrides: dict[str, ContextOverride] | None = None
+    prebuilt_plan: Plan | PreparedPlan | None = None
+    state_from: Path | None = None
+    include_paths: tuple[Path, ...] = ()
+    ksm_creds_record_uid: str | None = None
 
 
 # Exit 2 is intentionally overloaded: validate=schema invalid, plan/diff=changes present.
@@ -317,8 +322,35 @@ _dispatch_main = dispatch_main
 def _apply_manifest(manifest_path: Path, provider: str, options: ApplyOptions) -> int:
     """In-process apply entry point used by the shim library."""
     with click.Context(main) as ctx:
-        dispatch_main(ctx, provider, options.folder_uid)
-        return _apply_manifest_with_context(ctx, manifest_path, options)
+        dispatch_main(ctx, provider, options.folder_uid, options.ksm_creds_record_uid)
+        if options.context_overrides is not None:
+            ctx.obj["_apply_envelope_context_overrides"] = options.context_overrides
+        cleanup: Path | None = None
+        try:
+            resolved, workdir, cleanup = _prepare_manifest_source(
+                ctx,
+                None if options.include_paths else manifest_path,
+                (manifest_path, *options.include_paths) if options.include_paths else (),
+                materialize=bool(options.include_paths),
+            )
+            from keeper_manifest.cli._apply.flow import run_apply_command_body
+
+            try:
+                run_apply_command_body(
+                    sys.modules[__name__],
+                    ctx,
+                    resolved,
+                    options,
+                    state_from=options.state_from,
+                    manifest_workdir=workdir,
+                )
+            except SystemExit as exc:
+                return int(exc.code) if isinstance(exc.code, int) else 1
+            return EXIT_OK
+        finally:
+            if cleanup is not None:
+                cleanup.unlink(missing_ok=True)
+            _clear_merged_manifest_context(ctx)
 
 
 def _apply_manifest_with_context(
@@ -413,8 +445,11 @@ def _load_spec_state_manifest_for_mock(
     )
 
 
-# Public alias: same signature as _build_plan; used by tests and shim library.
-build_plan = _build_plan
+def build_plan(ctx: click.Context, manifest_path: Path, *, allow_delete: bool) -> Plan:
+    """Build input-family plans through the shared in-process planning flow."""
+    from keeper_manifest.cli._plan.flow import build_input_plan
+
+    return build_input_plan(sys.modules[__name__], ctx, manifest_path, allow_delete=allow_delete)
 
 
 def _dispatch_plan(

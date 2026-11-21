@@ -15,6 +15,7 @@ from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.integrations_events_diff import compute_events_diff
 from keeper_manifest.core.integrations_identity_diff import compute_identity_diff
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_integrations_events import (
     EVENTS_FAMILY,
     EventsAutomationRule,
@@ -205,6 +206,7 @@ def test_commander_apply_events_dry_run_update_delete_and_conflict_paths(
         "audit_event": ["login_failed"],
         "active": "off",
         "target": "Splunk webhook",
+        "name": "Splunk webhook",
     }
     assert outcomes[1].details["would"] == "audit_alert_delete"
     assert outcomes[1].details["kwargs"] == {"target": "Old alert", "force": True}
@@ -317,7 +319,18 @@ def test_events_diff_duplicate_live_and_allow_delete_paths() -> None:
         ]
     }
     live_orphan = {
-        "event_routes": [{"uid_ref": "route.old", "name": "Old", "webhook_url": "https://old.test"}]
+        "event_routes": [
+            {
+                "uid_ref": "route.old",
+                "name": "Old",
+                "webhook_url": "https://old.test",
+                "marker": encode_marker(
+                    uid_ref="route.old",
+                    manifest="empty",
+                    resource_type="events_event_route",
+                ),
+            }
+        ]
     }
 
     duplicate_changes = compute_events_diff(manifest, live_duplicate)
@@ -1354,9 +1367,7 @@ def test_commander_apply_events_live_delete_paths_and_audit_alert_update_dry_run
         "dry_run": True,
         "would": "audit_alert_edit",
         "kwargs": {
-            "frequency": "1:event",
             "audit_event": ["enterprise_setting_change"],
-            "active": "on",
             "target": "Admin changes",
         },
     }

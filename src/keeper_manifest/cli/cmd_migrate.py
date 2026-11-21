@@ -148,7 +148,7 @@ def migrate_scan(
         from keeper_manifest.migrate.sarif import format_sarif  # noqa: PLC0415
 
         click.echo(format_sarif(candidates))
-        sys.exit(EXIT_OK)
+        sys.exit(2 if any(c.severity == "CRITICAL" for c in candidates) else EXIT_OK)
 
     if emit_json or output_format == "json":
         findings = [
@@ -178,8 +178,13 @@ def migrate_scan(
             "scanner_version": SCANNER_VERSION,
         }
         data = {"findings": findings, "summary": summary}
-        click.echo(json.dumps(data, indent=2))
-        sys.exit(EXIT_OK)
+        from keeper_manifest.migrate.output import (  # noqa: PLC0415
+            scrub_migration_payload,
+            scrub_migration_text,
+        )
+
+        click.echo(scrub_migration_text(json.dumps(scrub_migration_payload(data), indent=2)))
+        sys.exit(2 if any(c.severity == "CRITICAL" for c in candidates) else EXIT_OK)
 
     if not candidates:
         _console.print("[green]✓ No credentials found.[/green]")
@@ -302,52 +307,61 @@ def migrate_plan(
         keeper-manifest migrate plan ./myproject/ --output ./ksm-migration/ --app-name acme
         keeper-manifest migrate plan ./myproject/ --from-keeper-ss findings.sarif --output ./ksm-migration/
     """
-    import yaml as _yaml  # noqa: PLC0415
-
-    from keeper_manifest.migrate.output import write_private_text  # noqa: PLC0415
+    from keeper_manifest.core.errors import ManifestError  # noqa: PLC0415
+    from keeper_manifest.migrate.output import (  # noqa: PLC0415
+        reject_symlink_path,
+        scrub_migration_payload,
+        scrub_migration_text,
+    )
     from keeper_manifest.migrate.plan import build_plan, save_plan  # noqa: PLC0415
     from keeper_manifest.migrate.scanner import DEFAULT_IGNORE_PATTERNS, scan_path  # noqa: PLC0415
 
     source_root = Path(path).resolve()
     bridge_manifest: dict[str, object] | None = None
-    if from_keeper_ss_path is not None:
-        from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
-            build_scanner_bridge_manifest,
-            load_keeper_ss_findings,
-        )
+    try:
+        if from_keeper_ss_path is not None:
+            from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
+                build_scanner_bridge_manifest,
+                load_keeper_ss_findings,
+            )
 
-        candidates, bridge_meta = load_keeper_ss_findings(
-            from_keeper_ss_path,
-            source_root=source_root,
-            require_liveness_verified=require_liveness_verified,
-            min_confidence=min_confidence if min_confidence != 0.6 else 0.0,
-        )
-        bridge_manifest = build_scanner_bridge_manifest(
-            bridge_meta,
-            name=f"{app_name}-keeper-ss-bridge",
-            findings_file=str(from_keeper_ss_path),
-            require_liveness_verified=require_liveness_verified,
-        )
-    else:
-        ignore = DEFAULT_IGNORE_PATTERNS + tuple(ignore_extra)
-        candidates = scan_path(
-            source_root,
-            ignore_patterns=ignore,
-            min_confidence=min_confidence,
-            allow_wide_scan=allow_wide_scan,
-        )
+            candidates, bridge_meta = load_keeper_ss_findings(
+                from_keeper_ss_path,
+                source_root=source_root,
+                require_liveness_verified=require_liveness_verified,
+                min_confidence=min_confidence if min_confidence != 0.6 else 0.0,
+            )
+            bridge_manifest = build_scanner_bridge_manifest(
+                bridge_meta,
+                name=f"{app_name}-keeper-ss-bridge",
+                findings_file=str(from_keeper_ss_path),
+                require_liveness_verified=require_liveness_verified,
+            )
+        else:
+            ignore = DEFAULT_IGNORE_PATTERNS + tuple(ignore_extra)
+            candidates = scan_path(
+                source_root,
+                ignore_patterns=ignore,
+                min_confidence=min_confidence,
+                allow_wide_scan=allow_wide_scan,
+            )
+    except (ValueError, ManifestError, OSError) as exc:
+        _err_console.print(f"[red]Migration plan failed:[/red] {scrub_migration_text(str(exc))}")
+        sys.exit(EXIT_GENERIC)
 
     if not candidates:
         _console.print("[green]✓ No credentials found - nothing to migrate.[/green]")
         sys.exit(EXIT_OK)
 
-    plan = build_plan(candidates, source_root, app_name=app_name, vault_folder=vault_folder)
+    try:
+        plan = build_plan(candidates, source_root, app_name=app_name, vault_folder=vault_folder)
+    except (ValueError, ManifestError) as exc:
+        _err_console.print(f"[red]Migration plan failed:[/red] {scrub_migration_text(str(exc))}")
+        sys.exit(EXIT_GENERIC)
 
-    out = Path(output_dir).resolve()
+    raw_out = Path(output_dir)
 
     if emit_json:
-        from keeper_manifest.core.redact import redact  # noqa: PLC0415
-
         data: dict[str, object] = {
             "total_credentials": plan.total_credentials,
             "unique_keys": plan.unique_keys,
@@ -359,16 +373,29 @@ def migrate_plan(
         if bridge_manifest is not None:
             data["bridge_manifest"] = bridge_manifest
         click.echo(
-            redact(json.dumps(data, indent=2))
+            scrub_migration_text(json.dumps(scrub_migration_payload(data), indent=2))
         )  # codeql[py/clear-text-logging-sensitive-data]
         sys.exit(EXIT_OK)
 
-    save_plan(plan, out)
-    if bridge_manifest is not None:
-        write_private_text(
-            out / "secret-scanner-bridge.yaml",
-            _yaml.safe_dump(bridge_manifest, sort_keys=False),
+    try:
+        reject_symlink_path(raw_out, check_children=True)
+        save_plan(
+            plan,
+            raw_out,
+            extra_manifests=(
+                {"secret-scanner-bridge.yaml": bridge_manifest}
+                if bridge_manifest is not None
+                else None
+            ),
+            converter="from-keeper-ss" if bridge_manifest is not None else "migrate-plan",
         )
+    except (ValueError, ManifestError, OSError) as exc:
+        _err_console.print(
+            f"[red]Migration plan publication failed:[/red] {scrub_migration_text(str(exc))}"
+        )
+        sys.exit(EXIT_GENERIC)
+
+    out = raw_out.resolve()
 
     _console.print(f"\n[bold green]✓ Migration plan written to:[/bold green] [cyan]{out}[/cyan]\n")
     _console.print(
@@ -479,6 +506,12 @@ def migrate_plan(
     show_default=True,
     help="Trusted project root; rewrite-plan source paths must remain beneath it.",
 )
+@click.option(
+    "--allow-unverified-plan",
+    is_flag=True,
+    default=False,
+    help="Allow applying legacy rewrite-plan.json files that lack SHA-256 source/line digests.",
+)
 def migrate_apply(
     plan_dir: str,
     uid_map_path: str | None,
@@ -489,6 +522,7 @@ def migrate_apply(
     dry_run: bool,
     backup: bool,
     project_root: Path,
+    allow_unverified_plan: bool = False,
 ) -> None:
     """Apply a migration plan - rewrite source files to use KSM.
 
@@ -516,52 +550,73 @@ def migrate_apply(
         keeper-manifest migrate apply ./ksm-migration/ \\
           --from-keeper-ss findings.sarif --project-root ./ --no-dry-run
     """
+    from keeper_manifest.core.errors import ManifestError  # noqa: PLC0415
+    from keeper_manifest.migrate.output import (  # noqa: PLC0415
+        reject_symlink_path,
+        scrub_migration_text,
+    )
     from keeper_manifest.migrate.rewriter import apply_plan, load_uid_map  # noqa: PLC0415
 
-    resolved_plan_dir = Path(plan_dir).resolve()
-    if from_keeper_ss_path is not None:
-        import yaml as _yaml  # noqa: PLC0415
+    raw_plan_dir = Path(plan_dir)
+    try:
+        reject_symlink_path(raw_plan_dir)
+    except ValueError as exc:
+        _err_console.print(f"[red]Rewrite plan rejected:[/red] {scrub_migration_text(str(exc))}")
+        sys.exit(EXIT_GENERIC)
 
+    if from_keeper_ss_path is not None:
         from keeper_manifest.migrate.from_keeper_ss import (  # noqa: PLC0415
             build_scanner_bridge_manifest,
             load_keeper_ss_findings,
         )
-        from keeper_manifest.migrate.output import write_private_text  # noqa: PLC0415
         from keeper_manifest.migrate.plan import build_plan, save_plan  # noqa: PLC0415
 
-        source_root = project_root.expanduser().resolve()
-        candidates, bridge_meta = load_keeper_ss_findings(
-            from_keeper_ss_path,
-            source_root=source_root,
-            require_liveness_verified=require_liveness_verified,
-        )
-        if not candidates:
-            _console.print("[green]✓ No credentials found in Keeper SS report.[/green]")
-            sys.exit(EXIT_OK)
-        plan = build_plan(candidates, source_root, app_name=app_name)
-        save_plan(plan, resolved_plan_dir)
-        bridge_manifest = build_scanner_bridge_manifest(
-            bridge_meta,
-            name=f"{app_name}-keeper-ss-bridge",
-            findings_file=str(from_keeper_ss_path),
-            require_liveness_verified=require_liveness_verified,
-        )
-        write_private_text(
-            resolved_plan_dir / "secret-scanner-bridge.yaml",
-            _yaml.safe_dump(bridge_manifest, sort_keys=False),
-        )
+        try:
+            source_root = project_root.expanduser().resolve()
+            candidates, bridge_meta = load_keeper_ss_findings(
+                from_keeper_ss_path,
+                source_root=source_root,
+                require_liveness_verified=require_liveness_verified,
+            )
+            if not candidates:
+                _console.print("[green]✓ No credentials found in Keeper SS report.[/green]")
+                sys.exit(EXIT_OK)
+            plan = build_plan(candidates, source_root, app_name=app_name)
+            bridge_manifest = build_scanner_bridge_manifest(
+                bridge_meta,
+                name=f"{app_name}-keeper-ss-bridge",
+                findings_file=str(from_keeper_ss_path),
+                require_liveness_verified=require_liveness_verified,
+            )
+            save_plan(
+                plan,
+                raw_plan_dir,
+                extra_manifests={"secret-scanner-bridge.yaml": bridge_manifest},
+                converter="from-keeper-ss",
+            )
+        except (ValueError, ManifestError, OSError) as exc:
+            _err_console.print(
+                f"[red]Migration plan publication failed:[/red] {scrub_migration_text(str(exc))}"
+            )
+            sys.exit(EXIT_GENERIC)
         if mode == "env":
             mode = "keeper-uri"
-    elif not resolved_plan_dir.exists():
-        _err_console.print(f"[red]Plan directory not found:[/red] {plan_dir}")
+    elif not raw_plan_dir.exists():
+        _err_console.print(f"[red]Plan directory not found:[/red] {scrub_migration_text(plan_dir)}")
         sys.exit(EXIT_GENERIC)
+
+    resolved_plan_dir = raw_plan_dir.resolve()
 
     uid_map: dict[str, str] = {}
     if uid_map_path:
-        uid_map = load_uid_map(Path(uid_map_path))
+        try:
+            uid_map = load_uid_map(Path(uid_map_path))
+        except ValueError as exc:
+            _err_console.print(f"[red]Invalid uid-map:[/red] {scrub_migration_text(str(exc))}")
+            sys.exit(EXIT_GENERIC)
         if not uid_map:
             _console.print(
-                f"[yellow]⚠  uid-map at {uid_map_path} is empty or has only template values.[/yellow]\n"
+                f"[yellow]⚠  uid-map at {scrub_migration_text(uid_map_path)} is empty or has only template values.[/yellow]\n"
                 "Fill in actual KSM UIDs obtained from: keeper-manifest ksm-ref list"
             )
 
@@ -579,14 +634,24 @@ def migrate_apply(
             mode=mode,
             dry_run=dry_run,
             backup=not backup,
+            allow_unverified_plan=allow_unverified_plan,
         )
     except FileNotFoundError as exc:
-        _err_console.print(f"[red]Plan not found:[/red] {exc}")
+        _err_console.print(f"[red]Plan not found:[/red] {scrub_migration_text(str(exc))}")
+        sys.exit(EXIT_GENERIC)
+    except ValueError as exc:
+        _err_console.print(f"[red]Rewrite plan rejected:[/red] {scrub_migration_text(str(exc))}")
+        sys.exit(EXIT_GENERIC)
+    except OSError as exc:
+        _err_console.print(
+            f"[red]Rewrite apply failed (recovery status):[/red] {scrub_migration_text(str(exc))}"
+        )
         sys.exit(EXIT_GENERIC)
 
     for line in changes:
-        color = "green" if "[DONE]" in line else "yellow" if "[DRY" in line else "dim"
-        _console.print(f"[{color}]{line}[/{color}]")
+        safe_line = scrub_migration_text(line)
+        color = "green" if "[DONE]" in safe_line else "yellow" if "[DRY" in safe_line else "dim"
+        _console.print(f"[{color}]{safe_line}[/{color}]")
 
     if not dry_run:
         _console.print(

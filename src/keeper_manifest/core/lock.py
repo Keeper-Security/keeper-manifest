@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -114,20 +115,18 @@ class FileLock:
         _reserve_process_lock(lock_key, self._lock_path)
 
         fh: BinaryIO | None = None
+        locked = False
         try:
-            try:
-                fh = lock_path.open("a+b")
-            except OSError as exc:
-                raise ApplyLockError(
-                    f"Could not open apply lock '{self._lock_path}': {exc}"
-                ) from exc
+            fh = _open_lock_file_rw(lock_path, self._lock_path)
 
             if not _try_lock_handle(fh):
                 raise ApplyLockError(_lock_held_message(self._lock_path, lock_path))
+            locked = True
+
+            _verify_locked_inode(fh, lock_path, self._lock_path)
 
             existing = _read_lock_info_from_handle(fh)
             if existing is not None and not _lock_info_is_stale(existing):
-                _unlock_handle(fh)
                 raise ApplyLockError(_lock_held_message(self._lock_path, lock_path, existing))
 
             now = time.time()
@@ -147,14 +146,15 @@ class FileLock:
         except Exception:
             if fh is not None:
                 try:
-                    _unlock_handle(fh)
+                    if locked:
+                        _unlock_handle(fh)
                 finally:
                     fh.close()
             _release_process_lock(lock_key)
             raise
 
     def release(self) -> None:
-        """Release the lock."""
+        """Release the lock while preserving stable lock-file inode identity."""
         if self._fh is None:
             return
 
@@ -163,7 +163,10 @@ class FileLock:
         self._fh = None
         self._lock_key = None
         try:
-            Path(self._lock_path).unlink(missing_ok=True)
+            fh.seek(0)
+            fh.truncate(0)
+            fh.flush()
+            os.fsync(fh.fileno())
         except OSError:
             pass
         finally:
@@ -197,9 +200,67 @@ def _manifest_hash(manifest_path: str) -> str:
 
 def _lock_key(lock_path: Path) -> Path:
     try:
-        return lock_path.resolve(strict=False)
+        return lock_path.parent.resolve(strict=False) / lock_path.name
     except OSError:
         return lock_path.absolute()
+
+
+def _open_lock_file_rw(lock_path: Path, display: str) -> BinaryIO:
+    try:
+        lst = os.lstat(lock_path)
+    except FileNotFoundError:
+        lst = None
+    except OSError as exc:
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+
+    if lst is not None:
+        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+            raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.")
+        if os.name != "nt" and lst.st_nlink != 1:
+            raise ApplyLockError(
+                f"Refusing hardlinked apply lock path '{display}' (nlink={lst.st_nlink})."
+            )
+
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            raise ApplyLockError(f"Refusing non-regular apply lock descriptor for '{display}'.")
+        if os.name != "nt" and fst.st_nlink != 1:
+            raise ApplyLockError(
+                f"Refusing hardlinked apply lock descriptor for '{display}' (nlink={fst.st_nlink})."
+            )
+        if os.name != "nt" and hasattr(os, "fchmod") and stat.S_IMODE(fst.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "r+b")
+    except ApplyLockError:
+        os.close(fd)
+        raise
+    except OSError as exc:
+        os.close(fd)
+        raise ApplyLockError(f"Could not open apply lock '{display}': {exc}") from exc
+
+
+def _verify_locked_inode(fh: BinaryIO, lock_path: Path, display: str) -> None:
+    try:
+        fst = os.fstat(fh.fileno())
+        lst = os.lstat(lock_path)
+    except OSError as exc:
+        raise ApplyLockError(
+            f"Apply lock disappeared during acquisition for '{display}': {exc}"
+        ) from exc
+
+    if not stat.S_ISREG(fst.st_mode) or not stat.S_ISREG(lst.st_mode):
+        raise ApplyLockError(f"Refusing non-regular apply lock path '{display}'.")
+    if (fst.st_dev, fst.st_ino) != (lst.st_dev, lst.st_ino):
+        raise ApplyLockError(f"Apply lock inode changed during acquisition for '{display}'.")
+    if os.name != "nt" and (fst.st_nlink != 1 or lst.st_nlink != 1):
+        raise ApplyLockError(f"Refusing hardlinked apply lock path '{display}'.")
 
 
 def _reserve_process_lock(lock_key: Path, lock_path: str) -> None:
@@ -340,9 +401,33 @@ def _lock_held_message(
 
 def _read_lock_info_from_path(lock_path: Path) -> LockInfo | None:
     try:
-        with lock_path.open("rb") as fh:
-            return _read_lock_info_from_handle(fh)
+        lst = os.lstat(lock_path)
+        if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+            return None
+        if os.name != "nt" and lst.st_nlink != 1:
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(lock_path, flags)
     except OSError:
+        return None
+
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or (os.name != "nt" and fst.st_nlink != 1):
+            os.close(fd)
+            return None
+        fh = os.fdopen(fd, "rb")
+    except OSError:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        return None
+
+    try:
+        with fh:
+            return _read_lock_info_from_handle(fh)
+    except (OSError, ApplyLockError):
         return None
 
 

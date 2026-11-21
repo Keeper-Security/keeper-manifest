@@ -8,6 +8,7 @@ from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander.saas import (
     _saas_config_kwargs,
     _saas_dry_run_outcome,
@@ -17,6 +18,8 @@ from keeper_manifest.providers._commander.saas import (
 )
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
+    _ensure_vault_session_synced,
+    _is_live_commander_params,
 )
 from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
     _run_commander_verb,
@@ -180,18 +183,23 @@ def discover_saas_rotation(provider: Any, manifest_source: Any) -> dict[str, Any
     try:
         params = provider._get_keeper_params()
         _ensure_keepercommander_version_for_apply()
+        if _is_live_commander_params(params) and not bool(getattr(params, "record_cache", None)):
+            _ensure_vault_session_synced(params)
         mod = importlib.import_module(_SAAS_CONFIG_COMMAND_MODULE)
         cmd = mod.PAMActionSaasConfigCommand()
+    except CapabilityError:
+        raise
     except (ImportError, AttributeError) as exc:
         raise CapabilityError(
             reason=f"Commander SaaS rotation discovery is unavailable: {exc}",
             next_action="upgrade keepercommander or use --provider mock for offline planning",
         ) from exc
     except Exception as exc:
+        clean_exc = redact_command_output(None, str(exc))
         raise CapabilityError(
             reason=(
                 "Commander session unavailable for SaaS rotation discovery: "
-                f"{type(exc).__name__}: {exc}"
+                f"{type(exc).__name__}: {clean_exc}"
             ),
             next_action="run keeper login or provide a valid Commander/KSM login helper",
         ) from exc
@@ -245,6 +253,32 @@ def discover_saas_rotation(provider: Any, manifest_source: Any) -> dict[str, Any
                 data = raw
             else:
                 continue
+            if isinstance(data, dict) and data.get("error"):
+                # Commander 18.1.11+ (KC-1543) prints {"error": ...} JSON on failed
+                # `pam action saas config --format json` lookups instead of plain text.
+                # Fail closed rather than treating an error envelope as an empty list.
+                err_val = data["error"]
+                err_text = (
+                    json.dumps(err_val, ensure_ascii=False)
+                    if isinstance(err_val, (dict, list))
+                    else str(err_val)
+                )
+                clean_err = redact_command_output(
+                    None,
+                    err_text,
+                    extra_secrets=extract_structured_secrets(source_dict),
+                )
+                raise CapabilityError(
+                    reason=(
+                        "Commander SaaS rotation discovery failed for gateway "
+                        f"{gw_uid}: {clean_err}"
+                    ),
+                    next_action=(
+                        "verify the gateway UID exists, has a single unambiguous PAM "
+                        "configuration, and Commander can list SaaS rotation configs"
+                    ),
+                    live_identifier=gw_uid,
+                )
             rows = data.get("configs") or [] if isinstance(data, dict) else data
             for cfg in rows:
                 if not isinstance(cfg, dict):
@@ -252,11 +286,18 @@ def discover_saas_rotation(provider: Any, manifest_source: Any) -> dict[str, Any
                 uid = cfg.get("config_uid") or cfg.get("record_uid") or cfg.get("name")
                 if uid:
                     result[str(uid)] = cfg
+        except CapabilityError:
+            raise
         except Exception as exc:
+            clean_exc = redact_command_output(
+                None,
+                str(exc),
+                extra_secrets=extract_structured_secrets(source_dict),
+            )
             raise CapabilityError(
                 reason=(
                     "Commander SaaS rotation discovery failed for gateway "
-                    f"{gw_uid}: {type(exc).__name__}: {exc}"
+                    f"{gw_uid}: {type(exc).__name__}: {clean_exc}"
                 ),
                 next_action="verify the gateway UID exists and Commander can list SaaS rotation configs",
                 live_identifier=gw_uid,

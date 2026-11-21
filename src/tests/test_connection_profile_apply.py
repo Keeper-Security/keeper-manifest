@@ -15,6 +15,7 @@ import pytest
 import keeper_manifest.providers._commander_mixins.workflow_epm as workflow_epm
 from keeper_manifest.core import Change, ChangeKind, build_plan
 from keeper_manifest.core.connection_profile_diff import compute_connection_profile_diff
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.models_connection_profile import PamConnectionProfileManifestV1
 from keeper_manifest.providers._commander_mixins.workflow_epm import _WorkflowEpmMixin
@@ -74,7 +75,7 @@ def test_apply_connection_profile_dry_run_returns_would_apply() -> None:
                     "pam_config_uid_ref": "CFG_UID_1",
                     "protocol": "ssh",
                     "connections_enabled": False,
-                    "recording_quality": "high",
+                    "recording": True,
                     "typescript_recording": False,
                     "port": 2222,
                     "admin_user_uid_ref": "ADMIN_UID_1",
@@ -93,11 +94,11 @@ def test_apply_connection_profile_dry_run_returns_would_apply() -> None:
     assert outcomes[0].details["would"] == "create"
     assert outcomes[0].details["kwargs"] == {
         "record": "REC_UID_1",
-        "configuration": "CFG_UID_1",
+        "config": "CFG_UID_1",
         "protocol": "ssh",
         "connections": "off",
-        "connections_recording": "high",
-        "typescript_recording": "off",
+        "recording": "on",
+        "typescriptrecording": "off",
         "connections_override_port": 2222,
         "admin": "ADMIN_UID_1",
         "launch_user": "LAUNCH_UID_1",
@@ -138,16 +139,13 @@ def test_apply_connection_profile_live_calls_pam_connection_edit(
     kw = _FakeConnectionEditCommand.calls[0]["kwargs"]
     assert kw == {
         "record": "REC_UID_2",
-        "connections": "on",
-        "connections_recording": "default",
-        "typescript_recording": "on",
-        "configuration": "CFG_UID",
+        "config": "CFG_UID",
         "protocol": "rdp",
         "connections_override_port": 3390,
     }
 
 
-def test_apply_connection_profile_delete_is_noop() -> None:
+def test_apply_connection_profile_delete_fails_closed() -> None:
     provider = _Provider()
     plan = build_plan(
         "conn-profile",
@@ -164,10 +162,8 @@ def test_apply_connection_profile_delete_is_noop() -> None:
         ["cp.old"],
     )
 
-    outcomes = provider.apply_connection_profile_m_plan(plan, dry_run=False)
-
-    assert outcomes[0].action == "noop"
-    assert "DELETE not supported" in outcomes[0].details["reason"]
+    with pytest.raises(CapabilityError, match="DELETE.*unsupported"):
+        provider.apply_connection_profile_m_plan(plan, dry_run=False)
 
 
 def test_connection_profile_diff_noops_after_live_readback() -> None:
@@ -261,3 +257,140 @@ def test_discover_connection_profile_m_is_manifest_scoped() -> None:
 
 def test_connection_profile_plan_dispatch_uses_live_readback_state() -> None:
     assert cli_main._PLAN_STATE_ATTRS["connection_profile_m"] == "live_connection_profiles"
+
+
+def test_connection_profile_explicit_false_flags_use_native_parser_destinations():
+    from keeper_manifest.providers._commander_mixins.workflow_epm_workflow import (
+        _connection_profile_command_kwargs,
+    )
+
+    change = Change(
+        ChangeKind.UPDATE,
+        "profile",
+        "pam_connection_profile",
+        "Profile",
+        keeper_uid="UID",
+        after={
+            "recording": False,
+            "typescript_recording": False,
+            "key_events": False,
+            "pam_config_uid_ref": "CFG",
+        },
+    )
+    kwargs = _connection_profile_command_kwargs(change)
+    assert kwargs["recording"] == "off" and kwargs["typescriptrecording"] == "off"
+    assert kwargs["key_events"] == "off" and kwargs["config"] == "CFG"
+    assert "connections" not in kwargs
+
+
+def test_native_connection_profile_refuses_declared_unmapped_options_before_discovery():
+    from keeper_manifest.providers._commander_mixins.workflow_epm_workflow import (
+        discover_connection_profile_m,
+    )
+
+    provider = types.SimpleNamespace(
+        discover=lambda: pytest.fail("readback happened before field preflight")
+    )
+    with pytest.raises(CapabilityError, match="proxy|unsupported"):
+        discover_connection_profile_m(
+            provider,
+            {
+                "profiles": [
+                    {
+                        "name": "SSH",
+                        "protocol": "ssh",
+                        "record_uid_ref": "UID",
+                        "proxy": {"host": "proxy"},
+                    }
+                ]
+            },
+        )
+
+
+def test_a2_07_discover_connection_profile_without_folder_uid_hydrates_cold_record_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from keepercommander.params import KeeperParams
+
+    from keeper_manifest.providers._commander_mixins.workflow_epm_workflow import (
+        discover_connection_profile_m,
+    )
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    cold_params = KeeperParams()
+    cold_params.session_token = "conn-prof-cold-session"  # pragma: allowlist secret
+    assert cold_params.record_cache == {}
+
+    rec_uid = "ConnProfRecUid12345678"
+    sync_calls: list[object] = []
+
+    def fake_sync_down(p: KeeperParams) -> None:
+        sync_calls.append(p)
+        p.record_cache[rec_uid] = {
+            "record_uid": rec_uid,
+            "version": 6,
+            "record_key_unencrypted": b"x" * 32,
+            "data_unencrypted": json.dumps(
+                {
+                    "type": "pamMachine",
+                    "title": "Bastion SSH",
+                    "fields": [
+                        {
+                            "type": "pamSettings",
+                            "value": [{"connection": {"protocol": "ssh", "port": 2222}}],
+                        }
+                    ],
+                    "custom": [],
+                }
+            ),
+        }
+
+    monkeypatch.setattr("keepercommander.api.sync_down", fake_sync_down)
+
+    import keeper_manifest.providers.commander_cli as commander_cli
+
+    monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
+    provider = CommanderCliProvider(folder_uid=None)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: cold_params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
+
+    # Unmapped options must still fail closed FIRST before any vault sync happens.
+    with pytest.raises(CapabilityError, match="proxy|unsupported"):
+        discover_connection_profile_m(
+            provider,
+            {
+                "profiles": [
+                    {
+                        "name": "Bad SSH",
+                        "protocol": "ssh",
+                        "record_uid_ref": rec_uid,
+                        "proxy": {"host": "proxy.internal"},
+                    }
+                ]
+            },
+        )
+    assert sync_calls == []
+
+    # Valid profile without --folder-uid hydrates cold record_cache once and returns target row.
+    manifest = PamConnectionProfileManifestV1.model_validate(
+        {
+            "schema": "pam-connection-profile.v1",
+            "name": "conn-profiles",
+            "profiles": [
+                {
+                    "uid_ref": "prof.ssh",
+                    "name": "Bastion SSH",
+                    "protocol": "ssh",
+                    "record_uid_ref": f"keeper-vault:records:{rec_uid}",
+                    "ssh": {"port": 2222},
+                }
+            ],
+        }
+    )
+    state = discover_connection_profile_m(provider, manifest)
+    assert len(sync_calls) == 1
+    assert list(state) == [rec_uid]
+    assert state[rec_uid]["protocol"] == "ssh"
+    assert state[rec_uid]["port"] == 2222

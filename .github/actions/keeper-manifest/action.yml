@@ -31,9 +31,9 @@ inputs:
     required: false
     default: '3.11'
   keeper-manifest-version:
-    description: 'Keeper Manifest version to install (immutable tag or commit; never use latest)'
+    description: 'Exact PyPI version (1.0.0) or immutable git tag (keeper-manifest-v1.0.0) or commit; never use latest'
     required: false
-    default: 'v0.1.0'
+    default: '1.0.0'
 
 outputs:
   plan-summary:
@@ -56,10 +56,12 @@ runs:
       env:
         INPUT_KEEPER_MANIFEST_VERSION: ${{ inputs.keeper-manifest-version }}
       run: |
-        if [[ -n "$INPUT_KEEPER_MANIFEST_VERSION" ]]; then
+        if [[ "$INPUT_KEEPER_MANIFEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([a-zA-Z0-9.]*)?$ ]]; then
+          pip install --quiet "keeper-manifest==${INPUT_KEEPER_MANIFEST_VERSION}"
+        elif [[ -n "$INPUT_KEEPER_MANIFEST_VERSION" ]]; then
           pip install --quiet "git+https://github.com/Keeper-Security/keeper-manifest.git@${INPUT_KEEPER_MANIFEST_VERSION}"
         else
-          pip install --quiet "keeper-manifest==0.1.0"
+          pip install --quiet "keeper-manifest==1.0.0"
         fi
         keeper-manifest --version
 

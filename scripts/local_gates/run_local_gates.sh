@@ -10,9 +10,19 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy -p keeper_manifest
-uv run pytest -q
-uv run python scripts/coverage/capability_audit.py --fail-on-drift
-uv run mkdocs build --strict --site-dir /tmp/km-mkdocs-gate
+uv run --all-packages ruff check .
+uv run --all-packages ruff format --check .
+uv run --all-packages mypy -p keeper_manifest
+uv run --all-packages mypy -p keeper_manifest_mcp_server
+uv run --all-packages mypy -p keeper_manifest_drift_watch
+# MCP deliberately refuses a process that has imported Commander. Keep suites
+# isolated so root authentication tests cannot contaminate the MCP process.
+if [[ "${KEEPER_MANIFEST_COVERAGE:-0}" == "1" ]]; then
+  uv run --all-packages pytest -q src/tests --cov=keeper_manifest --cov-report=term-missing --cov-fail-under=81
+else
+  uv run --all-packages pytest -q src/tests
+fi
+uv run --all-packages pytest -q src/keeper-manifest-mcp-server/tests
+uv run --all-packages pytest -q src/keeper-manifest-drift-watch/tests
+uv run --all-packages python scripts/coverage/capability_audit.py --fail-on-drift
+uv run --all-packages mkdocs build --strict --site-dir /tmp/km-mkdocs-gate

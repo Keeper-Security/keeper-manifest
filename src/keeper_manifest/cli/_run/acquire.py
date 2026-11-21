@@ -10,7 +10,8 @@ replacement; production code leaves it at the default.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,66 @@ from typing import Any
 # have keeper_secrets_manager_core installed (e.g. CI running dry-run only).
 
 _DEFAULT_CONFIG_PATH = Path.home() / ".keeper" / "keeper-manifest-run-ksm-config.json"
+
+NON_SECRET_BROKER_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "KEEPER_MANIFEST_IDENTITY",
+        "KEEPER_MANIFEST_SCOPE",
+        "KEEPER_MANIFEST_TTL_SECONDS",
+        "KEEPER_MANIFEST_KSM_CONFIG",
+    }
+)
+
+
+def extract_acquired_secret_values(credential_vars: Mapping[str, str]) -> tuple[str, ...]:
+    """Return deduplicated non-empty secret values granted by acquisition.
+
+    Non-secret broker metadata keys (identity, scope, TTL, config file path)
+    are explicitly excluded so redaction preserves benign diagnostics and
+    paths while scrubbing both high-entropy tokens and low-entropy passphrases.
+    """
+    seen: dict[str, None] = {}
+    for key, value in credential_vars.items():
+        if key in NON_SECRET_BROKER_ENV_KEYS:
+            continue
+        if isinstance(value, str) and value:
+            seen.setdefault(value, None)
+    return tuple(seen)
+
+
+@dataclass(frozen=True)
+class AcquiredCredentials:
+    """Credential environment variables paired with provenance-bounded secrets."""
+
+    credential_vars: dict[str, str]
+    acquired_secret_values: tuple[str, ...]
+
+    @classmethod
+    def from_credential_vars(cls, credential_vars: Mapping[str, str]) -> AcquiredCredentials:
+        env_copy = dict(credential_vars)
+        return cls(
+            credential_vars=env_copy,
+            acquired_secret_values=extract_acquired_secret_values(env_copy),
+        )
+
+
+def acquire_credentials(
+    *,
+    scope_uids: list[str],
+    identity_id: str,
+    ttl_seconds: int = 900,
+    ksm_config_path: Path | None = None,
+    _acquire_fn: Callable[..., dict[str, str]] | None = None,
+) -> AcquiredCredentials:
+    """Acquire credentials and bundle provenance-bounded secret values."""
+    raw_vars = acquire_credential(
+        scope_uids=scope_uids,
+        identity_id=identity_id,
+        ttl_seconds=ttl_seconds,
+        ksm_config_path=ksm_config_path,
+        _acquire_fn=_acquire_fn,
+    )
+    return AcquiredCredentials.from_credential_vars(raw_vars)
 
 
 def acquire_credential(
@@ -119,15 +180,16 @@ def _real_acquire(
                 "Either: (a) re-run with --dry-run to inspect the planned "
                 "credential context without executing the child; or "
                 f"(b) set {_PASSTHROUGH_ENV}=1 to opt into the passthrough "
-                "mode that forwards your existing KSM config file to the "
-                "child (this is preview-only, not a true scoped credential)."
+                "mode that forwards your existing unscoped KSM config file to "
+                "the child (preview-only; manifest scope and TTL are unenforced)."
             ),
         )
 
     sys.stderr.write(
         f"warning: {_PASSTHROUGH_ENV}=1 is set; child process will inherit "
-        f"the existing KSM config at {ksm_config_path} rather than receive "
-        "a scoped per-invocation credential. Do not use in production.\n"
+        f"the existing unscoped KSM config at {ksm_config_path} rather than "
+        "receive a scoped per-invocation credential; manifest resource scope "
+        "and TTL are unenforced in passthrough mode. Do not use in production.\n"
     )
 
     config_env: dict[str, str] = {}

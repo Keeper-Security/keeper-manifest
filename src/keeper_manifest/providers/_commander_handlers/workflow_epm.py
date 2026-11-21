@@ -308,7 +308,12 @@ def _read_workflow_records(
         ) from exc
 
     def _run() -> dict[str, dict[str, Any]]:
+        from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+            _ensure_vault_session_synced,
+        )
+
         params = params_override if params_override is not None else get_params_fn()
+        _ensure_vault_session_synced(params)
         discovered: dict[str, dict[str, Any]] = {}
         for record_uid in record_uids:
             buf_out = io.StringIO()
@@ -635,6 +640,12 @@ class WorkflowEpmHandler:
         discover: Discover,
         apply_role_enforcements: ApplyRoleEnforcements,
         ensure_commander_version: EnsureCommanderVersion,
+        get_folder_uid: Callable[[], str | None] | None = None,
+        get_policy_manifest_name: Callable[[], str | None] | None = None,
+        get_manifest_name: Callable[[], str | None] | None = None,
+        run_cmd: Callable[[list[str]], str] | None = None,
+        ensure_vault_synced: Callable[..., Any] | None = None,
+        ensure_enterprise_queried: Callable[..., Any] | None = None,
     ) -> None:
         self._get_keeper_params = get_keeper_params
         self._with_keeper_session_refresh = with_keeper_session_refresh
@@ -644,6 +655,12 @@ class WorkflowEpmHandler:
         self._discover = discover
         self._apply_role_enforcements = apply_role_enforcements
         self._ensure_commander_version = ensure_commander_version
+        self._get_folder_uid = get_folder_uid
+        self._get_policy_manifest_name = get_policy_manifest_name
+        self._get_manifest_name = get_manifest_name
+        self._run_cmd_fn = run_cmd
+        self._ensure_vault_synced_fn = ensure_vault_synced
+        self._ensure_enterprise_queried_fn = ensure_enterprise_queried
         self._privileged_access_handler = PrivilegedAccessHandler(
             get_keeper_params=get_keeper_params,
             with_keeper_session_refresh=with_keeper_session_refresh,
@@ -665,6 +682,54 @@ class WorkflowEpmHandler:
     def _manifest_source(self) -> Any:
         """Satellite compat: provider._manifest_source → handler callable."""
         return self._get_manifest_source()
+
+    @property
+    def _folder_uid(self) -> str | None:
+        """Satellite compat: dynamic folder scope forwarded from CommanderCliProvider."""
+        return self._get_folder_uid() if self._get_folder_uid is not None else None
+
+    @property
+    def _policy_manifest_name(self) -> str | None:
+        """Satellite compat: policy manifest name forwarded from CommanderCliProvider."""
+        return (
+            self._get_policy_manifest_name() if self._get_policy_manifest_name is not None else None
+        )
+
+    @property
+    def _manifest_name(self) -> str | None:
+        """Satellite compat: manifest name forwarded from CommanderCliProvider."""
+        return self._get_manifest_name() if self._get_manifest_name is not None else None
+
+    def _run_cmd(self, args: list[str]) -> str:
+        """Satellite compat: CLI command runner forwarded from CommanderCliProvider."""
+        if self._run_cmd_fn is None:
+            raise CapabilityError(
+                reason="Commander CLI command runner is unavailable on this handler",
+                next_action="use a configured CommanderCliProvider session",
+            )
+        return self._run_cmd_fn(args)
+
+    def _ensure_vault_synced(self, params: Any = None, *, force: bool = False) -> Any:
+        if self._ensure_vault_synced_fn is not None:
+            return self._ensure_vault_synced_fn(params, force=force)
+        from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+            _ensure_vault_session_synced,
+        )
+
+        target = self._get_keeper_params() if params is None else params
+        _ensure_vault_session_synced(target, force=force)
+        return target
+
+    def _ensure_enterprise_queried(self, params: Any = None, *, force: bool = False) -> Any:
+        if self._ensure_enterprise_queried_fn is not None:
+            return self._ensure_enterprise_queried_fn(params, force=force)
+        from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+            _ensure_enterprise_session_queried,
+        )
+
+        target = self._get_keeper_params() if params is None else params
+        _ensure_enterprise_session_queried(target, force=force)
+        return target
 
     def discover(self) -> list[Any]:
         """Satellite compat: provider.discover() → injected discover callable."""
@@ -857,6 +922,11 @@ class WorkflowEpmHandler:
         """Read PAM DAG ``ai_settings`` for resources declared in ``keeper-ai-policy.v1``."""
         return _bridge_discover_ai_policy(self, manifest_source)
 
+    def discover_ai_policy_configuration(self, manifest_source: Any = None) -> dict[str, Any]:
+        """Compatibility alias for ``live_state`` discovery of ``keeper-ai-policy.v1``."""
+        source = self._get_manifest_source() if manifest_source is None else manifest_source
+        return self.discover_ai_policy(source)
+
     def discover_cloud_jit(self, manifest_source: Any) -> dict[str, Any]:
         """Read cloud JIT state via Commander privileged access / workflow discovery."""
         return _bridge_discover_cloud_jit(self, manifest_source)
@@ -888,6 +958,11 @@ class WorkflowEpmHandler:
     def discover_ai_token(self, manifest_source: Any) -> dict[str, Any]:
         """Read AI tokens from KSM/record_cache."""
         return _bridge_discover_ai_token(self, manifest_source)
+
+    def discover_ai_token_configuration(self, manifest_source: Any = None) -> dict[str, Any]:
+        """Compatibility alias for ``live_state`` discovery of ``ai-token.v1``."""
+        source = self._get_manifest_source() if manifest_source is None else manifest_source
+        return self.discover_ai_token(source)
 
     def discover_pqc(self, manifest_source: Any) -> dict[str, Any]:
         """Read PQC policies from record_cache."""

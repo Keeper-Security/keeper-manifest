@@ -1,5 +1,8 @@
 include README.md
 include LICENSE
+include NOTICE
+include MAINTAINERS.md
+include SUPPORT.md
 include SECURITY.md
 include CHANGELOG.md
 include pyproject.toml

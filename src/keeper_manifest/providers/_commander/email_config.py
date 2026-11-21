@@ -3,7 +3,7 @@
 Wraps ``keepercommander.commands.email_commands`` (Commander 18.0.7):
 
 * CREATE -> ``EmailConfigCreateCommand`` (``email-config create``)
-* UPDATE -> delete-then-create (Commander exposes no in-place update verb)
+* UPDATE -> verified native typed-record update preserving record UID
 * DELETE -> ``EmailConfigDeleteCommand`` (``email-config delete --force``)
 
 Secrets are supplied as vault record refs in the manifest and resolved here via
@@ -19,6 +19,11 @@ from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
+from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_vault_session_synced,
+    _is_live_commander_params,
+)
 
 if TYPE_CHECKING:
     from keeper_manifest.core.diff import Change
@@ -98,6 +103,9 @@ def apply_email_config_changes(
     delete_command: Any,
     resolve_secret: ResolveSecret | None = None,
     dry_run: bool = False,
+    update_config: Callable[[Any, Any, dict[str, Any]], str] | None = None,
+    record_created: Callable[[Any, Any, dict[str, Any]], str] | None = None,
+    delete_config: Callable[[Any, Any], str] | None = None,
 ) -> list[ApplyOutcome]:
     """Apply email-config changes via Commander command instances.
 
@@ -106,6 +114,13 @@ def apply_email_config_changes(
     injecting them keeps this mappable under mock + unit tests.
     """
     from keeper_manifest.core.diff import ChangeKind
+
+    if (
+        not dry_run
+        and _is_live_commander_params(params)
+        and not bool(getattr(params, "record_cache", None))
+    ):
+        _ensure_vault_session_synced(params)
 
     outcomes: list[ApplyOutcome] = []
     for change in changes:
@@ -122,7 +137,9 @@ def apply_email_config_changes(
 
         if change.kind is ChangeKind.DELETE:
             outcomes.append(
-                _delete(params, delete_command, change, dry_run=dry_run),
+                _delete(
+                    params, delete_command, change, dry_run=dry_run, delete_config=delete_config
+                ),
             )
             continue
 
@@ -135,6 +152,8 @@ def apply_email_config_changes(
                     change,
                     resolve_secret=resolve_secret,
                     dry_run=dry_run,
+                    update_config=update_config,
+                    record_created=record_created,
                 )
             )
             continue
@@ -158,28 +177,79 @@ def _create_or_replace(
     *,
     resolve_secret: ResolveSecret | None,
     dry_run: bool,
+    update_config: Callable[[Any, Any, dict[str, Any]], str] | None = None,
+    record_created: Callable[[Any, Any, dict[str, Any]], str] | None = None,
 ) -> ApplyOutcome:
     from keeper_manifest.core.diff import ChangeKind
 
     name = change.title or ""
+    payload = {**(change.before or {}), **(change.after or {}), "name": name}
+    from pydantic import ValidationError
+
+    from keeper_manifest.core.models_email import OutboundEmailConfig
+
+    try:
+        OutboundEmailConfig.model_validate(
+            {
+                "uid_ref": change.uid_ref or name,
+                **{
+                    key: value
+                    for key, value in payload.items()
+                    if key in OutboundEmailConfig.model_fields
+                },
+            }
+        )
+    except ValidationError as exc:
+        raise CapabilityError(
+            reason="email replacement configuration is incomplete or invalid",
+            resource_type="email_config",
+            next_action="supply the complete provider configuration before replacement",
+        ) from exc
+    if change.kind is ChangeKind.UPDATE and not dry_run and update_config is None:
+        raise CapabilityError(
+            reason="verified in-place email update is unavailable",
+            resource_type="email_config",
+            next_action="use a provider with native typed-record update and readback",
+        )
     create_kwargs = build_create_kwargs(
-        {"name": name, **change.after},
+        payload,
         resolve_secret=resolve_secret,
         dry_run=dry_run,
     )
     action = "update" if change.kind is ChangeKind.UPDATE else "create"
-    details: dict[str, Any] = {"commander_create_kwargs": create_kwargs}
+    details: dict[str, Any] = {
+        "commander_create_kwargs": build_create_kwargs(payload, resolve_secret=None, dry_run=True)
+    }
     if change.kind is ChangeKind.UPDATE:
-        details["replace"] = "delete-then-create (no in-place update verb)"
+        details["update"] = "in-place typed record"
     if dry_run:
         details["dry_run"] = True
         return ApplyOutcome(
             uid_ref=change.uid_ref or "", keeper_uid="", action=action, details=details
         )
-    if change.kind is ChangeKind.UPDATE:
-        delete_command.execute(params, name=name, force=True)
-    create_command.execute(params, **create_kwargs)
-    return ApplyOutcome(uid_ref=change.uid_ref or "", keeper_uid="", action=action, details=details)
+    keeper_uid = ""
+    known_secrets = extract_structured_secrets((payload, create_kwargs))
+    try:
+        if change.kind is ChangeKind.UPDATE:
+            assert update_config is not None
+            keeper_uid = update_config(params, change, create_kwargs)
+        else:
+            create_command.execute(params, **create_kwargs)
+            if record_created is not None:
+                keeper_uid = record_created(params, change, create_kwargs)
+    except CapabilityError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        clean_exc = redact_command_output(None, str(exc), extra_secrets=known_secrets)
+        raise CapabilityError(
+            reason=f"email-config {action} failed: {type(exc).__name__}: {clean_exc}",
+            uid_ref=change.uid_ref,
+            resource_type="email_config",
+            next_action="verify Commander email-config permissions and configuration",
+        ) from exc
+    return ApplyOutcome(
+        uid_ref=change.uid_ref or "", keeper_uid=keeper_uid, action=action, details=details
+    )
 
 
 def _delete(
@@ -188,18 +258,39 @@ def _delete(
     change: Change,
     *,
     dry_run: bool,
+    delete_config: Callable[[Any, Any], str] | None = None,
 ) -> ApplyOutcome:
-    name = change.title or change.uid_ref or ""
-    details: dict[str, Any] = {"commander_delete_name": name}
-    if dry_run:
-        details["dry_run"] = True
-        return ApplyOutcome(
-            uid_ref=change.uid_ref or "", keeper_uid="", action="delete", details=details
+    if not change.keeper_uid or (not dry_run and delete_config is None):
+        raise CapabilityError(
+            reason="email deletion requires a verified UID-bound native writer",
+            resource_type="email_config",
+            next_action="rediscover current-manifest ownership before deleting",
         )
-    delete_command.execute(params, name=name, force=True)
-    return ApplyOutcome(
-        uid_ref=change.uid_ref or "", keeper_uid="", action="delete", details=details
-    )
+    if dry_run:
+        return ApplyOutcome(
+            uid_ref=change.uid_ref or "",
+            keeper_uid=change.keeper_uid,
+            action="delete",
+            details={"dry_run": True},
+        )
+    assert delete_config is not None
+    try:
+        uid = delete_config(params, change)
+    except CapabilityError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        clean_exc = redact_command_output(
+            None,
+            str(exc),
+            extra_secrets=extract_structured_secrets((change.before, change.after)),
+        )
+        raise CapabilityError(
+            reason=f"email-config delete failed: {type(exc).__name__}: {clean_exc}",
+            uid_ref=change.uid_ref,
+            resource_type="email_config",
+            next_action="verify Commander email-config permissions and record ownership",
+        ) from exc
+    return ApplyOutcome(uid_ref=change.uid_ref or "", keeper_uid=uid, action="delete", details={})
 
 
 __all__ = ["apply_email_config_changes", "build_create_kwargs"]

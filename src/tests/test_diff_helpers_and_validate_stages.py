@@ -281,12 +281,12 @@ def test_parse_commander_json_rows_shared_helper() -> None:
     raw_wrapped_sf = json.dumps({"shared_folders": [{"shared_folder_uid": "SF1"}]})
     assert vault_health._parse_shared_folder_list(raw_wrapped_sf) == [{"shared_folder_uid": "SF1"}]
 
-    with pytest.raises(CapabilityError, match="list-records returned non-JSON stdout"):
+    with pytest.raises(CapabilityError, match="list returned non-JSON stdout"):
         vault_health._parse_list_records("{not-valid-json")
 
     with pytest.raises(
         CapabilityError,
-        match="shared-folder-list JSON object did not contain shared_folders/items/rows",
+        match="list-sf JSON object did not contain shared_folders/items/rows",
     ):
         vault_health._parse_shared_folder_list(json.dumps({"unexpected_key": 123}))
 

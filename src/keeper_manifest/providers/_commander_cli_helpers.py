@@ -82,15 +82,74 @@ def _parse_pam_project_args(tail: list[str]) -> dict[str, Any]:
     return parsed
 
 
+_SERVICE_MODE_BLOCKED_NSF_CONVERTS = frozenset(
+    {
+        "nsf-convert",
+        "nsf-convert-record",
+        "nsf-convert-folder",
+    }
+)
+
+
+def _contains_pam_filedata_host_paths(data: Any) -> bool:
+    """Return True if *data* carries host attachment/script paths blocked by Commander 18.1.11+.
+
+    Mirrors ``keepercommander.service.util.request_validation.RequestValidator``
+    ``validate_pam_filedata_paths`` (KC-1532): Service Mode PAM ``FILEDATA``
+    imports reject any non-empty ``attachments`` or ``scripts`` string entries
+    or dict entries carrying a non-empty ``file`` path.
+    """
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if str(key).lower() in ("attachments", "scripts"):
+                entries = value if isinstance(value, list) else [value]
+                for entry in entries:
+                    if isinstance(entry, str) and entry.strip():
+                        return True
+                    if isinstance(entry, dict):
+                        file_path = entry.get("file")
+                        if isinstance(file_path, str) and file_path.strip():
+                            return True
+                        if _contains_pam_filedata_host_paths(entry):
+                            return True
+            elif _contains_pam_filedata_host_paths(value):
+                return True
+    elif isinstance(data, list):
+        return any(_contains_pam_filedata_host_paths(item) for item in data)
+    return False
+
+
 def _service_mode_command_payload(args: list[str]) -> tuple[str, dict[str, Any] | None]:
     """Render Commander argv for Service Mode, using FILEDATA for PAM import files."""
     service_args = [str(arg) for arg in args]
+    if service_args and service_args[0].lower() in _SERVICE_MODE_BLOCKED_NSF_CONVERTS:
+        cmd_name = service_args[0].lower()
+        raise CapabilityError(
+            reason=(
+                f"Commander Service Mode (18.1.11+) does not permit permanent NSF conversion "
+                f"command {cmd_name!r}"
+            ),
+            next_action=(
+                f"unset KEEPER_SERVICE_MODE and run with local --provider commander for {cmd_name}"
+            ),
+        )
     filedata: dict[str, Any] | None = None
     if service_args[:3] in (
         ["pam", "project", "import"],
         ["pam", "project", "extend"],
     ):
         service_args, filedata = _replace_pam_project_file_arg(service_args)
+        if filedata is not None and _contains_pam_filedata_host_paths(filedata):
+            raise CapabilityError(
+                reason=(
+                    "Local attachment and script paths are not permitted in Commander "
+                    "Service Mode PAM FILEDATA imports (18.1.11+ KC-1532)"
+                ),
+                next_action=(
+                    "remove local attachment/script paths from the PAM payload or unset "
+                    "KEEPER_SERVICE_MODE to apply with local --provider commander"
+                ),
+            )
     return " ".join(shlex.quote(arg) for arg in service_args), filedata
 
 

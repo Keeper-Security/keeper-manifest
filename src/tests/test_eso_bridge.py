@@ -352,3 +352,795 @@ def test_resolve_uid_ref_returns_ksm_when_available(monkeypatch: pytest.MonkeyPa
             result = _resolve_uid_ref("fake.uid")
     assert result == {"login": "user"}
     mock_cmd.assert_not_called()
+
+
+# ── KM-25 Stage 1 RED: bounded ESO HTTP server, deadlines & auth-before-fetch ──
+
+_TEST_BRIDGE_TOKEN = "eso-bridge-test-token-0123456789abcdef"  # pragma: allowlist secret
+
+
+def _eso_pid_alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _eso_reap_pids(pids: list[int]) -> None:
+    import os
+    import signal
+    import time
+
+    self_pid = os.getpid()
+    safe_pids = [pid for pid in set(pids) if pid > 1 and pid != self_pid]
+    for pid in safe_pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 0.4
+    for pid in safe_pids:
+        while _eso_pid_alive(pid) and time.monotonic() < deadline:
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+            time.sleep(0.02)
+
+
+def _start_live_bridge(monkeypatch: pytest.MonkeyPatch, *, token: str = _TEST_BRIDGE_TOKEN):
+    import contextlib
+    import threading
+    from typing import Any
+
+    @contextlib.contextmanager
+    def _ctx():
+        monkeypatch.setenv("ESO_BRIDGE_TOKEN", token)
+        orig_cls = eso_bridge.HTTPServer
+        servers: list[Any] = []
+        bound = threading.Event()
+
+        def _capturing_server(addr: tuple[str, int], handler_cls: Any) -> Any:
+            srv = orig_cls(addr, handler_cls)
+            servers.append(srv)
+            bound.set()
+            return srv
+
+        monkeypatch.setattr(eso_bridge, "HTTPServer", _capturing_server)
+        thread = threading.Thread(
+            target=eso_bridge.run_bridge,
+            kwargs={"port": 0, "host": "127.0.0.1"},
+            daemon=True,
+        )
+        thread.start()
+        assert bound.wait(timeout=2.0), "run_bridge did not bind HTTPServer within 2s"
+        srv = servers[0]
+        host, port = srv.server_address[:2]
+        try:
+            yield str(host), int(port)
+        finally:
+            try:
+                srv.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                srv.server_close()
+            except Exception:  # noqa: BLE001
+                pass
+            thread.join(timeout=2.0)
+
+    return _ctx()
+
+
+def _http_request(
+    port: int,
+    method: str,
+    path: str,
+    *,
+    token: str | None = _TEST_BRIDGE_TOKEN,
+    timeout: float = 2.0,
+) -> tuple[int, dict[str, str], dict[str, str]]:
+    import http.client
+
+    headers: dict[str, str] = {}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        conn.request(method, path, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        hdrs = {k.lower(): v for k, v in resp.getheaders()}
+        body = json.loads(raw.decode("utf-8")) if raw else {}
+        return resp.status, hdrs, body
+    finally:
+        conn.close()
+
+
+def test_km25_live_bridge_sets_no_store_headers_and_rejects_non_get_405(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        eso_bridge,
+        "_resolve_uid_ref",
+        lambda uid: {"password": "pw-ok"} if uid == "rec-ok" else None,  # pragma: allowlist secret
+    )
+    with _start_live_bridge(monkeypatch) as (_host, port):
+        for verb in ("POST", "PUT", "DELETE"):
+            status, hdrs, _body = _http_request(port, verb, "/secrets/rec-ok")
+            assert status == 405, f"expected 405 for {verb}, got {status}"
+            assert "no-store" in hdrs.get("cache-control", "").lower()
+
+        for path, tok, expected in (
+            ("/secrets/rec-ok", _TEST_BRIDGE_TOKEN, 200),
+            ("/secrets/rec-ok", "wrong-token", 401),
+            ("/secrets/rec-missing", _TEST_BRIDGE_TOKEN, 404),
+            ("/secrets/-badflag", _TEST_BRIDGE_TOKEN, 400),
+        ):
+            status, hdrs, _body = _http_request(port, "GET", path, token=tok)
+            assert status == expected
+            assert "no-store" in hdrs.get("cache-control", "").lower()
+
+
+def test_km25_bounded_concurrency_caps_active_fetches_returns_503_and_bounds_slowloris(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+    import threading
+    import time
+
+    monkeypatch.setenv("ESO_BRIDGE_MAX_CONCURRENT_REQUESTS", "2")
+    monkeypatch.setenv("ESO_BRIDGE_REQUEST_QUEUE_SIZE", "1")
+    monkeypatch.setenv("ESO_BRIDGE_SOCKET_TIMEOUT_SECONDS", "0.3")
+
+    lock = threading.Lock()
+    active = 0
+    peak_active = 0
+    two_active = threading.Event()
+    release_gate = threading.Event()
+
+    def _controlled_resolve(uid: str) -> dict[str, str]:
+        nonlocal active, peak_active
+        if uid == "fast-rec":
+            return {"password": "fast-value"}  # pragma: allowlist secret
+        with lock:
+            active += 1
+            if active > peak_active:
+                peak_active = active
+            if active >= 2:
+                two_active.set()
+        try:
+            release_gate.wait(timeout=0.9)
+            return {"password": "gated-value"}  # pragma: allowlist secret
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(eso_bridge, "_resolve_uid_ref", _controlled_resolve)
+
+    with _start_live_bridge(monkeypatch) as (_host, port):
+        statuses: list[int] = []
+        headers_seen: list[dict[str, str]] = []
+
+        def _client_call(target_path: str) -> None:
+            try:
+                st, hdrs, _ = _http_request(port, "GET", target_path, timeout=1.8)
+                with lock:
+                    statuses.append(st)
+                    headers_seen.append(hdrs)
+            except OSError:
+                with lock:
+                    statuses.append(503)
+
+        holders = [
+            threading.Thread(target=_client_call, args=("/secrets/slow-rec",)) for _ in range(2)
+        ]
+        for t in holders:
+            t.start()
+        # Give the 2 worker slots up to 0.25s to become simultaneously occupied.
+        two_active.wait(timeout=0.25)
+
+        burst = [
+            threading.Thread(target=_client_call, args=("/secrets/slow-rec",)) for _ in range(4)
+        ]
+        for t in burst:
+            t.start()
+        time.sleep(0.12)
+        release_gate.set()
+        for t in holders + burst:
+            t.join(timeout=2.5)
+
+        assert peak_active == 2, f"expected peak concurrent fetches == 2, got {peak_active}"
+        assert 503 in statuses, (
+            f"expected bounded 503 overload rejection under N+1 burst, got {statuses}"
+        )
+        for st, hdrs in zip(statuses, headers_seen):
+            if st in (200, 503):
+                assert "no-store" in hdrs.get("cache-control", "").lower()
+
+        # Slowloris stalled-header client must time out via socket_timeout_seconds (0.3s)
+        # without starving sibling requests.
+        stalled = socket.create_connection(("127.0.0.1", port), timeout=1.5)
+        try:
+            stalled.sendall(b"GET /secrets/fast-rec HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            started = time.monotonic()
+            sibling_status, _, sibling_body = _http_request(
+                port, "GET", "/secrets/fast-rec", timeout=0.8
+            )
+            sibling_elapsed = time.monotonic() - started
+            assert sibling_status == 200
+            assert sibling_body == {"value": "fast-value"}
+            assert sibling_elapsed < 0.6
+
+            stalled.settimeout(0.8)
+            stalled_closed_or_timed_out = False
+            try:
+                chunk = stalled.recv(1024)
+                stalled_closed_or_timed_out = chunk == b"" or b"408" in chunk or b"400" in chunk
+            except OSError:
+                stalled_closed_or_timed_out = True
+            assert stalled_closed_or_timed_out, (
+                "stalled header connection was not bounded by socket timeout"
+            )
+        finally:
+            stalled.close()
+
+
+def test_km25_auth_invalid_segments_and_client_scopes_perform_zero_backend_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    import threading
+
+    caplog.set_level(logging.WARNING, logger="keeper_manifest.integrations.eso_bridge")
+    token_alpha = "alpha-client-bridge-token-0123456789abcd"  # pragma: allowlist secret
+    token_beta = "beta-client-bridge-token-0123456789abcde"  # pragma: allowlist secret
+    bad_canary = "bad-bearer-canary-token-9876543210abcdef"  # pragma: allowlist secret
+
+    scopes = {
+        token_alpha: {"rec-alpha": ["username"]},
+        token_beta: {"rec-beta": ["password"]},
+    }
+    monkeypatch.setenv("ESO_BRIDGE_CLIENT_SCOPES", json.dumps(scopes))
+    monkeypatch.setenv("ESO_BRIDGE_MAX_CONCURRENT_REQUESTS", "2")
+
+    backend_calls: list[str] = []
+    hold_slot = threading.Event()
+    slot_entered = threading.Event()
+
+    def _spy_resolve(uid: str) -> dict[str, str]:
+        backend_calls.append(uid)
+        if uid == "rec-hold":
+            slot_entered.set()
+            hold_slot.wait(timeout=0.8)
+        return {"username": "alice", "password": "secret-password"}  # pragma: allowlist secret
+
+    monkeypatch.setattr(eso_bridge, "_resolve_uid_ref", _spy_resolve)
+    scopes[token_alpha]["rec-hold"] = ["username"]
+    monkeypatch.setenv("ESO_BRIDGE_CLIENT_SCOPES", json.dumps(scopes))
+
+    with _start_live_bridge(monkeypatch, token=token_alpha) as (_host, port):
+        bg = threading.Thread(
+            target=lambda: _http_request(
+                port, "GET", "/secrets/rec-hold/username", token=token_alpha, timeout=1.5
+            )
+        )
+        bg.start()
+        slot_entered.wait(timeout=0.3)
+
+        try:
+            # 1. Missing and invalid Bearer tokens -> 401, zero backend calls, zero token echo.
+            st, _, body = _http_request(port, "GET", "/secrets/rec-alpha/username", token=None)
+            assert st == 401
+            st, _, body = _http_request(
+                port, "GET", "/secrets/rec-alpha/username", token=bad_canary
+            )
+            assert st == 401
+            assert bad_canary not in json.dumps(body)
+
+            # 2. Encoded traversal, flags, and invalid ?field= query -> 400, zero backend calls.
+            for bad_path in (
+                "/secrets/..%2fsecret/username",
+                "/secrets/..",
+                "/secrets/-flag",
+                "/secrets/rec-alpha?field=",
+                "/secrets/rec-alpha?field=-flag",
+                "/secrets/rec-alpha?field=..%2fpasswd",
+            ):
+                st, _, _ = _http_request(port, "GET", bad_path, token=token_alpha)
+                assert st == 400, f"expected 400 for {bad_path!r}, got {st}"
+
+            # 3. Configured ESO_BRIDGE_CLIENT_SCOPES cross-client UID & field denial -> 403.
+            st, _, _ = _http_request(port, "GET", "/secrets/rec-beta/password", token=token_alpha)
+            assert st == 403
+            st, _, _ = _http_request(port, "GET", "/secrets/rec-alpha/password", token=token_alpha)
+            assert st == 403
+            st, _, _ = _http_request(
+                port, "GET", "/secrets/rec-alpha?field=password", token=token_alpha
+            )
+            assert st == 403
+
+            assert backend_calls == ["rec-hold"], (
+                f"401/400/403 requests must make 0 backend calls; saw {backend_calls}"
+            )
+
+            # 4. Authorized scoped requests succeed for each configured client.
+            st_b, _, body_b = _http_request(
+                port, "GET", "/secrets/rec-beta?field=password", token=token_beta
+            )
+            assert st_b == 200
+            assert body_b == {"value": "secret-password"}
+        finally:
+            hold_slot.set()
+            bg.join(timeout=2.0)
+
+    assert bad_canary not in caplog.text
+
+
+def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    import os
+    import stat
+    import time
+
+    caplog.set_level(logging.WARNING, logger="keeper_manifest.integrations.eso_bridge")
+    cred_canary = "ksm-credential-canary-secret-555555"  # pragma: allowlist secret
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("ESO_BRIDGE_REQUEST_TIMEOUT_SECONDS", "1.20")
+    monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
+    monkeypatch.setenv("KEEPER_CREDENTIAL", cred_canary)
+    monkeypatch.delenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", raising=False)
+
+    # Create a disk-backed fake `keeper_secrets_manager_core` package (`__file__` present)
+    # so Stage 2 spawns the owned stdin-piped KSM worker subprocess.
+    ksm_site = tmp_path / "ksm_site"
+    ksm_pkg_dir = ksm_site / "keeper_secrets_manager_core"
+    ksm_pkg_dir.mkdir(parents=True)
+    ksm_meta_file = tmp_path / "ksm_worker_meta.json"
+    (ksm_pkg_dir / "__init__.py").write_text(
+        "import json, os, pathlib, sys, time\n"
+        "class SecretsManager:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        self.kwargs = kwargs\n"
+        "    def get_secrets(self, uids):\n"
+        f"        meta = pathlib.Path({str(ksm_meta_file)!r})\n"
+        "        mode = os.environ.get('FAKE_KSM_BEHAVIOR', 'hang')\n"
+        "        meta.write_text(json.dumps({'pid': os.getpid(), 'argv': list(sys.argv)}))\n"
+        "        if mode == 'hang':\n"
+        "            time.sleep(2.2)\n"
+        "            return []\n"
+        "        time.sleep(0.25)\n"
+        "        return []\n",
+        encoding="utf-8",
+    )
+    (ksm_pkg_dir / "storage.py").write_text(
+        "class FileKeyValueStorage:\n    def __init__(self, path):\n        self.path = path\n",
+        encoding="utf-8",
+    )
+
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv(
+        "PYTHONPATH", f"{ksm_site}{os.pathsep}{existing_pp}" if existing_pp else str(ksm_site)
+    )
+    monkeypatch.syspath_prepend(str(ksm_site))
+    for mod_name in list(sys.modules):
+        if mod_name == "keeper_secrets_manager_core" or mod_name.startswith(
+            "keeper_secrets_manager_core."
+        ):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+    # Install a synthetic `keeper` CLI binary on PATH to observe fallback & reap.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cmd_pid_file = tmp_path / "commander.pid"
+    keeper_bin = bin_dir / "keeper"
+    keeper_bin.write_text(
+        f"#!/bin/sh\necho $$ > {str(cmd_pid_file)!r}\nexec sleep 2.0\n",
+        encoding="utf-8",
+    )
+    keeper_bin.chmod(keeper_bin.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    worker_pids: list[int] = []
+    try:
+        with _start_live_bridge(monkeypatch) as (_host, port):
+            # 1. Hanging KSM worker is killed/reaped at 1.20s -> 504, 0 argv secrets, 0 fallback.
+            monkeypatch.setenv("FAKE_KSM_BEHAVIOR", "hang")
+            started = time.monotonic()
+            st1, hdrs1, body1 = _http_request(
+                port, "GET", "/secrets/UID22CHARACTERS0000001", timeout=2.8
+            )
+            elapsed1 = time.monotonic() - started
+            assert st1 == 504, f"expected 504 on KSM deadline expiry, got {st1} ({body1})"
+            assert "no-store" in hdrs1.get("cache-control", "").lower()
+            assert elapsed1 < 1.8, (
+                f"KSM timeout was not bounded by request deadline ({elapsed1:.2f}s)"
+            )
+            assert not cmd_pid_file.exists(), "must NOT fall back to Commander when opt-in is unset"
+            assert cred_canary not in json.dumps(body1)
+
+            assert ksm_meta_file.exists(), "disk KSM worker metadata was not written"
+            meta = json.loads(ksm_meta_file.read_text(encoding="utf-8"))
+            ksm_pid = int(meta["pid"])
+            worker_pids.append(ksm_pid)
+            assert ksm_pid != os.getpid(), "disk KSM fetch must run in an owned worker subprocess"
+            assert all(cred_canary not in arg for arg in meta["argv"]), (
+                "credential leaked in worker argv"
+            )
+            assert not _eso_pid_alive(ksm_pid), "timed-out KSM worker subprocess was not reaped"
+
+            # 2. Opted-in Commander fallback shares the remaining monotonic request budget.
+            monkeypatch.setenv("FAKE_KSM_BEHAVIOR", "fast_empty")
+            monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
+            started2 = time.monotonic()
+            st2, _, body2 = _http_request(
+                port, "GET", "/secrets/UID22CHARACTERS0000002", timeout=2.8
+            )
+            elapsed2 = time.monotonic() - started2
+            assert st2 == 504, (
+                f"expected 504 when fallback exhausts remaining budget, got {st2} ({body2})"
+            )
+            assert elapsed2 < 1.8, (
+                f"Commander fallback got a fresh timeout instead of remaining budget ({elapsed2:.2f}s)"
+            )
+            assert cmd_pid_file.exists(), "opted-in Commander fallback should have been invoked"
+            cmd_pid = int(cmd_pid_file.read_text(encoding="utf-8").strip())
+            worker_pids.append(cmd_pid)
+            assert not _eso_pid_alive(cmd_pid), "timed-out Commander child was not reaped"
+    finally:
+        if ksm_meta_file.exists():
+            worker_pids.append(int(json.loads(ksm_meta_file.read_text(encoding="utf-8"))["pid"]))
+        if cmd_pid_file.exists():
+            worker_pids.append(int(cmd_pid_file.read_text(encoding="utf-8").strip() or "-1"))
+        _eso_reap_pids(worker_pids)
+
+    assert cred_canary not in caplog.text
+
+
+def test_km25_commander_v2_v3_and_ksm_fields_with_strict_missing_field_404(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="keeper_manifest.integrations.eso_bridge")
+    secret_pw = "CommanderV2SecretCanary999!"  # pragma: allowlist secret
+
+    monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
+    monkeypatch.delenv("KEEPER_CREDENTIAL", raising=False)
+
+    v2_full = json.dumps(
+        {
+            "record_uid": "rec-v2",
+            "login": "db-admin",
+            "password": secret_pw,
+            "login_url": "https://vault.internal",
+            "custom_fields": [{"name": "Api_Token", "value": "tok-v2"}],
+        }
+    )
+    v2_pw_only = json.dumps({"record_uid": "rec-pw-only", "password": secret_pw})
+    v3_record = json.dumps(
+        {
+            "fields": [
+                {"type": "login", "value": ["v3-user"]},
+                {"type": "password", "value": [secret_pw]},
+            ],
+            "custom": [{"type": "text", "label": "Env_Key", "value": ["prod-east"]}],
+        }
+    )
+
+    def _fake_cmd_run(cmd: list[str], **_kwargs: object) -> MagicMock:
+        uid = cmd[-1]
+        mapping = {
+            "rec-v2": v2_full,
+            "rec-pw-only": v2_pw_only,
+            "rec-v3": v3_record,
+        }
+        if uid not in mapping:
+            return MagicMock(returncode=1, stdout="", stderr="not found")
+        return MagicMock(returncode=0, stdout=mapping[uid], stderr="")
+
+    monkeypatch.setattr(eso_bridge.subprocess, "run", _fake_cmd_run)
+
+    with _start_live_bridge(monkeypatch) as (_host, port):
+        # Commander v2 whole-record default password, username alias, custom_fields, and ?field= query.
+        assert _http_request(port, "GET", "/secrets/rec-v2")[::2] == (200, {"value": secret_pw})
+        assert _http_request(port, "GET", "/secrets/rec-v2/username")[::2] == (
+            200,
+            {"value": "db-admin"},
+        )
+        assert _http_request(port, "GET", "/secrets/rec-v2?field=username")[::2] == (
+            200,
+            {"value": "db-admin"},
+        )
+        assert _http_request(port, "GET", "/secrets/rec-v2?field=api_token")[::2] == (
+            200,
+            {"value": "tok-v2"},
+        )
+
+        # Commander v3 fields + custom labels via path and ?field= query.
+        assert _http_request(port, "GET", "/secrets/rec-v3/login")[::2] == (
+            200,
+            {"value": "v3-user"},
+        )
+        assert _http_request(port, "GET", "/secrets/rec-v3?field=env_key")[::2] == (
+            200,
+            {"value": "prod-east"},
+        )
+
+        # Missing explicit field via /<field> or ?field=<name> MUST return 404 (never password fallback).
+        st_u1, _, body_u1 = _http_request(port, "GET", "/secrets/rec-pw-only/username")
+        assert st_u1 == 404 and secret_pw not in json.dumps(body_u1)
+        st_u2, _, body_u2 = _http_request(port, "GET", "/secrets/rec-pw-only?field=username")
+        assert st_u2 == 404 and secret_pw not in json.dumps(body_u2)
+        st_m, _, body_m = _http_request(port, "GET", "/secrets/rec-v3?field=nonexistent")
+        assert st_m == 404 and secret_pw not in json.dumps(body_m)
+
+    assert secret_pw not in caplog.text
+
+
+def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    import os
+    import types
+
+    caplog.set_level(logging.WARNING, logger="keeper_manifest.integrations.eso_bridge")
+    cred_canary = "ksm-502-credential-canary-777777"  # pragma: allowlist secret
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.delenv("KSM_CONFIG_FILE", raising=False)
+    monkeypatch.setenv("KEEPER_CREDENTIAL", cred_canary)
+    monkeypatch.delenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", raising=False)
+
+    ksm_site = tmp_path / "ksm_site_502"
+    ksm_pkg_dir = ksm_site / "keeper_secrets_manager_core"
+    ksm_pkg_dir.mkdir(parents=True)
+    (ksm_pkg_dir / "__init__.py").write_text(
+        "import os\n"
+        "class _Rec:\n"
+        "    def __init__(self, raw_json):\n"
+        "        self.raw_json = raw_json\n"
+        "class SecretsManager:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        self.kwargs = kwargs\n"
+        "    def get_secrets(self, uids):\n"
+        "        mode = os.environ.get('FAKE_KSM_502_MODE', 'raise')\n"
+        "        if mode == 'raise':\n"
+        "            raise RuntimeError('upstream KSM API HTTP 500')\n"
+        "        if mode == 'bad_json':\n"
+        "            return [_Rec('{malformed-json')]\n"
+        "        return []\n",
+        encoding="utf-8",
+    )
+    (ksm_pkg_dir / "storage.py").write_text(
+        "class FileKeyValueStorage:\n    def __init__(self, path):\n        self.path = path\n",
+        encoding="utf-8",
+    )
+
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv(
+        "PYTHONPATH", f"{ksm_site}{os.pathsep}{existing_pp}" if existing_pp else str(ksm_site)
+    )
+    monkeypatch.syspath_prepend(str(ksm_site))
+    for mod_name in list(sys.modules):
+        if mod_name == "keeper_secrets_manager_core" or mod_name.startswith(
+            "keeper_secrets_manager_core."
+        ):
+            monkeypatch.delitem(sys.modules, mod_name, raising=False)
+
+    cmd_calls: list[str] = []
+
+    def _fake_cmd_run(cmd: list[str], **_kwargs: object) -> MagicMock:
+        uid = cmd[-1]
+        cmd_calls.append(uid)
+        if uid == "uid-cmd-ok":
+            return MagicMock(
+                returncode=0,
+                stdout=json.dumps({"record_uid": uid, "password": "cmd-fallback-value"}),
+                stderr="",
+            )
+        return MagicMock(returncode=1, stdout="", stderr="not found")
+
+    monkeypatch.setattr(eso_bridge.subprocess, "run", _fake_cmd_run)
+
+    with _start_live_bridge(monkeypatch) as (_host, port):
+        # 1. Subprocess KSM exception without fallback opt-in -> 502 + no-store + 0 Commander calls.
+        monkeypatch.setenv("FAKE_KSM_502_MODE", "raise")
+        st_err, hdrs_err, body_err = _http_request(port, "GET", "/secrets/uid-ksm-err")
+        assert st_err == 502, f"expected 502 on KSM backend failure, got {st_err} ({body_err})"
+        assert body_err == {"error": "upstream secret backend error"}
+        assert "no-store" in hdrs_err.get("cache-control", "").lower()
+        assert cmd_calls == []
+        assert cred_canary not in json.dumps(body_err)
+
+        # 2. Malformed KSM record JSON without fallback opt-in -> 502 + 0 Commander calls.
+        monkeypatch.setenv("FAKE_KSM_502_MODE", "bad_json")
+        st_bad, hdrs_bad, body_bad = _http_request(port, "GET", "/secrets/uid-ksm-badjson")
+        assert st_bad == 502
+        assert body_bad == {"error": "upstream secret backend error"}
+        assert "no-store" in hdrs_bad.get("cache-control", "").lower()
+        assert cmd_calls == []
+
+        # 3. Genuine empty KSM lookup (`[]`) -> 404 (never conflated with 502).
+        monkeypatch.setenv("FAKE_KSM_502_MODE", "empty")
+        st_empty, hdrs_empty, body_empty = _http_request(port, "GET", "/secrets/uid-ksm-missing")
+        assert st_empty == 404, f"expected 404 on empty KSM result, got {st_empty} ({body_empty})"
+        assert "not found" in body_empty.get("error", "").lower()
+        assert "no-store" in hdrs_empty.get("cache-control", "").lower()
+        assert cmd_calls == []
+
+        # 4. Explicit fallback opt-in (`ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK=1`) recovers via Commander
+        #    (200 on Commander hit, 404 on Commander miss rather than stale 502).
+        monkeypatch.setenv("FAKE_KSM_502_MODE", "raise")
+        monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
+        st_fb_ok, _, body_fb_ok = _http_request(port, "GET", "/secrets/uid-cmd-ok")
+        assert st_fb_ok == 200
+        assert body_fb_ok == {"value": "cmd-fallback-value"}
+        st_fb_miss, _, _ = _http_request(port, "GET", "/secrets/uid-cmd-miss")
+        assert st_fb_miss == 404
+        assert cmd_calls == ["uid-cmd-ok", "uid-cmd-miss"]
+
+        # 5. In-process KSM failure (`__file__` absent) without fallback opt-in -> 502.
+        monkeypatch.delenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", raising=False)
+        inproc_pkg = types.ModuleType("keeper_secrets_manager_core")
+        inproc_storage = types.ModuleType("keeper_secrets_manager_core.storage")
+        inproc_pkg.SecretsManager = MagicMock(side_effect=RuntimeError("inproc KSM boom"))
+        inproc_storage.FileKeyValueStorage = MagicMock()
+        with patch.dict(
+            sys.modules,
+            {
+                "keeper_secrets_manager_core": inproc_pkg,
+                "keeper_secrets_manager_core.storage": inproc_storage,
+            },
+        ):
+            st_inproc, _, body_inproc = _http_request(port, "GET", "/secrets/uid-inproc-err")
+        assert st_inproc == 502
+        assert body_inproc == {"error": "upstream secret backend error"}
+
+    assert cred_canary not in caplog.text
+
+
+def test_km25_fetch_gate_prevents_barge_in_and_preserves_wakeup_on_waiter_timeout() -> None:
+    import threading
+    import time
+
+    gate = eso_bridge._FetchGate(max_concurrent=1, queue_size=2)
+    assert gate.try_acquire(deadline=time.monotonic() + 1.0) == "acquired"
+
+    w1_result: list[str] = []
+    w2_result: list[str] = []
+
+    def _waiter_long() -> None:
+        w1_result.append(gate.try_acquire(deadline=time.monotonic() + 1.5))
+
+    def _waiter_short_timeout() -> None:
+        w2_result.append(gate.try_acquire(deadline=time.monotonic() + 0.05))
+
+    t_w2 = threading.Thread(target=_waiter_short_timeout, daemon=True)
+    t_w1 = threading.Thread(target=_waiter_long, daemon=True)
+    t_w2.start()
+    t_w1.start()
+
+    t_w2.join(timeout=1.0)
+    assert w2_result == ["timeout"]
+
+    # Wait until t_w1 is actively queued (`_waiting >= 1`), then release and immediately
+    # attempt a fast-path acquire from a single-queue gate (`queue_size=1` check below).
+    deadline_spin = time.monotonic() + 0.5
+    while gate._waiting < 1 and time.monotonic() < deadline_spin:
+        time.sleep(0.005)
+    assert gate._waiting == 1
+
+    gate.release()
+    t_w1.join(timeout=1.0)
+    assert w1_result == ["acquired"], "queued waiter lost wakeup after peer waiter timeout"
+    gate.release()
+
+    # Deterministic barge-in check: with queue_size=1 and 1 queued waiter, a newcomer arriving
+    # immediately after release (before the woken waiter runs) must NOT steal the slot via fast-path.
+    gate_strict = eso_bridge._FetchGate(max_concurrent=1, queue_size=1)
+    assert gate_strict.try_acquire(deadline=time.monotonic() + 1.0) == "acquired"
+    strict_waiter_res: list[str] = []
+
+    def _strict_waiter() -> None:
+        strict_waiter_res.append(gate_strict.try_acquire(deadline=time.monotonic() + 1.5))
+
+    t_sw = threading.Thread(target=_strict_waiter, daemon=True)
+    t_sw.start()
+    deadline_sw = time.monotonic() + 0.5
+    while gate_strict._waiting < 1 and time.monotonic() < deadline_sw:
+        time.sleep(0.005)
+    assert gate_strict._waiting == 1
+
+    # Simulate _active dropping to 0 while _waiting == 1 before t_sw reacquires _cond:
+    with gate_strict._cond:
+        gate_strict._active = 0
+        # While _waiting == 1, fast-path is closed and queue_size=1 is full -> newcomer gets "busy"!
+        assert gate_strict.try_acquire(deadline=time.monotonic() + 0.2) == "busy"
+        gate_strict._cond.notify_all()
+
+    t_sw.join(timeout=1.0)
+    assert strict_waiter_res == ["acquired"]
+    gate_strict.release()
+
+
+def test_km25_prefetch_401_and_403_do_not_read_backend_credential_env_vars(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+    import os
+    from types import SimpleNamespace
+    from typing import Any
+
+    caplog.set_level(logging.WARNING, logger="keeper_manifest.integrations.eso_bridge")
+    scoped_tok = "scoped-prefetch-bridge-token-0123456789ab"  # pragma: allowlist secret
+    monkeypatch.setenv(
+        "ESO_BRIDGE_CLIENT_SCOPES",
+        json.dumps({scoped_tok: {"allowed-rec": ["username"]}}),
+    )
+    monkeypatch.setenv("KEEPER_CREDENTIAL", "backend-ksm-cred-canary-9999")
+    monkeypatch.setenv("KEEPER_PASSWORD", "backend-cmd-pass-canary-9999")
+    monkeypatch.setenv("KEEPER_TOTP_SECRET", "backend-totp-canary-9999")
+
+    real_env = os.environ
+    backend_secret_reads: list[str] = []
+
+    class _EnvProxy:
+        def get(self, key: str, default: Any = None) -> Any:
+            if key in {"KEEPER_CREDENTIAL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET"}:
+                backend_secret_reads.append(key)
+            return real_env.get(key, default)
+
+        def __getitem__(self, key: str) -> str:
+            if key in {"KEEPER_CREDENTIAL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET"}:
+                backend_secret_reads.append(key)
+            return real_env[key]
+
+        def __contains__(self, key: object) -> bool:
+            return key in real_env
+
+        def copy(self) -> dict[str, str]:
+            return real_env.copy()
+
+    with _start_live_bridge(monkeypatch, token=scoped_tok) as (_host, port):
+        os_attrs = {name: getattr(os, name) for name in dir(os) if not name.startswith("__")}
+        os_attrs["environ"] = _EnvProxy()
+        fake_os = SimpleNamespace(**os_attrs)
+        with pytest.MonkeyPatch.context() as env_mp:
+            env_mp.setattr(eso_bridge, "os", fake_os)
+            backend_secret_reads.clear()
+
+            st_401, _, _ = _http_request(
+                port,
+                "GET",
+                f"/secrets/{scoped_tok}%0d%0ainjected",
+                token="invalid-token",
+            )
+            assert st_401 == 401
+
+            st_403, _, _ = _http_request(
+                port,
+                "GET",
+                "/secrets/forbidden-rec/password",
+                token=scoped_tok,
+            )
+            assert st_403 == 403
+            assert backend_secret_reads == [], (
+                f"pre-fetch 401/403 must perform 0 backend credential env reads, saw {backend_secret_reads}"
+            )
+
+    assert scoped_tok not in caplog.text

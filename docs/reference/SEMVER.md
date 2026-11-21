@@ -1,18 +1,26 @@
 # Keeper Manifest Semantic Versioning Contract
 
-Keeper Manifest is currently a `0.x` project. The current release line is an internal-handoff drop, not a GA claim: the CLI, manifest schemas, and Tier 1 Python imports are intended to be useful and tested, while preview families and some manifest surfaces may still evolve before `1.x`. Release gaps are tracked in [`docs/capabilities/CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md).
+Keeper Manifest's `1.0.0` GA contract covers **44 Supported families** (the
+`Live` and `Partial` public tiers). Schema (`*.v1`), plan/diff semantics, and
+documented CLI/API behavior carry `1.x` compatibility guarantees within each
+family's documented field and provider limits. **14 Preview families** remain
+opt-in behind `KEEPER_MANIFEST_PREVIEW` and may evolve in minor releases until
+promoted to Supported. There are **0 Schema-only families** at `1.0.0` GA.
+See [Capability Status](../capabilities/CAPABILITY_STATUS.md) for current limits.
 
 ## Version Format
 
 Keeper Manifest uses Semantic Versioning-style `MAJOR.MINOR.PATCH` numbers.
 
-- `MAJOR`: incompatible public API or CLI contract changes after `1.x`.
+- `MAJOR`: incompatible changes to the Supported public API, schema, or CLI contract.
 - `MINOR`: backward-compatible public API additions, manifest-family additions, and documented deprecations.
 - `PATCH`: backward-compatible bug fixes, documentation corrections, packaging fixes, and security fixes that preserve the documented safe behavior.
 
-## Pre-1.0 Rule
+## 1.x Compatibility
 
-Before `1.x`, maintainers may change preview-gated or Tier 2 surfaces in a minor release. Tier 1 surfaces listed in [`LIBRARY_API.md`](./LIBRARY_API.md), stable CLI exit codes, and documented JSON envelope fields should still be treated as compatibility commitments.
+Supported surfaces preserve compatibility throughout `1.x`. Preview families
+may evolve in minor releases until promotion; opting into a Preview family does
+not extend the Supported guarantee to its experimental behavior.
 
 ## Public API
 
@@ -20,8 +28,9 @@ For versioning purposes, public API means:
 
 - Names exported by `src/keeper_manifest/__init__.py` through `__all__`.
 - Functions, classes, and invariants documented in [`LIBRARY_API.md`](./LIBRARY_API.md).
-- CLI commands and exit-code behavior documented in [`AGENTS.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/AGENTS.md), [`README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/README.md), and command `--help` output.
-- Manifest schemas available under `src/keeper_manifest/core/schemas/`.
+- CLI commands and exit-code behavior documented in [CLI Reference](CLI_REFERENCE.md), [Validation Stages](VALIDATION_STAGES.md), [`README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/README.md), and command `--help` output.
+- Stable CLI exit codes `0`, `1`, `2`, `3`, `4`, and `5`, and documented `--json` envelopes.
+- Supported `*.v1` manifest schemas under `src/keeper_manifest/core/schemas/`.
 
 Anything else is internal unless a document explicitly marks it public.
 
@@ -42,7 +51,7 @@ A public API deprecation requires:
 - A runtime `DeprecationWarning` when practical.
 - A changelog entry under the relevant release.
 - A documented replacement path when one exists.
-- At least one minor release between the first warning and removal after `1.x`.
+- At least one minor release of warning before removal in the next major release.
 
 ## Security Exceptions
 
@@ -61,16 +70,16 @@ and tagged at the same time as the main package.
 
 ## Consumer Guidance
 
-Production consumers should pin an exact tag:
+Production consumers can pin an exact PyPI release:
 
 ```text
-keeper_manifest @ git+https://github.com/Keeper-Security/keeper-manifest.git@vX.Y.Z
+keeper-manifest==1.0.0
 ```
 
 Compatibility-test environments may use a bounded range while still testing the resolved version:
 
 ```text
-keeper_manifest>=0.1,<1.0
+keeper-manifest>=1.0,<2.0
 ```
 
 Consumers that depend on internals should move to a documented public API before relying on upgrade compatibility.

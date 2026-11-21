@@ -9,9 +9,10 @@ when no workspace root is configured.
 from __future__ import annotations
 
 import os
+from collections.abc import Collection
 from pathlib import Path
 
-from keeper_manifest.core.resource_limits import positive_int_env
+from keeper_manifest.core.resource_limits import positive_int_env, read_text_limited
 
 _WORKSPACE_ROOT_ENV = "KEEPER_MANIFEST_WORKSPACE_ROOT"
 _MAX_MANIFEST_BYTES_ENV = "KEEPER_MANIFEST_MCP_MAX_MANIFEST_BYTES"
@@ -24,7 +25,26 @@ def manifest_max_bytes() -> int:
     return positive_int_env(_MAX_MANIFEST_BYTES_ENV, _DEFAULT_MAX_MANIFEST_BYTES)
 
 
-def resolve_safe_manifest_path(manifest_path: str | Path) -> Path:
+def workspace_root() -> Path | None:
+    """Return the configured workspace, respecting the explicit unfenced opt-out."""
+    configured = os.environ.get(_WORKSPACE_ROOT_ENV)
+    if configured:
+        raw_root = configured
+    elif os.environ.get("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "").strip() == "1":
+        return None
+    else:
+        raw_root = os.getcwd()
+    try:
+        return Path(os.path.realpath(raw_root))
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise ValueError("invalid workspace root") from exc
+
+
+def resolve_safe_manifest_path(
+    manifest_path: str | Path,
+    *,
+    allowed_suffixes: Collection[str] | None = None,
+) -> Path:
     """Resolve a manifest path under suffix, size, and optional workspace fences."""
     if not isinstance(manifest_path, (str, Path)):
         raise ValueError("invalid manifest path")
@@ -45,22 +65,11 @@ def resolve_safe_manifest_path(manifest_path: str | Path) -> Path:
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
         raise ValueError("invalid manifest path") from exc
 
-    if resolved.suffix.lower() not in _ALLOWED_MANIFEST_SUFFIXES:
+    suffixes = _ALLOWED_MANIFEST_SUFFIXES if allowed_suffixes is None else allowed_suffixes
+    if resolved.suffix.lower() not in suffixes:
         raise ValueError("unsupported manifest suffix")
 
-    workspace_root = os.environ.get(_WORKSPACE_ROOT_ENV)
-    if workspace_root:
-        try:
-            workspace = Path(os.path.realpath(workspace_root))
-        except (OSError, RuntimeError, TypeError) as exc:
-            raise ValueError("invalid workspace root") from exc
-    elif os.environ.get("KEEPER_MANIFEST_MCP_ALLOW_ANY_PATH", "").strip() == "1":
-        workspace = None
-    else:
-        try:
-            workspace = Path(os.path.realpath(os.getcwd()))
-        except (OSError, RuntimeError, TypeError) as exc:
-            raise ValueError("invalid workspace root") from exc
+    workspace = workspace_root()
     if workspace is not None:
         try:
             resolved.relative_to(workspace)
@@ -78,3 +87,19 @@ def resolve_safe_manifest_path(manifest_path: str | Path) -> Path:
     if size > manifest_max_bytes():
         raise ValueError("manifest too large")
     return resolved
+
+
+def read_safe_manifest_text(
+    manifest_path: str | Path,
+    *,
+    allowed_suffixes: Collection[str] | None = None,
+) -> tuple[Path, str]:
+    """Read a confined file through a descriptor under the MCP byte limit."""
+    path = resolve_safe_manifest_path(manifest_path, allowed_suffixes=allowed_suffixes)
+    text = read_text_limited(
+        path,
+        max_bytes=manifest_max_bytes(),
+        label="manifest",
+        limit_name=_MAX_MANIFEST_BYTES_ENV,
+    )
+    return path, text

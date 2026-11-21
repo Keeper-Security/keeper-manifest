@@ -203,6 +203,8 @@ def _epm_policy_row_for_policy_manifest(
     controls = _epm_controls_from_row(row)
     if controls:
         out["control"] = controls
+        if len(controls) == 1 and controls[0] in {"allow", "deny", "audit"}:
+            out["default_effect"] = controls[0]
     status = _epm_row_value(row, "status", "Status")
     if status not in (None, ""):
         normalized_status = str(status).strip().lower()
@@ -430,6 +432,14 @@ def apply_epm_policy_plan(
                     )
                 )
                 continue
+
+        if change.resource_type == "epm_default_policy":
+            raise CapabilityError(
+                reason="epm_default_policy bulk categories are not supported by Commander PEDM",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="declare explicit policies under epm-policy.v1 policies[] instead",
+            )
 
         if change.resource_type not in {"epm_policy", "epm_policy_rule"}:
             details: dict[str, Any] = {"dry_run": dry_run, "skipped": change.resource_type}

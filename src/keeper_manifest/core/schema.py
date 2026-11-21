@@ -16,6 +16,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.capabilities import FAMILY_DESCRIPTORS
 from keeper_manifest.core.errors import SchemaError
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
@@ -152,72 +153,9 @@ def _read_schema_json_file(path: Path, *, label: str) -> dict[str, Any]:
 
 
 # Canonical registry: manifest ``schema:`` const -> path under keeper_manifest.core.schemas
+# Derived 1:1 from keeper_manifest.core.capabilities.FAMILY_DESCRIPTORS (single source of truth).
 SCHEMA_RESOURCE_BY_FAMILY: dict[str, str] = {
-    PAM_FAMILY: PAM_SCHEMA_FILENAME,
-    ENTERPRISE_FAMILY: "keeper-enterprise/keeper-enterprise.v1.schema.json",
-    ENTERPRISE_API_KEY_FAMILY: ("enterprise-api-key/keeper-enterprise-api-key.v1.schema.json"),
-    EPM_FAMILY: "epm/epm.v1.schema.json",
-    EVENTS_FAMILY: "integrations/events.v1.schema.json",
-    IDENTITY_FAMILY: "integrations/identity.v1.schema.json",
-    KSM_FAMILY: "ksm/ksm.v1.schema.json",
-    PAM_EXTENDED_FAMILY: "pam-extended/keeper-pam-extended.v1.schema.json",
-    SHARING_FAMILY: "keeper-vault-sharing/keeper-vault-sharing.v1.schema.json",
-    "keeper-vault.v1": "keeper-vault/keeper-vault.v1.schema.json",
-    K8S_ESO_FAMILY: "keeper-k8s-eso/keeper-k8s-eso.v1.schema.json",
-    SIEM_FAMILY: "keeper-siem/keeper-siem.v1.schema.json",
-    EMAIL_FAMILY: "keeper-email/keeper-email.v1.schema.json",
-    TERRAFORM_FAMILY: "keeper-terraform/keeper-terraform.v1.schema.json",
-    "msp-environment.v1": "msp-environment/msp-environment.v1.schema.json",
-    MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY: (
-        "msp-target-admin-bootstrap/msp-target-admin-bootstrap.v1.schema.json"
-    ),
-    APPLY_ENVELOPE_FAMILY: (
-        "keeper-manifest-apply-envelope/keeper-manifest-apply-envelope.v1.schema.json"
-    ),
-    NHI_FAMILY: "nhi-agent/nhi-agent.v1.schema.json",
-    AI_AGENT_FAMILY: "ai-agent/ai-agent.v1.schema.json",
-    MCP_ALLOWLIST_FAMILY: ("mcp-server-allowlist/mcp-server-allowlist.v1.schema.json"),
-    AGENTIC_SKILL_POLICY_FAMILY: ("agentic-skill-policy/agentic-skill-policy.v1.schema.json"),
-    AGENT_MEMORY_POLICY_FAMILY: ("agent-memory-policy/agent-memory-policy.v1.schema.json"),
-    WORKFLOW_FAMILY: "workflow/workflow.v1.schema.json",
-    PRIVILEGED_ACCESS_FAMILY: ("keeper-privileged-access/keeper-privileged-access.v1.schema.json"),
-    TUNNEL_FAMILY: "keeper-tunnel/keeper-tunnel.v1.schema.json",
-    SAAS_ROTATION_FAMILY: "keeper-saas-rotation/keeper-saas-rotation.v1.schema.json",
-    SECRETS_SYNC_FAMILY: "keeper-secrets-sync/keeper-secrets-sync.v1.schema.json",
-    JIT_ACCESS_FAMILY: "jit-access/jit-access.v1.schema.json",
-    PIPELINE_EPHEMERAL_FAMILY: (
-        "pipeline-ephemeral-environment/pipeline-ephemeral-environment.v1.schema.json"
-    ),
-    MCP_SECRETS_BINDING_FAMILY: ("mcp-secrets-binding/mcp-secrets-binding.v1.schema.json"),
-    TRUST_CHAIN_FAMILY: ("ai-agent-trust-chain/ai-agent-trust-chain.v1.schema.json"),
-    AGENT_KIT_FAMILY: "keeper-agent-kit/keeper-agent-kit.v1.schema.json",
-    CLOUD_JIT_FAMILY: "cloud-jit/cloud-jit.v1.schema.json",
-    WORKFLOW_GATE_FAMILY: "workflow-gate/workflow-gate.v1.schema.json",
-    SLACK_GATE_FAMILY: ("slack-approval-gate/slack-approval-gate.v1.schema.json"),
-    ITSM_GATE_FAMILY: ("itsm-approval-gate/itsm-approval-gate.v1.schema.json"),
-    GATEWAY_HA_FAMILY: "gateway-ha/gateway-ha.v1.schema.json",
-    CONNECTION_PROFILE_FAMILY: ("pam-connection-profile/pam-connection-profile.v1.schema.json"),
-    EPM_POLICY_FAMILY: "epm-policy/epm-policy.v1.schema.json",
-    SPIFFE_BINDING_FAMILY: "spiffe-binding/spiffe-binding.v1.schema.json",
-    AI_TOKEN_FAMILY: "ai-token/ai-token.v1.schema.json",
-    AI_POLICY_FAMILY: "keeper-ai-policy/keeper-ai-policy.v1.schema.json",
-    ROTATION_POLICY_FAMILY: "rotation-policy/rotation-policy.v1.schema.json",
-    COMPLIANCE_BUNDLE_FAMILY: ("compliance-bundle/compliance-bundle.v1.schema.json"),
-    CSPM_REMEDIATION_FAMILY: ("cspm-remediation/cspm-remediation.v1.schema.json"),
-    SECRET_SCANNER_FAMILY: ("secret-scanner-bridge/secret-scanner-bridge.v1.schema.json"),
-    DEVICE_APPROVAL_FAMILY: ("device-approval/device-approval.v1.schema.json"),
-    AUTOMATOR_FAMILY: ("keeper-automator/keeper-automator.v1.schema.json"),
-    EVIDENCE_STREAM_FAMILY: (
-        "continuous-evidence-stream/continuous-evidence-stream.v1.schema.json"
-    ),
-    PQC_POLICY_FAMILY: "pqc-policy/pqc-policy.v1.schema.json",
-    DORA_PROFILE_FAMILY: ("dora-profile/dora-profile.v1.schema.json"),
-    AI_ACT_PROFILE_FAMILY: ("ai-act-profile/ai-act-profile.v1.schema.json"),
-    CMMC_PROFILE_FAMILY: ("cmmc-profile/cmmc-profile.v1.schema.json"),
-    DB_ACCESS_POLICY_FAMILY: ("db-access-policy/db-access-policy.v1.schema.json"),
-    SCIM_FAMILY: "keeper-scim/keeper-scim.v1.schema.json",
-    KEEPER_POLICY_FAMILY: "keeper-policy/keeper-policy.v1.schema.json",
-    KEEPER_MANIFEST_SPEC_FAMILY: ("keeper-manifest-spec/keeper-manifest-spec.v1.schema.json"),
+    family_id: descriptor.schema_resource for family_id, descriptor in FAMILY_DESCRIPTORS.items()
 }
 
 try:

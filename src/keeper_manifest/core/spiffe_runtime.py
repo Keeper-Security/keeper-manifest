@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 import time
+import urllib.parse
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,7 +24,7 @@ from keeper_manifest.core.resource_limits import (
     ensure_payload_within_limit,
     positive_int_env,
 )
-from keeper_manifest.core.url_guard import require_safe_url
+from keeper_manifest.core.url_guard import _is_localhost, require_safe_url
 
 try:
     import jwt
@@ -128,8 +129,16 @@ class SpiffeRuntime:
             )
 
         url = f"{self.jwks_url}/v1/jwks/{self.trust_domain}"
+        parsed_jwks = urllib.parse.urlparse(url)
+        is_loopback_jwks = _is_localhost(parsed_jwks.hostname or "")
         try:
-            require_safe_url(url, context="SPIRE JWKS URL")
+            require_safe_url(
+                url,
+                context="SPIRE JWKS URL",
+                allow_http=is_loopback_jwks,
+                allow_localhost=True,
+                allow_private_targets=False,
+            )
         except ValueError as exc:
             raise SpiffeRuntimeError(
                 "unsafe SPIRE JWKS URL",

@@ -211,7 +211,7 @@ def test_apply_noop_when_sha_matches() -> None:
 
 
 def test_apply_delete_on_omission_with_allow_delete() -> None:
-    """A live record omitted from the manifest is removed when ``--allow-delete``."""
+    """A live record omitted from the manifest is removed when ``--allow-delete`` and owned."""
     backend = InMemorySpecBackend()
     backend.seed(
         LiveSpecRecord(
@@ -220,6 +220,11 @@ def test_apply_delete_on_omission_with_allow_delete() -> None:
             title="Removed spec",
             manifest_yaml=_SAMPLE_YAML,
             sha256=canonical_sha256(_SAMPLE_YAML),
+            marker=encode_marker(
+                uid_ref="spec.omitted",
+                manifest="test-manifest",
+                resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+            ),
         )
     )
     provider = KeeperManifestSpecProvider(backend=backend)
@@ -236,6 +241,37 @@ def test_apply_delete_on_omission_with_allow_delete() -> None:
     actions = sorted(o.action for o in outcomes)
     assert actions == ["create", "delete"]
     assert backend.delete_calls == ["kuid-omitted"]
+
+
+def test_apply_skips_unmarked_omitted_spec_even_with_allow_delete() -> None:
+    """Unmarked omitted spec records stay SKIP and are never deleted."""
+    backend = InMemorySpecBackend()
+    backend.seed(
+        LiveSpecRecord(
+            keeper_uid="kuid-unmarked",
+            uid_ref="spec.unmarked",
+            title="Unmanaged spec",
+            manifest_yaml=_SAMPLE_YAML,
+            sha256=canonical_sha256(_SAMPLE_YAML),
+        )
+    )
+    provider = KeeperManifestSpecProvider(backend=backend)
+    manifest = _build_manifest(
+        {
+            "uid_ref": "spec.x",
+            "title": "New spec",
+            "manifest_yaml": _SAMPLE_YAML,
+        }
+    )
+
+    plan = provider.plan(manifest, allow_delete=True)
+    skips = [c for c in plan.changes if c.kind is ChangeKind.SKIP]
+    assert len(skips) == 1
+    assert "unmanaged" in (skips[0].reason or "").lower()
+
+    outcomes = provider.apply(manifest, allow_delete=True)
+    assert backend.delete_calls == []
+    assert [o.action for o in outcomes] == ["create"]
 
 
 def test_apply_skip_on_omission_without_allow_delete() -> None:
@@ -732,3 +768,143 @@ def test_provider_apply_outcome_marker_uid_ref_matches_manifest() -> None:
     marker_blob = outcomes[0].details["marker"]
     assert "spec.policies.ai-token" in marker_blob
     assert "acme-prod" in marker_blob
+
+
+def test_spec_provider_for_cli_pins_folder_uid_without_default_folder_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers import commander_cli
+    from keeper_manifest.providers.keeper_manifest_spec_provider import spec_provider_for_cli
+
+    params = _FakeKeeperParams(folder_uid="ExplicitFolderUid12345", folder_records=[])
+
+    class FakeCommanderCliProvider:
+        def __init__(self, *, folder_uid: str = "", **_kwargs: Any) -> None:
+            self._folder_uid = folder_uid
+
+        def _get_keeper_params(self) -> Any:
+            return params
+
+    monkeypatch.setattr(commander_cli, "CommanderCliProvider", FakeCommanderCliProvider)
+    monkeypatch.delenv("KEEPER_DECLARATIVE_FOLDER", raising=False)
+    monkeypatch.delenv(ENV_FOLDER_UID, raising=False)
+    monkeypatch.delenv("KEEPER_MANIFEST_SPECS_FOLDER_NAME", raising=False)
+
+    provider = spec_provider_for_cli(
+        provider_name="commander",
+        manifest_name="pinned-manifest",
+        folder_uid="ExplicitFolderUid12345",
+    )
+    assert isinstance(provider.backend, CommanderSpecBackend)
+    assert provider.backend._folder_uid == "ExplicitFolderUid12345"
+
+    monkeypatch.setattr(
+        provider.backend,
+        "_resolve_folder_uid_by_path",
+        lambda _path: pytest.fail("must not fall back to DEFAULT_SPECS_FOLDER_NAME"),
+    )
+    assert provider.backend._ensure_folder() == "ExplicitFolderUid12345"
+
+
+def test_a2_06_commander_spec_backend_explicit_folder_uid_hydrates_cold_vault_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    from keepercommander.params import KeeperParams
+
+    folder_uid = "ExplicitFolderUid12345"
+    rec_uid = "SpecRecUid1234567890ab"
+    cold_params = KeeperParams()
+    cold_params.session_token = "spec-cold-session-tok"  # pragma: allowlist secret
+    assert cold_params.record_cache == {}
+    assert cold_params.subfolder_record_cache == {}
+
+    sync_calls: list[Any] = []
+
+    def fake_sync_down(p: KeeperParams) -> None:
+        sync_calls.append(p)
+        p.record_cache[rec_uid] = _cached_spec_record(
+            keeper_uid=rec_uid,
+            uid_ref="spec.cold.1",
+            title="Cold Spec",
+        )
+        p.subfolder_record_cache[folder_uid] = [rec_uid]
+
+    fake_api = types.SimpleNamespace(sync_down=fake_sync_down)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.keeper_api_module",
+        lambda: fake_api,
+    )
+
+    provider = KeeperManifestSpecProvider.from_commander(
+        keeper_params=cold_params,
+        folder_uid=folder_uid,
+        manifest_name="test-manifest",
+    )
+    assert isinstance(provider.backend, CommanderSpecBackend)
+
+    # list_records on cold KeeperParams with explicit folder_uid hydrates once and sees record.
+    records = provider.backend.list_records()
+    assert len(sync_calls) == 1
+    assert [r.keeper_uid for r in records] == [rec_uid]
+
+    # Subsequent list_records on already-synced/populated params does NOT re-sync.
+    sync_calls.clear()
+    assert [r.keeper_uid for r in provider.backend.list_records()] == [rec_uid]
+    assert sync_calls == []
+
+    # Fresh cold params for update_record & delete_record also hydrate once before cache lookup.
+    cold_upd_params = KeeperParams()
+    cold_upd_params.session_token = "spec-cold-upd-session"  # pragma: allowlist secret
+    upd_backend = CommanderSpecBackend(keeper_params=cold_upd_params, folder_uid=folder_uid)
+    updated_payloads: list[Any] = []
+
+    class FakeEditCmd:
+        def execute(
+            self,
+            p: Any,
+            *,
+            record: str,
+            data: str,
+            return_result: dict[str, Any],
+        ) -> None:
+            assert record in p.record_cache
+            updated_payloads.append((record, data))
+            return_result["update_record_v3"] = True
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.record_edit_command_class",
+        lambda: FakeEditCmd,
+    )
+    upd_backend.update_record(
+        rec_uid,
+        {
+            "uid_ref": "spec.cold.1",
+            "title": "Cold Spec Updated",
+            "manifest_yaml": _SAMPLE_YAML,
+        },
+    )
+    assert len(sync_calls) == 1
+    assert len(updated_payloads) == 1
+
+    # Fresh cold params for delete_record also hydrates once before checking record_cache.
+    sync_calls.clear()
+    cold_del_params = KeeperParams()
+    cold_del_params.session_token = "spec-cold-del-session"  # pragma: allowlist secret
+    del_backend = CommanderSpecBackend(keeper_params=cold_del_params, folder_uid=folder_uid)
+    removed_uids: list[str] = []
+
+    class FakeRemoveCmd:
+        def execute(self, p: Any, *, records: list[str], force: bool = False) -> None:
+            assert force is True
+            assert all(r in p.record_cache for r in records)
+            removed_uids.extend(records)
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers.keeper_manifest_spec_provider.record_remove_command_class",
+        lambda: FakeRemoveCmd,
+    )
+    del_backend.delete_record(rec_uid)
+    assert len(sync_calls) == 1
+    assert removed_uids == [rec_uid]

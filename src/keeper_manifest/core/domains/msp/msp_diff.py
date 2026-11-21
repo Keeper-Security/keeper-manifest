@@ -13,9 +13,15 @@ integer before equality checks.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
+from keeper_manifest.core.metadata import MANAGER_NAME
 from keeper_manifest.core.msp_models import MspManifestV1
 
 _MANAGED_COMPANY_RESOURCE = "managed_company"
@@ -67,7 +73,7 @@ def compute_msp_diff(
 ) -> list[Change]:
     """Classify desired managed-company state against raw live MSP rows."""
     desired_by_key = _desired_managed_companies(manifest)
-    live_by_key, duplicate_live = _index_live_managed_companies(live_mcs)
+    live_by_key, duplicate_live, live_markers_by_key = _index_live_managed_companies(live_mcs)
     manifest_manager = _manifest_manager(manifest)
 
     changes: list[Change] = []
@@ -171,7 +177,24 @@ def compute_msp_diff(
         if key in desired_by_key or key in duplicate_live:
             continue
         live_manager = _live_manager(live)
-        owned = live_manager is not None and live_manager == manifest_manager
+        raw_marker = live_markers_by_key.get(key)
+        if isinstance(raw_marker, Mapping) and raw_marker:
+            if "version" in raw_marker or raw_marker.get("manager") == MANAGER_NAME:
+                owned = _owned_by_current_manifest(
+                    raw_marker,
+                    uid_ref=live["name"],
+                    manifest_name=manifest_manager,
+                    resource_type=_MANAGED_COMPANY_RESOURCE,
+                ) and (live_manager is None or live_manager == manifest_manager)
+            else:
+                mk_mgr = str(raw_marker.get("manager") or "").strip()
+                owned = (
+                    bool(mk_mgr)
+                    and mk_mgr == manifest_manager
+                    and (live_manager is None or live_manager == manifest_manager)
+                )
+        else:
+            owned = live_manager is not None and live_manager == manifest_manager
         if not owned:
             # Core invariant: unmarked or foreign-managed MC is NEVER a delete
             # candidate, even under allow_delete.
@@ -227,19 +250,25 @@ def _desired_managed_companies(manifest: MspManifestV1) -> dict[str, dict[str, A
 
 def _index_live_managed_companies(
     live_mcs: list[dict[str, Any]],
-) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, list[dict[str, Any]]],
+    dict[str, dict[str, Any] | None],
+]:
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in live_mcs:
         grouped[_name_key(row["name"])].append(row)
 
     live_by_key: dict[str, dict[str, Any]] = {}
     duplicate_live: dict[str, list[dict[str, Any]]] = {}
+    live_markers_by_key: dict[str, dict[str, Any] | None] = {}
     for key, rows in grouped.items():
         if len(rows) > 1:
             duplicate_live[key] = rows
         else:
+            live_markers_by_key[key] = _extract_live_marker(rows[0])
             live_by_key[key] = _normalise_managed_company(rows[0], include_live_id=True)
-    return live_by_key, duplicate_live
+    return live_by_key, duplicate_live, live_markers_by_key
 
 
 def _normalise_plan(value: Any) -> str:

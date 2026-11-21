@@ -21,6 +21,7 @@ from keeper_manifest.core.ksm_graph import (
     ksm_apply_order,
 )
 from keeper_manifest.core.manifest import load_declarative_manifest_string
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.models_ksm import KsmManifestV1, load_ksm_manifest
 from keeper_manifest.core.schema import validate_manifest
 
@@ -288,7 +289,19 @@ def test_ksm_diff_detects_new_token() -> None:
 
 def test_ksm_diff_detects_removed_share_when_delete_allowed() -> None:
     desired = _manifest(_minimal_doc())
+    unmarked_changes = compute_ksm_diff(desired, _full_doc(), allow_delete=True)
+    unmarked_share = next(
+        change for change in unmarked_changes if change.resource_type == "ksm_record_share"
+    )
+    assert unmarked_share.kind is ChangeKind.SKIP
+    assert "unmanaged" in (unmarked_share.reason or "").lower()
+
     live = _full_doc()
+    live["record_shares"][0]["marker"] = encode_marker(
+        uid_ref="share.api.db",
+        manifest="keeper-ksm",
+        resource_type="ksm_record_share",
+    )
 
     changes = compute_ksm_diff(desired, live, allow_delete=True)
     share_delete = next(change for change in changes if change.resource_type == "ksm_record_share")

@@ -4,7 +4,10 @@ import json
 from copy import deepcopy
 from typing import Any
 
+import pytest
+
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.ksm_diff import compute_ksm_diff
 from keeper_manifest.core.models_ksm import load_ksm_manifest
 from keeper_manifest.core.planner import Plan
@@ -297,7 +300,7 @@ def test_ksm_diff_updates_existing_client_by_name_instead_of_create() -> None:
     )
 
 
-def test_ksm_client_update_uses_client_edit(monkeypatch) -> None:
+def test_ksm_client_update_refuses_unsupported_edit_before_any_write(monkeypatch) -> None:
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     provider._ksm_app_rows_cache = None
@@ -328,24 +331,13 @@ def test_ksm_client_update_uses_client_edit(monkeypatch) -> None:
         },
     )
 
-    outcomes = provider.apply_ksm_plan(Plan("ksm", [change], []))
-
-    assert outcomes[0].action == "update"
-    assert calls == [
-        [
-            "secrets-manager",
-            "client",
-            "edit",
-            "--app",
-            "APP_UID",
-            "--client",
-            "CLIENT_ID",
-            "--unlock-ip",
-        ]
-    ]
+    # The pinned native client dispatcher supports add/remove, not edit.
+    with pytest.raises(CapabilityError, match="client update/edit is unsupported"):
+        provider.apply_ksm_plan(Plan("ksm", [change], []))
+    assert calls == []
 
 
-def test_ksm_client_update_passes_allowed_ips_to_client_edit(monkeypatch) -> None:
+def test_ksm_client_update_refuses_unsupported_allowed_ips_before_any_write(monkeypatch) -> None:
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     provider._ksm_app_rows_cache = None
@@ -376,24 +368,10 @@ def test_ksm_client_update_passes_allowed_ips_to_client_edit(monkeypatch) -> Non
         },
     )
 
-    outcomes = provider.apply_ksm_plan(Plan("ksm", [change], []))
-
-    assert outcomes[0].action == "update"
-    assert calls == [
-        [
-            "secrets-manager",
-            "client",
-            "edit",
-            "--app",
-            "APP_UID",
-            "--client",
-            "CLIENT_ID",
-            "--allowed-ip",
-            "203.0.113.10/32",
-            "--allowed-ip",
-            "198.51.100.7/32",
-        ]
-    ]
+    # The pinned native client dispatcher supports add/remove, not edit.
+    with pytest.raises(CapabilityError, match="client update/edit is unsupported"):
+        provider.apply_ksm_plan(Plan("ksm", [change], []))
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------

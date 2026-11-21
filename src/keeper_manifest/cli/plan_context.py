@@ -33,6 +33,7 @@ from keeper_manifest.cli._plan_context_helpers import (
     _live_discover_enterprise,
     _live_discover_enterprise_api_keys,
     _live_discover_epm_policy,
+    _live_discover_gateway_ha,
     _live_discover_generic,
     _live_discover_ksm,
     _live_discover_msp,
@@ -112,6 +113,11 @@ from keeper_manifest.core import (
     msp_apply_order,
     redact,
     vault_record_apply_order,
+)
+from keeper_manifest.core.capabilities import (
+    DISPATCH_ATTR_TO_FAMILY,
+    KNOWN_PROVIDERS,
+    require_static_family_support,
 )
 from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
 from keeper_manifest.core.interfaces import LiveRecord
@@ -275,7 +281,7 @@ class PlanLoadBundle:
     live_scim_endpoints: dict[str, Any]
     live_tunnel_configs: dict[str, Any]
     live_connection_profiles: dict[str, Any]
-    live_gateway_ha: dict[str, Any]
+    live_gateway_ha: dict[str, Any] | None
     live_privileged_access: dict[str, Any]
     live_pam_extended: dict[str, Any]
     live_keeper_drive: dict[str, Any]
@@ -316,6 +322,8 @@ class PlanLoadBundle:
     policy: PolicyManifestV1 | None
     admin_bootstrap: MspTargetAdminBootstrapManifestV1 | None = None
     live_admin_bootstrap_users: list[dict[str, Any]] = field(default_factory=list)
+    family_live_state: dict[str, Any] = field(default_factory=dict)
+    live_gateway_ha_observation: Any = None
 
 
 def _load_plan_context(
@@ -349,9 +357,55 @@ def _load_plan_context(
         _echo_capability_error("capability error", exc)
         sys.exit(EXIT_CAPABILITY)
 
+    provider_name = str(ctx.obj.get("provider", "mock"))
+    if provider_name != "mock":
+        try:
+            runtime_profile = None
+            for slot_attr, family_id in DISPATCH_ATTR_TO_FAMILY.items():
+                slot_val = getattr(slots, slot_attr, None)
+                if slot_val is None:
+                    continue
+                require_static_family_support(provider_name, family_id, "plan")
+                if provider_name == "commander":
+                    if runtime_profile is None:
+                        from keeper_manifest.providers import commander_version  # noqa: PLC0415
+
+                        runtime_profile = commander_version.build_commander_capability_profile(
+                            provider="commander"
+                        )
+                    decision = runtime_profile.evaluate_family(
+                        family_id,
+                        "plan",
+                        manifest=slot_val,
+                    )
+                    if not decision.supported:
+                        raise CapabilityError(
+                            reason=(
+                                decision.reason or f"provider 'commander' cannot plan {family_id}"
+                            ),
+                            next_action=(
+                                decision.next_action or "install keepercommander>=18.0.0,<19"
+                            ),
+                        )
+        except CapabilityError as exc:
+            _echo_capability_error("capability error", exc)
+            sys.exit(EXIT_CAPABILITY)
+
     provider_factory = _make_provider if make_provider is None else make_provider
     provider = provider_factory(ctx, manifest_path, **_slots_to_provider_kwargs(slots))
     live_state = _discover_plan_live_state(ctx, provider, slots, manifest_name=manifest_name)
+    from keeper_manifest.cli._dispatch.live_state import discover_family_states
+
+    try:
+        family_live_state = discover_family_states(
+            provider,
+            slots,
+            provider_name=str(ctx.obj.get("provider", "mock")),
+            manifest_name=manifest_name,
+        )
+    except CapabilityError as exc:
+        _echo_capability_error("capability error", exc)
+        sys.exit(EXIT_CAPABILITY)
 
     return PlanLoadBundle(
         pam=slots.pam,
@@ -440,6 +494,8 @@ def _load_plan_context(
         events=slots.events,
         admin_bootstrap=slots.admin_bootstrap,
         live_admin_bootstrap_users=live_state.live_admin_bootstrap_users,
+        family_live_state=family_live_state,
+        live_gateway_ha_observation=live_state.live_gateway_ha_observation,
     )
 
 
@@ -627,5 +683,6 @@ def _make_provider(
             api_key=os.environ.get("KEEPER_SERVICE_API_KEY"),
             timeout=int(os.environ.get("KEEPER_SERVICE_TIMEOUT", "300")),
             manifest_source=manifest_source,
+            folder_uid=folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER"),
         )
     raise click.ClickException(f"unknown provider '{provider_name}'")

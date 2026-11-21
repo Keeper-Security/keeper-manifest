@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 class WorkflowApprovalType(StrEnum):
@@ -30,34 +30,34 @@ class WorkflowNotifyChannel(StrEnum):
 
 
 class WorkflowApprover(BaseModel):
-    email: str = Field(..., description="Keeper user email of the approver")
-    notify: WorkflowNotifyChannel = WorkflowNotifyChannel.both
-    fallback_email: str | None = Field(
-        None,
-        description="If primary approver unavailable, escalate to this email",
-    )
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(..., min_length=1, description="Keeper user email of the approver")
 
 
 class WorkflowStep(BaseModel):
-    name: str
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=1)
     approvers: list[WorkflowApprover] = Field(default_factory=lambda: list())
     approval_type: WorkflowApprovalType = WorkflowApprovalType.any_approver
-    timeout_minutes: int = Field(
-        60,
-        ge=5,
-        le=1440,
-        description="Time to wait for approval before escalating or denying",
-    )
-    auto_deny_on_timeout: bool = Field(
-        False,
-        description="Deny access if approval not received within timeout",
-    )
+
+    @model_validator(mode="after")
+    def _non_auto_step_requires_approver(self) -> WorkflowStep:
+        if self.approval_type != WorkflowApprovalType.auto and not self.approvers:
+            raise ValueError(
+                "workflow step with approval_type != 'auto' must declare at least one approver"
+            )
+        return self
 
 
 class WorkflowTrigger(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     pam_configuration_uid_ref: str = Field(
         ...,
-        description="uid_ref of the pam_configuration this workflow guards (canonical; aliases: pam_config_uid_ref, pam_config)",
+        min_length=1,
+        description="uid_ref of the pam_configuration this workflow guards",
     )
     require_justification: bool = Field(True)
     max_session_minutes: int = Field(
@@ -69,33 +69,61 @@ class WorkflowTrigger(BaseModel):
 
 
 class WorkflowGate(BaseModel):
-    name: str
+    model_config = ConfigDict(extra="forbid")
+
+    uid_ref: str | None = Field(
+        None,
+        min_length=1,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+    )
+    name: str = Field(..., min_length=1)
     description: str | None = None
     trigger: WorkflowTrigger
     steps: list[WorkflowStep] = Field(
         default_factory=list,
         description=(
-            "Approval steps in order. Production gates must declare at least one "
-            "approver step; use an explicit approval_type=auto step for audit-only behavior."
+            "Single PAM approval gate step (or empty list / explicit approval_type=auto step for "
+            "audit-only behavior)."
         ),
     )
-    audit_log: bool = Field(True)
-    notify_requester: bool = Field(
-        True,
-        description="Notify the requester of approval decision",
-    )
+
+    @model_validator(mode="after")
+    def _at_most_one_step(self) -> WorkflowGate:
+        if len(self.steps) > 1:
+            raise ValueError(
+                "workflow-gate.v1 supports at most one approval step because Keeper Commander PAM "
+                "workflows enforce a single flat approval pool"
+            )
+        return self
 
 
 class WorkflowGateManifestV1(BaseModel):
     """Root model for a workflow-gate.v1 manifest."""
 
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    schema_: str = Field("workflow-gate.v1", alias="schema")
+    schema_: str = Field(
+        "workflow-gate.v1",
+        validation_alias=AliasChoices("schema", "family"),
+        serialization_alias="schema",
+    )
     name: str
     version: str = "1"
     manager: str = "keeper_manifest"
     workflows: list[WorkflowGate] = Field(default_factory=lambda: list())
+
+    @model_validator(mode="after")
+    def _unique_uid_refs(self) -> WorkflowGateManifestV1:
+        seen: set[str] = set()
+        dups: set[str] = set()
+        for wf in self.workflows:
+            if wf.uid_ref is not None:
+                if wf.uid_ref in seen:
+                    dups.add(wf.uid_ref)
+                seen.add(wf.uid_ref)
+        if dups:
+            raise ValueError(f"duplicate workflow uid_ref values: {sorted(dups)}")
+        return self
 
 
 WORKFLOW_GATE_FAMILY: str = "workflow-gate.v1"

@@ -23,6 +23,8 @@ from keeper_manifest.core.url_guard import (
 
 _LOG = get_logger(__name__)
 
+PLAN_RESULT_SCHEMA = "keeper-plan-result.v1"
+
 
 def _resolve_plan_output_format(as_json: bool, output_format: str | None) -> str:
     if output_format is None:
@@ -61,6 +63,7 @@ def _plan_to_dict(
     allow_delete: bool = False,
 ) -> dict[str, Any]:
     return {
+        "schema": PLAN_RESULT_SCHEMA,
         "manifest_name": redact(plan_obj.manifest_name),
         "summary": {
             "create": len(plan_obj.creates),

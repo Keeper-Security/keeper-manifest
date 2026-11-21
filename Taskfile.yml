@@ -26,7 +26,9 @@ tasks:
   typecheck:
     desc: mypy over keeper_manifest
     cmds:
-      - uv run mypy -p keeper_manifest
+      - uv run --all-packages mypy -p keeper_manifest
+      - uv run --all-packages mypy -p keeper_manifest_mcp_server
+      - uv run --all-packages mypy -p keeper_manifest_drift_watch
 
   test:
     desc: Run the pytest suite

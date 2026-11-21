@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -18,15 +19,69 @@ from keeper_manifest.core.outcome_helpers import (
 )
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins._shared import (
+    _ensure_enterprise_session_queried,
     _ensure_keepercommander_version_for_apply,
 )
 
 _RESOURCE_TYPE = "automator"
 _AUTOMATOR_MODULE = "keepercommander.commands.automator"
+_ENTERPRISE_PREREQ_MODULE = "keepercommander.commands.enterprise"
 
 GetKeeperParams = Callable[[], Any]
 SessionRefresh = Callable[[Callable[[], Any]], Any]
 EnsureCommanderVersion = Callable[[], None]
+
+
+def _load_automator_command_class(
+    command_name: str,
+    *,
+    failure_label: str = "keeper-automator.v1",
+    uid_ref: str = "",
+    resource_type: str | None = None,
+) -> Any:
+    """Resolve an Automator command class safely on cold Python processes.
+
+    ``keepercommander.commands.automator`` and ``keepercommander.commands.enterprise``
+    import one another at module import time. Importing ``enterprise`` first when
+    ``automator`` is not yet in ``sys.modules`` avoids cold-process circular
+    ``ImportError`` failures while leaving ``sys.modules`` test stubs untouched.
+    """
+    if _AUTOMATOR_MODULE not in sys.modules:
+        try:
+            importlib.import_module(_ENTERPRISE_PREREQ_MODULE)
+        except ImportError:
+            pass
+
+    try:
+        module = importlib.import_module(_AUTOMATOR_MODULE)
+    except ImportError as exc:
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command=command_name,
+            reason=f"{failure_label} could not import {_AUTOMATOR_MODULE}: {type(exc).__name__}: {exc}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action=(
+                "verify keepercommander installation and dependencies so "
+                f"{_AUTOMATOR_MODULE}.{command_name} can be imported"
+            ),
+            exc=exc,
+        ) from exc
+
+    command_cls = getattr(module, command_name, None)
+    if command_cls is None:
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command=command_name,
+            reason=f"Commander module {_AUTOMATOR_MODULE!r} does not expose {command_name}",
+            uid_ref=uid_ref,
+            resource_type=resource_type,
+            next_action=(
+                "upgrade keepercommander to a release that provides "
+                f"keepercommander.commands.automator.{command_name}"
+            ),
+        )
+    return command_cls
 
 
 class AutomatorHandler:
@@ -47,23 +102,15 @@ class AutomatorHandler:
 
     def discover_automators(self) -> list[dict[str, Any]]:
         """Return Commander ``automator list --format json`` rows."""
-        try:
-            module = importlib.import_module(_AUTOMATOR_MODULE)
-            automator_list_command = getattr(module, "AutomatorListCommand")
-        except (ImportError, AttributeError) as exc:
-            raise CapabilityError.from_command(
-                family="keeper-automator.v1",
-                command="AutomatorListCommand",
-                reason="keeper-automator.v1 discovery requires AutomatorListCommand",
-                next_action=(
-                    "upgrade keepercommander to a release that provides "
-                    "keepercommander.commands.automator.AutomatorListCommand"
-                ),
-                exc=exc,
-            ) from exc
+        automator_list_command = _load_automator_command_class(
+            "AutomatorListCommand",
+            failure_label="keeper-automator.v1 discovery",
+        )
 
         def _run_list() -> Any:
-            return automator_list_command().execute(self._get_keeper_params(), format="json")
+            params = self._get_keeper_params()
+            _ensure_enterprise_session_queried(params)
+            return automator_list_command().execute(params, format="json")
 
         try:
             result = self._with_keeper_session_refresh(_run_list)
@@ -125,12 +172,25 @@ class AutomatorHandler:
         if dry_run:
             return outcome(change, "create", {"dry_run": True, "name": name, "node_id": node_id})
         self._ensure_keepercommander_version_for_apply()
-        self._run_command(
+        create_kwargs: dict[str, Any] = {"name": name}
+        if node_id is not None:
+            create_kwargs["node"] = str(node_id)
+        created_res = self._run_command(
             command_name="AutomatorCreateCommand",
-            kwargs={"name": name, "node": str(node_id)},
+            kwargs=create_kwargs,
             change=change,
             failure_label="keeper-automator.v1 create",
         )
+        created_uid = ""
+        if isinstance(created_res, Mapping):
+            raw_id = (
+                created_res.get("automator_id")
+                or created_res.get("automatorId")
+                or created_res.get("id")
+                or created_res.get("uid")
+            )
+            if raw_id is not None:
+                created_uid = str(raw_id)
         if url or skills:
             edit_kwargs: dict[str, Any] = {"target": name}
             if url:
@@ -150,7 +210,7 @@ class AutomatorHandler:
                 change=change,
                 failure_label="keeper-automator.v1 disable after create",
             )
-        return outcome(change, "create", {"name": name, "node_id": node_id})
+        return outcome(change, "create", {"name": name, "node_id": node_id}, keeper_uid=created_uid)
 
     def apply_automator_update(
         self,
@@ -314,25 +374,17 @@ def _run_command(
     change: Change,
     failure_label: str,
 ) -> Any:
-    try:
-        module = importlib.import_module(_AUTOMATOR_MODULE)
-        command_cls = getattr(module, command_name)
-    except (ImportError, AttributeError) as exc:
-        raise CapabilityError.from_command(
-            family="keeper-automator.v1",
-            command=command_name,
-            reason=f"{failure_label} requires Commander {_AUTOMATOR_MODULE}.{command_name}",
-            uid_ref=change.uid_ref or "",
-            resource_type=change.resource_type,
-            next_action=(
-                "upgrade keepercommander to a release that provides "
-                f"keepercommander.commands.automator.{command_name}"
-            ),
-            exc=exc,
-        ) from exc
+    command_cls = _load_automator_command_class(
+        command_name,
+        failure_label=failure_label,
+        uid_ref=change.uid_ref or "",
+        resource_type=change.resource_type,
+    )
 
     def _run() -> Any:
-        return command_cls().execute(get_keeper_params(), **kwargs)
+        params = get_keeper_params()
+        _ensure_enterprise_session_queried(params)
+        return command_cls().execute(params, **kwargs)
 
     try:
         return with_keeper_session_refresh(_run)
@@ -355,6 +407,7 @@ __all__ = [
     "_RESOURCE_TYPE",
     "AutomatorHandler",
     "_automator_plan_changes",
+    "_load_automator_command_class",
     "_normalise_list_result",
     "_normalise_row",
     "_run_command",

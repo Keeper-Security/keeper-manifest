@@ -23,6 +23,7 @@ from keeper_manifest.core.field_names import norm_field_name
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.providers._commander.provider_routes import bind_provider_overrides
 from keeper_manifest.providers._commander.rotation import (
     _rotation_apply_is_enabled,
 )
@@ -86,86 +87,96 @@ class _VaultMixin:
         time - class- or instance-level monkeypatches on the provider stay
         effective exactly as with the historical in-mixin implementation.
         """
-        return VaultHandler(
-            run_cmd=lambda args: self._run_cmd(args),
-            get_keeper_params=lambda: self._get_keeper_params(),
-            with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
-            get_folder_uid=lambda: self._folder_uid,
-            set_folder_uid=lambda uid: setattr(self, "_folder_uid", uid),
-            get_manifest_name=lambda: self._manifest_name,
-            get_manifest_source=lambda: self._manifest_source,
-            get_last_resolved_users_folder_uid=lambda: self.last_resolved_users_folder_uid,
-            maybe_resolve_project_resources_folder=(
-                lambda project_name: self._maybe_resolve_project_resources_folder(project_name)
-            ),
-            revoke_folder_grantee=lambda **kw: self._revoke_folder_grantee(**kw),
-            share_folder_to_grantee=lambda **kw: self._share_folder_to_grantee(**kw),
-            discover=lambda: self.discover(),
-            ensure_operator_project_folder=lambda: self._ensure_operator_project_folder(),
-            resolve_folder_uid_by_path=lambda path: self._resolve_folder_uid_by_path(path),
-            ensure_folder_exists=lambda path: self._ensure_folder_exists(path),
-            write_marker=lambda keeper_uid, marker: self._write_marker(keeper_uid, marker),
-            delete_folder=lambda *, path_or_uid: self._delete_folder(path_or_uid=path_or_uid),
-            vault_add_login_record=lambda after: self._vault_add_login_record(after),
-            vault_apply_login_body_update=(
-                lambda keeper_uid, patch: self._vault_apply_login_body_update(keeper_uid, patch)
-            ),
-            vault_add_shared_folder=lambda after: self._vault_add_shared_folder(after),
-            vault_apply_shared_folder_membership_update=(
-                lambda keeper_uid, *, before_members, after_members: (
-                    self._vault_apply_shared_folder_membership_update(
-                        keeper_uid,
-                        before_members=before_members,
-                        after_members=after_members,
+        return bind_provider_overrides(
+            VaultHandler(
+                run_cmd=lambda args: self._run_cmd(args),
+                get_keeper_params=lambda: self._get_keeper_params(),
+                with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
+                get_folder_uid=lambda: self._folder_uid,
+                set_folder_uid=lambda uid: setattr(self, "_folder_uid", uid),
+                get_manifest_name=lambda: self._manifest_name,
+                get_manifest_source=lambda: self._manifest_source,
+                get_last_resolved_users_folder_uid=lambda: self.last_resolved_users_folder_uid,
+                maybe_resolve_project_resources_folder=(
+                    lambda project_name: self._maybe_resolve_project_resources_folder(project_name)
+                ),
+                revoke_folder_grantee=lambda **kw: self._revoke_folder_grantee(**kw),
+                share_folder_to_grantee=lambda **kw: self._share_folder_to_grantee(**kw),
+                discover=lambda: self.discover(),
+                ensure_operator_project_folder=lambda: self._ensure_operator_project_folder(),
+                resolve_folder_uid_by_path=lambda path: self._resolve_folder_uid_by_path(path),
+                ensure_folder_exists=lambda path: self._ensure_folder_exists(path),
+                write_marker=lambda keeper_uid, marker: self._write_marker(keeper_uid, marker),
+                delete_folder=lambda *, path_or_uid: self._delete_folder(path_or_uid=path_or_uid),
+                vault_add_login_record=lambda after: self._vault_add_login_record(after),
+                vault_apply_login_body_update=(
+                    lambda keeper_uid, patch: self._vault_apply_login_body_update(keeper_uid, patch)
+                ),
+                vault_add_shared_folder=lambda after: self._vault_add_shared_folder(after),
+                vault_apply_shared_folder_membership_update=(
+                    lambda keeper_uid, *, before_members, after_members: (
+                        self._vault_apply_shared_folder_membership_update(
+                            keeper_uid,
+                            before_members=before_members,
+                            after_members=after_members,
+                        )
                     )
-                )
+                ),
+                vault_apply_shared_folder_permissions_update=(
+                    lambda keeper_uid, permissions: (
+                        self._vault_apply_shared_folder_permissions_update(keeper_uid, permissions)
+                    )
+                ),
+                vault_apply_keeper_fill_create=(
+                    lambda after: self._vault_apply_keeper_fill_create(after)
+                ),
+                vault_apply_keeper_fill_update=(
+                    lambda keeper_uid, patch: self._vault_apply_keeper_fill_update(
+                        keeper_uid, patch
+                    )
+                ),
+                vault_apply_record_type_reject=lambda: self._vault_apply_record_type_reject(),
+                vault_guard_shared_folder_membership_removals=(
+                    lambda plan: self._vault_guard_shared_folder_membership_removals(plan)
+                ),
+                vault_shared_folder_create_parent=(
+                    lambda params: self._vault_shared_folder_create_parent(params)
+                ),
+                patch_login_record_data=(
+                    lambda existing, patch: self._vault_patch_login_record_data(existing, patch)
+                ),
+                shared_folder_permissions=(
+                    lambda permissions: self._vault_shared_folder_permissions(permissions)
+                ),
+                shared_folder_role_permissions=(
+                    lambda role: self._vault_shared_folder_role_permissions(role)
+                ),
+                shared_folder_members_by_email=(
+                    lambda members: self._vault_shared_folder_members_by_email(members)
+                ),
+                shared_folder_removed_member_count=(
+                    lambda before_members, after_members: (
+                        self._vault_shared_folder_removed_member_count(
+                            before_members, after_members
+                        )
+                    )
+                ),
+                folder_parent_path=lambda path: self._folder_parent_path(path),
+                ensure_keepercommander_version_for_apply=(
+                    lambda: _ensure_keepercommander_version_for_apply()
+                ),
+                detect_unsupported_capabilities=(
+                    lambda manifest, *, allow_nested_rotation=False: (
+                        _detect_unsupported_capabilities(
+                            manifest, allow_nested_rotation=allow_nested_rotation
+                        )
+                    )
+                ),
+                utc_timestamp=lambda: utc_timestamp(),
+                rotation_apply_is_enabled=lambda: _rotation_apply_is_enabled(),
             ),
-            vault_apply_shared_folder_permissions_update=(
-                lambda keeper_uid, permissions: self._vault_apply_shared_folder_permissions_update(
-                    keeper_uid, permissions
-                )
-            ),
-            vault_apply_keeper_fill_create=(
-                lambda after: self._vault_apply_keeper_fill_create(after)
-            ),
-            vault_apply_keeper_fill_update=(
-                lambda keeper_uid, patch: self._vault_apply_keeper_fill_update(keeper_uid, patch)
-            ),
-            vault_apply_record_type_reject=lambda: self._vault_apply_record_type_reject(),
-            vault_guard_shared_folder_membership_removals=(
-                lambda plan: self._vault_guard_shared_folder_membership_removals(plan)
-            ),
-            vault_shared_folder_create_parent=(
-                lambda params: self._vault_shared_folder_create_parent(params)
-            ),
-            patch_login_record_data=(
-                lambda existing, patch: self._vault_patch_login_record_data(existing, patch)
-            ),
-            shared_folder_permissions=(
-                lambda permissions: self._vault_shared_folder_permissions(permissions)
-            ),
-            shared_folder_role_permissions=(
-                lambda role: self._vault_shared_folder_role_permissions(role)
-            ),
-            shared_folder_members_by_email=(
-                lambda members: self._vault_shared_folder_members_by_email(members)
-            ),
-            shared_folder_removed_member_count=(
-                lambda before_members, after_members: (
-                    self._vault_shared_folder_removed_member_count(before_members, after_members)
-                )
-            ),
-            folder_parent_path=lambda path: self._folder_parent_path(path),
-            ensure_keepercommander_version_for_apply=(
-                lambda: _ensure_keepercommander_version_for_apply()
-            ),
-            detect_unsupported_capabilities=(
-                lambda manifest, *, allow_nested_rotation=False: _detect_unsupported_capabilities(
-                    manifest, allow_nested_rotation=allow_nested_rotation
-                )
-            ),
-            utc_timestamp=lambda: utc_timestamp(),
-            rotation_apply_is_enabled=lambda: _rotation_apply_is_enabled(),
+            self,
+            _VaultMixin,
         )
 
     # ------------------------------------------------------------------
@@ -321,6 +332,40 @@ class _VaultMixin:
         folder_uid: str | None = None,
     ) -> str:
         return self._vault_handler().nsf_convert(record_uids, folder_uid=folder_uid)
+
+    def _convert_folder_to_nsf(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> str:
+        return self._vault_handler().convert_folder_to_nsf(
+            source,
+            folder_uid=folder_uid,
+            dry_run=dry_run,
+            force=force,
+            retry=retry,
+        )
+
+    def _nsf_convert_folder(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> str:
+        return self._vault_handler().nsf_convert_folder(
+            source,
+            folder_uid=folder_uid,
+            dry_run=dry_run,
+            force=force,
+            retry=retry,
+        )
 
     def _delete_folder(self, *, path_or_uid: str) -> None:
         return self._vault_handler().delete_folder(path_or_uid=path_or_uid)

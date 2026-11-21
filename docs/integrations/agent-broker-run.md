@@ -15,13 +15,7 @@ keeper-manifest run \
   -- ./deploy.sh
 ```
 
-Everything after `--` is the command to run with the brokered identity. For direct `keeper://` notation mapping without an `ai-token.v1` policy manifest, use `keeper-manifest keeper-run`:
-
-```bash
-keeper-manifest keeper-run \
-  --map DEPLOY_TOKEN=keeper://RECORD_UID/field/password \
-  -- ./deploy.sh
-```
+Everything after `--` is the command run under the declared identity. `keeper-run` is a raw Commander passthrough; it does not accept notation-to-environment `--map` options. Use the `run --identity ... --manifest ... -- command` form above for brokered environment injection.
 
 ### Why use it
 

@@ -59,6 +59,23 @@ keeper-manifest drift-watch manifests/prod-pam.yaml \
 | `--servicenow-instance` / `--servicenow-api-key` | ServiceNow ticketing.                           |
 | `--auto-apply`                                   | Run `apply` on drifted manifests.               |
 | `--require-clean-git`                            | Guard `--auto-apply` with a clean working tree. |
+| `--state-file PATH`                              | Explicit `0600` JSON health/dedup state path (`KEEPER_MANIFEST_DRIFT_WATCH_STATE_FILE`). |
+| `--dedup-ttl-seconds SECONDS`                    | Per-destination deduplication TTL in seconds (`KEEPER_MANIFEST_DRIFT_WATCH_DEDUP_TTL_SECONDS`, default `86400`). |
+
+### Plan envelope validation and persisted health state
+
+`keeper-manifest plan --json` (and `--format json`) emits `"schema": "keeper-plan-result.v1"` alongside `manifest_name`, `summary`, `warnings`, `order`, and `changes` (exit `0` clean, `2` changes, `4` conflict). `drift-watch` validates `keeper-plan-result.v1` (plus a strict 5-key versionless legacy envelope), verifies non-negative integer summary counts against change rows, and rejects unknown versions, malformed rows, or mismatched exit codes before running any outbound notifications.
+
+Health and delivery deduplication state is written atomically (`0600`, `O_NOFOLLOW`, bounded to `1 MiB`) using `"schema": "keeper-drift-watch-state.v1"`. When `--state-file` is omitted, state defaults to an isolated per-repository/manifest file under `$KEEPER_MANIFEST_DRIFT_WATCH_STATE_DIR`, `$XDG_STATE_HOME/keeper-manifest/drift-watch`, or `~/.keeper/drift-watch/state-<sha256>.json` (`0700` directory). No credentials or raw plan payloads are persisted.
+
+### Per-channel retry, deduplication, and limits
+
+* Successful deliveries are recorded independently per destination (`slack`, `servicenow`, `github_pr`) using the SHA-256 fingerprint of the validated redacted plan intent.
+* If one channel fails (for example a temporary Slack webhook error), only the failed channel retries on the next poll while already-delivered channels remain suppressed within `--dedup-ttl-seconds`.
+* Plan errors and state-read/write failures record `healthy: false` without triggering adaptive clean-poll `1.5x` backoff and without clearing unresolved drift history; a verified clean poll (`exit 0`) clears active drift so subsequent re-drift alerts again.
+* Redacted secret values (`***REDACTED***`) in `plan --json` output cannot be distinguished by consumer-side hashing when all visible metadata and keys are identical.
+* Delivery is at-least-once across an abrupt process crash occurring after an external HTTP or `gh pr create` call succeeds and before the local atomic state rename completes, which can produce at most one duplicate alert on restart.
+* Persisted state never grants `--auto-apply`, bypasses `--dry-run` or `--require-clean-git`, or circumvents the CLI `FileLock` and journal lifecycle.
 
 ### GitOps auto-remediation
 

@@ -50,11 +50,20 @@ def diff(
     allow_delete: bool = False,
     provider: str = "mock",
     folder_uid: str | None = None,
+    state_from: str | Path | None = None,
+    context_overrides: Sequence[str] = (),
+    ksm_creds_record_uid: str | None = None,
 ) -> ShimCommandResult:
     """Render a field-level Keeper Manifest diff for ``manifest_path``."""
 
     manifest = _as_path(manifest_path)
     args = _with_provider_args(["diff", str(manifest)], provider, folder_uid)
+    if ksm_creds_record_uid is not None:
+        args = ["--ksm-creds-record-uid", ksm_creds_record_uid, *args]
+    if state_from is not None:
+        args.extend(["--state-from", str(state_from)])
+    for override in context_overrides:
+        args.extend(["--context", override])
     if allow_delete:
         args.append("--allow-delete")
     return _capture_direct(args, lambda: _run_keeper_manifest_main(args))
@@ -66,6 +75,7 @@ def report(
     *,
     provider: str = "mock",
     folder_uid: str | None = None,
+    ksm_creds_record_uid: str | None = None,
 ) -> ShimCommandResult:
     """Run a read-only ``keeper-manifest report`` subcommand and capture its output."""
 
@@ -74,4 +84,6 @@ def report(
         provider,
         folder_uid,
     )
+    if ksm_creds_record_uid is not None:
+        args = ["--ksm-creds-record-uid", ksm_creds_record_uid, *args]
     return _capture_direct(args, lambda: _run_keeper_manifest_main(args))

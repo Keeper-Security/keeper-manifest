@@ -2,7 +2,6 @@
 # Operator envelope: apiVersion: keeper.io/v1 kind: KeeperSiem metadata.name: acme-audit-streams
 schema: keeper-siem.v1
 name: acme-siem
-manager: keeper-manifest
 
 sinks:
   - uid_ref: siem.splunk.prod

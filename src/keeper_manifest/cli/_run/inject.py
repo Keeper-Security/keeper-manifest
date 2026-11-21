@@ -67,8 +67,11 @@ def build_child_env(
         Environment to start from.  Defaults to ``os.environ``.  Tests pass
         an explicit dict to avoid ambient env pollution.
 
-    Ambient ``KEEPER_*`` variables are stripped before ``credential_vars``
-    are applied so the child never inherits broad operator credentials.
+    Ambient ``KEEPER_*``, ``KSM_*``, ``KEEPER_CREDENTIAL``, ``KSM_CONFIG_FILE``,
+    and ``TF_VAR_ksm_config`` variables are stripped before ``credential_vars``
+    are applied so the child never inherits broad operator credentials, while
+    benign environment variables (``PATH``, ``HOME``, ``LANG``, ``LC_*``) and
+    the caller's ``base_env`` / ``os.environ`` remain untouched.
     """
     env = dict(base_env if base_env is not None else os.environ)
     env = _scrub_ambient_keeper_vars(env)

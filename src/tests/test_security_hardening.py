@@ -397,6 +397,7 @@ def test_audit_logger_rejects_ssrf_and_unsafe_schemes(monkeypatch: pytest.Monkey
         called = True
 
     monkeypatch.setattr("urllib.request.urlopen", forbidden_urlopen)
+    monkeypatch.setattr("keeper_manifest.core.url_guard._SAFE_URL_OPENER.open", forbidden_urlopen)
 
     for unsafe_target in (
         "http://169.254.169.254/latest/meta-data/",

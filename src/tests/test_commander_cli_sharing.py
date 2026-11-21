@@ -134,7 +134,14 @@ def test_move_folder_uses_selector_flags(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_delete_folder_uses_forced_rmdir(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
     provider, calls = _provider(monkeypatch)
+    provider._keeper_params = SimpleNamespace(
+        folder_cache={"FOLDER_UID": SimpleNamespace(uid="FOLDER_UID", subfolders=[])},
+        subfolder_record_cache={"FOLDER_UID": set()},
+        shared_folder_cache={"FOLDER_UID": {"records": []}},
+    )
 
     provider._delete_folder(path_or_uid="FOLDER_UID")
 
@@ -376,7 +383,7 @@ def test_sharing_resolve_ref_missing_sidecar_raises(monkeypatch: pytest.MonkeyPa
         )
 
     assert "could not resolve manifest:sf.main" in exc.value.reason
-    assert exc.value.uid_ref == "sf.main"
+    assert exc.value.uid_ref == "manifest:sf.main"
 
 
 def test_discover_sharing_sidecars_parses_payload_and_ignores_other_markers(

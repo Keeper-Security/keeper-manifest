@@ -9,6 +9,7 @@ from pathlib import Path
 
 import click
 
+from keeper_manifest.core.errors import CapabilityError, ManifestError, SchemaError
 from keeper_manifest.shim._types import ShimCommandResult, _redact_sensitive_args
 
 
@@ -42,6 +43,13 @@ def _capture_direct(args: Sequence[str], callback: Callable[[], int | None]) -> 
         except click.ClickException as exc:
             exc.show(file=stderr)
             exit_code = exc.exit_code
+        except (CapabilityError, SchemaError, ManifestError) as exc:
+            stderr.write(f"{exc}\n")
+            exit_code = (
+                5
+                if isinstance(exc, CapabilityError)
+                else (2 if isinstance(exc, SchemaError) else 1)
+            )
         except click.Abort:
             stderr.write("Aborted!\n")
             exit_code = 1
@@ -50,11 +58,13 @@ def _capture_direct(args: Sequence[str], callback: Callable[[], int | None]) -> 
     )
 
 
-def _main_context(provider: str, folder_uid: str | None) -> click.Context:
+def _main_context(
+    provider: str, folder_uid: str | None, ksm_creds_record_uid: str | None = None
+) -> click.Context:
     from keeper_manifest.cli.main import dispatch_main, main
 
     ctx = click.Context(main)
-    dispatch_main(ctx, provider, folder_uid)
+    dispatch_main(ctx, provider, folder_uid, ksm_creds_record_uid)
     return ctx
 
 

@@ -3,7 +3,7 @@
 This page is the authoritative reference for which Python versions, Keeper Commander
 releases, operating systems, and tenant configurations work with `keeper-manifest`.
 
-**Package version covered:** see `pyproject.toml`. Commander pin: `keepercommander==18.1.9` (upstream SHA in `.commander-pin` = `ba6c3a944ba359bbd3d8b3b261a30839f926f8ea`); run `keeper-manifest doctor` for installed runtime versions.
+**Package version covered:** see `pyproject.toml`. Commander pin: `keepercommander==18.1.11` (upstream SHA in `.commander-pin` = `ff5baded1b53a905c0bbe4e5fcca5bde74436766`); run `keeper-manifest doctor` for installed runtime versions.
 
 ---
 
@@ -11,6 +11,7 @@ releases, operating systems, and tenant configurations work with `keeper-manifes
 
 | Python | Supported | Notes |
 |--------|-----------|-------|
+| 3.14 | yes Tested | CI green (ubuntu-latest) |
 | 3.13 | yes Tested | CI green (ubuntu-latest) |
 | 3.12 | yes Tested | CI green (ubuntu-latest) |
 | 3.11 | yes Tested | CI green (ubuntu-latest); minimum supported |
@@ -26,7 +27,7 @@ Python 3.10 or older will raise a resolver error before any SDK code runs.
 
 | Commander version | Supported | Notes |
 |------------------|-----------|-------|
-| 18.1.9 (pinned) | yes Tested | Exact pin in `pyproject.toml` + `.commander-pin` (= public tag `v18.1.9`); offline audit and runtime probes |
+| 18.1.11 (pinned) | yes Tested | Exact pin in `pyproject.toml` + `.commander-pin` (= public tag `v18.1.11`); offline audit and runtime probes |
 | Commander installs exposing the required probed surfaces | yes Expected | The required feature-floor gate passes; rotation-info JSON, token add, and native project export are probe-detected |
 | older Commander installs | warning Degraded | Runtime probes disable rotation-info JSON readback, `secrets-manager token add`, native `pam project export` |
 | Commander installs missing required PAM JSON/import surfaces | no Not supported | Missing `pam gateway list --format json`, `pam config list --format json`, in-process `PAMProjectImportCommand` signatures |
@@ -85,14 +86,15 @@ See `docs/capabilities/COMMANDER.md` for the complete gap table and Commander pi
 
 ## 4. MCP server compatibility
 
-`keeper-manifest-mcp` (`keeper-manifest-mcp-server:main`) exposes a standard MCP stdio server.
+`keeper-manifest-mcp-server` (`keeper_manifest_mcp_server.server:main`, also launched via `keeper-manifest mcp serve`) exposes the single Keeper Manifest MCP stdio server (17 read-only and propose-only tools, `APPLY_BLOCKED = True`).
 
 | Dimension | Details |
 |-----------|---------|
-| Transport | `stdio` (default for `keeper-manifest-mcp`) |
+| Transport | `stdio` (default for `keeper-manifest-mcp-server` and `keeper-manifest mcp serve`) |
 | Protocol | MCP (Model Context Protocol) |
-| Compatible clients | Any MCP-compliant client: Claude Desktop, AI assistant, custom MCP harnesses |
-| Package | `mcp[cli]` - install separately if using the MCP server (not listed in default `pyproject.toml` dependencies); see `docs/mcp/MCP_SERVER.md` |
+| Safety boundary | `APPLY_BLOCKED = True`; `assert_no_apply()` blocks `keepercommander` imports in the MCP parent process |
+| Compatible clients | Any MCP-compliant client: Claude Desktop, Cursor, AI assistants, custom MCP harnesses |
+| Package | `keeper-manifest-mcp-server` (`mcp>=1.0`) - install alongside `keeper-manifest`; see [`MCP_SERVER.md`](../mcp/MCP_SERVER.md) |
 
 ---
 
@@ -112,7 +114,7 @@ See `docs/capabilities/COMMANDER.md` for the complete gap table and Commander pi
 
 | Package | Minimum | Ceiling | Notes |
 |---------|---------|---------|-------|
-| `keepercommander` | Required feature floor | See `pyproject.toml` (pinned `==18.1.9`) | Exact pin in `pyproject.toml`; runtime gate in `CommanderCliProvider`; AI connection, HashiCorp PAM, RBI/RDP/USS/SaaS/NSF, and import/report surfaces are probe-gated |
+| `keepercommander` | Required feature floor | See `pyproject.toml` (pinned `==18.1.11`) | Exact pin in `pyproject.toml`; runtime gate in `CommanderCliProvider`; AI connection, HashiCorp PAM, RBI/RDP/USS/SaaS/NSF, and import/report surfaces are probe-gated |
 | `click` | 8.1 | - | CLI framework |
 | `pydantic` | 2.0 | - | Manifest models |
 | `networkx` | 3.0 | - | DAG / graph operations |

@@ -11,6 +11,7 @@ import pytest
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.pam.gateway_ha_diff import compute_gateway_ha_diff
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.enterprise import (
@@ -209,16 +210,9 @@ def test_connection_profile_delete_and_dag_enrichment(monkeypatch: pytest.Monkey
             )
         ]
     )
-    outcomes = apply_connection_profile_m_plan(
-        _fake_provider(),
-        plan,
-        dry_run=False,
-    )
-    assert len(outcomes) == 1
-    assert outcomes[0].action == "delete"
-    assert executed[0]["connections"] == "off"
-    assert executed[0]["record"] == "rec-123"
-    assert executed[0]["configuration"] == "cfg-456"
+    with pytest.raises(CapabilityError, match="DELETE.*unsupported"):
+        apply_connection_profile_m_plan(_fake_provider(), plan, dry_run=False)
+    assert executed == []
 
     class FakeTunnelDAG:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -229,7 +223,7 @@ def test_connection_profile_delete_and_dag_enrichment(monkeypatch: pytest.Monkey
                             "allowedSettings": {
                                 "connections": True,
                                 "typescriptRecording": True,
-                                "sessionRecording": "best",
+                                "sessionRecording": True,
                             }
                         }
                     )
@@ -257,7 +251,7 @@ def test_connection_profile_delete_and_dag_enrichment(monkeypatch: pytest.Monkey
     )
     assert rows["rec-123"]["connections_enabled"] is True
     assert rows["rec-123"]["typescript_recording"] is True
-    assert rows["rec-123"]["recording_quality"] == "best"
+    assert rows["rec-123"]["recording"] is True
 
 
 def test_pam_extended_service_mapping_and_rotation_schedule(
@@ -553,9 +547,9 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
         sys.modules, "keepercommander.commands.pam_cloud.pam_privileged_access", fake_pam_acc
     )
 
-    fake_alerts = ModuleType("keepercommander.commands.enterprise_create_user")
-    fake_alerts.AuditAlertAddCommand = FakeAuditAlertAddCmd  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise_create_user", fake_alerts)
+    fake_alerts = ModuleType("keepercommander.commands.audit_alerts")
+    fake_alerts.AuditAlertAdd = FakeAuditAlertAddCmd  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.audit_alerts", fake_alerts)
 
     fake_cfg = ModuleType("keepercommander.commands.tunnel_and_connections")
     fake_cfg.PAMConnectionEditCommand = FakeConnEditCmd  # type: ignore[attr-defined]
@@ -1044,11 +1038,9 @@ def test_live_diff_unblocked_for_all_19_previously_offline_families() -> None:
                     "schema": "slack-approval-gate.v1",
                     "name": "slack",
                     "gates": [
-                        {
-                            "name": "Security approve",
-                            "channel": "C01234567",  # pragma: allowlist secret
-                        }
-                    ],
+                        # pragma: allowlist nextline secret - Synthetic Slack channel identifier; no credential.
+                        {"name": "Security approve", "channel": "C01234567"}
+                    ],  # pragma: allowlist secret
                 }
             ),
             "gates",
@@ -1121,15 +1113,17 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
     )
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
 
-    nhi_live = provider.discover_nhi(
-        {"resources": [{"uid_ref": "nhi.1", "name": "Bot", "ksm_app_uid": "app-1"}]}
-    )
-    assert len(nhi_live["resources"]) == 1
-
-    ai_live = provider.discover_ai_agent(
-        {"resources": [{"uid_ref": "ai.1", "name": "Agent", "ksm_app_uid": "app-1"}]}
-    )
-    assert len(ai_live["resources"]) == 1
+    with pytest.raises(CapabilityError, match="readback"):
+        provider.discover_nhi(
+            {"resources": [{"uid_ref": "nhi.1", "name": "Bot", "ksm_app_uid": "app-1"}]}
+        )
+    with pytest.raises(CapabilityError, match="readback"):
+        provider.discover_ai_agent(
+            {
+                "schema": "ai-agent.v1",
+                "resources": [{"uid_ref": "ai.1", "name": "Agent", "ksm_app_uid": "app-1"}],
+            }
+        )
 
     nhi_outcomes = provider.apply_nhi_plan(
         _plan(
@@ -1173,20 +1167,20 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
         "apply_mcp_allowlist_plan",
     ):
         method = getattr(provider, method_name)
-        res = method(
-            _plan(
-                [
-                    _change(
-                        kind=ChangeKind.CREATE,
-                        uid_ref="item.1",
-                        resource_type="bridge_item",
-                        after={"name": "Item", "ksm_app_uid": "app-1"},
-                    )
-                ]
-            ),
-            dry_run=False,
-        )
-        assert res[0].action == "create"
+        with pytest.raises(CapabilityError):
+            method(
+                _plan(
+                    [
+                        _change(
+                            kind=ChangeKind.CREATE,
+                            uid_ref="item.1",
+                            resource_type="bridge_item",
+                            after={"name": "Item", "ksm_app_uid": "app-1"},
+                        )
+                    ]
+                ),
+                dry_run=False,
+            )
 
     tok_provider = AiTokenProvider(
         manifest_source={"tokens": [{"uid_ref": "t.1", "name": "Tok", "ksm_app_uid": "app-1"}]}
@@ -1212,3 +1206,83 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
         dry_run=False,
     )
     assert tok_outcomes[0].action == "create"
+
+
+def test_gateway_ha_same_process_apply_invalidates_sdk_and_provider_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.commands.pam import gateway_helper
+    from keepercommander.proto import pam_pb2
+
+    from keeper_manifest.core.domains.pam.models_gateway_ha import GatewayHaManifestV1
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    raw_uid = b"0123456789abcdef"
+    gw_uid = base64.urlsafe_b64encode(raw_uid).decode("ascii").rstrip("=")
+    backend_state = {"max_instances": 1}
+
+    def fake_communicate_rest(
+        _params: Any,
+        rq: Any,
+        endpoint: str,
+        *,
+        rs_type: Any = None,
+        **_kwargs: Any,
+    ) -> Any:
+        if endpoint == "pam/get_controllers":
+            resp = pam_pb2.PAMControllersResponse()
+            ctrl = resp.controllers.add()
+            ctrl.controllerUid = raw_uid
+            ctrl.controllerName = "edge-prod-gw"
+            ctrl.maxInstanceCount = backend_state["max_instances"]
+            return resp
+        if endpoint == "pam/set_controller_max_instance_count":
+            assert rq.controllerUid == raw_uid
+            backend_state["max_instances"] = int(rq.maxInstanceCount)
+            return None
+        raise AssertionError(f"unexpected endpoint: {endpoint}")
+
+    monkeypatch.setattr(gateway_helper.api, "communicate_rest", fake_communicate_rest)
+
+    provider = CommanderCliProvider.__new__(CommanderCliProvider)
+    params = SimpleNamespace()
+    provider._pam_gateway_rows_cache = [{"stale": True}]  # type: ignore[attr-defined]
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda op: op())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.gateway_ha._ensure_keepercommander_version_for_apply",
+        lambda: None,
+    )
+
+    manifest = GatewayHaManifestV1.model_validate(
+        {
+            "schema": "gateway-ha.v1",
+            "name": "edge-ha",
+            "clusters": [{"name": "edge-prod-gw", "max_instances": 2}],
+        }
+    )
+
+    gateway_helper.invalidate_gateway_cache()
+    try:
+        live_before = provider.discover_gateway_ha(manifest)
+        assert live_before[gw_uid]["max_instances"] == 1
+
+        changes_before = compute_gateway_ha_diff(manifest, live_before)
+        assert [c.kind for c in changes_before] == [ChangeKind.UPDATE]
+
+        outcomes = provider.apply_gateway_ha_plan(
+            Plan(
+                manifest_name="edge-ha", changes=changes_before, order=[changes_before[0].uid_ref]
+            ),
+            dry_run=False,
+        )
+        assert [o.action for o in outcomes] == ["update"]
+        assert not hasattr(provider, "_pam_gateway_rows_cache")
+
+        live_after = provider.discover_gateway_ha(manifest)
+        assert live_after[gw_uid]["max_instances"] == 2
+
+        changes_after = compute_gateway_ha_diff(manifest, live_after)
+        assert [c.kind for c in changes_after] == [ChangeKind.NOOP]
+    finally:
+        gateway_helper.invalidate_gateway_cache()

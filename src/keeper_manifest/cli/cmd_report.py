@@ -36,7 +36,7 @@ Available reports:
   compliance-report           Enterprise compliance table with graceful empty-cache handling.
   risk-report                 Enterprise risk-management security benchmark rows.
   security-audit-report       Enterprise security-audit summary.
-  vault-health                Vault posture findings from list-records metadata.
+  vault-health                Vault posture findings from list + list-sf metadata.
   ksm-usage                   KSM app/share usage summary.
   team-roles                  Enterprise team → roles → managed-node permission matrix (enterprise-info).
   team-report                 Enterprise team rows from enterprise-info.
@@ -316,7 +316,7 @@ def report_vault_health(
     sanitize_uids: bool,
     keeper_bin: str | None,
 ) -> None:
-    """Summarize vault counts, shared folders, orphans, and password posture via ``list-records`` + ``shared-folder-list`` JSON."""
+    """Summarize vault counts, shared folders, orphans, and password posture via ``list`` + ``list-sf`` JSON."""
     from keeper_manifest.cli._report.vault_health import run_vault_health_report
 
     _run_and_emit_json_report(
@@ -574,7 +574,7 @@ def _make_provider_from_ctx(ctx: click.Context) -> Any:
             manifest_source=None,
         )
     if provider_name == "service":
-        from keeper_manifest.providers.commander_service_provider import (
+        from keeper_manifest.providers.commander_service import (
             CommanderServiceProvider,
         )
 
@@ -713,9 +713,10 @@ def report_nhi_audit(
 
     provider_mode = (ctx.obj or {}).get("provider", "mock")
     provider_inst: Any | None = None
-    if provider_mode == "commander":
+    if provider_mode in {"commander", "service"}:
         try:
-            provider_inst = cli_main._make_provider_from_ctx(ctx)
+            factory = getattr(cli_main, "_make_provider_from_ctx", _make_provider_from_ctx)
+            provider_inst = factory(ctx)
         except Exception:
             provider_inst = None
     elif provider_mode == "mock" and not manifest_paths:

@@ -166,3 +166,209 @@ def test_all_discover_methods_present_in_schema_dir() -> None:
         "Discover methods mapped to families not in SCHEMA_RESOURCE_BY_FAMILY:\n"
         + "\n".join(f"  {m}" for m in unmapped)
     )
+
+
+def test_discover_classifier_never_treats_desired_echo_as_live_proof():
+    from scripts.coverage.capability_audit import _classify_discover_method
+
+    def desired_echo(manifest):
+        return dict(manifest)
+
+    assert _classify_discover_method(desired_echo) != "live"
+
+
+def test_km30_single_source_parity_across_capabilities_registries_mcp_and_audit() -> None:
+    """KM-30: capabilities.py, schema.py, registry.py, MCP tools, and capability_audit agree 1:1."""
+    from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+    from keeper_manifest_mcp_server.tools.km_list_families import km_list_families
+
+    from keeper_manifest.cli._dispatch.registry import FAMILY_REGISTRY
+    from keeper_manifest.core.capabilities import (
+        FAMILY_DESCRIPTORS,
+        family_lane_counts,
+    )
+    from keeper_manifest.core.schema import SCHEMA_RESOURCE_BY_FAMILY
+    from scripts.coverage.capability_audit import (
+        _mcp_registered_tool_names,
+        _mcp_runtime_summary,
+    )
+
+    expected_families = sorted(SCHEMA_RESOURCE_BY_FAMILY)
+    assert len(expected_families) == 58
+    assert sorted(FAMILY_DESCRIPTORS) == expected_families
+    assert sorted(FAMILY_REGISTRY) == expected_families
+    assert km_list_families() == expected_families
+    mcp_servers, mcp_tools, mcp_blocked = _mcp_runtime_summary()
+    assert mcp_servers == 1
+    assert mcp_tools == 17
+    assert mcp_blocked is True
+    assert len(_mcp_registered_tool_names()) == 17
+
+    lane_counts = family_lane_counts()
+    assert lane_counts == {
+        "total": 58,
+        "commander": 44,
+        "partial": 4,
+        "rest_env": 2,
+        "shim": 2,
+        "upstream_gap": 6,
+    }
+
+    report = build_report()
+    assert report["canonical_family_count"] == 58
+    assert report["deprecated_schema_count"] == 3
+    assert report["workspace_package_count"] == 3
+    assert report["workspace_packages"] == [
+        "keeper-manifest",
+        "keeper-manifest-mcp-server",
+        "keeper-manifest-drift-watch",
+    ]
+    assert report["webui_present"] is False
+    assert report["mcp_server_count"] == 1
+    assert report["mcp_tool_count"] == 17
+    assert report["mcp_apply_blocked"] is True
+    assert report["descriptor_parity_ok"] is True
+    assert report["mcp_doc_drift_errors"] == []
+    assert_no_drift(report)
+
+    for fam in expected_families:
+        desc = FAMILY_DESCRIPTORS[fam]
+        mcp_info = km_describe_family(fam)
+        assert mcp_info["found"] is True
+        assert mcp_info["family_id"] == fam
+        assert mcp_info["schema_resource"] == desc.schema_resource
+        assert mcp_info["descriptor_version"] == 1
+        assert mcp_info["lane"] == desc.lane
+        assert mcp_info["public_tier"] == desc.public_tier
+        assert mcp_info["enforcement"] is desc.enforcement
+
+
+def test_km30_capability_audit_detects_synthetic_mcp_and_count_doc_drift(tmp_path: Path) -> None:
+    """KM-30: Negative drift detector catches stale 14-tool, 55-family, and phantom MCP claims."""
+    from scripts.coverage.capability_audit import scan_mcp_and_capability_doc_drift
+
+    bad_mcp_doc = tmp_path / "MCP_SERVER.md"
+    bad_mcp_doc.write_text(
+        "# Keeper Manifest MCP Server\n\n"
+        "The MCP server exposes 14 tools including `keeper_manifest_apply` and "
+        "`keeper_manifest_bus_publish` across 55 families.\n"
+        "Also supports `keeper-manifest.propose_cyberark_migration` and a trusted MCP tier.\n",
+        encoding="utf-8",
+    )
+    findings = scan_mcp_and_capability_doc_drift([bad_mcp_doc])
+    joined = "\n".join(findings)
+    assert "14" in joined
+    assert "55" in joined
+    assert "keeper_manifest_apply" in joined
+    assert "keeper_manifest_bus_" in joined
+    assert "propose_cyberark_migration" in joined
+    assert "trusted MCP" in joined
+
+
+def test_km30_capability_audit_succeeds_after_in_process_keepercommander_import() -> None:
+    """KM-30: capability_audit must isolate MCP server introspection even if keepercommander is in sys.modules."""
+    import sys
+
+    import keepercommander  # noqa: F401
+
+    from scripts.coverage.capability_audit import (
+        _mcp_isolated_introspection,
+        assert_no_drift,
+        build_report,
+        scan_mcp_and_capability_doc_drift,
+    )
+
+    assert "keepercommander" in sys.modules
+    _mcp_isolated_introspection.cache_clear()
+    report = build_report()
+    assert report["mcp_server_count"] == 1
+    assert report["mcp_tool_count"] == 17
+    assert report["mcp_apply_blocked"] is True
+    assert scan_mcp_and_capability_doc_drift() == []
+    assert_no_drift(report)
+
+
+def test_c2b_cap03_gateway_ha_descriptor_mcp_and_current_docs_agree_with_native_readback(
+    monkeypatch,
+) -> None:
+    """C2B-CAP-03: gateway-ha.v1 descriptor, MCP describe_family, and current docs match accepted 2A readback."""
+    import types
+
+    from keeper_manifest_mcp_server.tools.km_describe_family import km_describe_family
+    from keepercommander.commands.pam import gateway_helper
+    from keepercommander.proto import pam_pb2
+
+    from keeper_manifest.core.capabilities import FAMILY_DESCRIPTORS
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+    from scripts.coverage.capability_audit import MATRIX_PATH, STATUS_PATH
+
+    # 1. Positive runtime control: CommanderCliProvider.discover_gateway_ha reads maxInstanceCount=3.
+    ctrl = pam_pb2.PAMController(
+        controllerUid=b"\x01" * 16,
+        controllerName="gw-1",
+        maxInstanceCount=3,
+    )
+    monkeypatch.setattr(gateway_helper, "get_all_gateways", lambda _params: [ctrl])
+    monkeypatch.setattr(gateway_helper, "invalidate_gateway_cache", lambda: None)
+
+    prov = CommanderCliProvider.__new__(CommanderCliProvider)
+    prov._get_keeper_params = lambda: types.SimpleNamespace(user="admin@acme.example")  # type: ignore[method-assign]
+    prov._with_keeper_session_refresh = lambda fn, *a, **k: fn()  # type: ignore[method-assign]
+
+    snap = prov._discover_gateway_ha_snapshot(  # noqa: SLF001
+        {
+            "name": "gw-ha",
+            "clusters": [{"uid_ref": "ha.gw1", "gateway": "gw-1", "max_instances": 3}],
+        }
+    )
+    assert snap.status == "complete"
+    assert any(row.get("max_instances") == 3 for row in snap.items.values())
+
+    # 2. Canonical FamilyDescriptor agrees with bounded native readback + topology/DELETE limits.
+    gw_desc = FAMILY_DESCRIPTORS["gateway-ha.v1"]
+    assert gw_desc.discover_mode == "partial"
+    assert gw_desc.support_notes is not None
+    assert "max_instances" in gw_desc.support_notes
+    assert "discover_gateway_ha" in gw_desc.support_notes
+    assert "DELETE" in gw_desc.support_notes
+    assert "intentionally blocked" not in gw_desc.support_notes.lower()
+    assert "discover fails closed" not in gw_desc.support_notes.lower()
+
+    # 3. MCP km_describe_family surfaces truthful canonical facts, never stale schema proof prose.
+    mcp_gw = km_describe_family("gateway-ha.v1")
+    assert mcp_gw["found"] is True
+    assert mcp_gw["discover_mode"] == "partial"
+    assert isinstance(mcp_gw["support_notes"], str) and "max_instances" in mcp_gw["support_notes"]
+    assert "intentionally blocked" not in mcp_gw["support_notes"].lower()
+    assert "discover fails closed" not in mcp_gw["support_notes"].lower()
+
+    # 4. Current capability docs agree on gateway-ha.v1 partial readback and limitations.
+    matrix_lines = [
+        line
+        for line in MATRIX_PATH.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| gateway-ha.v1 |")
+    ]
+    assert len(matrix_lines) == 1
+    matrix_cols = [c.strip() for c in matrix_lines[0].strip("|").split("|")]
+    assert matrix_cols[6] == "partial", (
+        f"expected gateway-ha.v1 discover='partial', got {matrix_cols[6]!r}"
+    )
+    matrix_notes = matrix_cols[9]
+    assert "discover_gateway_ha" in matrix_notes or "maxInstanceCount" in matrix_notes
+    assert "discover fails closed" not in matrix_notes.lower()
+
+    status_lines = [
+        line
+        for line in STATUS_PATH.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `gateway-ha.v1` |")
+    ]
+    assert len(status_lines) == 1
+    status_row = status_lines[0]
+    assert "discover_gateway_ha" in status_row or "maxInstanceCount" in status_row
+    assert "discover fails closed" not in status_row.lower()
+
+    for doc_path in (MATRIX_PATH, STATUS_PATH):
+        for line in doc_path.read_text(encoding="utf-8").splitlines():
+            if "gateway-ha.v1" in line:
+                assert "readback fails closed" not in line.lower(), line
+                assert "topology/readback still blocked" not in line.lower(), line

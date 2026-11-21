@@ -355,9 +355,19 @@ class KeeperDriveHandler:
                 cmd += ["--folder", str(folder_uid)]
             cmd += uids
             return self._run_cmd(cmd)
-        from keepercommander.commands.nested_share_folder.conversion_commands import (  # noqa: PLC0415
-            NestedShareConvertCommand,
-        )
+        try:
+            from keepercommander.commands.nested_share_folder import (  # noqa: PLC0415
+                NestedShareConvertCommand,
+            )
+        except ImportError:
+            try:
+                from keepercommander.commands.nested_share_folder.conversion.conversion_commands import (  # noqa: PLC0415
+                    NestedShareConvertCommand,
+                )
+            except ImportError:
+                from keepercommander.commands.nested_share_folder.conversion_commands import (  # noqa: PLC0415
+                    NestedShareConvertCommand,
+                )
 
         params = self._get_keeper_params()
         kwargs: dict[str, Any] = {"records": uids, "force": True}
@@ -372,6 +382,100 @@ class KeeperDriveHandler:
         folder_uid: str | None = None,
     ) -> Any:
         return self.convert_records_to_v3(record_uids, folder_uid=folder_uid)
+
+    def convert_folder_to_nsf(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> Any:
+        """Convert a Classic folder subtree to Nested Share Folders via ``nsf-convert-folder`` (18.1.11+)."""
+        from keeper_manifest.providers.commander_version import (  # noqa: PLC0415
+            supports_nsf_convert_folder,
+        )
+
+        if not supports_nsf_convert_folder():
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert-folder",
+                reason=(
+                    "nsf-convert-folder requires keepercommander 18.1.11+ with "
+                    "NestedShareFolderConvertCommand"
+                ),
+                next_action="upgrade keepercommander to 18.1.11+ before running nsf-convert-folder",
+            )
+        source_val = str(source or "").strip()
+        if not source_val:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert-folder",
+                reason="nsf-convert-folder requires a Classic folder UID, title, or path",
+                next_action="supply a Classic folder UID, title, or path to convert",
+            )
+        effective_force = (not dry_run and not retry) if force is None else bool(force)
+        if retry and effective_force:
+            raise CapabilityError.from_command(
+                family=_KEEPER_DRIVE_FAMILY,
+                command="nsf-convert-folder",
+                reason="--retry cannot be combined with --force in nsf-convert-folder",
+                next_action="run nsf-convert-folder with either --retry or --force, not both",
+            )
+        if self._run_cmd is not None:
+            cmd = ["nsf-convert-folder"]
+            if effective_force:
+                cmd.append("--force")
+            if dry_run:
+                cmd.append("--dry-run")
+            if retry:
+                cmd.append("--retry")
+            if folder_uid:
+                cmd += ["--folder", str(folder_uid)]
+            cmd.append(source_val)
+            return self._run_cmd(cmd)
+        try:
+            from keepercommander.commands.nested_share_folder import (  # noqa: PLC0415
+                NestedShareFolderConvertCommand,
+            )
+        except ImportError:
+            try:
+                from keepercommander.commands.nested_share_folder.conversion.conversion_commands import (  # noqa: PLC0415
+                    NestedShareFolderConvertCommand,
+                )
+            except ImportError:
+                from keepercommander.commands.nested_share_folder.conversion.folder_conversion import (  # noqa: PLC0415
+                    NestedShareFolderConvertCommand,
+                )
+
+        params = self._get_keeper_params()
+        kwargs: dict[str, Any] = {
+            "source": source_val,
+            "force": effective_force,
+            "dry_run": bool(dry_run),
+            "retry": bool(retry),
+        }
+        if folder_uid:
+            kwargs["folder_uid"] = str(folder_uid)
+        return NestedShareFolderConvertCommand().execute(params, **kwargs)
+
+    def nsf_convert_folder(
+        self,
+        source: str,
+        *,
+        folder_uid: str | None = None,
+        dry_run: bool = False,
+        force: bool | None = None,
+        retry: bool = False,
+    ) -> Any:
+        return self.convert_folder_to_nsf(
+            source,
+            folder_uid=folder_uid,
+            dry_run=dry_run,
+            force=force,
+            retry=retry,
+        )
 
     def apply_keeper_drive_m_plan(
         self,
@@ -1012,13 +1116,27 @@ class KeeperDriveHandler:
             if not keeper_uid:
                 continue
             _remember_created_uid(uid_to_keeper_uid, _FOLDER_TYPE, uid_ref, keeper_uid)
+            actual = getattr(params, "nested_share_folders", {}).get(keeper_uid)
+            if not isinstance(actual, Mapping) or not actual.get("name"):
+                raise CapabilityError(
+                    reason="Keeper Drive folder detail readback is unavailable", uid_ref=uid_ref
+                )
             live_folders.append(
                 {
                     "uid_ref": uid_ref,
                     "keeper_uid": keeper_uid,
-                    "name": name,
-                    "parent_folder_uid_ref": _item_value(folder, "parent_folder_uid_ref"),
+                    "name": actual["name"],
+                    "parent_folder_uid_ref": str(actual.get("parent_uid") or ""),
                 }
+            )
+
+        folder_refs = {
+            row["keeper_uid"]: _namespaced_ref("folders", row["uid_ref"]) for row in live_folders
+        }
+        for row in live_folders:
+            parent = row["parent_folder_uid_ref"]
+            row["parent_folder_uid_ref"] = folder_refs.get(
+                parent, _namespaced_ref("folders", parent) if parent else ""
             )
 
         record_uids: list[str] = []
@@ -1030,12 +1148,38 @@ class KeeperDriveHandler:
                 continue
             _remember_created_uid(uid_to_keeper_uid, _FILE_TYPE, uid_ref, keeper_uid)
             record_uids.append(keeper_uid)
+            actual = (
+                getattr(params, "nested_share_record_data", {}).get(keeper_uid, {}).get("data_json")
+            )
+            memberships = getattr(params, "nested_share_folder_records", None)
+            if (
+                not isinstance(actual, Mapping)
+                or not actual.get("title")
+                or not isinstance(memberships, Mapping)
+            ):
+                raise CapabilityError(
+                    reason="Keeper Drive file detail or location readback is unavailable",
+                    uid_ref=uid_ref,
+                )
+            locations = [
+                str(folder_uid)
+                for folder_uid, record_uids_in_folder in memberships.items()
+                if keeper_uid in record_uids_in_folder
+            ]
+            if len(locations) > 1:
+                raise CapabilityError(
+                    reason="Keeper Drive file has multiple folder locations; manifest supports one",
+                    uid_ref=uid_ref,
+                )
+            location = locations[0] if locations else ""
             live_files.append(
                 {
                     "uid_ref": uid_ref,
                     "keeper_uid": keeper_uid,
-                    "name": name,
-                    "folder_uid_ref": _item_value(file, "folder_uid_ref"),
+                    "name": actual["title"],
+                    "folder_uid_ref": folder_refs.get(
+                        location, _namespaced_ref("folders", location) if location else ""
+                    ),
                 }
             )
 
@@ -1049,8 +1193,8 @@ class KeeperDriveHandler:
                 record_uid = _resolve_uid_from_run_cache(uid_to_keeper_uid, file_ref)
                 if not record_uid:
                     continue
-                row = _matching_record_access(access_by_record.get(record_uid, []), grantee)
-                if row is None:
+                access_row = _matching_record_access(access_by_record.get(record_uid, []), grantee)
+                if access_row is None:
                     continue
                 live_shares.append(
                     {
@@ -1058,7 +1202,9 @@ class KeeperDriveHandler:
                         "keeper_uid": record_uid,
                         "file_uid_ref": file_ref,
                         "grantee": grantee,
-                        "permission": _permission_from_access_role(row.get("access_role_type")),
+                        "permission": _permission_from_access_role(
+                            access_row.get("access_role_type")
+                        ),
                     }
                 )
 

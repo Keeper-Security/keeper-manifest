@@ -145,7 +145,7 @@ pam_user:
 
 ## Govern AI agents and non-human identity
 
-`keeper-manifest mcp serve` exposes 14 supported MCP tools for AI clients (validate, plan, dry-run apply, KSM bus). `keeper-manifest run` brokers scoped CI and agent identities.
+`keeper-manifest mcp serve` (`keeper-manifest-mcp-server`) exposes 17 read-only and propose-only MCP tools for AI clients (manifest inspection, policy/refusal checks, unsigned governance and migration proposals, NHI audit, family discovery across 58 registered families, and child-CLI `validate`, `plan`, and `apply --dry-run` with `APPLY_BLOCKED = True`). `keeper-manifest run` brokers scoped CI and agent identities.
 
 AI governance posture YAML (`agent-memory-policy.v1`, `agentic-skill-policy.v1`, `mcp-server-allowlist.v1`) validates and plans against the mock provider today. Keeper exposes no Commander policy-engine surface for enforcement. `nhi-agent.v1` / `ai-agent.v1` are roadmap-aligned with Keeper NHI / AI governance work; Keeper Commander has reporting primitives, but not lifecycle writers yet.
 
@@ -180,14 +180,14 @@ Keeper Manifest bolts onto what you already use - it does not replace it.
 ```mermaid
 flowchart LR
   GitOps[GitHub Actions, Git hooks] --> CLI[keeper-manifest CLI]
-  Assist[MCP hosts, assistants] --> MCP[MCP validate/plan tools]
+  Assist[MCP hosts, assistants] --> MCP[keeper-manifest-mcp-server]
   CLI --> Commander[Commander session]
-  MCP --> Commander
+  MCP -->|validate / plan / dry-run| CLI
 ```
 
 - **[GitHub Actions](../integrations/GITHUB_ACTIONS.md)** - install the CLI in CI; `validate` + `plan` run offline, `apply` requires a Commander session.
 - **[Pre-commit intercept](../integrations/PRE_COMMIT_INTERCEPT.md)** - catch manifest drift before merge.
-- **[MCP server](../mcp/MCP_SERVER.md)** - 14 stdio tools for AI assistants; apply blocked by design.
+- **[MCP server](../mcp/MCP_SERVER.md)** - 17 read-only and propose-only stdio tools for AI assistants; apply blocked by design (`APPLY_BLOCKED = True`).
 - **drift-watch** (`keeper-manifest drift-watch`) - preview-gated; set `KEEPER_MANIFEST_PREVIEW=drift-watch`.
 - **ESO / Terraform** - `keeper-k8s-eso.v1` and `keeper-terraform.v1` are CLI-shim lanes; Kubernetes and Terraform own live state while Keeper Manifest validates intent.
 

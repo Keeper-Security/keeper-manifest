@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.workflow.models_workflow_gate import WorkflowGateManifestV1
+
+_DURATION_MINUTES_RE = re.compile(
+    r"^(\d+)\s*(m|min|minute|minutes|h|hr|hour|hours|d|day|days)?$",
+    re.IGNORECASE,
+)
+_ALLOWED_LIVE_APPROVER_KEYS = frozenset({"email", "type", "escalation", "escalation_after", "name"})
 
 
 def compute_workflow_gate_diff(
@@ -84,16 +91,100 @@ def _workflow_gate_missing(live_state: Any) -> bool:
     return live_state.get("status") == "no_workflow"
 
 
+def _is_verified_approver_email(value: str) -> bool:
+    cleaned = value.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned) or cleaned.count("@") != 1:
+        return False
+    local, domain = cleaned.split("@", 1)
+    return bool(local) and bool(domain)
+
+
+def _parse_verified_live_approvers(live_state: Mapping[str, Any]) -> tuple[bool, list[str]]:
+    if "approvers" not in live_state:
+        return False, []
+    raw = live_state.get("approvers")
+    if not isinstance(raw, list):
+        return False, []
+    out: list[str] = []
+    seen_lower: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            email = item.strip()
+            if not _is_verified_approver_email(email):
+                return False, []
+        elif isinstance(item, Mapping):
+            if any(key not in _ALLOWED_LIVE_APPROVER_KEYS for key in item):
+                return False, []
+            if item.get("type") not in (None, "", "user"):
+                return False, []
+            if bool(item.get("escalation")) or item.get("escalation_after") not in (None, "", 0):
+                return False, []
+            raw_email = item.get("email")
+            if not isinstance(raw_email, str) or not _is_verified_approver_email(raw_email):
+                return False, []
+            email = raw_email.strip()
+        else:
+            return False, []
+        lowered = email.lower()
+        if lowered not in seen_lower:
+            seen_lower.add(lowered)
+            out.append(email)
+    return True, out
+
+
+def _workflow_duration_minutes(value: Any) -> int | None:
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    match = _DURATION_MINUTES_RE.match(str(value).strip())
+    if not match:
+        return None
+    amount = int(match.group(1))
+    if amount <= 0:
+        return None
+    unit = (match.group(2) or "m").lower()
+    if unit.startswith("d"):
+        return amount * 1440
+    if unit.startswith("h"):
+        return amount * 60
+    return amount
+
+
+def _workflow_duration_matches(desired_value: Any, live_value: Any) -> bool:
+    desired_min = _workflow_duration_minutes(desired_value)
+    live_min = _workflow_duration_minutes(live_value)
+    if desired_min is not None and live_min is not None:
+        return desired_min == live_min
+    return live_value == desired_value
+
+
 def _workflow_gate_matches(payload: Mapping[str, Any], live_state: Any) -> bool:
     if not isinstance(live_state, Mapping):
         return False
+    verified_live, live_approvers = _parse_verified_live_approvers(live_state)
+    if not verified_live:
+        return False
+    raw_params = live_state.get("parameters")
+    if not isinstance(raw_params, Mapping):
+        return False
     desired = _workflow_gate_desired_state(payload)
-    live = _workflow_gate_live_state(live_state)
+    if not desired["verified_approvers"]:
+        return False
+    live_params = dict(raw_params)
     for key, value in desired["parameters"].items():
-        if live["parameters"].get(key) != value:
+        live_val = live_params.get(key)
+        if key == "access_duration":
+            if not _workflow_duration_matches(value, live_val):
+                return False
+        elif key == "approvals_needed":
+            if isinstance(live_val, bool) or not isinstance(live_val, int) or live_val != value:
+                return False
+        elif live_val != value:
             return False
-    desired_approvers = desired["approvers"]
-    if desired_approvers and live["approvers"] != desired_approvers:
+    if sorted(email.lower() for email in live_approvers) != sorted(
+        email.lower() for email in desired["approvers"]
+    ):
         return False
     return True
 
@@ -118,8 +209,13 @@ def _workflow_gate_desired_state(payload: Mapping[str, Any]) -> dict[str, Any]:
             row["approvers"] = approvers
 
     params: dict[str, Any] = {}
-    if row.get("approvals_needed") is not None:
-        params["approvals_needed"] = int(row["approvals_needed"])
+    valid_quorum = True
+    raw_needed = row.get("approvals_needed")
+    if raw_needed is not None:
+        if isinstance(raw_needed, bool) or not isinstance(raw_needed, int) or raw_needed < 0:
+            valid_quorum = False
+        else:
+            params["approvals_needed"] = raw_needed
     bool_keys = (
         "checkout_needed",
         "start_access_on_approval",
@@ -133,18 +229,14 @@ def _workflow_gate_desired_state(payload: Mapping[str, Any]) -> dict[str, Any]:
     duration = row.get("access_duration", row.get("duration", row.get("access_length")))
     if duration not in (None, ""):
         params["access_duration"] = _workflow_duration(duration)
+    desired_approvers = _workflow_gate_approver_list(row.get("approvers"))
+    verified_desired = valid_quorum and all(
+        _is_verified_approver_email(email) for email in desired_approvers
+    )
     return {
         "parameters": params,
-        "approvers": sorted(_workflow_gate_approver_list(row.get("approvers"))),
-    }
-
-
-def _workflow_gate_live_state(live_state: Mapping[str, Any]) -> dict[str, Any]:
-    raw_params = live_state.get("parameters")
-    params = dict(raw_params) if isinstance(raw_params, Mapping) else {}
-    return {
-        "parameters": params,
-        "approvers": sorted(_workflow_gate_approver_list(live_state.get("approvers"))),
+        "approvers": sorted(desired_approvers),
+        "verified_approvers": verified_desired,
     }
 
 

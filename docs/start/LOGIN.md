@@ -19,6 +19,12 @@ No code required. Set:
 | `KEEPER_SERVER`          | no       | defaults to `keepersecurity.com`               |
 | `KEEPER_CONFIG`          | no       | path to a Commander config JSON to warm        |
 
+An existing authorized Commander config can also supply the account when
+`KEEPER_EMAIL` is unset. When `KEEPER_EMAIL` is set, it must match that config's
+account (case-insensitively); a mismatch fails before login. Select a matching
+config with `KEEPER_CONFIG` when switching accounts. Matching cached sessions
+remain reusable without registering a new device.
+
 ```bash
 export KEEPER_EMAIL='you@example.com'
 export KEEPER_PASSWORD='...'

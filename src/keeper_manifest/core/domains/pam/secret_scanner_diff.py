@@ -9,6 +9,7 @@ from keeper_manifest.core.diff import (
     Change,
     classify_live_item_change,
     extract_live_collection,
+    owned_artifact_orphan_changes,
 )
 from keeper_manifest.core.domains.pam.models_secret_scanner import SecretScannerBridgeManifestV1
 
@@ -60,6 +61,11 @@ def compute_secret_scanner_diff(
             ),
         )
 
+    changes.extend(
+        owned_artifact_orphan_changes(
+            changes, live_index, manifest_name=name, allow_delete=allow_delete
+        )
+    )
     return changes
 
 

@@ -38,17 +38,8 @@ Every family carries a **support bucket** from
 This guide labels each family the operator touches with its bucket so you never
 mistake a rehearsal for a live capability:
 
-| Bucket | Count | Meaning | Live apply? |
-|---|:---:|---|---|
-| **Commander-backed** | 21 | Concrete Commander write path, live-proven. | Yes (row notes call out readback gaps). |
-| **Partial** | 17 | Wired + verified offline; live with documented caveats. | Yes, with caveats. |
-| **REST/env-only** | 2 | Endpoint-driven; no Commander verb. | Only with the REST endpoint env var set. |
-| **CLI-shim** | 2 | Delivered via `kubectl` / `terraform`. | `apply(mock)` is in-memory only. |
-| **Upstream-gap ROADMAP** | 16 | Validates + mock-applies; no Commander path. | **Never live** - names a recheck trigger. |
+The current operation-level support and limitations are maintained in the canonical status and generated capability matrix. A command path or offline regression is not current live-tenant proof. Persistence/readback of a governance policy artifact does not imply Keeper enforces that policy. Roadmap/schema-only operations fail closed for live apply.
 
-**58 = 21 + 17 + 2 + 2 + 16.** A "roadmap" family is shown so you can see the
-declarative shape today, but it has no `--provider commander` apply path and
-must never be implied to apply live.
 
 ### MSP vs non-MSP framing
 
@@ -642,7 +633,7 @@ Details: [`examples/showcase/non-msp-mc/README.md`](https://github.com/Keeper-Se
 
 ## Roadmap families - shown, never applied live
 
-`examples/showcase/roadmap-gap/` carries 20 slices covering the 16 upstream-gap
+`examples/showcase/roadmap-gap/` carries 20 slices covering roadmap/schema-only
 ROADMAP families plus the 2 REST/env and 2 CLI-shim families. They **validate**
 and **mock-apply** so you can see the declarative shape, but they have **no
 Commander apply path**. For example, a roadmap family validates clean yet plans
@@ -666,16 +657,7 @@ recheck trigger that would promote it.
 
 ## Support matrix
 
-The showcase exercises **all 58 families**. The authoritative split:
-
-| Bucket | Count | Live apply lane |
-|---|:---:|---|
-| Commander-backed | **21** | `--provider commander` (live-proven; row notes name readback gaps) |
-| Partial | **17** | `--provider commander` with documented caveats |
-| REST/env-only | **2** | REST endpoint via env var (`ai-token.v1`, `keeper-ai-policy.v1`) |
-| CLI-shim | **2** | `kubectl` / `terraform` (`keeper-k8s-eso.v1`, `keeper-terraform.v1`); `apply(mock)` in-memory |
-| Upstream-gap ROADMAP | **16** | none - mock/plan only, never live |
-| **Total** | **58** | |
+The showcase contains declarative examples across the registry. Use the canonical capability matrix for current operation-level support; examples alone do not establish native enforcement or live proof.
 
 Per-family bucket assignments and the manifest each family is exercised in:
 [`examples/showcase/README.md`](https://github.com/Keeper-Security/keeper-manifest/blob/main/examples/showcase/README.md)

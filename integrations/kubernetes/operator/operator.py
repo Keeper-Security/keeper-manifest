@@ -19,8 +19,10 @@ import logging
 import os
 import subprocess
 import tempfile
+from collections.abc import Iterable, Mapping
 from typing import Any
 
+from keeper_manifest.core.redact import redact_command_output
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     ensure_payload_within_limit,
@@ -96,10 +98,111 @@ def _read_credentials(namespace: str, name: str) -> dict[str, str]:
     return result
 
 
+_REQUIRED_SUMMARY_KEYS = ("create", "update", "delete", "conflict", "noop")
+
+
+def _scrub_operator_diagnostic(
+    cmd: str,
+    text: str,
+    credentials: Mapping[str, str],
+    *,
+    max_chars: int = 500,
+) -> str:
+    extra: Iterable[str | None] = (
+        *credentials.values(),
+        os.environ.get("KEEPER_PASSWORD"),
+        os.environ.get("KEEPER_TOTP_SECRET"),
+    )
+    scrubbed = redact_command_output(f"keeper-manifest {cmd}", text or "", extra_secrets=extra)
+    return scrubbed[:max_chars]
+
+
+def _validate_operator_plan_envelope(
+    raw_stdout: str,
+    *,
+    returncode: int,
+    allow_changes: bool,
+) -> tuple[bool, dict[str, int], str]:
+    """Validate real ``_plan_to_dict`` JSON output and exit-code consistency."""
+    if not (raw_stdout or "").strip():
+        return False, {}, f"keeper-manifest plan returned empty stdout (exit_code={returncode})"
+    try:
+        parsed = json_loads_limited(
+            raw_stdout,
+            max_bytes=_operator_max_stdout_bytes(),
+            max_depth=_operator_max_json_depth(),
+            label="operator keeper-manifest stdout",
+            byte_limit_name="KEEPER_MANIFEST_OPERATOR_MAX_STDOUT_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_OPERATOR_MAX_JSON_DEPTH",
+        )
+    except ResourceLimitError as exc:
+        return False, {}, f"keeper-manifest plan stdout exceeded limits: {exc}"
+    except (json.JSONDecodeError, ValueError) as exc:
+        return False, {}, f"keeper-manifest plan returned invalid JSON: {exc}"
+
+    if not isinstance(parsed, dict):
+        return False, {}, "keeper-manifest plan JSON was not an object"
+
+    raw_summary = parsed.get("summary")
+    if not isinstance(raw_summary, dict):
+        return False, {}, "keeper-manifest plan JSON missing summary object"
+
+    summary: dict[str, int] = {}
+    for key in _REQUIRED_SUMMARY_KEYS:
+        if key not in raw_summary:
+            return False, {}, f"keeper-manifest plan summary missing required key '{key}'"
+        val = raw_summary[key]
+        if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+            return False, {}, f"keeper-manifest plan summary['{key}'] must be a non-negative int"
+        summary[key] = val
+
+    for list_key in ("warnings", "order", "changes"):
+        if list_key in parsed and not isinstance(parsed[list_key], list):
+            return False, {}, f"keeper-manifest plan '{list_key}' must be a list"
+
+    changes_list = parsed.get("changes")
+    if isinstance(changes_list, list):
+        for item in changes_list:
+            if not isinstance(item, dict):
+                return False, {}, "keeper-manifest plan changes entry must be an object"
+
+    pending_mutations = summary["create"] + summary["update"] + summary["delete"]
+    if summary["conflict"] != 0:
+        return False, {}, f"keeper-manifest plan reported {summary['conflict']} conflict(s)"
+
+    if returncode == 0:
+        if pending_mutations != 0:
+            return (
+                False,
+                {},
+                "keeper-manifest plan exit_code=0 inconsistent with non-zero pending mutations",
+            )
+        if isinstance(changes_list, list) and any(
+            item.get("kind") not in ("noop", "skip") for item in changes_list
+        ):
+            return (
+                False,
+                {},
+                "keeper-manifest plan exit_code=0 contained non-noop/skip change entry",
+            )
+        return True, summary, ""
+
+    if returncode == 2 and allow_changes:
+        if pending_mutations <= 0:
+            return (
+                False,
+                {},
+                "keeper-manifest plan exit_code=2 inconsistent with zero pending mutations",
+            )
+        return True, summary, ""
+
+    return False, {}, f"keeper-manifest plan failed with exit_code={returncode}"
+
+
 def _run_keeper_manifest_apply(
     manifest_yaml: str, credentials: dict[str, str], dry_run: bool
 ) -> dict[str, Any]:
-    """Write manifest to temp file and run keeper-manifest apply --json."""
+    """Write manifest to temp file and converge via validated plan/apply/post-plan."""
     try:
         ensure_payload_within_limit(
             manifest_yaml,
@@ -108,7 +211,13 @@ def _run_keeper_manifest_apply(
             limit_name="KEEPER_MANIFEST_OPERATOR_MAX_MANIFEST_BYTES",
         )
     except ResourceLimitError as exc:
-        return {"exit_code": 413, "summary": {"error": str(exc)}}
+        scrubbed_exc = _scrub_operator_diagnostic("plan", str(exc), credentials)
+        return {
+            "exit_code": 413,
+            "summary": {"error": scrubbed_exc},
+            "ok": False,
+            "error": scrubbed_exc,
+        }
 
     env = os.environ.copy()
     env.update(
@@ -133,40 +242,108 @@ def _run_keeper_manifest_apply(
                 timeout=_operator_command_timeout_seconds(),
             )
         except subprocess.TimeoutExpired:
-            return {"exit_code": 124, "summary": {"error": "keeper-manifest plan timed out"}}
+            return {
+                "exit_code": 124,
+                "summary": {"error": "keeper-manifest plan timed out"},
+                "ok": False,
+                "error": "keeper-manifest plan timed out",
+            }
+
+        valid, summary, reason = _validate_operator_plan_envelope(
+            result.stdout or "",
+            returncode=result.returncode,
+            allow_changes=True,
+        )
+        if not valid:
+            stderr_note = _scrub_operator_diagnostic("plan", result.stderr or "", credentials)
+            reason_clean = _scrub_operator_diagnostic("plan", reason, credentials)
+            diag = f"{reason_clean} ({stderr_note})" if stderr_note else reason_clean
+            if dry_run:
+                return {
+                    "exit_code": result.returncode,
+                    "summary": {},
+                    "ok": False,
+                    "error": diag,
+                }
+            return {
+                "exit_code": result.returncode if result.returncode != 0 else 1,
+                "summary": {"error": diag},
+                "ok": False,
+                "error": diag,
+            }
+
+        if dry_run:
+            return {"exit_code": result.returncode, "summary": summary, "ok": True}
+
+        if result.returncode == 0:
+            return {"exit_code": 0, "summary": summary, "ok": True}
 
         try:
-            plan = json_loads_limited(
-                result.stdout or "{}",
-                max_bytes=_operator_max_stdout_bytes(),
-                max_depth=_operator_max_json_depth(),
-                label="operator keeper-manifest stdout",
-                byte_limit_name="KEEPER_MANIFEST_OPERATOR_MAX_STDOUT_BYTES",
-                depth_limit_name="KEEPER_MANIFEST_OPERATOR_MAX_JSON_DEPTH",
+            apply_result = subprocess.run(
+                ["keeper-manifest", "apply", manifest_path, "--auto-approve"],
+                env=env,
+                timeout=_operator_command_timeout_seconds(),
+                check=False,
+                capture_output=True,
+                text=True,
             )
-            summary = plan.get("summary", {}) if isinstance(plan, dict) else {}
-        except (json.JSONDecodeError, ValueError, ResourceLimitError):
-            summary = {}
+        except subprocess.TimeoutExpired:
+            logger.warning("keeper-manifest apply timed out for %s", manifest_path)
+            return {
+                "exit_code": 124,
+                "summary": {"error": "keeper-manifest apply timed out"},
+                "ok": False,
+                "error": "keeper-manifest apply timed out",
+            }
 
-        if not dry_run and result.returncode in (0, 2):
-            try:
-                apply_result = subprocess.run(
-                    ["keeper-manifest", "apply", manifest_path, "--auto-approve"],
-                    env=env,
-                    timeout=_operator_command_timeout_seconds(),
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                if apply_result.returncode not in (0, 2):
-                    return {
-                        "exit_code": apply_result.returncode,
-                        "summary": {"error": (apply_result.stderr or "")[:500]},
-                    }
-            except subprocess.TimeoutExpired:
-                logger.warning("keeper-manifest apply timed out for %s", manifest_path)
+        if apply_result.returncode != 0:
+            scrubbed_err = _scrub_operator_diagnostic(
+                "apply",
+                apply_result.stderr
+                or apply_result.stdout
+                or f"exit_code={apply_result.returncode}",
+                credentials,
+            )
+            return {
+                "exit_code": apply_result.returncode,
+                "summary": {"error": scrubbed_err},
+                "ok": False,
+                "error": scrubbed_err,
+            }
 
-        return {"exit_code": result.returncode, "summary": summary}
+        try:
+            post_plan = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=_operator_command_timeout_seconds(),
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "exit_code": 124,
+                "summary": {"error": "keeper-manifest post-apply plan timed out"},
+                "ok": False,
+                "error": "keeper-manifest post-apply plan timed out",
+            }
+
+        post_valid, post_summary, post_reason = _validate_operator_plan_envelope(
+            post_plan.stdout or "",
+            returncode=post_plan.returncode,
+            allow_changes=False,
+        )
+        if not post_valid:
+            post_stderr = _scrub_operator_diagnostic("plan", post_plan.stderr or "", credentials)
+            post_reason_clean = _scrub_operator_diagnostic("plan", post_reason, credentials)
+            post_diag = f"{post_reason_clean} ({post_stderr})" if post_stderr else post_reason_clean
+            return {
+                "exit_code": post_plan.returncode if post_plan.returncode != 0 else 1,
+                "summary": {"error": post_diag},
+                "ok": False,
+                "error": post_diag,
+            }
+
+        return {"exit_code": 0, "summary": post_summary, "ok": True}
     finally:
         try:
             os.unlink(manifest_path)
@@ -183,11 +360,27 @@ if _KOPF_AVAILABLE and kopf is not None:
         """Reconcile a PamEnvironment CRD by running keeper-manifest apply."""
         manifest_ref = spec.get("manifestRef", {})
         creds_ref = spec.get("credentialsRef", {})
-        dry_run = spec.get("dryRun", True)
+        dry_run = bool(spec.get("dryRun", True))
 
         manifest_yaml = _read_configmap(namespace, manifest_ref.get("configMapName", ""))
         credentials = _read_credentials(namespace, creds_ref.get("secretName", ""))
 
         result = _run_keeper_manifest_apply(manifest_yaml, credentials, dry_run)
-        logger.info("Reconciled %s/%s: %s", namespace, name, result)
+        if not result.get("ok", False):
+            err_msg = str(result.get("error") or "keeper-manifest reconcile failed")
+            logger.error(
+                "Reconcile failed for %s/%s (exit_code=%s): %s",
+                namespace,
+                name,
+                result.get("exit_code"),
+                err_msg,
+            )
+            raise RuntimeError(err_msg)
+        logger.info(
+            "Reconciled %s/%s: exit_code=%s summary=%s",
+            namespace,
+            name,
+            result.get("exit_code"),
+            result.get("summary"),
+        )
         return {"planSummary": result["summary"]}

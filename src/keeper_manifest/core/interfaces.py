@@ -8,11 +8,228 @@ service) implement these Protocols; the core consumes them to execute plans.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sized
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeAlias, TypeVar
 
 if TYPE_CHECKING:
     from keeper_manifest.core.planner import Plan
+
+_T_co = TypeVar("_T_co", covariant=True)
+
+ObservationStatus = Literal["complete", "partial", "stale", "unknown", "failed"]
+VerificationState: TypeAlias = Literal["verified", "accepted_unverified", "mismatch", "dry_run"]
+_VALID_OBSERVATION_STATUSES: frozenset[str] = frozenset(
+    {"complete", "partial", "stale", "unknown", "failed"}
+)
+
+
+def _is_valid_monotonic_ts(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0.0
+    )
+
+
+def _is_valid_positive_ttl(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0.0
+    )
+
+
+@dataclass(frozen=True)
+class ContextIdentity:
+    """Immutable 7-dimension execution context key for session & observation scoping."""
+
+    principal: str = ""
+    tenant_id: str = ""
+    target_mc: str = ""
+    folder_uid: str = ""
+    provider: str = ""
+    sdk_identity: str = ""
+    session_generation: int = 0
+
+    @property
+    def cache_key(self) -> tuple[str, str, str, str, str, str, int]:
+        """Canonical tuple cache key covering all 7 identity dimensions."""
+        return (
+            self.principal,
+            self.tenant_id,
+            self.target_mc,
+            self.folder_uid,
+            self.provider,
+            self.sdk_identity,
+            self.session_generation,
+        )
+
+
+@dataclass
+class SessionReadiness:
+    """Context-bound monotonic readiness tracker with independent auth, vault, and enterprise planes."""
+
+    context: ContextIdentity
+    authenticated: bool = False
+    authenticated_at_monotonic: float | None = None
+    vault_ready: bool = False
+    vault_at_monotonic: float | None = None
+    enterprise_ready: bool = False
+    enterprise_at_monotonic: float | None = None
+
+    def mark_authenticated(self, *, now_monotonic: float | None = None) -> None:
+        self.authenticated = True
+        self.authenticated_at_monotonic = now_monotonic
+
+    def mark_vault_ready(self, *, now_monotonic: float | None = None) -> None:
+        self.vault_ready = True
+        self.vault_at_monotonic = now_monotonic
+
+    def mark_enterprise_ready(self, *, now_monotonic: float | None = None) -> None:
+        self.enterprise_ready = True
+        self.enterprise_at_monotonic = now_monotonic
+
+    def invalidate_vault(self) -> None:
+        self.vault_ready = False
+        self.vault_at_monotonic = None
+
+    def invalidate_enterprise(self) -> None:
+        self.enterprise_ready = False
+        self.enterprise_at_monotonic = None
+
+    def invalidate_all(self) -> None:
+        self.authenticated = False
+        self.authenticated_at_monotonic = None
+        self.invalidate_vault()
+        self.invalidate_enterprise()
+
+    def is_vault_fresh(
+        self,
+        expected_context: ContextIdentity,
+        *,
+        now_monotonic: float,
+        ttl_seconds: float | None = None,
+    ) -> bool:
+        if self.context != expected_context or not self.vault_ready:
+            return False
+        if not _is_valid_monotonic_ts(now_monotonic):
+            return False
+        if self.vault_at_monotonic is not None and (
+            not _is_valid_monotonic_ts(self.vault_at_monotonic)
+            or self.vault_at_monotonic > now_monotonic + 1e-6
+        ):
+            return False
+        if ttl_seconds is None:
+            return True
+        if not _is_valid_positive_ttl(ttl_seconds) or self.vault_at_monotonic is None:
+            return False
+        return (now_monotonic - self.vault_at_monotonic) < ttl_seconds
+
+    def is_enterprise_fresh(
+        self,
+        expected_context: ContextIdentity,
+        *,
+        now_monotonic: float,
+        ttl_seconds: float | None = None,
+    ) -> bool:
+        if self.context != expected_context or not self.enterprise_ready:
+            return False
+        if not _is_valid_monotonic_ts(now_monotonic):
+            return False
+        if self.enterprise_at_monotonic is not None and (
+            not _is_valid_monotonic_ts(self.enterprise_at_monotonic)
+            or self.enterprise_at_monotonic > now_monotonic + 1e-6
+        ):
+            return False
+        if ttl_seconds is None:
+            return True
+        if not _is_valid_positive_ttl(ttl_seconds) or self.enterprise_at_monotonic is None:
+            return False
+        return (now_monotonic - self.enterprise_at_monotonic) < ttl_seconds
+
+
+@dataclass(frozen=True)
+class ObservedSnapshot(Generic[_T_co]):
+    """Typed observation envelope separating completeness status from verified emptiness."""
+
+    items: _T_co
+    status: ObservationStatus
+    verified_empty: bool = False
+    context: ContextIdentity | None = None
+    observed_at_monotonic: float | None = None
+    ttl_seconds: float | None = None
+    reason: str = ""
+    degraded_sources: tuple[str, ...] = ()
+    source: str = ""
+
+    def __post_init__(self) -> None:
+        if self.status not in _VALID_OBSERVATION_STATUSES:
+            raise ValueError(f"Unsupported observation status: {self.status!r}")
+        if self.verified_empty:
+            if self.status != "complete" or self.degraded_sources:
+                raise ValueError(
+                    f"verified_empty=True requires status=='complete' and no degraded_sources "
+                    f"(got status={self.status!r}, degraded_sources={self.degraded_sources!r})"
+                )
+            if not isinstance(self.items, Sized) or len(self.items) != 0:
+                raise ValueError(
+                    "verified_empty=True requires an empty sized items collection (len(items) == 0)"
+                )
+
+    def _downgraded(self, *, status: ObservationStatus, reason: str) -> "ObservedSnapshot[_T_co]":
+        return ObservedSnapshot(
+            items=self.items,
+            status=status,
+            verified_empty=False,
+            context=self.context,
+            observed_at_monotonic=self.observed_at_monotonic,
+            ttl_seconds=self.ttl_seconds,
+            reason=self.reason or reason,
+            degraded_sources=self.degraded_sources,
+            source=self.source,
+        )
+
+    def evaluate(
+        self,
+        *,
+        expected_context: ContextIdentity | None = None,
+        now_monotonic: float | None = None,
+    ) -> "ObservedSnapshot[_T_co]":
+        """Return self if context/TTL/integrity match, or a downgraded unverified snapshot."""
+        if self.status == "complete" and self.degraded_sources:
+            return self._downgraded(status="partial", reason="contradictory_degraded_sources")
+        if expected_context is not None and (
+            self.context is None or self.context != expected_context
+        ):
+            return self._downgraded(
+                status="stale",
+                reason="missing_context" if self.context is None else "context_mismatch",
+            )
+        if self.observed_at_monotonic is not None and not _is_valid_monotonic_ts(
+            self.observed_at_monotonic
+        ):
+            return self._downgraded(status="stale", reason="invalid_timestamp")
+        if self.ttl_seconds is not None and not _is_valid_positive_ttl(self.ttl_seconds):
+            return self._downgraded(status="stale", reason="invalid_ttl")
+        if now_monotonic is not None:
+            if not _is_valid_monotonic_ts(now_monotonic):
+                return self._downgraded(status="stale", reason="invalid_clock")
+            if (
+                self.observed_at_monotonic is not None
+                and self.observed_at_monotonic > now_monotonic + 1e-6
+            ):
+                return self._downgraded(status="stale", reason="future_timestamp")
+            if self.ttl_seconds is not None:
+                if (
+                    self.observed_at_monotonic is None
+                    or (now_monotonic - self.observed_at_monotonic) >= self.ttl_seconds
+                ):
+                    return self._downgraded(status="stale", reason="ttl_expired")
+        return self
 
 
 @dataclass(frozen=True)
@@ -53,11 +270,32 @@ class ApplyOutcome:
     keeper_uid: str
     action: str
     details: dict[str, Any] = field(default_factory=dict)
+    accepted: bool = True
+    observed: bool = True
+    verification_state: VerificationState = "verified"
 
     @property
     def status(self) -> str:
         """Backward-compatible alias used by newer apply tests."""
         return self.action
+
+
+@dataclass(frozen=True)
+class VerifiedOutcome(ApplyOutcome):
+    """Apply outcome carrying an explicit postcondition verification state."""
+
+
+@dataclass(frozen=True)
+class RecoveryObservation:
+    """Fresh, scoped evidence for exactly one journal operation."""
+
+    context_key: str
+    namespace: str
+    snapshot: ObservedSnapshot[Any]
+    matched_uid: str
+    ownership_matches: bool
+    desired_state_matches: bool
+    outcome: ApplyOutcome
 
 
 class Provider(Protocol):
@@ -128,3 +366,19 @@ class Renderer(Protocol):
     def render_diff(self, plan: "Plan") -> str: ...
 
     def render_outcomes(self, outcomes: list[ApplyOutcome]) -> str: ...
+
+
+__all__ = [
+    "ApplyOutcome",
+    "ContextIdentity",
+    "LiveRecord",
+    "MetadataStore",
+    "ObservationStatus",
+    "ObservedSnapshot",
+    "Provider",
+    "RecoveryObservation",
+    "Renderer",
+    "SessionReadiness",
+    "VerificationState",
+    "VerifiedOutcome",
+]

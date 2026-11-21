@@ -52,6 +52,7 @@ class ExternalSecret(_K8sEsoModel):
     name: NonEmptyString
     store_ref: NonEmptyString
     target_k8s_secret: NonEmptyString
+    namespace: NonEmptyString | None = None
     data: list[ExternalSecretData] = Field(min_length=1)
 
 
