@@ -287,6 +287,10 @@ def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding
             "password_env_ref",
             "otp_ksm_ref",
             "otp_env_ref",
+            "private_key_ksm_ref",
+            "private_key_env_ref",
+            "private_pem_key_ksm_ref",
+            "private_pem_key_env_ref",
         }
         has_direct_credential_shape = any(key in node for key in direct_credential_keys)
         if not has_direct_credential_shape:

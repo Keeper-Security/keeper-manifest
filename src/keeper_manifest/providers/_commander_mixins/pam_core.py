@@ -815,36 +815,80 @@ class _PamCoreMixin:
                 "shared folder KSM app sharing will be skipped",
                 keeper_uid,
             )
-        existing_users_folder_uid = config_row.get("shared_folder_uid", "")
-        existing_users_folder_title = config_row.get("shared_folder_title", "")
-        existing_resources_folder_title = (
-            existing_users_folder_title.replace(" - Users", " - Resources")
-            if existing_users_folder_title.endswith(" - Users")
-            else existing_users_folder_title.replace(" - users", " - Resources")
-        )
-        existing_resources_folder_uid = ""
-        if existing_users_folder_uid and existing_resources_folder_title:
+        raw_sf_uid = config_row.get("shared_folder_uid", "") or ""
+        raw_sf_title = config_row.get("shared_folder_title", "") or ""
+        raw_sf_lower = raw_sf_title.lower()
+        if raw_sf_lower.endswith(" - resources"):
+            base_title = raw_sf_title[: -len(" - resources")]
+            existing_resources_folder_title = raw_sf_title
+            existing_users_folder_title = f"{base_title} - Users"
+            existing_resources_folder_uid = raw_sf_uid
+            existing_users_folder_uid = ""
+            sibling_title = existing_users_folder_title
+            primary_is_resources = True
+        elif raw_sf_lower.endswith(" - users"):
+            base_title = raw_sf_title[: -len(" - users")]
+            existing_users_folder_title = raw_sf_title
+            existing_resources_folder_title = f"{base_title} - Resources"
+            existing_users_folder_uid = raw_sf_uid
+            existing_resources_folder_uid = ""
+            sibling_title = existing_resources_folder_title
+            primary_is_resources = False
+        else:
+            existing_users_folder_uid = raw_sf_uid
+            existing_users_folder_title = raw_sf_title
+            existing_resources_folder_title = (
+                raw_sf_title.replace(" - Users", " - Resources")
+                if raw_sf_title.endswith(" - Users")
+                else raw_sf_title.replace(" - users", " - Resources")
+            )
+            existing_resources_folder_uid = ""
+            sibling_title = (
+                existing_resources_folder_title
+                if existing_resources_folder_title != raw_sf_title
+                else ""
+            )
+            primary_is_resources = False
+
+        if raw_sf_uid and sibling_title:
             try:
-                users_folder = _load_json(
-                    self._run_cmd(["get", existing_users_folder_uid, "--format", "json"]),
-                    command=f"get {existing_users_folder_uid} --format json",
+                folder_info = _load_json(
+                    self._run_cmd(["get", raw_sf_uid, "--format", "json"]),
+                    command=f"get {raw_sf_uid} --format json",
                 )
                 parent_uid = ""
-                if isinstance(users_folder, dict):
-                    parent = users_folder.get("folder") or {}
+                if isinstance(folder_info, dict):
+                    parent = folder_info.get("folder") or {}
                     if isinstance(parent, dict):
                         parent_uid = str(parent.get("uid") or "")
                     if not parent_uid:
-                        parent_uid = str(users_folder.get("parent_uid") or "")
-                if parent_uid:
-                    siblings = _load_json(
-                        self._run_cmd(["ls", parent_uid, "--format", "json"]),
-                        command=f"ls {parent_uid} --format json",
-                    )
-                    if isinstance(siblings, list):
-                        existing_resources_folder_uid = (
-                            _entry_uid_by_name(siblings, existing_resources_folder_title) or ""
-                        )
+                        parent_uid = str(folder_info.get("parent_uid") or "")
+                ls_cmd = (
+                    ["ls", parent_uid, "--format", "json"]
+                    if parent_uid
+                    else ["ls", "--format", "json"]
+                )
+                siblings = _load_json(
+                    self._run_cmd(ls_cmd),
+                    command=" ".join(ls_cmd),
+                )
+                if isinstance(siblings, list):
+                    sibling_uid = _entry_uid_by_name(siblings, sibling_title) or ""
+                    if not sibling_uid:
+                        sibling_lower = sibling_title.lower()
+                        for entry in siblings:
+                            if (
+                                isinstance(entry, dict)
+                                and str(entry.get("name") or "").lower() == sibling_lower
+                                and entry.get("uid")
+                            ):
+                                sibling_uid = str(entry["uid"])
+                                break
+                    if sibling_uid:
+                        if primary_is_resources:
+                            existing_users_folder_uid = sibling_uid
+                        else:
+                            existing_resources_folder_uid = sibling_uid
             except CapabilityError:
                 pass
         return {
@@ -855,8 +899,8 @@ class _PamCoreMixin:
             "config_name": config_row["config_name"],
             # Include existing shared folder info so the apply flow can use the
             # PAM project's pre-existing folder names instead of inventing new ones
-            # based on the manifest name.  shared_folder_title is the USERS folder
-            # (e.g. "acme-fintech-pam - Users"); derive resources folder by suffix swap.
+            # based on the manifest name. Handles both "... - Resources" and "... - Users"
+            # symmetrically, including vault-root shared folders.
             "existing_users_folder_title": existing_users_folder_title,
             "existing_resources_folder_title": existing_resources_folder_title,
             "existing_users_folder_uid": existing_users_folder_uid,

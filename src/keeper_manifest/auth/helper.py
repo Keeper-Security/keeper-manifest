@@ -290,6 +290,19 @@ def _perform_commander_login(
     params.password = password
     params.server = server or config_server or "keepersecurity.com"
 
+    biometric_mod: Any = None
+    orig_check_biometric: Any = None
+    try:
+        import importlib as _importlib
+
+        _bio_mod = _importlib.import_module("keepercommander.biometric")
+        if hasattr(_bio_mod, "check_biometric_previously_used"):
+            biometric_mod = _bio_mod
+            orig_check_biometric = getattr(_bio_mod, "check_biometric_previously_used")
+            setattr(_bio_mod, "check_biometric_previously_used", lambda *_args, **_kwargs: False)
+    except Exception:
+        biometric_mod = None
+
     try:
         ui = _AutoLoginUi(
             password=password,
@@ -308,6 +321,9 @@ def _perform_commander_login(
                 "consents to the approval queue."
             ),
         ) from exc
+    finally:
+        if biometric_mod is not None and orig_check_biometric is not None:
+            setattr(biometric_mod, "check_biometric_previously_used", orig_check_biometric)
 
     if not getattr(params, "session_token", None):
         raise CapabilityError(

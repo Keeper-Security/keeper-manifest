@@ -1659,7 +1659,21 @@ class VaultHandler:
             self._maybe_resolve_project_resources_folder(project_name)
 
         folder_uids: list[str] = []
-        for folder_uid in (self._get_folder_uid(), self._get_last_resolved_users_folder_uid()):
+        candidates: list[str | None] = [
+            self._get_folder_uid(),
+            self._get_last_resolved_users_folder_uid(),
+        ]
+        source = self._get_manifest_source()
+        if isinstance(source, Mapping):
+            shared_folders = source.get("shared_folders")
+            if isinstance(shared_folders, Mapping):
+                for section_key in ("resources", "users"):
+                    block = shared_folders.get(section_key)
+                    if isinstance(block, Mapping):
+                        kuid = block.get("keeper_uid") or block.get("folder_uid")
+                        if isinstance(kuid, str) and kuid.strip():
+                            candidates.append(kuid.strip())
+        for folder_uid in candidates:
             if folder_uid and folder_uid not in folder_uids:
                 folder_uids.append(folder_uid)
         if not folder_uids:
@@ -2221,6 +2235,161 @@ class VaultHandler:
                 next_action="inspect the Commander output above and retry",
             ) from exc
         return marker_written[0]
+
+    def write_markers_batch(
+        self,
+        items: list[tuple[str, dict[str, Any]]],
+        *,
+        chunk_size: int = 100,
+    ) -> dict[str, bool]:
+        """Persist ownership markers for multiple records in batched ``vault/records_update`` RPCs.
+
+        Cuts O(N) per-record ``sync_down`` + ``update_record`` calls down to
+        ``ceil(N / chunk_size)`` protobuf requests plus one initial and one final
+        ``sync_down``. Falls back to :meth:`write_marker` for 0–1 items or when
+        the Commander protobuf batch primitives are unavailable.
+        """
+        if not items:
+            return {}
+        if len(items) == 1:
+            uid, marker = items[0]
+            return {uid: self.write_marker(uid, marker)}
+
+        try:
+            commander_module("keepercommander")
+            api = keeper_api_module()
+            record_management = keeper_record_management_module()
+            vault = keeper_vault_module()
+            crypto = commander_module("keepercommander.crypto")
+            utils = commander_module("keepercommander.utils")
+            vault_extensions = commander_module("keepercommander.vault_extensions")
+            record_pb2 = commander_module("keepercommander.proto.record_pb2")
+        except CapabilityError as exc:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
+                reason=f"cannot write ownership markers: keepercommander unavailable: {exc.reason}",
+                next_action=_INSTALL_COMMANDER_NEXT_ACTION,
+            ) from exc
+
+        get_update_req = getattr(record_management, "get_records_update_request", None)
+        communicate_rest = getattr(api, "communicate_rest", None)
+        if not callable(get_update_req) or not callable(communicate_rest):
+            return {uid: self.write_marker(uid, marker) for uid, marker in items}
+
+        results: dict[str, bool] = {}
+        effective_chunk = max(1, int(chunk_size))
+
+        def write_batch_once() -> None:
+            params = self._get_keeper_params()
+            api.sync_down(params)
+            application_record_cls = getattr(vault, "ApplicationRecord", None)
+            attach_sec = getattr(record_management, "attach_security_data", None)
+            sync_cached = getattr(record_management, "_sync_cached_record", None)
+
+            pending_updates: list[tuple[str, Any, Any, bytes]] = []
+            for keeper_uid, marker in items:
+                payload = serialize_marker(marker)
+                record = vault.KeeperRecord.load(params, keeper_uid)
+                if application_record_cls is not None and isinstance(
+                    record, application_record_cls
+                ):
+                    logging.getLogger(__name__).warning(
+                        "ownership marker not persisted for ApplicationRecord %s "
+                        "(KSM v5 app - identity tracked by name, not marker)",
+                        keeper_uid,
+                    )
+                    results[keeper_uid] = False
+                    continue
+                if not isinstance(record, vault.TypedRecord):
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        reason=(
+                            f"cannot write ownership marker: record {keeper_uid} is not a TypedRecord"
+                        ),
+                        next_action="confirm the record type and retry",
+                    )
+
+                existing = None
+                for field in record.custom:
+                    if field_name_matches(field.label, MARKER_FIELD_LABEL):
+                        existing = field
+                        break
+                if existing is not None:
+                    existing.type = "text"
+                    existing.value = [payload]
+                else:
+                    new_field = vault.TypedField.new_field("text", payload, MARKER_FIELD_LABEL)
+                    record.custom.append(new_field)
+
+                ru = record_pb2.RecordUpdate()
+                ru.record_uid = utils.base64_url_decode(record.record_uid)
+                ru.client_modified_time = utils.current_milli_time()
+                ru.revision = record.revision
+                if callable(attach_sec):
+                    ru = attach_sec(params, record, ru)
+                data = vault_extensions.extract_typed_record_data(record)
+                json_data = api.get_record_data_json_bytes(data)
+                ru.data = crypto.encrypt_aes_v2(json_data, record.record_key)
+                if getattr(params, "enterprise_ec_key", None):
+                    audit_data = vault_extensions.extract_audit_data(record)
+                    if audit_data:
+                        ru.audit.version = 0
+                        ru.audit.data = crypto.encrypt_ec(
+                            json.dumps(audit_data).encode("utf-8"), params.enterprise_ec_key
+                        )
+                pending_updates.append((keeper_uid, record, ru, json_data))
+
+            for offset in range(0, len(pending_updates), effective_chunk):
+                chunk = pending_updates[offset : offset + effective_chunk]
+                rq = get_update_req(params)
+                for _uid, _rec, ru, _json_data in chunk:
+                    rq.records.append(ru)
+                rs = communicate_rest(
+                    params, rq, "vault/records_update", rs_type=record_pb2.RecordsModifyResponse
+                )
+                status_by_uid = {
+                    utils.base64_url_encode(entry.record_uid): entry
+                    for entry in getattr(rs, "records", [])
+                }
+                for keeper_uid, record, ru, json_data in chunk:
+                    rs_status = status_by_uid.get(keeper_uid)
+                    if rs_status is not None and rs_status.status != record_pb2.RS_SUCCESS:
+                        raise CapabilityError.from_command(
+                            family="keeper-vault.v1",
+                            reason=(
+                                f"batched ownership marker update failed for {keeper_uid}: "
+                                f"{getattr(rs_status, 'message', '') or rs_status.status}"
+                            ),
+                            next_action="inspect the Commander output above and retry",
+                        )
+                    record.revision = getattr(rs, "revision", record.revision)
+                    if callable(sync_cached):
+                        sync_cached(
+                            params,
+                            keeper_uid,
+                            record.revision,
+                            ru.client_modified_time,
+                            ru.data,
+                            json_data,
+                        )
+                    results[keeper_uid] = True
+
+            if pending_updates:
+                api.sync_down(params)
+
+        try:
+            self._with_keeper_session_refresh(write_batch_once)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
+                reason=f"cannot write batched ownership markers: {type(exc).__name__}: {exc}",
+                next_action="inspect the Commander output above and retry",
+            ) from exc
+        return results
 
 
 __all__ = ["VaultHandler"]

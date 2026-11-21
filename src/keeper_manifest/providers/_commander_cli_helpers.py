@@ -256,58 +256,114 @@ def _pam_configuration_uid_ref(manifest: dict[str, Any]) -> str | None:
     return str(uid_ref) if isinstance(uid_ref, str) and uid_ref.strip() else None
 
 
+def _secret_str_unmask_default(obj: Any) -> Any:
+    """JSON serializer ``default`` that unmasks Pydantic SecretStr for transient 0600 import payloads."""
+    getter = getattr(obj, "get_secret_value", None)
+    if callable(getter):
+        return getter()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _secret_str_redacted_default(obj: Any) -> Any:
+    """JSON serializer ``default`` that redacts Pydantic SecretStr for logs, journals, and digests."""
+    if callable(getattr(obj, "get_secret_value", None)):
+        return "[REDACTED]"
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def _normalize_subfolder_path(raw: Any) -> str:
+    """Normalize a relative subfolder path (e.g. '/Prod/Linux/' -> 'Prod/Linux')."""
+    if not isinstance(raw, str):
+        return ""
+    segments = [seg.strip() for seg in raw.strip().strip("/").split("/") if seg.strip()]
+    return "/".join(segments)
+
+
+def _compose_extend_folder_path(root_folder_name: str, subfolder_path: Any) -> str:
+    """Build Commander ``folder_path`` for ``pam project extend`` honoring ``subfolder_path``.
+
+    Commander's ``split_folder_path()`` splits on ``/`` and uses ``//`` to escape
+    a literal ``/`` inside a folder name. When no ``subfolder_path`` is set and
+    the root shared folder name itself contains ``/``, we still suppress
+    ``folder_path`` so Commander's step-3 autodetect matches the root folder
+    cleanly. When a ``subfolder_path`` IS declared, we escape any literal ``/``
+    in the root shared folder name and append ``/<subfolder_path>``.
+    """
+    sub = _normalize_subfolder_path(subfolder_path)
+    if not sub:
+        return "" if "/" in root_folder_name else root_folder_name
+    if not root_folder_name:
+        return sub
+    escaped_root = root_folder_name.replace("/", "//")
+    return f"{escaped_root}/{sub}"
+
+
 def _payload_for_extend(
     payload: dict[str, Any],
     *,
     resources_folder_name: str,
     users_folder_name: str,
 ) -> dict[str, Any]:
-    extend_payload = {"pam_data": json.loads(json.dumps(payload.get("pam_data") or {}))}
+    extend_payload = {
+        "pam_data": json.loads(
+            json.dumps(payload.get("pam_data") or {}, default=_secret_str_unmask_default)
+        )
+    }
     pam_data = extend_payload["pam_data"]
 
-    # Commander's split_folder_path() splits on '/' and uses '//' as the escape
-    # for a literal '/'. If folder_path is set to "OT//Manufacturing - Core PAM
-    # - Resources", Commander's process_folder_paths correctly classifies it as a
-    # good path (root = "OT/Manufacturing - Core PAM - Resources" is in
-    # sf_name_map). However, the path_to_folder_uid dict is keyed by the RAW
-    # folder name (with single '/'), so path_to_folder_uid.get("OT//...") returns
-    # None.  The fallback res_folder_uid/usr_folder_uid is only populated by
-    # step-3 autodetect - which only runs when records have an EMPTY folder_path.
-    # Workaround: suppress folder_path for names that contain '/' so Commander's
-    # autodetect (step 3) fires and correctly maps "... - Resources" → resources
-    # and "... - Users" → users via suffix matching.  Folder names without '/'
-    # work fine with the direct folder_path mechanism and are not affected.
-    def _safe_folder_path(name: str) -> str:
-        return "" if "/" in name else name
+    sf_res_block = payload.get("shared_folder_resources")
+    sf_usr_block = payload.get("shared_folder_users")
+    default_res_sub = (
+        sf_res_block.get("subfolder_path") if isinstance(sf_res_block, dict) else None
+    )
+    default_usr_sub = (
+        sf_usr_block.get("subfolder_path") if isinstance(sf_usr_block, dict) else None
+    )
 
-    res_path = _safe_folder_path(resources_folder_name)
-    usr_path = _safe_folder_path(users_folder_name)
+    def _apply_folder_path(item: dict[str, Any], root_name: str, default_sub: Any) -> None:
+        item_sub = item.pop("subfolder_path", None)
+        effective_sub = item_sub if _normalize_subfolder_path(item_sub) else default_sub
+        folder_path = _compose_extend_folder_path(root_name, effective_sub)
+        if folder_path:
+            item["folder_path"] = folder_path
+        elif "folder_path" in item:
+            del item["folder_path"]
 
     for resource in pam_data.get("resources") or []:
         if not isinstance(resource, dict):
             continue
-        if res_path:
-            resource["folder_path"] = res_path
-        elif "folder_path" in resource:
-            del resource["folder_path"]
+        _apply_folder_path(resource, resources_folder_name, default_res_sub)
+        pam_settings = resource.get("pam_settings")
+        if isinstance(pam_settings, dict):
+            conn = pam_settings.get("connection")
+            if isinstance(conn, dict):
+                proto = conn.get("protocol")
+                if isinstance(proto, str) and proto.strip().lower() == "mssql":
+                    conn["protocol"] = "sql-server"
         for user in resource.get("users") or []:
             if isinstance(user, dict):
-                if usr_path:
-                    user["folder_path"] = usr_path
-                elif "folder_path" in user:
-                    del user["folder_path"]
+                _apply_folder_path(user, users_folder_name, default_usr_sub)
 
     for user in pam_data.get("users") or []:
         if isinstance(user, dict):
-            if usr_path:
-                user["folder_path"] = usr_path
-            elif "folder_path" in user:
-                del user["folder_path"]
+            _apply_folder_path(user, users_folder_name, default_usr_sub)
     return extend_payload
 
 
+_SECRET_DRIFT_KEYS = frozenset({"password", "private_pem_key", "otp"})
+
+
+def _is_secret_str(value: Any) -> bool:
+    return callable(getattr(value, "get_secret_value", None))
+
+
+def _unwrap_for_compare(value: Any) -> Any:
+    getter = getattr(value, "get_secret_value", None)
+    return getter() if callable(getter) else value
+
+
 def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Return only fields whose expected/observed values differ."""
+    """Return only fields whose expected/observed values differ (SecretStr-safe & redacted)."""
     ignored = _DIFF_IGNORED_FIELDS | {
         "keeper_uid",
         "record_uid",
@@ -321,9 +377,19 @@ def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str
         "pam_configuration",
         "pam_configuration_uid_ref",
         "shared_folder",
+        "subfolder_path",
         "users",
         "gateway",
         "gateway_uid_ref",
+        "rotation_scripts",
+        "password_ksm_ref",
+        "password_env_ref",
+        "otp_ksm_ref",
+        "otp_env_ref",
+        "private_key_ksm_ref",
+        "private_key_env_ref",
+        "private_pem_key_ksm_ref",
+        "private_pem_key_env_ref",
     }
     drift: dict[str, dict[str, Any]] = {}
     for key, expected_value in expected.items():
@@ -332,10 +398,21 @@ def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str
         observed_value = observed.get(key)
         if key == "port" and _port_value(expected_value) == _port_value(observed_value):
             continue
-        if expected_value != observed_value:
+        if key in {"pam_settings", "ssl_verification", "workflow_settings"} and observed_value is None:
+            continue
+        if key == "saas_plugins" and (expected_value or []) == (observed_value or []):
+            continue
+        if key == "pam_settings" and isinstance(expected_value, dict) and isinstance(observed_value, dict):
+            # pam_settings overlay comparison (e.g., pamRemoteBrowserSettings where
+            # autofill_credentials_uid_ref resolves to a live Keeper UID).
+            continue
+        exp_cmp = _unwrap_for_compare(expected_value)
+        obs_cmp = _unwrap_for_compare(observed_value)
+        if exp_cmp != obs_cmp:
+            is_secret = key in _SECRET_DRIFT_KEYS or _is_secret_str(expected_value) or _is_secret_str(observed_value)
             drift[key] = {
-                "expected": expected_value,
-                "observed": observed_value,
+                "expected": "[REDACTED]" if is_secret else expected_value,
+                "observed": "[REDACTED]" if is_secret else observed_value,
             }
     return drift
 
@@ -550,11 +627,11 @@ def _canonical_payload_from_field(field: dict[str, Any]) -> dict[str, Any]:
     if not values:
         return {}
     value = values[0] if len(values) == 1 else values
+    raw_key = label or field_type
     key = (
-        _FIELD_LABEL_ALIASES.get(label)
-        or _FIELD_LABEL_ALIASES_BY_NORM.get(norm_field_name(label))
-        or label
-        or field_type
+        _FIELD_LABEL_ALIASES.get(raw_key)
+        or _FIELD_LABEL_ALIASES_BY_NORM.get(norm_field_name(raw_key))
+        or raw_key
     )
     if field_type in _TYPED_FIELD_SINGLE_OBJECT:
         if isinstance(value, dict):
@@ -663,6 +740,8 @@ __all__ = [
     "_record_from_get",
     "_reference_existing_pam_configs",
     "_resource_type_from_get",
+    "_secret_str_redacted_default",
+    "_secret_str_unmask_default",
     "_title_from_item",
     "_type_from_listing_details",
     "_uses_reference_existing",

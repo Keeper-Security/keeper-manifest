@@ -13,9 +13,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import re
 import shutil
 import tempfile
+import time
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -57,9 +62,11 @@ from keeper_manifest.providers._commander_cli_helpers import (
     _has_existing,
     _load_json,
     _merge_rbi_dag_options_into_pam_settings,
+    _normalize_subfolder_path,
     _payload_for_extend,
     _record_from_get,
     _reference_existing_pam_configs,
+    _secret_str_unmask_default,
     _uses_reference_existing,
 )
 from keeper_manifest.providers._commander_facade import (
@@ -103,6 +110,294 @@ RunCommander = Callable[[list[str]], str]
 RunEnterpriseInfoCmd = Callable[..., str]
 GetKeeperParams = Callable[[], Any]
 InvalidateKeeperParams = Callable[[], None]
+
+_PAM_EXTEND_BATCH_SIZE_ENV = "KEEPER_MANIFEST_PAM_EXTEND_BATCH_SIZE"
+_DEFAULT_PAM_EXTEND_BATCH_SIZE = 25
+_PAM_EXTEND_USERS_BATCH_SIZE = 50
+_VAULT_UID_22_RE = re.compile(r"^[A-Za-z0-9_\-]{22}$")
+_THROTTLE_ERROR_MARKERS = ("403", "429", "too many requests", "rate limit", "throttl")
+_SUBFOLDER_ENTRY_TYPES = frozenset({"folder", "shared_folder_folder", "shared_folder"})
+
+
+def _pam_extend_batch_size() -> int:
+    raw = os.environ.get(_PAM_EXTEND_BATCH_SIZE_ENV)
+    if raw is None or not raw.strip():
+        return _DEFAULT_PAM_EXTEND_BATCH_SIZE
+    try:
+        return max(0, int(raw.strip()))
+    except ValueError:
+        return _DEFAULT_PAM_EXTEND_BATCH_SIZE
+
+
+def _is_throttle_error(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    if isinstance(exc, CapabilityError):
+        ctx = exc.context or {}
+        text += " " + str(ctx.get("stderr") or "").lower()
+        text += " " + str(ctx.get("stdout") or "").lower()
+    return any(marker in text for marker in _THROTTLE_ERROR_MARKERS)
+
+
+def _is_default_provider_method(bound_or_fn: Any, expected_func: Any) -> bool:
+    if bound_or_fn is None:
+        return False
+    return getattr(bound_or_fn, "__func__", None) is expected_func
+
+
+def _is_default_run_cmd_fn(run_cmd_attr: Any) -> bool:
+    from keeper_manifest.providers._commander_mixins.transport import _TransportMixin
+
+    return _is_default_provider_method(run_cmd_attr, _TransportMixin._run_cmd)
+
+
+def _is_default_write_marker_fn(write_marker_attr: Any) -> bool:
+    from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
+
+    return _is_default_provider_method(write_marker_attr, _VaultMixin._write_marker)
+
+
+def _manifest_subfolder_paths_by_ref(manifest: Mapping[str, Any]) -> dict[str, str]:
+    """Map each declared ``uid_ref`` to its effective relative ``subfolder_path``."""
+    out: dict[str, str] = {}
+    if not isinstance(manifest, Mapping):
+        return out
+    shared_folders = manifest.get("shared_folders")
+    default_res_sub = ""
+    default_usr_sub = ""
+    if isinstance(shared_folders, Mapping):
+        res_sf = shared_folders.get("resources")
+        usr_sf = shared_folders.get("users")
+        if isinstance(res_sf, Mapping):
+            default_res_sub = _normalize_subfolder_path(res_sf.get("subfolder_path"))
+        if isinstance(usr_sf, Mapping):
+            default_usr_sub = _normalize_subfolder_path(usr_sf.get("subfolder_path"))
+    for res in manifest.get("resources") or []:
+        if not isinstance(res, Mapping):
+            continue
+        res_ref = str(res.get("uid_ref") or res.get("title") or "")
+        res_sub = _normalize_subfolder_path(res.get("subfolder_path")) or default_res_sub
+        if res_ref and res_sub:
+            out[res_ref] = res_sub
+        for usr in res.get("users") or []:
+            if not isinstance(usr, Mapping):
+                continue
+            usr_ref = str(usr.get("uid_ref") or usr.get("title") or "")
+            usr_sub = _normalize_subfolder_path(usr.get("subfolder_path")) or default_usr_sub
+            if usr_ref and usr_sub:
+                out[usr_ref] = usr_sub
+    for usr in manifest.get("users") or []:
+        if not isinstance(usr, Mapping):
+            continue
+        usr_ref = str(usr.get("uid_ref") or usr.get("title") or "")
+        usr_sub = _normalize_subfolder_path(usr.get("subfolder_path")) or default_usr_sub
+        if usr_ref and usr_sub:
+            out[usr_ref] = usr_sub
+    return out
+
+
+def _resolve_target_folder_uid_from_cache(
+    params: Any,
+    root_folder_uid: str | None,
+    subfolder_path: str,
+) -> str | None:
+    """Resolve ``root_folder_uid`` + relative ``subfolder_path`` via Commander folder caches."""
+    if not root_folder_uid:
+        return None
+    norm = _normalize_subfolder_path(subfolder_path)
+    if not norm:
+        return root_folder_uid
+    if params is None:
+        return None
+    from keeper_manifest.providers._commander.pam_fast_batch import (  # noqa: PLC0415
+        _build_subfolder_index,
+    )
+
+    index = _build_subfolder_index(params)
+    current = root_folder_uid
+    for seg in norm.split("/"):
+        nxt = index.get((current, seg))
+        if not nxt:
+            return None
+        current = nxt
+    return current
+
+
+def _disambiguate_post_apply_matches(
+    matches: list[LiveRecord],
+    *,
+    change: Change,
+    expected_folder_uid: str | None = None,
+    created_uid: str | None = None,
+) -> list[LiveRecord]:
+    """Narrow duplicate-title post-apply matches using unambiguous signals (P6).
+
+    Order of preference:
+      0. Known exact keeper_uid (from fast-batch creation or UPDATE change).
+      1. Existing ownership marker whose ``uid_ref == change.uid_ref``.
+      2. Matching target ``folder_uid`` (resolves cross-folder duplicate titles).
+      3. Single unmarked newly created record when all other candidates carry
+         markers owned by different ``uid_ref`` handles.
+
+    If multiple unmarked or ambiguous candidates remain, returns the original
+    list unchanged so the caller still raises :class:`CollisionError`.
+    """
+    if len(matches) <= 1:
+        return matches
+
+    exact_uid = created_uid or (change.keeper_uid or "")
+    if exact_uid:
+        uid_hits = [m for m in matches if m.keeper_uid == exact_uid]
+        if len(uid_hits) == 1:
+            return uid_hits
+
+    if change.uid_ref:
+        marker_hits = [m for m in matches if (m.marker or {}).get("uid_ref") == change.uid_ref]
+        if len(marker_hits) == 1:
+            return marker_hits
+
+    candidates = list(matches)
+    if expected_folder_uid:
+        folder_hits = [m for m in candidates if m.folder_uid == expected_folder_uid]
+        if len(folder_hits) == 1:
+            return folder_hits
+        if folder_hits:
+            candidates = folder_hits
+
+    if change.uid_ref:
+        other_marked = [
+            m
+            for m in candidates
+            if (m.marker or {}).get("uid_ref") and (m.marker or {}).get("uid_ref") != change.uid_ref
+        ]
+        if other_marked:
+            unmarked = [m for m in candidates if not m.marker]
+            if len(unmarked) == 1:
+                return unmarked
+
+    return matches
+
+
+def _discover_folder_tree_in_memory(
+    params: Any,
+    root_folder_uids: list[str],
+) -> list[LiveRecord] | None:
+    """Fast-path recursive folder discover using synced ``params`` caches (zero per-record RPCs).
+
+    Returns ``None`` if caches are incomplete so the caller cleanly falls back to
+    Commander ``ls`` / ``get`` commands.
+    """
+    rec_cache = getattr(params, "record_cache", None)
+    subfolder_records = getattr(params, "subfolder_record_cache", None)
+    subfolder_cache = getattr(params, "subfolder_cache", None)
+    if (
+        not isinstance(rec_cache, Mapping)
+        or not rec_cache
+        or not isinstance(subfolder_records, Mapping)
+        or not isinstance(subfolder_cache, Mapping)
+    ):
+        return None
+    if not any(uid in subfolder_records or uid in subfolder_cache for uid in root_folder_uids):
+        return None
+
+    # Build parent -> child folder index once so BFS traversal is O(F).
+    # Commander stores top-level `shared_folder_folder` entries in `subfolder_cache`
+    # with `parent_uid=None` and links them via `shared_folder_uid` (and also lists
+    # child UIDs under `folder_cache[uid].subfolders`). Read all three so nested
+    # shared-folder subtrees are never skipped.
+    children_by_parent: dict[str, list[str]] = {}
+    for sf_uid, sf_node in subfolder_cache.items():
+        if not sf_uid:
+            continue
+        sf_uid_s = str(sf_uid)
+        parent = (
+            sf_node.get("parent_uid")
+            if isinstance(sf_node, Mapping)
+            else getattr(sf_node, "parent_uid", None)
+        )
+        if not parent:
+            parent = (
+                sf_node.get("shared_folder_uid")
+                if isinstance(sf_node, Mapping)
+                else getattr(sf_node, "shared_folder_uid", None)
+            )
+        if parent and str(parent) != sf_uid_s:
+            children_by_parent.setdefault(str(parent), []).append(sf_uid_s)
+
+    folder_cache = getattr(params, "folder_cache", None)
+    if isinstance(folder_cache, Mapping):
+        for f_uid, f_node in folder_cache.items():
+            if not f_uid:
+                continue
+            f_uid_s = str(f_uid)
+            subfolders = (
+                f_node.get("subfolders")
+                if isinstance(f_node, Mapping)
+                else getattr(f_node, "subfolders", None)
+            )
+            if isinstance(subfolders, (list, set, tuple)):
+                bucket = children_by_parent.setdefault(f_uid_s, [])
+                for child_uid in subfolders:
+                    child_s = str(child_uid or "")
+                    if child_s and child_s != f_uid_s and child_s not in bucket:
+                        bucket.append(child_s)
+
+    records: list[LiveRecord] = []
+    seen_uids: set[str] = set()
+    visited_folders: set[str] = set()
+    queue: deque[str] = deque(root_folder_uids)
+
+    while queue:
+        fuid = queue.popleft()
+        if not fuid or fuid in visited_folders:
+            continue
+        visited_folders.add(fuid)
+
+        for child_uid in children_by_parent.get(fuid, ()):
+            if child_uid not in visited_folders:
+                queue.append(child_uid)
+
+        for rec_uid_raw in subfolder_records.get(fuid) or ():
+            rec_uid = str(rec_uid_raw)
+            if not rec_uid or rec_uid in seen_uids:
+                continue
+            seen_uids.add(rec_uid)
+            cached = rec_cache.get(rec_uid)
+            if not isinstance(cached, Mapping):
+                return None
+            raw_data = cached.get("data_unencrypted")
+            if raw_data is None:
+                return None
+            try:
+                decoded = (
+                    raw_data.decode("utf-8")
+                    if isinstance(raw_data, (bytes, bytearray))
+                    else str(raw_data)
+                )
+                parsed = json.loads(decoded)
+            except Exception:
+                return None
+            if not isinstance(parsed, dict):
+                return None
+            item: dict[str, Any] = {
+                "record_uid": rec_uid,
+                "title": parsed.get("title") or "",
+                "type": parsed.get("type") or "",
+                "fields": parsed.get("fields") or [],
+                "custom": parsed.get("custom") or [],
+            }
+            if parsed.get("notes"):
+                item["notes"] = parsed["notes"]
+            listing_entry = {
+                "uid": rec_uid,
+                "type": "record",
+                "name": item["title"],
+                "folder_uid": fuid,
+            }
+            record = _record_from_get(item, listing_entry=listing_entry)
+            if record is not None:
+                records.append(record)
+    records.sort(key=lambda r: (r.title.casefold(), r.keeper_uid))
+    return records
 SessionRefresh = Callable[[Callable[[], Any]], Any]
 McContext = Callable[[Any, Callable[[Any], Any]], Any]
 GetManifestSource = Callable[[], dict[str, Any]]
@@ -359,90 +654,140 @@ class PamCoreHandler:
 
             records: list[LiveRecord] = []
             seen_uids: set[str] = set()
-            for folder_uid in folder_uids:
-                payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
-                entries = _load_json(payload, command="ls --format json")
-                if not isinstance(entries, list):
-                    raise CapabilityError.from_command(
-                        family="pam-environment.v1",
-                        command="ls --format json",
-                        reason="Commander returned non-array JSON from `ls --format json`",
-                        next_action=(
-                            "upgrade Commander to >= 18.0 or verify the folder UID is accessible"
-                        ),
-                    )
-                folder_records: list[tuple[str, dict[str, Any]]] = []
-                for entry in entries:
-                    if not isinstance(entry, dict) or entry.get("type") != "record":
-                        continue
-                    keeper_uid = entry.get("uid")
-                    if not keeper_uid:
-                        continue
-                    keeper_uid = str(keeper_uid)
-                    if keeper_uid in seen_uids:
-                        continue
-                    seen_uids.add(keeper_uid)
-                    listing_entry = dict(entry)
-                    listing_entry.setdefault("folder_uid", folder_uid)
-                    folder_records.append((keeper_uid, listing_entry))
-
-                prebatched_for_folder: frozenset[str] = frozenset()
-                active_params = self._get_cached_keeper_params() or self._get_provider_attr(
-                    "_last_in_process_params"
+            active_params_fast = self._get_cached_keeper_params() or self._get_provider_attr(
+                "_last_in_process_params"
+            )
+            in_memory_records: list[LiveRecord] | None = None
+            if (
+                active_params_fast is not None
+                and not bool(self._get_provider_attr("_service_mode"))
+                and not _manifest_source_is_vault(self._get_manifest_source())
+                and _is_default_run_cmd_fn(self._get_provider_attr("_run_cmd"))
+            ):
+                from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+                    _is_live_commander_params,
                 )
-                if (
-                    folder_records
-                    and active_params is not None
-                    and not bool(self._get_provider_attr("_service_mode"))
-                ):
-                    rec_cache = getattr(active_params, "record_cache", None)
-                    if isinstance(rec_cache, dict):
-                        uids_missing_shares = [
-                            uid
-                            for uid, _ in folder_records
-                            if isinstance(rec_cache.get(uid), dict)
-                            and "shares" not in rec_cache[uid]
-                        ]
-                        if uids_missing_shares:
-                            try:
-                                api = keeper_api_module()
-                                get_shares_fn = getattr(api, "get_record_shares", None)
-                                if callable(get_shares_fn):
-                                    pace_before_commander_api()
-                                    get_shares_fn(active_params, uids_missing_shares)
-                                    prebatched_for_folder = frozenset(uids_missing_shares)
-                            except CapabilityError:
-                                raise
-                            except Exception as exc:
+                from keeper_manifest.providers._commander_pace import (  # noqa: PLC0415
+                    sync_down_coalesced,
+                )
+
+                if _is_live_commander_params(active_params_fast):
+                    ctx_fn = self._get_provider_attr("_context_identity_for_params")
+                    ctx = ctx_fn(active_params_fast) if callable(ctx_fn) else None
+                    try:
+                        sync_down_coalesced(active_params_fast, context=ctx)
+                    except Exception:
+                        # Fall back to standard ls/get error-handling path on sync failure.
+                        active_params_fast = None
+                if active_params_fast is not None:
+                    in_memory_records = _discover_folder_tree_in_memory(
+                        active_params_fast, folder_uids
+                    )
+
+            if in_memory_records is not None:
+                records.extend(in_memory_records)
+            else:
+                folder_queue: deque[str] = deque(folder_uids)
+                visited_folders: set[str] = set()
+                while folder_queue:
+                    folder_uid = folder_queue.popleft()
+                    if not folder_uid or folder_uid in visited_folders:
+                        continue
+                    visited_folders.add(folder_uid)
+                    payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
+                    entries = _load_json(payload, command="ls --format json")
+                    if not isinstance(entries, list):
+                        raise CapabilityError.from_command(
+                            family="pam-environment.v1",
+                            command="ls --format json",
+                            reason="Commander returned non-array JSON from `ls --format json`",
+                            next_action=(
+                                "upgrade Commander to >= 18.0 or verify the folder UID is accessible"
+                            ),
+                        )
+                    folder_records: list[tuple[str, dict[str, Any]]] = []
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        entry_type = str(entry.get("type") or "")
+                        entry_uid = entry.get("uid")
+                        if entry_type in _SUBFOLDER_ENTRY_TYPES:
+                            if entry_uid:
+                                sub_uid = str(entry_uid)
+                                if sub_uid not in visited_folders:
+                                    folder_queue.append(sub_uid)
+                            continue
+                        if entry_type != "record" or not entry_uid:
+                            continue
+                        keeper_uid = str(entry_uid)
+                        if keeper_uid in seen_uids:
+                            continue
+                        seen_uids.add(keeper_uid)
+                        listing_entry = dict(entry)
+                        listing_entry.setdefault("folder_uid", folder_uid)
+                        folder_records.append((keeper_uid, listing_entry))
+
+                    prebatched_for_folder: frozenset[str] = frozenset()
+                    active_params = self._get_cached_keeper_params() or self._get_provider_attr(
+                        "_last_in_process_params"
+                    )
+                    if (
+                        folder_records
+                        and active_params is not None
+                        and not bool(self._get_provider_attr("_service_mode"))
+                    ):
+                        rec_cache = getattr(active_params, "record_cache", None)
+                        if isinstance(rec_cache, dict):
+                            uids_missing_shares = [
+                                uid
+                                for uid, _ in folder_records
+                                if isinstance(rec_cache.get(uid), dict)
+                                and "shares" not in rec_cache[uid]
+                            ]
+                            if uids_missing_shares:
+                                try:
+                                    api = keeper_api_module()
+                                    get_shares_fn = getattr(api, "get_record_shares", None)
+                                    if callable(get_shares_fn):
+                                        pace_before_commander_api()
+                                        get_shares_fn(active_params, uids_missing_shares)
+                                        prebatched_for_folder = frozenset(uids_missing_shares)
+                                except CapabilityError:
+                                    raise
+                                except Exception as exc:
+                                    raise CapabilityError.from_command(
+                                        family="pam-environment.v1",
+                                        command="get --format json",
+                                        exc=exc,
+                                        reason=(
+                                            f"in-process keeper get failed: "
+                                            f"{type(exc).__name__}: {exc}"
+                                        ),
+                                        next_action="inspect the Commander output above and retry",
+                                    ) from exc
+
+                    self._set_provider_attr("_active_prebatched_share_uids", prebatched_for_folder)
+                    try:
+                        for keeper_uid, listing_entry in folder_records:
+                            item_payload = self._run_cmd(["get", keeper_uid, "--format", "json"])
+                            item = _load_json(item_payload, command="get --format json")
+                            if not isinstance(item, dict):
                                 raise CapabilityError.from_command(
                                     family="pam-environment.v1",
                                     command="get --format json",
-                                    exc=exc,
                                     reason=(
-                                        f"in-process keeper get failed: {type(exc).__name__}: {exc}"
+                                        "Commander returned non-object JSON from `get --format json`"
                                     ),
-                                    next_action="inspect the Commander output above and retry",
-                                ) from exc
-
-                self._set_provider_attr("_active_prebatched_share_uids", prebatched_for_folder)
-                try:
-                    for keeper_uid, listing_entry in folder_records:
-                        item_payload = self._run_cmd(["get", keeper_uid, "--format", "json"])
-                        item = _load_json(item_payload, command="get --format json")
-                        if not isinstance(item, dict):
-                            raise CapabilityError.from_command(
-                                family="pam-environment.v1",
-                                command="get --format json",
-                                reason="Commander returned non-object JSON from `get --format json`",
-                                next_action=(
-                                    "upgrade Commander to >= 18.0 or check that the record UID is correct"
-                                ),
-                            )
-                        record = _record_from_get(item, listing_entry=listing_entry)
-                        if record is not None:
-                            records.append(record)
-                finally:
-                    self._set_provider_attr("_active_prebatched_share_uids", frozenset())
+                                    next_action=(
+                                        "upgrade Commander to >= 18.0 or check that the record UID "
+                                        "is correct"
+                                    ),
+                                )
+                            record = _record_from_get(item, listing_entry=listing_entry)
+                            if record is not None:
+                                records.append(record)
+                    finally:
+                        self._set_provider_attr("_active_prebatched_share_uids", frozenset())
             if _manifest_source_is_vault(self._get_manifest_source()):
                 records = [
                     r
@@ -453,7 +798,15 @@ class PamCoreHandler:
                 records.append(config_record)
             # Inject LiveRecords for pam_configurations with mode=reference_existing + keeper_uid.
             # These do not require a gateway scaffolding pass - the UID is provided directly.
-            records.extend(self._keeper_uid_reference_pam_config_records())
+            existing_config_uids = {r.keeper_uid for r in records}
+            existing_uid_refs = {(r.marker or {}).get("uid_ref") for r in records if r.marker}
+            for ref_rec in self._keeper_uid_reference_pam_config_records():
+                ref_marker_uid = (ref_rec.marker or {}).get("uid_ref")
+                if ref_rec.keeper_uid not in existing_config_uids and ref_marker_uid not in existing_uid_refs:
+                    records.append(ref_rec)
+                    existing_config_uids.add(ref_rec.keeper_uid)
+                    if ref_marker_uid:
+                        existing_uid_refs.add(ref_marker_uid)
             if any(r.resource_type == "pamRemoteBrowser" for r in records):
                 if (
                     self._get_cached_keeper_params() is None
@@ -1380,8 +1733,12 @@ class PamCoreHandler:
                 owned=owned,
                 desired=isinstance(cache, dict) and result.keeper_uid not in cache,
             )
-        keeper_api_module().sync_down(self._get_keeper_params())
-        rows = self._discover()
+        batch_rows = getattr(self, "_batch_observed_rows", None)
+        if batch_rows is not None:
+            rows = list(batch_rows)
+        else:
+            keeper_api_module().sync_down(self._get_keeper_params())
+            rows = self._discover()
         matches = [r for r in rows if r.keeper_uid == result.keeper_uid]
         row = matches[0] if len(matches) == 1 else None
         owned = bool(
@@ -1684,10 +2041,39 @@ class PamCoreHandler:
                     # over the manifest-name-based ones. Using the wrong folder names in
                     # pam project extend causes resources to be created in an unlinked folder
                     # that Commander cannot reconcile back to the PAM project.
-                    existing_res = ref_cfg_info.get("existing_resources_folder_title") or ""
-                    existing_usr = ref_cfg_info.get("existing_users_folder_title") or ""
-                    existing_res_uid = ref_cfg_info.get("existing_resources_folder_uid") or ""
-                    existing_usr_uid = ref_cfg_info.get("existing_users_folder_uid") or ""
+                    src_sf = self._get_manifest_source().get("shared_folders")
+                    src_res_sf = src_sf.get("resources") if isinstance(src_sf, Mapping) else None
+                    src_usr_sf = src_sf.get("users") if isinstance(src_sf, Mapping) else None
+                    manifest_res_uid = (
+                        str(src_res_sf.get("keeper_uid") or src_res_sf.get("folder_uid") or "")
+                        if isinstance(src_res_sf, Mapping)
+                        else ""
+                    )
+                    manifest_usr_uid = (
+                        str(src_usr_sf.get("keeper_uid") or src_usr_sf.get("folder_uid") or "")
+                        if isinstance(src_usr_sf, Mapping)
+                        else ""
+                    )
+                    manifest_res_name = (
+                        str(src_res_sf.get("name") or "") if isinstance(src_res_sf, Mapping) else ""
+                    )
+                    manifest_usr_name = (
+                        str(src_usr_sf.get("name") or "") if isinstance(src_usr_sf, Mapping) else ""
+                    )
+                    existing_res = (
+                        manifest_res_name
+                        or ref_cfg_info.get("existing_resources_folder_title")
+                        or ""
+                    )
+                    existing_usr = (
+                        manifest_usr_name or ref_cfg_info.get("existing_users_folder_title") or ""
+                    )
+                    existing_res_uid = (
+                        manifest_res_uid or ref_cfg_info.get("existing_resources_folder_uid") or ""
+                    )
+                    existing_usr_uid = (
+                        manifest_usr_uid or ref_cfg_info.get("existing_users_folder_uid") or ""
+                    )
                     res_folder = existing_res or f"{plan.manifest_name} - Resources"
                     usr_folder = existing_usr or f"{plan.manifest_name} - Users"
                     if not dry_run:
@@ -1822,11 +2208,15 @@ class PamCoreHandler:
                             synthetic_config["config_name"],
                             "--file",
                         ]
-                json.dump(payload, handle, indent=2)
+                os.chmod(temp_path, 0o600)
+                json.dump(payload, handle, indent=2, default=_secret_str_unmask_default)
             except Exception:
                 temp_path.unlink(missing_ok=True)
                 raise
+        fast_batch_markers_embedded = False
+        fast_batch_created_uids: dict[str, str] = {}
         try:
+            extend_folder_args: list[str] = []
             if cmd[:3] == ["pam", "project", "import"]:
                 cmd += ["--file", str(temp_path)]
                 cmd += ["--name", plan.manifest_name]
@@ -1847,27 +2237,146 @@ class PamCoreHandler:
                     usr_sf = (
                         shared_folders.get("users") if isinstance(shared_folders, Mapping) else None
                     )
+                    res_uid_ref = (
+                        str(res_sf.get("uid_ref") or "") if isinstance(res_sf, Mapping) else ""
+                    )
+                    usr_uid_ref = (
+                        str(usr_sf.get("uid_ref") or "") if isinstance(usr_sf, Mapping) else ""
+                    )
                     ext_res_folder = (
-                        src.get("resources_folder") if isinstance(src, Mapping) else None
-                    ) or (
-                        (res_sf.get("keeper_uid") or res_sf.get("folder_uid"))
-                        if isinstance(res_sf, Mapping)
-                        else None
+                        (src.get("resources_folder") if isinstance(src, Mapping) else None)
+                        or (
+                            (res_sf.get("keeper_uid") or res_sf.get("folder_uid"))
+                            if isinstance(res_sf, Mapping)
+                            else None
+                        )
+                        or (res_uid_ref if _VAULT_UID_22_RE.fullmatch(res_uid_ref) else None)
+                        or self._get_last_resolved_folder_uid()
                     )
                     ext_usr_folder = (
-                        src.get("users_folder") if isinstance(src, Mapping) else None
-                    ) or (
-                        (usr_sf.get("keeper_uid") or usr_sf.get("folder_uid"))
-                        if isinstance(usr_sf, Mapping)
-                        else None
+                        (src.get("users_folder") if isinstance(src, Mapping) else None)
+                        or (
+                            (usr_sf.get("keeper_uid") or usr_sf.get("folder_uid"))
+                            if isinstance(usr_sf, Mapping)
+                            else None
+                        )
+                        or (usr_uid_ref if _VAULT_UID_22_RE.fullmatch(usr_uid_ref) else None)
+                        or self._get_last_resolved_users_folder_uid()
                     )
-                    if ext_res_folder:
-                        cmd += ["--resources-folder", str(ext_res_folder)]
-                    if ext_usr_folder:
-                        cmd += ["--users-folder", str(ext_usr_folder)]
+                    # Commander's `--resources-folder` / `--users-folder` strips every
+                    # per-record `folder_path` for that role (`_drop_folder_paths`).
+                    # Omit the CLI override for a role whenever any entry declares a
+                    # `subfolder_path`, letting per-record `folder_path` route records
+                    # into their nested subfolders (P3).
+                    src_resources = (src.get("resources") or []) if isinstance(src, Mapping) else []
+                    src_users = (src.get("users") or []) if isinstance(src, Mapping) else []
+                    has_res_subfolder = bool(
+                        isinstance(res_sf, Mapping)
+                        and _normalize_subfolder_path(res_sf.get("subfolder_path"))
+                    ) or any(
+                        isinstance(r, Mapping) and bool(_normalize_subfolder_path(r.get("subfolder_path")))
+                        for r in src_resources
+                    )
+                    has_usr_subfolder = bool(
+                        isinstance(usr_sf, Mapping)
+                        and _normalize_subfolder_path(usr_sf.get("subfolder_path"))
+                    ) or any(
+                        isinstance(u, Mapping) and bool(_normalize_subfolder_path(u.get("subfolder_path")))
+                        for u in src_users
+                    ) or any(
+                        isinstance(u, Mapping) and bool(_normalize_subfolder_path(u.get("subfolder_path")))
+                        for r in src_resources
+                        if isinstance(r, Mapping)
+                        for u in (r.get("users") or [])
+                    )
+                    if ext_res_folder and not has_res_subfolder:
+                        extend_folder_args += ["--resources-folder", str(ext_res_folder)]
+                    if ext_usr_folder and not has_usr_subfolder:
+                        extend_folder_args += ["--users-folder", str(ext_usr_folder)]
+                    cmd += extend_folder_args
             if dry_run:
                 cmd.append("--dry-run")
-            self._run_cmd(cmd)
+
+            # Optional native fast-batch engine (KEEPER_MANIFEST_PAM_FAST_BATCH=1) for
+            # bulk pure-CREATE PAM imports when folders & config UID are resolved.
+            from keeper_manifest.providers._commander.pam_fast_batch import (  # noqa: PLC0415
+                apply_pam_fast_batch,
+                is_pam_fast_batch_enabled,
+            )
+
+            fast_batch_create_refs = {
+                c.uid_ref
+                for c in pam_creates_updates
+                if c.kind is ChangeKind.CREATE
+                and c.resource_type != "pam_configuration"
+                and c.uid_ref
+            }
+            use_fast_batch = (
+                not dry_run
+                and is_pam_fast_batch_enabled()
+                and cmd[:3] == ["pam", "project", "extend"]
+                and bool(synthetic_config and synthetic_config.get("config_uid"))
+                and bool(self._get_last_resolved_folder_uid())
+                and bool(self._get_last_resolved_users_folder_uid())
+                and bool(fast_batch_create_refs)
+                and all(
+                    c.kind is ChangeKind.CREATE or c.resource_type == "pam_configuration"
+                    for c in pam_creates_updates
+                )
+                and _is_default_run_cmd_fn(self._get_provider_attr("_run_cmd"))
+            )
+            if use_fast_batch:
+                params = self._get_keeper_params()
+                existing_user_uids = {
+                    c.uid_ref: c.keeper_uid
+                    for c in plan.changes
+                    if c.resource_type in {"pamUser", "login"} and c.uid_ref and c.keeper_uid
+                }
+                fb_summary = apply_pam_fast_batch(
+                    params,
+                    self._get_manifest_source(),
+                    manifest_name=plan.manifest_name,
+                    config_uid=str(synthetic_config["config_uid"]),  # type: ignore[index]
+                    resources_folder_uid=str(self._get_last_resolved_folder_uid()),
+                    users_folder_uid=str(self._get_last_resolved_users_folder_uid()),
+                    timestamp=self._utc_timestamp(),
+                    create_uid_refs=fast_batch_create_refs,
+                    existing_user_uids_by_ref=existing_user_uids,
+                )
+                raw_created_map = fb_summary.get("created_uids_by_ref")
+                if isinstance(raw_created_map, Mapping):
+                    fast_batch_created_uids = {
+                        str(k): str(v) for k, v in raw_created_map.items() if k and v
+                    }
+                fast_batch_markers_embedded = True
+            else:
+                raw_pam_data = payload.get("pam_data")
+                pam_data_section: Mapping[str, Any] = (
+                    raw_pam_data if isinstance(raw_pam_data, Mapping) else {}
+                )
+                raw_resources = pam_data_section.get("resources")
+                extend_resources: list[Any] = (
+                    raw_resources if isinstance(raw_resources, list) else []
+                )
+                raw_users = pam_data_section.get("users")
+                extend_users: list[Any] = raw_users if isinstance(raw_users, list) else []
+                batch_size = _pam_extend_batch_size()
+                if (
+                    not dry_run
+                    and cmd[:3] == ["pam", "project", "extend"]
+                    and batch_size > 0
+                    and len(extend_resources) > batch_size
+                ):
+                    self._run_chunked_pam_project_extend(
+                        base_cmd=cmd[: cmd.index("--file") + 1],
+                        trailing_args=extend_folder_args,
+                        users=extend_users,
+                        resources=extend_resources,
+                        secure_dir=secure_dir,
+                        resource_batch_size=batch_size,
+                    )
+                else:
+                    self._run_cmd(cmd)
             if not dry_run:
                 for _tunnel_argv in _db_proxy_post_import_argvs(
                     self._get_manifest_source(), pam_creates_updates, dry_run=False
@@ -1946,19 +2455,46 @@ class PamCoreHandler:
             # order above, so lengths must match - strict=True turns any
             # future drift into a loud failure rather than a silent
             # mis-association of markers to changes.
-            pam_outcomes = outcomes[-len(pam_creates_updates) :]
-            for change, _apc_outcome in zip(pam_creates_updates, pam_outcomes, strict=True):
+            pam_outcomes_start = len(outcomes) - len(pam_creates_updates)
+            pam_outcomes = outcomes[pam_outcomes_start:]
+            can_batch_markers = (
+                not fast_batch_markers_embedded
+                and len(pam_creates_updates) > 1
+                and _is_default_write_marker_fn(self._get_provider_attr("_write_marker"))
+                and (
+                    self._get_cached_keeper_params() is not None
+                    or self._get_provider_attr("_last_in_process_params") is not None
+                )
+            )
+            pending_batch_markers: list[tuple[int, Change, LiveRecord, dict[str, Any]]] = []
+            subfolders_by_ref = _manifest_subfolder_paths_by_ref(self._get_manifest_source())
+            active_folder_params = self._get_cached_keeper_params() or self._get_provider_attr(
+                "_last_in_process_params"
+            )
+            live_by_uid = {rec.keeper_uid: rec for rec in live_records}
+
+            for offset, (change, _apc_outcome) in enumerate(
+                zip(pam_creates_updates, pam_outcomes, strict=True)
+            ):
+                outcome_idx = pam_outcomes_start + offset
                 try:
                     if synthetic_config and change.resource_type == "pam_configuration":
+                        cfg_uid = synthetic_config["config_uid"]
                         _apc_outcome.details.update(
                             {
                                 "marker_written": True,
-                                "keeper_uid": synthetic_config["config_uid"],
+                                "keeper_uid": cfg_uid,
                                 "verified": True,
                                 "reused_existing": True,
                             }
                         )
+                        outcomes[outcome_idx] = replace(_apc_outcome, keeper_uid=cfg_uid)
                         continue
+                    created_uid = (
+                        fast_batch_created_uids.get(change.uid_ref)
+                        if change.uid_ref
+                        else None
+                    )
                     exact_matches = live_by_key.get((change.resource_type, change.title), [])
                     matches = exact_matches or _live_matches_by_identity(
                         live_by_key=live_by_key,
@@ -1966,6 +2502,29 @@ class PamCoreHandler:
                         resource_type=change.resource_type,
                         title=change.title,
                     )
+                    if created_uid and created_uid in live_by_uid:
+                        matches = [live_by_uid[created_uid]]
+                    elif len(matches) > 1:
+                        is_user_type = change.resource_type in {"pamUser", "login"}
+                        root_fuid = (
+                            self._get_last_resolved_users_folder_uid()
+                            if is_user_type
+                            else self._get_last_resolved_folder_uid()
+                        )
+                        change_sub = (
+                            subfolders_by_ref.get(change.uid_ref or "", "")
+                            if change.uid_ref
+                            else ""
+                        )
+                        expected_fuid = _resolve_target_folder_uid_from_cache(
+                            active_folder_params, root_fuid, change_sub
+                        )
+                        matches = _disambiguate_post_apply_matches(
+                            matches,
+                            change=change,
+                            expected_folder_uid=expected_fuid,
+                            created_uid=created_uid,
+                        )
                     if len(matches) > 1:
                         match_label = (
                             f"{change.resource_type} records" if exact_matches else "records"
@@ -2009,13 +2568,24 @@ class PamCoreHandler:
                         resource_type=change.resource_type,
                         last_applied_at=now,
                     )
-                    self._write_marker(live.keeper_uid, marker)
-                    _apc_outcome.details.update(
-                        {
-                            "marker_written": True,
-                            "keeper_uid": live.keeper_uid,
-                        }
-                    )
+                    if fast_batch_markers_embedded:
+                        _apc_outcome.details.update(
+                            {
+                                "marker_written": True,
+                                "keeper_uid": live.keeper_uid,
+                            }
+                        )
+                    elif can_batch_markers:
+                        pending_batch_markers.append((outcome_idx, change, live, marker))
+                        _apc_outcome.details["keeper_uid"] = live.keeper_uid
+                    else:
+                        self._write_marker(live.keeper_uid, marker)
+                        _apc_outcome.details.update(
+                            {
+                                "marker_written": True,
+                                "keeper_uid": live.keeper_uid,
+                            }
+                        )
                     if post_import_argvs:
                         _apc_outcome.details["post_import_tuning_argvs"] = post_import_argvs
                         _apc_outcome.details["post_import_tuning_executed"] = True
@@ -2037,6 +2607,7 @@ class PamCoreHandler:
                         _apc_outcome.details["field_drift"] = drift
                     else:
                         _apc_outcome.details["verified"] = True
+                    outcomes[outcome_idx] = replace(_apc_outcome, keeper_uid=live.keeper_uid)
                 except CapabilityError as exc:
                     _apc_outcome.details["apply_failed"] = True
                     _apc_outcome.details["apply_failure_reason"] = exc.reason
@@ -2054,6 +2625,33 @@ class PamCoreHandler:
                         next_action=exc.next_action,
                         context={**exc.context, "partial_outcomes": list(outcomes)},
                     ) from exc
+
+            if pending_batch_markers:
+                from keeper_manifest.providers._commander_handlers.vault import (  # noqa: PLC0415
+                    VaultHandler,
+                )
+
+                marker_handler = VaultHandler.for_marker_writes(
+                    get_keeper_params=self._get_keeper_params,
+                    with_keeper_session_refresh=self._with_keeper_session_refresh,
+                    get_manifest_name=self._get_manifest_name,
+                )
+                try:
+                    written_map = marker_handler.write_markers_batch(
+                        [(live.keeper_uid, marker) for _, _, live, marker in pending_batch_markers]
+                    )
+                except CapabilityError as exc:
+                    raise CapabilityError.from_command(
+                        family="pam-environment.v1",
+                        exc=exc,
+                        reason=f"batched ownership marker write failed: {exc.reason}",
+                        next_action=exc.next_action,
+                        context={**exc.context, "partial_outcomes": list(outcomes)},
+                    ) from exc
+                for outcome_idx, _change, live, _marker in pending_batch_markers:
+                    outcomes[outcome_idx].details["marker_written"] = bool(
+                        written_map.get(live.keeper_uid, True)
+                    )
 
             try:
                 outcomes.extend(self._apply_rotation_settings(plan, live_records))
@@ -2098,6 +2696,94 @@ class PamCoreHandler:
                     next_action=exc.next_action,
                     context={**exc.context, "partial_outcomes": list(outcomes)},
                 ) from exc
+
+    def _run_chunked_pam_project_extend(
+        self,
+        *,
+        base_cmd: list[str],
+        trailing_args: list[str],
+        users: list[Any],
+        resources: list[Any],
+        secure_dir: str,
+        resource_batch_size: int,
+        users_batch_size: int = _PAM_EXTEND_USERS_BATCH_SIZE,
+        max_retries: int = 4,
+    ) -> None:
+        """Execute large ``pam project extend`` payloads in adaptive chunks with throttle retry.
+
+        Phase 1 imports top-level users (50/chunk) so every ``launch_credentials`` /
+        ``autofill_credentials`` title resolves cleanly when Phase 2 imports resources
+        (``resource_batch_size``/chunk, default 25). Transient 403/429 throttle errors
+        back off exponentially (2s, 4s, 8s, 16s).
+        """
+        chunks: list[tuple[str, dict[str, Any]]] = []
+        if users:
+            for offset in range(0, len(users), max(1, users_batch_size)):
+                chunks.append(
+                    (
+                        f"users[{offset}:{offset + users_batch_size}]",
+                        {"pam_data": {"users": users[offset : offset + users_batch_size], "resources": []}},
+                    )
+                )
+        for offset in range(0, len(resources), max(1, resource_batch_size)):
+            chunks.append(
+                (
+                    f"resources[{offset}:{offset + resource_batch_size}]",
+                    {
+                        "pam_data": {
+                            "users": [],
+                            "resources": resources[offset : offset + resource_batch_size],
+                        }
+                    },
+                )
+            )
+
+        for idx, (label, chunk_payload) in enumerate(chunks, start=1):
+            chunk_path = Path(secure_dir) / f"extend-chunk-{idx}.json"
+            with chunk_path.open("w", encoding="utf-8") as handle:
+                os.chmod(chunk_path, 0o600)
+                json.dump(chunk_payload, handle, indent=2, default=_secret_str_unmask_default)
+            chunk_cmd = [*base_cmd, str(chunk_path), *trailing_args]
+            try:
+                attempt = 0
+                while True:
+                    try:
+                        self._run_cmd(chunk_cmd)
+                        break
+                    except CapabilityError as exc:
+                        if attempt >= max_retries or not _is_throttle_error(exc):
+                            if idx > 1:
+                                raise CapabilityError.from_command(
+                                    family="pam-environment.v1",
+                                    exc=exc,
+                                    reason=(
+                                        f"chunked pam project extend failed at chunk {idx}/{len(chunks)} "
+                                        f"({label}): {exc.reason}"
+                                    ),
+                                    next_action=(
+                                        exc.next_action
+                                        or "re-run apply with --adopt to attach markers to records created in earlier chunks"
+                                    ),
+                                    context={
+                                        **exc.context,
+                                        "partial_extend_chunks_completed": idx - 1,
+                                        "total_extend_chunks": len(chunks),
+                                    },
+                                ) from exc
+                            raise
+                        delay = float(2 ** (attempt + 1))
+                        LOGGER.warning(
+                            "pam project extend chunk %d/%d (%s) throttled (%s); retrying in %.1fs",
+                            idx,
+                            len(chunks),
+                            label,
+                            exc.reason,
+                            delay,
+                        )
+                        time.sleep(delay)
+                        attempt += 1
+            finally:
+                chunk_path.unlink(missing_ok=True)
 
     def ensure_reference_project_scaffold(
         self,

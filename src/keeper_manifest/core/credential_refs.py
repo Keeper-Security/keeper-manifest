@@ -74,6 +74,10 @@ CREDENTIAL_REF_KEYS: frozenset[str] = frozenset(
         "password_env_ref",
         "otp_ksm_ref",
         "otp_env_ref",
+        "private_key_ksm_ref",
+        "private_key_env_ref",
+        "private_pem_key_ksm_ref",
+        "private_pem_key_env_ref",
         "value_ksm_ref",
         "value_env_ref",
     }
@@ -85,6 +89,10 @@ _REF_TARGET: dict[str, str] = {
     "password_env_ref": "password",  # nosec B105
     "otp_ksm_ref": "otp",
     "otp_env_ref": "otp",
+    "private_key_ksm_ref": "private_pem_key",
+    "private_key_env_ref": "private_pem_key",
+    "private_pem_key_ksm_ref": "private_pem_key",
+    "private_pem_key_env_ref": "private_pem_key",
     "value_ksm_ref": "value",
     "value_env_ref": "value",
 }
@@ -426,6 +434,10 @@ _SIBLING_REF_KEYS: tuple[str, ...] = (
     "password_env_ref",
     "otp_ksm_ref",
     "otp_env_ref",
+    "private_key_ksm_ref",
+    "private_key_env_ref",
+    "private_pem_key_ksm_ref",
+    "private_pem_key_env_ref",
 )
 
 # Keys on a vault typed-field dict that point to the `value` array.

@@ -885,6 +885,10 @@ def _pilot_project_batch(
                 _identity_resolver=session._identity_resolver,
                 _runtime_resolver=session._runtime_resolver,
             )
+            from keeper_manifest.providers._commander_cli_helpers import (
+                _secret_str_redacted_default,
+            )
+
             consumed = {
                 "kind": change.kind.value,
                 "target_uid": change.keeper_uid,
@@ -893,7 +897,12 @@ def _pilot_project_batch(
                 "manifest": owner._get_manifest_source(),
             }
             digest = hashlib.sha256(
-                json.dumps(consumed, sort_keys=True, separators=(",", ":")).encode()
+                json.dumps(
+                    consumed,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=_secret_str_redacted_default,
+                ).encode()
             ).hexdigest()
             operation = session.journal.begin_operation(
                 session.context, namespace, change, ordinal=session._ordinal, intent_digest=digest
@@ -914,31 +923,51 @@ def _pilot_project_batch(
                 if len(matched) != 1:
                     raise CapabilityError(reason="project row lacks a complete returned outcome")
                 result = matched[0]
+                details = result.details if isinstance(result.details, dict) else {}
+                details_uid = str(details.get("keeper_uid") or "")
                 uid = result.keeper_uid or change.keeper_uid or ""
-                # A title-selected UID in details is not a returned creation UID.
-                if change.kind is ChangeKind.CREATE and not result.keeper_uid:
+                if not uid and details_uid and (
+                    details.get("marker_written") or details.get("reused_existing")
+                ):
+                    uid = details_uid
+                # A bare title-selected UID without marker/reuse proof is not a creation UID.
+                if change.kind is ChangeKind.CREATE and not uid:
                     uid = ""
                 result = replace(result, keeper_uid=uid)
                 session.journal.record_returned(operation, keeper_uid=uid)
                 returned.append((child, change, operation, result))
-            for child, change, operation, result in returned:
-                if not result.keeper_uid:
-                    raise CapabilityError(
-                        reason="project create has no returned stable UID; manual reconciliation required"
-                    )
-                evidence = owner._observe_project_row(change, result, session=child)
-                if not evidence.ownership_matches or not evidence.desired_state_matches:
-                    raise CapabilityError(
-                        reason="project row requires fresh complete owned desired-state verification"
-                    )
-                child.complete(operation, evidence.outcome, evidence)
-                for index in range(start, len(outcomes)):
-                    if (
-                        outcomes[index].uid_ref == change.uid_ref
-                        and outcomes[index].action == change.kind.value
-                    ):
-                        outcomes[index] = evidence.outcome
-                        break
+            prefetched = False
+            if len(returned) > 1 and all(ch.kind is not ChangeKind.DELETE for _, ch, _, _ in returned):
+                try:
+                    from keeper_manifest.providers._commander_handlers import pam_core as _pc_mod
+
+                    _pc_mod.keeper_api_module().sync_down(owner._get_keeper_params())
+                    owner._batch_observed_rows = owner._discover()
+                    prefetched = True
+                except Exception:
+                    owner._batch_observed_rows = None
+            try:
+                for child, change, operation, result in returned:
+                    if not result.keeper_uid:
+                        raise CapabilityError(
+                            reason="project create has no returned stable UID; manual reconciliation required"
+                        )
+                    evidence = owner._observe_project_row(change, result, session=child)
+                    if not evidence.ownership_matches or not evidence.desired_state_matches:
+                        raise CapabilityError(
+                            reason="project row requires fresh complete owned desired-state verification"
+                        )
+                    child.complete(operation, evidence.outcome, evidence)
+                    for index in range(start, len(outcomes)):
+                        if (
+                            outcomes[index].uid_ref == change.uid_ref
+                            and outcomes[index].action == change.kind.value
+                        ):
+                            outcomes[index] = evidence.outcome
+                            break
+            finally:
+                if prefetched:
+                    owner._batch_observed_rows = None
         except BaseException:
             for _child, _change, operation in operations:
                 session.journal.record_uncertain(operation, reason="interrupted project operation")

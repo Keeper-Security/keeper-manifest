@@ -161,6 +161,7 @@ _SERVICE_MODE_FAIL_STATUSES = {"failed", "failure", "error", "expired", "cancell
 _IN_PROCESS_VAULT_COMMANDS = {
     "mkdir",
     "mv",
+    "record-update",
     "rmdir",
     "rm",
     "share-folder",
@@ -580,6 +581,21 @@ def _resolve_post_import_tuning_argvs(
                 role="post-import tuning record",
             )
             resolved_refs = _resolve_post_import_tuning_refs(source, resource, refs)
+            if change.kind is ChangeKind.CREATE:
+                live_match = next(
+                    (
+                        rec
+                        for rec in live_records
+                        if (rec.marker or {}).get("uid_ref") == change.uid_ref
+                        or (
+                            rec.resource_type == change.resource_type
+                            and rec.title == change.title
+                        )
+                    ),
+                    None,
+                )
+                if not _needs_post_import_tuning_on_create(resource, live_match):
+                    continue
             argvs = build_post_import_tuning_argvs(
                 record_uid,
                 resource,
@@ -760,6 +776,86 @@ _RBI_TUNING_CONNECTION_KEYS = frozenset(
         "ignore_server_cert",
     }
 )
+
+
+_EXTEND_HANDLED_CONNECTION_KEYS = frozenset(
+    {
+        "protocol",
+        "port",
+        "ignore_server_cert",
+        "launch_credentials_uid_ref",
+        "administrative_credentials_uid_ref",
+    }
+)
+_EXTEND_HANDLED_RBI_CONNECTION_KEYS = frozenset(
+    {
+        "protocol",
+        "ignore_server_cert",
+        "autofill_credentials_uid_ref",
+        "autofill_targets",
+        "allow_url_manipulation",
+    }
+)
+
+
+def _needs_post_import_tuning_on_create(
+    resource: Mapping[str, Any],
+    live: LiveRecord | None = None,
+) -> bool:
+    """Return True if a CREATE resource needs post-import ``pam connection/rbi edit``.
+
+    Commander's ``pam project extend`` / ``import`` already writes core connection
+    fields (``protocol``, ``port``, ``launch_credentials``, ``administrative_credentials``
+    for connection resources; ``autofill_credentials``, ``autofill_targets``,
+    ``allow_url_manipulation`` for RBI). Skip redundant post-import edit RPCs on
+    CREATE when only those fields are declared and live readback shows no mismatch.
+    """
+    ws = resource.get("workflow_settings")
+    if isinstance(ws, Mapping) and any(v not in (None, [], {}) for v in ws.values()):
+        return True
+
+    pam_settings = _as_mapping(resource.get("pam_settings"))
+    options = _as_mapping(pam_settings.get("options"))
+    if any(value is not None for value in options.values()):
+        return True
+
+    connection = _as_mapping(pam_settings.get("connection"))
+    ai = _as_mapping(connection.get("ai"))
+    if any(value not in (None, [], {}) for value in ai.values()):
+        return True
+
+    is_rbi = resource.get("type") == "pamRemoteBrowser"
+    handled_keys = (
+        _EXTEND_HANDLED_RBI_CONNECTION_KEYS if is_rbi else _EXTEND_HANDLED_CONNECTION_KEYS
+    )
+    for key, value in connection.items():
+        if value is None or key == "ai":
+            continue
+        if key not in handled_keys:
+            return True
+
+    # If live readback includes pam_settings.connection, verify basic fields landed.
+    if live is not None and isinstance(live.payload, Mapping):
+        live_ps = _as_mapping(live.payload.get("pam_settings"))
+        live_conn = _as_mapping(live_ps.get("connection"))
+        if live_conn:
+            for scalar_key in ("protocol", "port", "allow_url_manipulation"):
+                desired_val = connection.get(scalar_key)
+                if desired_val is None:
+                    continue
+                if scalar_key == "protocol" and isinstance(desired_val, str):
+                    desired_cmp = (
+                        "sql-server"
+                        if desired_val.strip().lower() == "mssql"
+                        else desired_val.strip().lower()
+                    )
+                    live_val = str(live_conn.get(scalar_key) or "").strip().lower()
+                    if live_val and live_val != desired_cmp:
+                        return True
+                elif scalar_key in live_conn and str(live_conn[scalar_key]) != str(desired_val):
+                    return True
+
+    return False
 
 
 def _has_post_import_tuning_fields(resource: Mapping[str, Any]) -> bool:
@@ -981,7 +1077,10 @@ def _build_pam_connection_edit_argv(
         argv.append("--clear-launch-user")
     else:
         _append_ref(argv, "--launch-user", connection.get("launch_credentials_uid_ref"), refs)
-    _append_option(argv, "--protocol", connection.get("protocol"))
+    protocol = connection.get("protocol")
+    if isinstance(protocol, str) and protocol.strip().lower() == "mssql":
+        protocol = "sql-server"
+    _append_option(argv, "--protocol", protocol)
     _append_option(argv, "--connections-override-port", connection.get("port"))
     _append_option(argv, "--scrollback", connection.get("scrollback"))
     _append_option(
