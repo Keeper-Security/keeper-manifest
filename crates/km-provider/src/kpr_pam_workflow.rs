@@ -16,7 +16,19 @@
 //! - `slack-approval-gate.v1`
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD as BASE64_STD, URL_SAFE_NO_PAD};
+use keeper_api::endpoints::graph_sync::{
+    AclFlags, GraphSyncClient, build_acl_edge_with, build_deletion_edge, build_link_edge,
+    build_link_edge_with, build_resource_meta_edge, default_allowed_settings, resource_meta,
+};
+use keeper_api::proto::graph_sync::{GraphSyncData, GraphSyncDataPlus, RefType};
+use keeper_api::router_transport::RouterDeployment;
+use keeper_api::tls::TlsConfig;
 use keeper_core::entities::{
     ApproverPrincipal, CnappProvider, CnappQueueStatus, CnappRemediationAction, ElevationMethod,
     EphemeralAccountType, JitSettings, KeeperAiRiskLevels, KeeperAiSettings, PamAllowedSettings,
@@ -32,14 +44,21 @@ use keeper_sdk::pam::{
     ScheduledRotation, Statement, TimeOfDay, UniversalSyncInput, Weekday, schedules_from_json,
     with_operating_system_str,
 };
-use keeper_sdk::{ErrorKind, Keeper, Record};
+use keeper_sdk::{ErrorKind, Folder, Keeper, Record, SharedFolderInfo};
+use rand::RngCore;
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
 
 use km_core::{
-    ApplyOutcome, Change, ChangeKind, LiveRecord, MARKER_FIELD_LABEL, Plan, decode_marker,
-    encode_marker, redact_str, serialize_marker, utc_timestamp,
+    ApplyOutcome, Change, ChangeKind, CredentialRef, LiveRecord, MARKER_FIELD_LABEL, Plan,
+    decode_marker, encode_marker, parse_credential_ref, redact_str, serialize_marker,
+    utc_timestamp,
 };
 use km_schema::{KmError, check_live_family_supported};
+
+use crate::ksm_client::{
+    extract_ksm_secret_field, fetch_ksm_record_json, has_explicit_or_env_ksm_config,
+};
 
 /// Canonical Slice-3 manifest family IDs handled by this module.
 pub const SLICE3_FAMILIES: &[&str] = &[
@@ -109,6 +128,7 @@ pub async fn discover_slice3_live(
 pub async fn apply_slice3_live(
     keeper: &Keeper,
     folder_uid: Option<&str>,
+    ksm_config_path: Option<&Path>,
     family: &str,
     doc: &Value,
     plan: &Plan,
@@ -121,7 +141,7 @@ pub async fn apply_slice3_live(
 
     let outcomes = match family {
         "pam-environment.v1" => {
-            apply_pam_environment(keeper, folder_uid, doc, plan, dry_run).await?
+            apply_pam_environment(keeper, folder_uid, ksm_config_path, doc, plan, dry_run).await?
         }
         "keeper-pam-extended.v1" => {
             apply_pam_extended(keeper, folder_uid, doc, plan, dry_run).await?
@@ -178,8 +198,76 @@ fn sdk_err(err: keeper_sdk::Error) -> KmError {
     }
 }
 
+const DEFAULT_PAM_APPLY_CONCURRENCY: usize = 6;
+const MAX_PAM_APPLY_CONCURRENCY: usize = 32;
+const GRAPH_SYNC_EDGE_CHUNK_SIZE: usize = 200;
+
+pub(crate) fn pam_apply_concurrency() -> usize {
+    std::env::var("KEEPER_MANIFEST_CONCURRENCY")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(1, MAX_PAM_APPLY_CONCURRENCY))
+        .unwrap_or(DEFAULT_PAM_APPLY_CONCURRENCY)
+}
+
+pub(crate) fn is_transient_rate_limit_message(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    // Never retry deterministic auth, RBAC permission, or validation errors.
+    if lower.contains("access_denied")
+        || lower.contains("access denied")
+        || lower.contains("permission denied")
+        || lower.contains("insufficient permission")
+        || lower.contains("not authorized")
+        || lower.contains("invalid credentials")
+        || lower.contains("session expired")
+        || lower.contains("bad_inputs")
+        || lower.contains("validation")
+        || lower.contains("not found")
+    {
+        return false;
+    }
+    lower.contains("429")
+        || lower.contains("too many requests")
+        || lower.contains("rate limit")
+        || lower.contains("ratelimit")
+        || lower.contains("throttl")
+        || lower.contains("deadlock")
+        || lower.contains("try again")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("403")
+        || lower.contains("forbidden")
+}
+
+async fn retry_on_rate_limit<T, F, Fut>(mut op: F) -> Result<T, KmError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, KmError>>,
+{
+    const MAX_ATTEMPTS: u32 = 5;
+    let mut backoff_ms: u64 = 500;
+    for attempt in 1..=MAX_ATTEMPTS {
+        match op().await {
+            Ok(v) => return Ok(v),
+            Err(err) => {
+                if attempt == MAX_ATTEMPTS || !is_transient_rate_limit_message(&err.to_string()) {
+                    return Err(err);
+                }
+                let jitter = rand::rngs::OsRng.next_u64() % 250;
+                tokio::time::sleep(Duration::from_millis(backoff_ms + jitter)).await;
+                backoff_ms = (backoff_ms * 2).min(8_000);
+            }
+        }
+    }
+    unreachable!()
+}
+
 struct VaultSnapshot {
     records: Vec<Record>,
+    folders: Vec<Folder>,
+    shared_folders: Vec<SharedFolderInfo>,
     uid_by_ref: HashMap<String, String>,
     ref_by_uid: HashMap<String, String>,
     shared_folder_uids: HashSet<String>,
@@ -212,7 +300,7 @@ async fn sync_vault_snapshot(
         }
     }
     let shared_folder_uids: HashSet<String> =
-        shared_folders.into_iter().map(|sf| sf.uid).collect();
+        shared_folders.iter().map(|sf| sf.uid.clone()).collect();
     let mut uid_by_ref = HashMap::new();
     let mut ref_by_uid = HashMap::new();
     for rec in &records {
@@ -226,6 +314,8 @@ async fn sync_vault_snapshot(
     }
     Ok(VaultSnapshot {
         records,
+        folders,
+        shared_folders,
         uid_by_ref,
         ref_by_uid,
         shared_folder_uids,
@@ -237,6 +327,121 @@ fn record_in_folder(rec: &Record, folder_uid: Option<&str>) -> bool {
         return true;
     };
     rec.folder_uid.as_deref() == Some(target) || rec.folder_uids.iter().any(|u| u == target)
+}
+
+/// Resolve a declared `shared_folders.{users|resources}` block to a concrete Vault folder UID.
+pub(crate) fn resolve_shared_folder_block_uid(
+    block: &Map<String, Value>,
+    folders: &[Folder],
+    shared_folders: &[SharedFolderInfo],
+) -> Option<String> {
+    let folder_exists = |uid: &str| {
+        shared_folders.iter().any(|sf| sf.uid == uid) || folders.iter().any(|f| f.uid == uid)
+    };
+    if let Some(kuid) = non_empty_str(block.get("keeper_uid")) {
+        return Some(kuid.to_string());
+    }
+    if let Some(uref) = non_empty_str(block.get("uid_ref")) {
+        let leaf = strip_ref_prefix(uref);
+        if folder_exists(leaf) {
+            return Some(leaf.to_string());
+        }
+    }
+    if let Some(name) = non_empty_str(block.get("name")) {
+        if let Some(sf) = shared_folders
+            .iter()
+            .find(|sf| sf.name.eq_ignore_ascii_case(name))
+        {
+            return Some(sf.uid.clone());
+        }
+        if let Some(f) = folders.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
+            return Some(f.uid.clone());
+        }
+    }
+    non_empty_str(block.get("uid_ref")).map(|u| strip_ref_prefix(u).to_string())
+}
+
+/// Collect the full target folder UID set for PAM discovery: `--folder-uid`,
+/// `shared_folders.resources`, `shared_folders.users`, AND every recursive descendant
+/// `shared_folder_folder` / subfolder in the synced `Vec<Folder>` tree (R7).
+pub(crate) fn collect_pam_discovery_folder_uids(
+    folder_uid: Option<&str>,
+    doc: &Value,
+    folders: &[Folder],
+    shared_folders: &[SharedFolderInfo],
+) -> Option<HashSet<String>> {
+    let mut allowed: HashSet<String> = HashSet::new();
+    if let Some(fuid) = folder_uid.filter(|s| !s.trim().is_empty()) {
+        allowed.insert(fuid.trim().to_string());
+    }
+    if let Some(sf_obj) = doc.get("shared_folders").and_then(Value::as_object) {
+        for section in ["resources", "users"] {
+            if let Some(block) = sf_obj.get(section).and_then(Value::as_object) {
+                if let Some(resolved) =
+                    resolve_shared_folder_block_uid(block, folders, shared_folders)
+                {
+                    if !resolved.is_empty() {
+                        allowed.insert(resolved);
+                    }
+                }
+                if let Some(uref) = non_empty_str(block.get("uid_ref")) {
+                    let leaf = strip_ref_prefix(uref);
+                    if !leaf.is_empty() {
+                        allowed.insert(leaf.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if allowed.is_empty() {
+        return None;
+    }
+
+    // Fixed-point expansion over the folder tree to include every descendant subfolder
+    // (`shared_folder_folder` or nested subfolder under any target Shared Folder).
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for f in folders {
+            let parent_matched = f
+                .parent_uid
+                .as_deref()
+                .is_some_and(|p| allowed.contains(p));
+            if parent_matched && allowed.insert(f.uid.clone()) {
+                changed = true;
+            }
+            if allowed.contains(&f.uid) {
+                for sub in &f.subfolders {
+                    if allowed.insert(sub.clone()) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    Some(allowed)
+}
+
+pub(crate) fn record_in_folder_set(
+    rec: &Record,
+    allowed: Option<&HashSet<String>>,
+    folder_record_uids: Option<&HashSet<String>>,
+) -> bool {
+    let Some(targets) = allowed else {
+        return true;
+    };
+    if rec
+        .folder_uid
+        .as_deref()
+        .is_some_and(|u| targets.contains(u))
+    {
+        return true;
+    }
+    if rec.folder_uids.iter().any(|u| targets.contains(u)) {
+        return true;
+    }
+    folder_record_uids.is_some_and(|uids| uids.contains(&rec.uid))
 }
 
 fn require_target_folder<'a>(
@@ -667,6 +872,9 @@ fn config_env_from_wire(record_type: &str) -> &'static str {
 fn extract_pam_live_payload(rec: &Record, rt: &str) -> Map<String, Value> {
     let mut p = Map::new();
     p.insert("title".to_string(), Value::String(rec.title.clone()));
+    if let Some(notes) = rec.notes().filter(|s| !s.is_empty()) {
+        p.insert("notes".to_string(), Value::String(notes.to_string()));
+    }
     if let Some((host, port_opt)) = rec.pam_hostname() {
         if !host.is_empty() {
             p.insert("host".to_string(), Value::String(host));
@@ -692,6 +900,31 @@ fn extract_pam_live_payload(rec: &Record, rt: &str) -> Map<String, Value> {
         "pamDatabase" => {
             if let Some(dt) = rec.database_type().filter(|s| !s.is_empty()) {
                 p.insert("database_type".to_string(), Value::String(dt.to_string()));
+            }
+            let default_db = rec
+                .get_field("pamSettings")
+                .and_then(|f| f.value.first())
+                .and_then(Value::as_object)
+                .and_then(|ps| ps.get("connection"))
+                .and_then(Value::as_object)
+                .and_then(|c| c.get("database"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    rec.labeled_field("text", "database")
+                        .or_else(|| rec.get_field("database"))
+                        .and_then(|f| f.first_value_str())
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(db) = default_db {
+                p.insert("default_database".to_string(), Value::String(db.to_string()));
+            }
+            if let Some(ssl) = rec
+                .labeled_field("checkbox", "useSSL")
+                .and_then(|f| f.value.first())
+                .and_then(Value::as_bool)
+            {
+                p.insert("use_ssl".to_string(), Value::Bool(ssl));
             }
         }
         "pamDirectory" => {
@@ -736,6 +969,29 @@ fn extract_pam_live_payload(rec: &Record, rt: &str) -> Map<String, Value> {
                     Value::String(dn.to_string()),
                 );
             }
+            if let Some(cdb) = rec
+                .labeled_field("text", "connectDatabase")
+                .or_else(|| rec.get_field("connectDatabase"))
+                .and_then(|f| f.first_value_str())
+                .filter(|s| !s.is_empty())
+            {
+                p.insert(
+                    "connect_database".to_string(),
+                    Value::String(cdb.to_string()),
+                );
+            }
+            if let Some(managed) = rec
+                .labeled_field("checkbox", "managed")
+                .and_then(|f| f.value.first())
+                .and_then(Value::as_bool)
+            {
+                p.insert("managed".to_string(), Value::Bool(managed));
+            }
+        }
+        "login" => {
+            if let Some(login) = rec.login().filter(|s| !s.is_empty()) {
+                p.insert("login".to_string(), Value::String(login.to_string()));
+            }
         }
         _ => {}
     }
@@ -749,6 +1005,15 @@ async fn discover_pam_environment(
     _manifest_name: &str,
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
+    let allowed_folders =
+        collect_pam_discovery_folder_uids(folder_uid, doc, &snap.folders, &snap.shared_folders);
+    let folder_record_uids: Option<HashSet<String>> = allowed_folders.as_ref().map(|targets| {
+        snap.folders
+            .iter()
+            .filter(|f| targets.contains(&f.uid))
+            .flat_map(|f| f.records.iter().cloned())
+            .collect()
+    });
     let gateways = keeper.pam().gateways().list().await.map_err(sdk_err)?;
     let configs = keeper
         .pam()
@@ -763,7 +1028,7 @@ async fn discover_pam_environment(
     // Index gateway marker records saved by prior live applies.
     let mut gw_markers: HashMap<String, (Map<String, Value>, Map<String, Value>)> = HashMap::new();
     for rec in &snap.records {
-        if !record_in_folder(rec, folder_uid) {
+        if !record_in_folder_set(rec, allowed_folders.as_ref(), folder_record_uids.as_ref()) {
             continue;
         }
         if let Some(m) = extract_marker(rec) {
@@ -788,6 +1053,14 @@ async fn discover_pam_environment(
         .flatten()
         .filter(|g| g.get("mode").and_then(Value::as_str) == Some("create"))
         .filter_map(|g| non_empty_str(g.get("name")).map(|s| s.to_lowercase()))
+        .collect();
+    let declared_login_titles: HashSet<String> = doc
+        .get("users")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|u| u.get("type").and_then(Value::as_str) == Some("login"))
+        .filter_map(|u| non_empty_str(u.get("title")).map(str::to_string))
         .collect();
 
     let mut live_records = Vec::new();
@@ -819,7 +1092,7 @@ async fn discover_pam_environment(
     }
 
     for rec in &snap.records {
-        if !record_in_folder(rec, folder_uid) {
+        if !record_in_folder_set(rec, allowed_folders.as_ref(), folder_record_uids.as_ref()) {
             continue;
         }
         let marker = extract_marker(rec);
@@ -878,11 +1151,14 @@ async fn discover_pam_environment(
         } else if matches!(
             rt_raw,
             "pamMachine" | "pamDatabase" | "pamDirectory" | "pamRemoteBrowser" | "pamUser"
-        ) {
+        ) || (rt_raw == "login"
+            && (marker.is_some() || declared_login_titles.contains(&rec.title)))
+        {
             let mut payload = extract_pam_live_payload(rec, rt_raw);
-            let want_jit = doc_declares_resource_setting(doc, marker.as_ref(), &rec.title, "jit");
-            let want_ai =
-                doc_declares_resource_setting(doc, marker.as_ref(), &rec.title, "keeper_ai");
+            let want_jit = rt_raw != "login"
+                && doc_declares_resource_setting(doc, marker.as_ref(), &rec.title, "jit");
+            let want_ai = rt_raw != "login"
+                && doc_declares_resource_setting(doc, marker.as_ref(), &rec.title, "keeper_ai");
             if want_jit || want_ai {
                 let settings_handle = keeper.pam().settings(&rec.uid);
                 let mut ps_map = payload
@@ -1249,6 +1525,64 @@ fn resolve_uid_from_map(
     )
 }
 
+/// Resolve a credential UID ref (launch or administrative) from `pam_settings.connection`
+/// first, falling back to top-level resource fields for legacy manifests (R2).
+pub(crate) fn resolve_pam_credential_uid(
+    src: &Map<String, Value>,
+    keys: &[&str],
+    uid_map: &HashMap<String, String>,
+) -> Option<String> {
+    if let Some(conn) = src
+        .get("pam_settings")
+        .and_then(Value::as_object)
+        .and_then(|ps| ps.get("connection"))
+        .and_then(Value::as_object)
+    {
+        for &k in keys {
+            if let Some(uid) = resolve_uid_from_map(conn, k, uid_map) {
+                return Some(uid);
+            }
+        }
+    }
+    for &k in keys {
+        if let Some(uid) = resolve_uid_from_map(src, k, uid_map) {
+            return Some(uid);
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_launch_credential_uid(
+    src: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+) -> Option<String> {
+    resolve_pam_credential_uid(
+        src,
+        &[
+            "launch_credentials_uid_ref",
+            "launch_credential_uid_ref",
+            "launch_credentials",
+        ],
+        uid_map,
+    )
+}
+
+pub(crate) fn resolve_admin_credential_uid(
+    src: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+) -> Option<String> {
+    resolve_pam_credential_uid(
+        src,
+        &[
+            "administrative_credentials_uid_ref",
+            "admin_credential_uid_ref",
+            "admin_credentials_uid_ref",
+            "administrative_credentials",
+        ],
+        uid_map,
+    )
+}
+
 async fn unlink_pam_before_delete(
     keeper: &Keeper,
     uid: &str,
@@ -1274,44 +1608,270 @@ async fn unlink_pam_before_delete(
                 .and_then(Value::as_str)
                 .and_then(pam_resource_enum)
                 .unwrap_or(PamResourceType::Machine);
-            if let Err(err) = keeper.pam().graph().unlink_user_from_resource(uid, &res_uid, parent_rt, &cfg_uid).await {
-        // Tolerate pre-delete unlink failure.
-        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
-    }
+            if let Err(err) = keeper
+                .pam()
+                .graph()
+                .unlink_user_from_resource(uid, &res_uid, parent_rt, &cfg_uid)
+                .await
+            {
+                // Tolerate pre-delete unlink failure.
+                eprintln!(
+                    "warning: pre-delete unlink failed: {}",
+                    km_core::redact_str(&err.to_string())
+                );
+            }
         }
-        if let Err(err) = keeper.pam().graph().unlink_user_from_config(uid, &cfg_uid).await {
-        // Tolerate pre-delete unlink failure.
-        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
-    }
+        if let Err(err) = keeper
+            .pam()
+            .graph()
+            .unlink_user_from_config(uid, &cfg_uid)
+            .await
+        {
+            // Tolerate pre-delete unlink failure.
+            eprintln!(
+                "warning: pre-delete unlink failed: {}",
+                km_core::redact_str(&err.to_string())
+            );
+        }
     } else {
         if let Some(dir_uid) = resolve_uid_from_map(before, "domain_directory_uid_ref", uid_map)
             .or_else(|| resolve_uid_from_map(before, "pam_directory_uid_ref", uid_map))
         {
-            if let Err(err) = keeper.pam().graph().unlink_resource_from_directory(uid, res_enum, &dir_uid, &cfg_uid).await {
-        // Tolerate pre-delete unlink failure.
-        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
-    }
+            if let Err(err) = keeper
+                .pam()
+                .graph()
+                .unlink_resource_from_directory(uid, res_enum, &dir_uid, &cfg_uid)
+                .await
+            {
+                // Tolerate pre-delete unlink failure.
+                eprintln!(
+                    "warning: pre-delete unlink failed: {}",
+                    km_core::redact_str(&err.to_string())
+                );
+            }
         }
-        if let Some(admin_uid) =
-            resolve_uid_from_map(before, "administrative_credentials_uid_ref", uid_map)
-                .or_else(|| resolve_uid_from_map(before, "admin_credential_uid_ref", uid_map))
+        let admin_uid = resolve_admin_credential_uid(before, uid_map);
+        let launch_uid = resolve_launch_credential_uid(before, uid_map);
+        if let Some(ref a_uid) = admin_uid {
+            if let Err(err) = keeper
+                .pam()
+                .graph()
+                .unlink_user_from_resource(a_uid, uid, res_enum, &cfg_uid)
+                .await
+            {
+                // Tolerate pre-delete unlink failure.
+                eprintln!(
+                    "warning: pre-delete unlink failed: {}",
+                    km_core::redact_str(&err.to_string())
+                );
+            }
+        }
+        if let Some(ref l_uid) = launch_uid {
+            if admin_uid.as_deref() != Some(l_uid.as_str()) {
+                if let Err(err) = keeper
+                    .pam()
+                    .graph()
+                    .unlink_user_from_resource(l_uid, uid, res_enum, &cfg_uid)
+                    .await
+                {
+                    // Tolerate pre-delete unlink failure.
+                    eprintln!(
+                        "warning: pre-delete unlink failed: {}",
+                        km_core::redact_str(&err.to_string())
+                    );
+                }
+            }
+        }
+        if let Err(err) = keeper
+            .pam()
+            .graph()
+            .unlink_resource_from_config(uid, res_enum, &cfg_uid)
+            .await
         {
-            if let Err(err) = keeper.pam().graph().unlink_user_from_resource(&admin_uid, uid, res_enum, &cfg_uid).await {
-        // Tolerate pre-delete unlink failure.
-        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
-    }
+            // Tolerate pre-delete unlink failure.
+            eprintln!(
+                "warning: pre-delete unlink failed: {}",
+                km_core::redact_str(&err.to_string())
+            );
         }
-        if let Some(launch_uid) = resolve_uid_from_map(before, "launch_credentials_uid_ref", uid_map)
+    }
+}
+
+/// Collect full desired entity maps (`resources[]`, `users[]`, and nested `resource.users[]`)
+/// keyed by `uid_ref` so Stage 4 updates always see complete `pam_settings`,
+/// `pam_configuration_uid_ref`, and credential refs even when `plan` emitted only diff keys.
+pub(crate) fn collect_desired_pam_entities_by_ref(doc: &Value) -> HashMap<String, Map<String, Value>> {
+    let mut out = HashMap::new();
+    for section in ["resources", "users"] {
+        if let Some(arr) = doc.get(section).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(obj) = item.as_object() {
+                    if let Some(uref) = non_empty_str(obj.get("uid_ref")) {
+                        out.insert(uref.to_string(), obj.clone());
+                    }
+                    if let Some(nested) = obj.get("users").and_then(Value::as_array) {
+                        for u in nested {
+                            if let Some(uobj) = u.as_object() {
+                                if let Some(uref) = non_empty_str(uobj.get("uid_ref")) {
+                                    out.insert(uref.to_string(), uobj.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Overlay `ch.after` diff fields onto the full manifest desired object for an entity update.
+pub(crate) fn merge_desired_and_after(
+    desired: Option<&Map<String, Value>>,
+    after: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut merged = desired.cloned().unwrap_or_default();
+    for (k, v) in after {
+        merged.insert(k.clone(), v.clone());
+    }
+    merged
+}
+
+/// Replay timestamp-ordered `GraphSyncDataPlus` entries to compute active edges touching any UID
+/// in `target_uids` and emit exact `GSE_DELETION` tombstones (including self-loop `allowedSettings`
+/// DATA edges that upstream `kpr`'s `unlink_resource_from_config` misses).
+pub(crate) fn build_deletion_edges_for_uids(
+    dumped: &[GraphSyncDataPlus],
+    target_uids: &HashSet<String>,
+) -> Vec<GraphSyncData> {
+    if dumped.is_empty() || target_uids.is_empty() {
+        return Vec::new();
+    }
+    let mut ordered: Vec<&GraphSyncDataPlus> = dumped.iter().collect();
+    ordered.sort_by_key(|d| d.timestamp);
+
+    type EdgeCoord = (Vec<u8>, i32, Vec<u8>, i32, String);
+    let mut latest: HashMap<EdgeCoord, i32> = HashMap::new();
+    for item in ordered {
+        let Some(ref data) = item.data else {
+            continue;
+        };
+        let (Some(ref tail), Some(ref head)) = (data.r#ref.as_ref(), data.parent_ref.as_ref())
+        else {
+            continue;
+        };
+        let coord: EdgeCoord = (
+            tail.value.clone(),
+            tail.r#type,
+            head.value.clone(),
+            head.r#type,
+            data.path.clone(),
+        );
+        latest.insert(coord, data.r#type);
+    }
+
+    let mut deletions = Vec::new();
+    for ((tail_bytes, tail_type, head_bytes, head_type, path), edge_type) in latest {
+        // 4 == GSE_DELETION
+        if edge_type == 4 {
+            continue;
+        }
+        let tail_uid = URL_SAFE_NO_PAD.encode(&tail_bytes);
+        let head_uid = URL_SAFE_NO_PAD.encode(&head_bytes);
+        if target_uids.contains(&tail_uid) || target_uids.contains(&head_uid) {
+            deletions.push(build_deletion_edge(
+                &tail_bytes,
+                tail_type,
+                &head_bytes,
+                head_type,
+                &path,
+            ));
+        }
+    }
+    deletions
+}
+
+/// Extract active user UIDs currently holding an ACL edge (`GSE_ACL == 3`) targeting `resource_uid`.
+pub(crate) fn collect_live_acl_users_for_resource(
+    dumped: &[GraphSyncDataPlus],
+    resource_uid: &str,
+) -> Vec<String> {
+    if dumped.is_empty() || resource_uid.is_empty() {
+        return Vec::new();
+    }
+    let mut ordered: Vec<&GraphSyncDataPlus> = dumped.iter().collect();
+    ordered.sort_by_key(|d| d.timestamp);
+
+    type EdgeCoord = (Vec<u8>, i32, Vec<u8>, i32, String);
+    let mut latest: HashMap<EdgeCoord, i32> = HashMap::new();
+    for item in ordered {
+        let Some(ref data) = item.data else {
+            continue;
+        };
+        let (Some(ref tail), Some(ref head)) = (data.r#ref.as_ref(), data.parent_ref.as_ref())
+        else {
+            continue;
+        };
+        let coord: EdgeCoord = (
+            tail.value.clone(),
+            tail.r#type,
+            head.value.clone(),
+            head.r#type,
+            data.path.clone(),
+        );
+        latest.insert(coord, data.r#type);
+    }
+
+    let mut users = Vec::new();
+    for ((tail_bytes, _tail_type, head_bytes, _head_type, _path), edge_type) in latest {
+        // 3 == GSE_ACL
+        if edge_type != 3 {
+            continue;
+        }
+        let head_uid = URL_SAFE_NO_PAD.encode(&head_bytes);
+        if head_uid == resource_uid {
+            let tail_uid = URL_SAFE_NO_PAD.encode(&tail_bytes);
+            if !tail_uid.is_empty() && !users.contains(&tail_uid) {
+                users.push(tail_uid);
+            }
+        }
+    }
+    users
+}
+
+async fn unlink_pam_uids_batched(
+    keeper: &Keeper,
+    cfg_uids: &[String],
+    target_uids: &HashSet<String>,
+) {
+    if cfg_uids.is_empty() || target_uids.is_empty() {
+        return;
+    }
+    let mut all_deletions: Vec<GraphSyncData> = Vec::new();
+    for cfg_uid in cfg_uids {
+        match retry_on_rate_limit(|| async {
+            keeper.pam().graph().dump(cfg_uid).await.map_err(sdk_err)
+        })
+        .await
         {
-            if let Err(err) = keeper.pam().graph().unlink_user_from_resource(&launch_uid, uid, res_enum, &cfg_uid).await {
-        // Tolerate pre-delete unlink failure.
-        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
-    }
+            Ok(dumped) => {
+                all_deletions.extend(build_deletion_edges_for_uids(&dumped, target_uids));
+            }
+            Err(err) => {
+                eprintln!(
+                    "warning: pre-delete graph dump failed for config '{cfg_uid}': {}",
+                    km_core::redact_str(&err.to_string())
+                );
+            }
         }
-        if let Err(err) = keeper.pam().graph().unlink_resource_from_config(uid, res_enum, &cfg_uid).await {
-        // Tolerate pre-delete unlink failure.
-        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
     }
+    if !all_deletions.is_empty() {
+        if let Err(err) = write_graph_edges_batched(keeper, all_deletions).await {
+            eprintln!(
+                "warning: batched pre-delete graph unlink failed: {}",
+                km_core::redact_str(&err.to_string())
+            );
+        }
     }
 }
 
@@ -1322,6 +1882,18 @@ async fn reconcile_pam_links_and_settings(
     before: Option<&Map<String, Value>>,
     after: &Map<String, Value>,
     uid_map: &HashMap<String, String>,
+) -> Result<(), KmError> {
+    reconcile_pam_links_and_settings_ex(keeper, uid, rt, before, after, uid_map, false).await
+}
+
+async fn reconcile_pam_links_and_settings_ex(
+    keeper: &Keeper,
+    uid: &str,
+    rt: &str,
+    before: Option<&Map<String, Value>>,
+    after: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+    skip_connection_settings: bool,
 ) -> Result<(), KmError> {
     let resolve = |k: &str| resolve_uid_from_map(after, k, uid_map);
     let cfg_uid = resolve("pam_configuration_uid_ref").or_else(|| resolve("configuration_uid_ref"));
@@ -1342,21 +1914,27 @@ async fn reconcile_pam_links_and_settings(
                             .and_then(Value::as_str)
                             .and_then(pam_resource_enum)
                             .unwrap_or(PamResourceType::Machine);
-                        keeper
-                            .pam()
-                            .graph()
-                            .unlink_user_from_resource(uid, or_uid, old_parent_rt, oc)
-                            .await
-                            .map_err(sdk_err)?;
+                        retry_on_rate_limit(|| async {
+                            keeper
+                                .pam()
+                                .graph()
+                                .unlink_user_from_resource(uid, or_uid, old_parent_rt, oc)
+                                .await
+                                .map_err(sdk_err)
+                        })
+                        .await?;
                     }
                 }
                 if cfg_uid.as_deref() != Some(oc) {
-                    keeper
-                        .pam()
-                        .graph()
-                        .unlink_user_from_config(uid, oc)
-                        .await
-                        .map_err(sdk_err)?;
+                    retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .unlink_user_from_config(uid, oc)
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await?;
                 }
             } else {
                 let old_dir = resolve_uid_from_map(before_map, "domain_directory_uid_ref", uid_map)
@@ -1365,54 +1943,62 @@ async fn reconcile_pam_links_and_settings(
                     .or_else(|| resolve("pam_directory_uid_ref"));
                 if let Some(od) = old_dir.as_deref() {
                     if cfg_uid.as_deref() != Some(oc) || new_dir.as_deref() != Some(od) {
-                        keeper
-                            .pam()
-                            .graph()
-                            .unlink_resource_from_directory(uid, res_enum, od, oc)
-                            .await
-                            .map_err(sdk_err)?;
+                        retry_on_rate_limit(|| async {
+                            keeper
+                                .pam()
+                                .graph()
+                                .unlink_resource_from_directory(uid, res_enum, od, oc)
+                                .await
+                                .map_err(sdk_err)
+                        })
+                        .await?;
                     }
                 }
 
-                let old_admin =
-                    resolve_uid_from_map(before_map, "administrative_credentials_uid_ref", uid_map)
-                        .or_else(|| {
-                            resolve_uid_from_map(before_map, "admin_credential_uid_ref", uid_map)
-                        });
-                let new_admin = resolve("administrative_credentials_uid_ref")
-                    .or_else(|| resolve("admin_credential_uid_ref"));
+                let old_admin = resolve_admin_credential_uid(before_map, uid_map);
+                let new_admin = resolve_admin_credential_uid(after, uid_map);
                 if let Some(oa) = old_admin.as_deref() {
                     if cfg_uid.as_deref() != Some(oc) || new_admin.as_deref() != Some(oa) {
-                        keeper
-                            .pam()
-                            .graph()
-                            .unlink_user_from_resource(oa, uid, res_enum, oc)
-                            .await
-                            .map_err(sdk_err)?;
+                        retry_on_rate_limit(|| async {
+                            keeper
+                                .pam()
+                                .graph()
+                                .unlink_user_from_resource(oa, uid, res_enum, oc)
+                                .await
+                                .map_err(sdk_err)
+                        })
+                        .await?;
                     }
                 }
 
-                let old_launch =
-                    resolve_uid_from_map(before_map, "launch_credentials_uid_ref", uid_map);
-                let new_launch = resolve("launch_credentials_uid_ref");
+                let old_launch = resolve_launch_credential_uid(before_map, uid_map);
+                let new_launch = resolve_launch_credential_uid(after, uid_map);
                 if let Some(ol) = old_launch.as_deref() {
-                    if cfg_uid.as_deref() != Some(oc) || new_launch.as_deref() != Some(ol) {
-                        keeper
-                            .pam()
-                            .graph()
-                            .unlink_user_from_resource(ol, uid, res_enum, oc)
-                            .await
-                            .map_err(sdk_err)?;
+                    if (cfg_uid.as_deref() != Some(oc) || new_launch.as_deref() != Some(ol))
+                        && old_admin.as_deref() != Some(ol)
+                    {
+                        retry_on_rate_limit(|| async {
+                            keeper
+                                .pam()
+                                .graph()
+                                .unlink_user_from_resource(ol, uid, res_enum, oc)
+                                .await
+                                .map_err(sdk_err)
+                        })
+                        .await?;
                     }
                 }
 
                 if cfg_uid.as_deref() != Some(oc) {
-                    keeper
-                        .pam()
-                        .graph()
-                        .unlink_resource_from_config(uid, res_enum, oc)
-                        .await
-                        .map_err(sdk_err)?;
+                    retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .unlink_resource_from_config(uid, res_enum, oc)
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await?;
                 }
             }
         }
@@ -1420,12 +2006,15 @@ async fn reconcile_pam_links_and_settings(
 
     if let (Some(c_uid), Some(res_enum)) = (cfg_uid.as_deref(), pam_resource_enum(rt)) {
         if rt == "pamUser" {
-            keeper
-                .pam()
-                .graph()
-                .link_user_to_config(uid, c_uid)
-                .await
-                .map_err(sdk_err)?;
+            retry_on_rate_limit(|| async {
+                keeper
+                    .pam()
+                    .graph()
+                    .link_user_to_config(uid, c_uid)
+                    .await
+                    .map_err(sdk_err)
+            })
+            .await?;
             if let Some(res_uid) =
                 resolve("resource_uid_ref").or_else(|| resolve("parent_resource_uid_ref"))
             {
@@ -1439,59 +2028,212 @@ async fn reconcile_pam_links_and_settings(
                     .get("is_launch_credential")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                retry_on_rate_limit(|| async {
+                    keeper
+                        .pam()
+                        .graph()
+                        .link_user_to_resource(uid, &res_uid, parent_rt, c_uid, is_launch, is_admin)
+                        .await
+                        .map_err(sdk_err)
+                })
+                .await?;
+            }
+        } else {
+            retry_on_rate_limit(|| async {
                 keeper
                     .pam()
                     .graph()
-                    .link_user_to_resource(uid, &res_uid, parent_rt, c_uid, is_launch, is_admin)
+                    .link_resource_to_config(uid, res_enum, c_uid)
                     .await
-                    .map_err(sdk_err)?;
-            }
-        } else {
-            keeper
-                .pam()
-                .graph()
-                .link_resource_to_config(uid, res_enum, c_uid)
-                .await
-                .map_err(sdk_err)?;
+                    .map_err(sdk_err)
+            })
+            .await?;
             if let Some(dir_uid) =
                 resolve("domain_directory_uid_ref").or_else(|| resolve("pam_directory_uid_ref"))
             {
-                keeper
-                    .pam()
-                    .graph()
-                    .link_resource_to_directory(uid, res_enum, &dir_uid, c_uid)
-                    .await
-                    .map_err(sdk_err)?;
+                retry_on_rate_limit(|| async {
+                    keeper
+                        .pam()
+                        .graph()
+                        .link_resource_to_directory(uid, res_enum, &dir_uid, c_uid)
+                        .await
+                        .map_err(sdk_err)
+                })
+                .await?;
             }
-            if let Some(admin_uid) = resolve("administrative_credentials_uid_ref")
-                .or_else(|| resolve("admin_credential_uid_ref"))
-            {
-                keeper
-                    .pam()
-                    .graph()
-                    .link_user_to_config(&admin_uid, c_uid)
-                    .await
-                    .ok();
-                keeper
-                    .pam()
-                    .graph()
-                    .link_user_to_resource(&admin_uid, uid, res_enum, c_uid, false, true)
-                    .await
-                    .map_err(sdk_err)?;
+            let admin_uid = resolve_admin_credential_uid(after, uid_map);
+            let launch_uid = resolve_launch_credential_uid(after, uid_map);
+            // On update, remove any stale ACL edges from users that are no longer assigned
+            // as either admin or launch credential on this resource.
+            if before.is_some() {
+                if let Ok(dumped) = retry_on_rate_limit(|| async {
+                    keeper.pam().graph().dump(c_uid).await.map_err(sdk_err)
+                })
+                .await
+                {
+                    for live_user in collect_live_acl_users_for_resource(&dumped, uid) {
+                        let still_admin = admin_uid.as_deref() == Some(live_user.as_str());
+                        let still_launch = launch_uid.as_deref() == Some(live_user.as_str());
+                        if !still_admin && !still_launch {
+                            let _ = retry_on_rate_limit(|| async {
+                                keeper
+                                    .pam()
+                                    .graph()
+                                    .unlink_user_from_resource(&live_user, uid, res_enum, c_uid)
+                                    .await
+                                    .map_err(sdk_err)
+                            })
+                            .await;
+                        }
+                    }
+                }
             }
-            if let Some(launch_uid) = resolve("launch_credentials_uid_ref") {
-                keeper
-                    .pam()
-                    .graph()
-                    .link_user_to_config(&launch_uid, c_uid)
-                    .await
-                    .ok();
-                keeper
-                    .pam()
-                    .graph()
-                    .link_user_to_resource(&launch_uid, uid, res_enum, c_uid, true, false)
-                    .await
-                    .map_err(sdk_err)?;
+            if let (Some(a_uid), Some(l_uid)) = (admin_uid.as_deref(), launch_uid.as_deref()) {
+                if a_uid == l_uid {
+                    let _ = retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .link_user_to_config(a_uid, c_uid)
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await;
+                    retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .link_user_to_resource_with(
+                                a_uid,
+                                uid,
+                                res_enum,
+                                c_uid,
+                                AclFlags {
+                                    is_admin: true,
+                                    is_launch_credential: true,
+                                    belongs_to: true,
+                                },
+                            )
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await?;
+                } else {
+                    let _ = retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .link_user_to_config(a_uid, c_uid)
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await;
+                    retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .link_user_to_resource_with(
+                                a_uid,
+                                uid,
+                                res_enum,
+                                c_uid,
+                                AclFlags {
+                                    is_admin: true,
+                                    is_launch_credential: false,
+                                    belongs_to: false,
+                                },
+                            )
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await?;
+                    let _ = retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .link_user_to_config(l_uid, c_uid)
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await;
+                    retry_on_rate_limit(|| async {
+                        keeper
+                            .pam()
+                            .graph()
+                            .link_user_to_resource_with(
+                                l_uid,
+                                uid,
+                                res_enum,
+                                c_uid,
+                                AclFlags {
+                                    is_admin: false,
+                                    is_launch_credential: true,
+                                    belongs_to: true,
+                                },
+                            )
+                            .await
+                            .map_err(sdk_err)
+                    })
+                    .await?;
+                }
+            } else if let Some(a_uid) = admin_uid.as_deref() {
+                let _ = retry_on_rate_limit(|| async {
+                    keeper
+                        .pam()
+                        .graph()
+                        .link_user_to_config(a_uid, c_uid)
+                        .await
+                        .map_err(sdk_err)
+                })
+                .await;
+                retry_on_rate_limit(|| async {
+                    keeper
+                        .pam()
+                        .graph()
+                        .link_user_to_resource_with(
+                            a_uid,
+                            uid,
+                            res_enum,
+                            c_uid,
+                            AclFlags {
+                                is_admin: true,
+                                is_launch_credential: false,
+                                belongs_to: false,
+                            },
+                        )
+                        .await
+                        .map_err(sdk_err)
+                })
+                .await?;
+            } else if let Some(l_uid) = launch_uid.as_deref() {
+                let _ = retry_on_rate_limit(|| async {
+                    keeper
+                        .pam()
+                        .graph()
+                        .link_user_to_config(l_uid, c_uid)
+                        .await
+                        .map_err(sdk_err)
+                })
+                .await;
+                retry_on_rate_limit(|| async {
+                    keeper
+                        .pam()
+                        .graph()
+                        .link_user_to_resource_with(
+                            l_uid,
+                            uid,
+                            res_enum,
+                            c_uid,
+                            AclFlags {
+                                is_admin: false,
+                                is_launch_credential: true,
+                                belongs_to: true,
+                            },
+                        )
+                        .await
+                        .map_err(sdk_err)
+                })
+                .await?;
             }
         }
     }
@@ -1511,27 +2253,34 @@ async fn reconcile_pam_links_and_settings(
     if ps_obj.is_some() || jit_src.is_some() || ai_src.is_some() {
         let mut sb = keeper.pam().settings(uid);
         let mut staged = false;
-        if let Some(ps) = ps_obj {
-            if let Some(conn) = ps.get("connection").and_then(Value::as_object) {
-                if let Some(proto_settings) = build_protocol_settings_from_map(conn)? {
-                    sb = sb.connection(proto_settings);
+        // RemoteBrowser connection settings live on `pamRemoteBrowserSettings` (written on
+        // record create/update), NOT `pamSettings` (R3). Skip `sb.connection(...)` when
+        // the caller already wrote complete `pamSettings` (including `sftpRootDirectory`).
+        if rt != "pamRemoteBrowser" && !skip_connection_settings {
+            if let Some(ps) = ps_obj {
+                if let Some(conn) = ps.get("connection").and_then(Value::as_object) {
+                    if let Some(proto_settings) =
+                        build_protocol_settings_from_map_with_uids(conn, uid_map)?
+                    {
+                        sb = sb.connection(proto_settings);
+                        staged = true;
+                    }
+                }
+                if let Some(pf) = ps
+                    .get("port_forward")
+                    .or_else(|| ps.get("tunnel"))
+                    .and_then(Value::as_object)
+                {
+                    let pfs = build_port_forward_from_map(pf);
+                    if !pfs.is_empty() {
+                        sb = sb.port_forward(pfs);
+                        staged = true;
+                    }
+                }
+                if let Some(allow_host) = ps.get("allow_supply_host").and_then(Value::as_bool) {
+                    sb = sb.allow_supply_host(allow_host);
                     staged = true;
                 }
-            }
-            if let Some(pf) = ps
-                .get("port_forward")
-                .or_else(|| ps.get("tunnel"))
-                .and_then(Value::as_object)
-            {
-                let pfs = build_port_forward_from_map(pf);
-                if !pfs.is_empty() {
-                    sb = sb.port_forward(pfs);
-                    staged = true;
-                }
-            }
-            if let Some(allow_host) = ps.get("allow_supply_host").and_then(Value::as_bool) {
-                sb = sb.allow_supply_host(allow_host);
-                staged = true;
             }
         }
         if let Some(jm) = jit_src {
@@ -1551,7 +2300,18 @@ async fn reconcile_pam_links_and_settings(
             match build_keeper_ai_settings_from_map(am) {
                 Some(Some(ai_cfg)) => {
                     if let Some(c_uid) = cfg_uid.as_deref() {
-                        keeper.pam().graph().set_config_allowed_settings_value(c_uid, &PamAllowedSettings { ai_enabled: Some(true), ..Default::default() }).await.map_err(sdk_err)?;
+                        keeper
+                            .pam()
+                            .graph()
+                            .set_config_allowed_settings_value(
+                                c_uid,
+                                &PamAllowedSettings {
+                                    ai_enabled: Some(true),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(sdk_err)?;
                     }
                     sb = sb.keeper_ai(ai_cfg);
                     staged = true;
@@ -1706,16 +2466,963 @@ async fn update_pam_configuration_record(
     Ok(())
 }
 
+/// Resolve a `reference_existing` declaration's explicit UID: prefer schema key `"keeper_uid"`
+/// first, keeping the legacy key (`"existing_gateway_uid"` / `"existing_configuration_uid"`)
+/// as fallback (R5).
+pub(crate) fn resolve_reference_existing_uid<'a>(
+    decl: &'a Value,
+    legacy_key: &str,
+) -> Option<&'a str> {
+    non_empty_str(decl.get("keeper_uid")).or_else(|| non_empty_str(decl.get(legacy_key)))
+}
+
+/// Cryptographically secure 32-byte URL-safe password generator for `generate: true` (R6).
+pub(crate) fn generate_secure_url_safe_password() -> String {
+    let mut buf = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+fn generate_traffic_seed() -> String {
+    let mut buf = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    BASE64_STD.encode(buf)
+}
+
+fn parse_env_var_name(notation: &str) -> &str {
+    let trimmed = notation.trim();
+    if trimmed
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"env:"))
+    {
+        trimmed[4..].trim()
+    } else {
+        trimmed
+    }
+}
+
+fn resolve_env_ref_value(notation: &str, field_name: &str) -> Result<String, KmError> {
+    let var_name = parse_env_var_name(notation);
+    if var_name.is_empty() {
+        return Err(KmError::manifest(format!(
+            "credential ref '{field_name}' has empty environment variable name"
+        )));
+    }
+    let val = std::env::var(var_name).map_err(|_| {
+        KmError::manifest(format!(
+            "environment variable '{var_name}' referenced by '{field_name}' is not set"
+        ))
+    })?;
+    if val.is_empty() {
+        return Err(KmError::manifest(format!(
+            "environment variable '{var_name}' referenced by '{field_name}' is empty"
+        )));
+    }
+    Ok(val)
+}
+
+fn extract_vault_record_secret_field(
+    rec: &Record,
+    field_type: &str,
+    label: Option<&str>,
+) -> Option<String> {
+    let ft_norm = field_type.trim().to_ascii_lowercase();
+    if let Some(lbl) = label.filter(|s| !s.is_empty()) {
+        if let Some(f) = rec.labeled_field(&ft_norm, lbl) {
+            if let Some(v) = f.raw_value() {
+                return Some(v);
+            }
+        }
+        if let Some(cf) = rec.get_custom_field(lbl) {
+            if let Some(v) = cf.raw_value() {
+                return Some(v);
+            }
+        }
+    }
+    match ft_norm.as_str() {
+        "password" => rec.password().map(ToOwned::to_owned),
+        "login" => rec.login().map(ToOwned::to_owned),
+        "url" => rec.url().map(ToOwned::to_owned),
+        "notes" | "note" => rec.notes().map(ToOwned::to_owned),
+        "otp" | "onetimecode" => rec.totp_url().map(ToOwned::to_owned),
+        "private_key" | "private_pem_key" | "privatepemkey" | "privatekey" | "keypair" => rec
+            .labeled_field("secret", "privatePEMKey")
+            .or_else(|| rec.get_field("privatePEMKey"))
+            .and_then(|f| f.raw_value())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                rec.get_field("keyPair")
+                    .and_then(|f| f.value.first())
+                    .and_then(Value::as_object)
+                    .and_then(|o| o.get("privateKey").or_else(|| o.get("private_key")))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            }),
+        _ => rec
+            .get_field(&ft_norm)
+            .or_else(|| rec.get_custom_field(&ft_norm))
+            .and_then(|f| f.raw_value()),
+    }
+}
+
+async fn resolve_ksm_or_vault_ref(
+    keeper: &Keeper,
+    notation: &str,
+    field_name: &str,
+    default_field_type: &str,
+    ksm_config_path: Option<&Path>,
+    ksm_cache: &mut HashMap<String, Value>,
+    vault_records_by_uid: &HashMap<String, &Record>,
+) -> Result<String, KmError> {
+    match parse_credential_ref(notation)? {
+        CredentialRef::Env(var_name) => resolve_env_ref_value(&var_name, field_name),
+        CredentialRef::Ksm {
+            uid,
+            field_type,
+            label,
+        } => {
+            let effective_ft = if !notation.contains(':') || field_type.is_empty() {
+                default_field_type
+            } else {
+                field_type.as_str()
+            };
+            let mut ksm_err: Option<KmError> = None;
+            if has_explicit_or_env_ksm_config(ksm_config_path) {
+                let rec_res = if let Some(cached) = ksm_cache.get(&uid) {
+                    Ok(cached.clone())
+                } else {
+                    match fetch_ksm_record_json(&uid, ksm_config_path).await {
+                        Ok(rec_json) => {
+                            ksm_cache.insert(uid.clone(), rec_json.clone());
+                            Ok(rec_json)
+                        }
+                        Err(e) => Err(e),
+                    }
+                };
+                match rec_res {
+                    Ok(rec_json) => {
+                        match extract_ksm_secret_field(&rec_json, effective_ft, label.as_deref()) {
+                            Ok(val) => return Ok(val),
+                            Err(e) => ksm_err = Some(e),
+                        }
+                    }
+                    Err(e) => ksm_err = Some(e),
+                }
+            }
+            if let Some(rec) = vault_records_by_uid.get(&uid) {
+                if let Some(val) =
+                    extract_vault_record_secret_field(rec, effective_ft, label.as_deref())
+                {
+                    return Ok(val);
+                }
+            }
+            if let Ok(rec) = keeper.vault().records().get(&uid).await {
+                if let Some(val) =
+                    extract_vault_record_secret_field(&rec, effective_ft, label.as_deref())
+                {
+                    return Ok(val);
+                }
+            }
+            if let Some(err) = ksm_err {
+                return Err(err);
+            }
+            Err(KmError::manifest(format!(
+                "secret field '{effective_ft}' not found on Keeper record '{uid}' (referenced by '{field_name}')"
+            )))
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ResolvedUserSecrets {
+    pub password: Option<SecureString>,
+    pub private_key: Option<SecureString>,
+    pub otp: Option<SecureString>,
+}
+
+/// Pure synchronous resolver for `*_env_ref`, plaintext (`private_pem_key`/`password`/`otp`),
+/// and `generate: true` (R6). Tier-2 env refs supersede plaintext and `generate: true`.
+pub(crate) fn resolve_user_secrets_local(
+    after: &Map<String, Value>,
+) -> Result<ResolvedUserSecrets, KmError> {
+    resolve_user_secrets_local_with_opts(after, true)
+}
+
+pub(crate) fn resolve_user_secrets_local_with_opts(
+    after: &Map<String, Value>,
+    allow_generate: bool,
+) -> Result<ResolvedUserSecrets, KmError> {
+    let private_key = if let Some(env_ref) = non_empty_str(
+        after
+            .get("private_key_env_ref")
+            .or_else(|| after.get("private_pem_key_env_ref")),
+    ) {
+        Some(SecureString::from(resolve_env_ref_value(
+            env_ref,
+            "private_key_env_ref",
+        )?))
+    } else if let Some(pk) = non_empty_str(
+        after
+            .get("private_pem_key")
+            .or_else(|| after.get("private_key")),
+    ) {
+        Some(SecureString::from(pk.to_string()))
+    } else {
+        None
+    };
+
+    let password = if let Some(env_ref) = non_empty_str(after.get("password_env_ref")) {
+        Some(SecureString::from(resolve_env_ref_value(
+            env_ref,
+            "password_env_ref",
+        )?))
+    } else if let Some(pw) = non_empty_str(after.get("password")) {
+        Some(SecureString::from(pw.to_string()))
+    } else if allow_generate && after.get("generate") == Some(&Value::Bool(true)) {
+        Some(SecureString::from(generate_secure_url_safe_password()))
+    } else {
+        None
+    };
+
+    let otp = if let Some(env_ref) = non_empty_str(after.get("otp_env_ref")) {
+        Some(SecureString::from(resolve_env_ref_value(
+            env_ref,
+            "otp_env_ref",
+        )?))
+    } else if let Some(o) = non_empty_str(after.get("otp")) {
+        Some(SecureString::from(o.to_string()))
+    } else {
+        None
+    };
+
+    Ok(ResolvedUserSecrets {
+        password,
+        private_key,
+        otp,
+    })
+}
+
+/// Async secret resolver honoring schema precedence:
+/// Tier-2 `*_ksm_ref` > `*_env_ref` > plaintext > `generate: true` (only when `allow_generate`).
+async fn resolve_user_secrets_async(
+    keeper: &Keeper,
+    after: &Map<String, Value>,
+    allow_generate: bool,
+    ksm_config_path: Option<&Path>,
+    ksm_cache: &mut HashMap<String, Value>,
+    vault_records_by_uid: &HashMap<String, &Record>,
+) -> Result<ResolvedUserSecrets, KmError> {
+    let mut resolved = ResolvedUserSecrets::default();
+
+    if let Some(ksm_ref) = non_empty_str(
+        after
+            .get("private_key_ksm_ref")
+            .or_else(|| after.get("private_pem_key_ksm_ref")),
+    ) {
+        let val = resolve_ksm_or_vault_ref(
+            keeper,
+            ksm_ref,
+            "private_key_ksm_ref",
+            "privatePEMKey",
+            ksm_config_path,
+            ksm_cache,
+            vault_records_by_uid,
+        )
+        .await?;
+        resolved.private_key = Some(SecureString::from(val));
+    }
+
+    if let Some(ksm_ref) = non_empty_str(after.get("password_ksm_ref")) {
+        let val = resolve_ksm_or_vault_ref(
+            keeper,
+            ksm_ref,
+            "password_ksm_ref",
+            "password",
+            ksm_config_path,
+            ksm_cache,
+            vault_records_by_uid,
+        )
+        .await?;
+        resolved.password = Some(SecureString::from(val));
+    }
+
+    if let Some(ksm_ref) = non_empty_str(after.get("otp_ksm_ref")) {
+        let val = resolve_ksm_or_vault_ref(
+            keeper,
+            ksm_ref,
+            "otp_ksm_ref",
+            "oneTimeCode",
+            ksm_config_path,
+            ksm_cache,
+            vault_records_by_uid,
+        )
+        .await?;
+        resolved.otp = Some(SecureString::from(val));
+    }
+
+    let local = resolve_user_secrets_local_with_opts(
+        after,
+        allow_generate && resolved.password.is_none(),
+    )?;
+    if resolved.private_key.is_none() {
+        resolved.private_key = local.private_key;
+    }
+    if resolved.password.is_none() {
+        resolved.password = local.password;
+    }
+    if resolved.otp.is_none() {
+        resolved.otp = local.otp;
+    }
+    Ok(resolved)
+}
+
+/// Resolve the base target Shared Folder UID for a PAM entity (R1):
+/// 1. Explicit `folder_uid_ref` (propagated by planner or user-declared)
+/// 2. `shared_folder` (`"users"` / `"resources"` / explicit UID)
+/// 3. Role default (`pamUser`/`login` -> `shared_folders.users`, resources -> `shared_folders.resources`)
+/// 4. CLI `--folder-uid` fallback
+pub(crate) fn resolve_pam_base_folder_uid(
+    rt: &str,
+    after: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+    sf_users_uid: Option<&str>,
+    sf_resources_uid: Option<&str>,
+    fallback_folder_uid: Option<&str>,
+) -> Option<String> {
+    let lookup = |raw: &str| -> String {
+        let leaf = strip_ref_prefix(raw);
+        uid_map
+            .get(leaf)
+            .or_else(|| uid_map.get(raw.trim()))
+            .cloned()
+            .unwrap_or_else(|| leaf.to_string())
+    };
+    if let Some(fref) = non_empty_str(after.get("folder_uid_ref")) {
+        return Some(lookup(fref));
+    }
+    if let Some(sf_name) = non_empty_str(after.get("shared_folder")) {
+        match sf_name {
+            "users" => {
+                if let Some(u) = sf_users_uid.filter(|s| !s.is_empty()) {
+                    return Some(u.to_string());
+                }
+            }
+            "resources" => {
+                if let Some(r) = sf_resources_uid.filter(|s| !s.is_empty()) {
+                    return Some(r.to_string());
+                }
+            }
+            other => return Some(lookup(other)),
+        }
+    }
+    if matches!(rt, "pamUser" | "login") {
+        if let Some(u) = sf_users_uid.filter(|s| !s.is_empty()) {
+            return Some(u.to_string());
+        }
+    } else if let Some(r) = sf_resources_uid.filter(|s| !s.is_empty()) {
+        return Some(r.to_string());
+    }
+    fallback_folder_uid
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+async fn ensure_subfolder_path(
+    keeper: &Keeper,
+    base_folder_uid: &str,
+    subfolder_path: &str,
+    existing_folders: &[Folder],
+    cache: &mut HashMap<(String, String), String>,
+) -> Result<String, KmError> {
+    let mut current_parent = base_folder_uid.to_string();
+    for segment in subfolder_path
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let cache_key = (current_parent.clone(), segment.to_ascii_lowercase());
+        if let Some(cached) = cache.get(&cache_key) {
+            current_parent = cached.clone();
+            continue;
+        }
+        let parent_subfolders: Option<&[String]> = existing_folders
+            .iter()
+            .find(|p| p.uid == current_parent)
+            .map(|p| p.subfolders.as_slice());
+        if let Some(found) = existing_folders.iter().find(|f| {
+            let is_child = f.parent_uid.as_deref() == Some(current_parent.as_str())
+                || parent_subfolders.is_some_and(|subs| subs.iter().any(|s| s == &f.uid));
+            is_child && f.name.eq_ignore_ascii_case(segment)
+        }) {
+            cache.insert(cache_key, found.uid.clone());
+            current_parent = found.uid.clone();
+            continue;
+        }
+        let created = retry_on_rate_limit(|| async {
+            keeper
+                .vault()
+                .folders()
+                .create()
+                .name(segment)
+                .parent(&current_parent)
+                .save()
+                .await
+                .map_err(sdk_err)
+        })
+        .await?;
+        cache.insert(cache_key, created.uid.clone());
+        current_parent = created.uid;
+    }
+    Ok(current_parent)
+}
+
+fn pam_ref_type_i32(rt: &str) -> Option<i32> {
+    match rt {
+        "pamMachine" => Some(RefType::RftPamMachine as i32),
+        "pamDatabase" => Some(RefType::RftPamDatabase as i32),
+        "pamDirectory" => Some(RefType::RftPamDirectory as i32),
+        "pamRemoteBrowser" => Some(RefType::RftPamBrowser as i32),
+        "pamUser" => Some(RefType::RftPamUser as i32),
+        _ => None,
+    }
+}
+
+fn rbi_allowed_settings_json() -> Value {
+    json!({
+        "connections": true,
+        "portForwards": false,
+        "rotation": false,
+        "sessionRecording": false,
+        "typescriptRecording": false,
+        "remoteBrowserIsolation": true,
+        "aiEnabled": false,
+        "aiSessionTerminate": false
+    })
+}
+
+fn decode_keeper_uid_bytes(uid: &str) -> Result<Vec<u8>, KmError> {
+    URL_SAFE_NO_PAD.decode(uid.trim()).map_err(|e| {
+        KmError::capability(
+            format!("invalid Keeper UID '{uid}' for PAM graph edge: {e}"),
+            None,
+        )
+    })
+}
+
+/// Build all PAM GraphSync DAG edges for a batch of newly created entities so they can be
+/// written in bulk `add_data` calls instead of N*3 serial RPCs (R2 + throughput optimization).
+pub(crate) fn build_pam_graph_edges_for_creates(
+    created_items: &[(String, String, &Map<String, Value>)], // (keeper_uid, resource_type, after)
+    uid_map: &HashMap<String, String>,
+) -> Result<Vec<GraphSyncData>, KmError> {
+    let mut edges: Vec<GraphSyncData> = Vec::new();
+    let mut user_config_linked: HashSet<(String, String)> = HashSet::new();
+
+    for (uid, rt, after) in created_items {
+        let Some(cfg_uid) = resolve_uid_from_map(after, "pam_configuration_uid_ref", uid_map)
+            .or_else(|| resolve_uid_from_map(after, "configuration_uid_ref", uid_map))
+        else {
+            continue;
+        };
+        let Some(ref_type) = pam_ref_type_i32(rt) else {
+            continue;
+        };
+        let entity_bytes = decode_keeper_uid_bytes(uid)?;
+        let cfg_bytes = decode_keeper_uid_bytes(&cfg_uid)?;
+
+        if rt == "pamUser" {
+            if user_config_linked.insert((uid.clone(), cfg_uid.clone())) {
+                edges.push(build_link_edge(
+                    &entity_bytes,
+                    RefType::RftPamUser as i32,
+                    &cfg_bytes,
+                ));
+            }
+            if let Some(res_uid) = resolve_uid_from_map(after, "resource_uid_ref", uid_map)
+                .or_else(|| resolve_uid_from_map(after, "parent_resource_uid_ref", uid_map))
+            {
+                let parent_rt = after
+                    .get("parent_resource_type")
+                    .and_then(Value::as_str)
+                    .and_then(pam_ref_type_i32)
+                    .unwrap_or(RefType::RftPamMachine as i32);
+                let is_admin = after.get("is_admin").and_then(Value::as_bool).unwrap_or(false);
+                let is_launch = after
+                    .get("is_launch_credential")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let res_bytes = decode_keeper_uid_bytes(&res_uid)?;
+                edges.push(build_acl_edge_with(
+                    &entity_bytes,
+                    RefType::RftPamUser as i32,
+                    &res_bytes,
+                    parent_rt,
+                    AclFlags {
+                        is_admin,
+                        is_launch_credential: is_launch,
+                        belongs_to: true,
+                    },
+                ));
+            }
+        } else {
+            edges.push(build_link_edge(&entity_bytes, ref_type, &cfg_bytes));
+            let allowed = if rt == "pamRemoteBrowser" {
+                rbi_allowed_settings_json()
+            } else {
+                default_allowed_settings()
+            };
+            edges.push(build_resource_meta_edge(
+                &entity_bytes,
+                ref_type,
+                &resource_meta(allowed),
+            ));
+
+            if let Some(dir_uid) =
+                resolve_uid_from_map(after, "domain_directory_uid_ref", uid_map)
+                    .or_else(|| resolve_uid_from_map(after, "pam_directory_uid_ref", uid_map))
+            {
+                let dir_bytes = decode_keeper_uid_bytes(&dir_uid)?;
+                edges.push(build_link_edge_with(
+                    &entity_bytes,
+                    ref_type,
+                    &dir_bytes,
+                    RefType::RftPamDirectory as i32,
+                    "domain",
+                    b"{}",
+                ));
+            }
+
+            let admin_uid = resolve_admin_credential_uid(after, uid_map);
+            let launch_uid = resolve_launch_credential_uid(after, uid_map);
+            if let (Some(a_uid), Some(l_uid)) = (admin_uid.as_deref(), launch_uid.as_deref()) {
+                if a_uid == l_uid {
+                    let u_bytes = decode_keeper_uid_bytes(a_uid)?;
+                    if user_config_linked.insert((a_uid.to_string(), cfg_uid.clone())) {
+                        edges.push(build_link_edge(
+                            &u_bytes,
+                            RefType::RftPamUser as i32,
+                            &cfg_bytes,
+                        ));
+                    }
+                    edges.push(build_acl_edge_with(
+                        &u_bytes,
+                        RefType::RftPamUser as i32,
+                        &entity_bytes,
+                        ref_type,
+                        AclFlags {
+                            is_admin: true,
+                            is_launch_credential: true,
+                            belongs_to: true,
+                        },
+                    ));
+                } else {
+                    let a_bytes = decode_keeper_uid_bytes(a_uid)?;
+                    if user_config_linked.insert((a_uid.to_string(), cfg_uid.clone())) {
+                        edges.push(build_link_edge(
+                            &a_bytes,
+                            RefType::RftPamUser as i32,
+                            &cfg_bytes,
+                        ));
+                    }
+                    edges.push(build_acl_edge_with(
+                        &a_bytes,
+                        RefType::RftPamUser as i32,
+                        &entity_bytes,
+                        ref_type,
+                        AclFlags {
+                            is_admin: true,
+                            is_launch_credential: false,
+                            belongs_to: false,
+                        },
+                    ));
+                    let l_bytes = decode_keeper_uid_bytes(l_uid)?;
+                    if user_config_linked.insert((l_uid.to_string(), cfg_uid.clone())) {
+                        edges.push(build_link_edge(
+                            &l_bytes,
+                            RefType::RftPamUser as i32,
+                            &cfg_bytes,
+                        ));
+                    }
+                    edges.push(build_acl_edge_with(
+                        &l_bytes,
+                        RefType::RftPamUser as i32,
+                        &entity_bytes,
+                        ref_type,
+                        AclFlags {
+                            is_admin: false,
+                            is_launch_credential: true,
+                            belongs_to: true,
+                        },
+                    ));
+                }
+            } else if let Some(a_uid) = admin_uid.as_deref() {
+                let a_bytes = decode_keeper_uid_bytes(a_uid)?;
+                if user_config_linked.insert((a_uid.to_string(), cfg_uid.clone())) {
+                    edges.push(build_link_edge(
+                        &a_bytes,
+                        RefType::RftPamUser as i32,
+                        &cfg_bytes,
+                    ));
+                }
+                edges.push(build_acl_edge_with(
+                    &a_bytes,
+                    RefType::RftPamUser as i32,
+                    &entity_bytes,
+                    ref_type,
+                    AclFlags {
+                        is_admin: true,
+                        is_launch_credential: false,
+                        belongs_to: false,
+                    },
+                ));
+            } else if let Some(l_uid) = launch_uid.as_deref() {
+                let l_bytes = decode_keeper_uid_bytes(l_uid)?;
+                if user_config_linked.insert((l_uid.to_string(), cfg_uid.clone())) {
+                    edges.push(build_link_edge(
+                        &l_bytes,
+                        RefType::RftPamUser as i32,
+                        &cfg_bytes,
+                    ));
+                }
+                edges.push(build_acl_edge_with(
+                    &l_bytes,
+                    RefType::RftPamUser as i32,
+                    &entity_bytes,
+                    ref_type,
+                    AclFlags {
+                        is_admin: false,
+                        is_launch_credential: true,
+                        belongs_to: true,
+                    },
+                ));
+            }
+        }
+    }
+
+    Ok(edges)
+}
+
+async fn write_graph_edges_batched(
+    keeper: &Keeper,
+    edges: Vec<GraphSyncData>,
+) -> Result<bool, KmError> {
+    if edges.is_empty() {
+        return Ok(true);
+    }
+    let Ok(session) = keeper.session_data() else {
+        return Ok(false);
+    };
+    let Ok(session_token) = session.session_token_bytes() else {
+        return Ok(false);
+    };
+    let tls = if session.tls.insecure_skip_tls_verify {
+        TlsConfig::insecure_skip_verify()
+    } else if let Some(ref pem) = session.tls.ca_cert {
+        TlsConfig::with_ca_pem(pem).unwrap_or_default()
+    } else {
+        TlsConfig::default()
+    };
+    let server_public_key = session
+        .server_public_key
+        .as_deref()
+        .and_then(|b64| BASE64_STD.decode(b64).ok());
+    let deployment = RouterDeployment {
+        base_url: session.router_url.clone(),
+        server_public_key,
+        tls,
+        request_timeout: None,
+    };
+    let graph_client = GraphSyncClient::with_deployment(deployment);
+    let server = session.server.clone();
+    let server_key_id = session.server_key_id;
+
+    for chunk in edges.chunks(GRAPH_SYNC_EDGE_CHUNK_SIZE) {
+        let chunk_vec = chunk.to_vec();
+        retry_on_rate_limit(|| {
+            let gc = &graph_client;
+            let srv = &server;
+            let tok = &session_token;
+            let batch = chunk_vec.clone();
+            async move {
+                gc.write_edges(srv, tok, server_key_id, batch)
+                    .await
+                    .map_err(|e| {
+                        KmError::capability(
+                            format!("GraphSync batch write failed: {}", redact_str(&e.to_string())),
+                            None,
+                        )
+                    })
+            }
+        })
+        .await?;
+    }
+    Ok(true)
+}
+
+fn build_pam_settings_json_for_create(
+    rt: &str,
+    after: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+) -> Result<Option<Value>, KmError> {
+    if rt == "pamDirectory" || rt == "pamRemoteBrowser" || rt == "pamUser" {
+        return Ok(None);
+    }
+    let ps_obj = after.get("pam_settings").and_then(Value::as_object);
+    let mut out = Map::new();
+
+    if let Some(conn) = ps_obj.and_then(|ps| ps.get("connection")).and_then(Value::as_object) {
+        if let Some(proto_settings) = build_protocol_settings_from_map_with_uids(conn, uid_map)? {
+            let mut conn_json = proto_settings.to_json();
+            // Workaround for upstream kpr `keeper-core` pam_protocol.rs omitting `sftpRootDirectory`
+            // from the SSH `sftp` group schema: preserve `sftp.sftp_root_directory` on the wire JSON.
+            if let Some(sftp_root) = conn
+                .get("sftp")
+                .and_then(Value::as_object)
+                .and_then(|s| {
+                    non_empty_str(s.get("sftp_root_directory").or_else(|| s.get("sftpRootDirectory")))
+                })
+                .or_else(|| {
+                    non_empty_str(
+                        conn.get("sftp_root_directory")
+                            .or_else(|| conn.get("sftpRootDirectory")),
+                    )
+                })
+            {
+                if let Some(cobj) = conn_json.as_object_mut() {
+                    let sftp_entry = cobj
+                        .entry("sftp".to_string())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Some(sobj) = sftp_entry.as_object_mut() {
+                        sobj.insert(
+                            "sftpRootDirectory".to_string(),
+                            Value::String(sftp_root.to_string()),
+                        );
+                    }
+                }
+            }
+            // If `pamDatabase` declares top-level `default_database` without repeating it under
+            // `pam_settings.connection`, ensure `connection.database` is populated.
+            if rt == "pamDatabase" {
+                if let Some(db) = non_empty_str(after.get("default_database")) {
+                    if let Some(cobj) = conn_json.as_object_mut() {
+                        cobj.entry("database".to_string())
+                            .or_insert_with(|| Value::String(db.to_string()));
+                    }
+                }
+            }
+            out.insert("connection".to_string(), conn_json);
+        }
+    }
+    if !out.contains_key("connection") {
+        let fallback_proto = match rt {
+            "pamDatabase" => non_empty_str(after.get("database_type"))
+                .map(normalize_protocol_wire_name)
+                .unwrap_or_else(|| "mysql".to_string()),
+            _ => non_empty_str(after.get("protocol"))
+                .map(normalize_protocol_wire_name)
+                .unwrap_or_else(|| "ssh".to_string()),
+        };
+        let fallback_port = after
+            .get("port")
+            .and_then(Value::as_u64)
+            .map(|n| n.to_string())
+            .or_else(|| non_empty_str(after.get("port")).map(str::to_string))
+            .unwrap_or_else(|| match fallback_proto.as_str() {
+                "rdp" => "3389".to_string(),
+                "vnc" => "5901".to_string(),
+                "postgresql" => "5432".to_string(),
+                "sql-server" => "1433".to_string(),
+                "oracle" => "1521".to_string(),
+                "mysql" | "mariadb" => "3306".to_string(),
+                _ => "22".to_string(),
+            });
+        out.insert(
+            "connection".to_string(),
+            json!({ "protocol": fallback_proto, "port": fallback_port }),
+        );
+    }
+
+    // Ensure `pamDatabase` top-level `default_database` is always propagated into `connection.database`,
+    // even when `pam_settings.connection` was omitted and fell back to defaults above.
+    if rt == "pamDatabase" {
+        if let Some(db) = non_empty_str(after.get("default_database")) {
+            if let Some(cobj) = out.get_mut("connection").and_then(Value::as_object_mut) {
+                cobj.entry("database".to_string())
+                    .or_insert_with(|| Value::String(db.to_string()));
+            }
+        }
+    }
+
+    if let Some(pf) = ps_obj
+        .and_then(|ps| ps.get("port_forward").or_else(|| ps.get("tunnel")))
+        .and_then(Value::as_object)
+    {
+        let pfs = build_port_forward_from_map(pf);
+        if !pfs.is_empty() {
+            out.insert("portForward".to_string(), pfs.to_json());
+        }
+    }
+    if let Some(allow_host) = ps_obj
+        .and_then(|ps| ps.get("allow_supply_host"))
+        .and_then(Value::as_bool)
+    {
+        out.insert("allowSupplyHost".to_string(), Value::Bool(allow_host));
+    }
+
+    Ok(Some(Value::Object(out)))
+}
+
+fn has_post_create_extras(rt: &str, after: &Map<String, Value>) -> bool {
+    let ps_obj = after.get("pam_settings").and_then(Value::as_object);
+    let has_jit = ps_obj
+        .and_then(|ps| ps.get("jit").or_else(|| ps.get("jit_settings")))
+        .or_else(|| after.get("jit"))
+        .or_else(|| after.get("jit_settings"))
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
+    let has_ai = ps_obj
+        .and_then(|ps| ps.get("keeper_ai").or_else(|| ps.get("ai_settings")))
+        .or_else(|| after.get("keeper_ai"))
+        .or_else(|| after.get("ai_settings"))
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty());
+    let has_scripts = rt == "pamUser"
+        && after
+            .get("rotation_scripts")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+    has_jit || has_ai || has_scripts
+}
+
+async fn apply_post_create_extras(
+    keeper: &Keeper,
+    uid: &str,
+    rt: &str,
+    after: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+) -> Result<(), KmError> {
+    let cfg_uid = resolve_uid_from_map(after, "pam_configuration_uid_ref", uid_map)
+        .or_else(|| resolve_uid_from_map(after, "configuration_uid_ref", uid_map));
+    let ps_obj = after.get("pam_settings").and_then(Value::as_object);
+    let jit_src = ps_obj
+        .and_then(|ps| ps.get("jit").or_else(|| ps.get("jit_settings")))
+        .or_else(|| after.get("jit"))
+        .or_else(|| after.get("jit_settings"))
+        .and_then(Value::as_object);
+    let ai_src = ps_obj
+        .and_then(|ps| ps.get("keeper_ai").or_else(|| ps.get("ai_settings")))
+        .or_else(|| after.get("keeper_ai"))
+        .or_else(|| after.get("ai_settings"))
+        .and_then(Value::as_object);
+
+    if jit_src.is_some() || ai_src.is_some() {
+        let mut sb = keeper.pam().settings(uid);
+        let mut staged = false;
+        if let Some(jm) = jit_src {
+            match build_jit_settings_from_map(jm) {
+                Some(Some(jit_cfg)) => {
+                    sb = sb.jit(jit_cfg);
+                    staged = true;
+                }
+                Some(None) => {
+                    sb = sb.disable_jit();
+                    staged = true;
+                }
+                None => {}
+            }
+        }
+        if let Some(am) = ai_src {
+            match build_keeper_ai_settings_from_map(am) {
+                Some(Some(ai_cfg)) => {
+                    if let Some(c_uid) = cfg_uid.as_deref() {
+                        keeper
+                            .pam()
+                            .graph()
+                            .set_config_allowed_settings_value(
+                                c_uid,
+                                &PamAllowedSettings {
+                                    ai_enabled: Some(true),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(sdk_err)?;
+                    }
+                    sb = sb.keeper_ai(ai_cfg);
+                    staged = true;
+                }
+                Some(None) => {
+                    sb = sb.disable_keeper_ai();
+                    staged = true;
+                }
+                None => {}
+            }
+        }
+        if staged {
+            sb.apply().await.map_err(sdk_err)?;
+        }
+    }
+
+    if rt == "pamUser" {
+        if let Some(scripts_arr) = after.get("rotation_scripts").and_then(Value::as_array) {
+            let mut specs = Vec::new();
+            for s in scripts_arr {
+                if let Some(so) = s.as_object() {
+                    if let Some(fref_raw) =
+                        non_empty_str(so.get("file_ref").or_else(|| so.get("script_uid_ref")))
+                    {
+                        let fref = uid_map
+                            .get(strip_ref_prefix(fref_raw))
+                            .cloned()
+                            .unwrap_or_else(|| strip_ref_prefix(fref_raw).to_string());
+                        let cmd = non_empty_str(so.get("command")).map(str::to_string);
+                        let record_refs = so
+                            .get("record_refs")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(|r| {
+                                uid_map
+                                    .get(strip_ref_prefix(r))
+                                    .cloned()
+                                    .unwrap_or_else(|| strip_ref_prefix(r).to_string())
+                            })
+                            .collect();
+                        specs.push(RotationScriptSpec {
+                            file_ref: fref,
+                            command: cmd,
+                            record_refs,
+                        });
+                    }
+                }
+            }
+            if !specs.is_empty() {
+                keeper
+                    .pam()
+                    .rotations()
+                    .set_scripts(uid, specs)
+                    .await
+                    .map_err(sdk_err)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn apply_pam_environment(
     keeper: &Keeper,
     folder_uid: Option<&str>,
+    ksm_config_path: Option<&Path>,
     doc: &Value,
     plan: &Plan,
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
-    let mut outcomes = Vec::new();
     let ordered = ordered_plan_changes(plan);
     if dry_run {
+        let mut outcomes = Vec::new();
         for ch in ordered {
             if let Some(out) = non_mutating_outcome(&ch, true) {
                 outcomes.push(out);
@@ -1724,7 +3431,13 @@ async fn apply_pam_environment(
         return Ok(outcomes);
     }
 
+    // Single vault sync cached for the entire apply run.
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
+    let vault_records_by_uid: HashMap<String, &Record> = snap
+        .records
+        .iter()
+        .map(|r| (r.uid.clone(), r))
+        .collect();
     let mut uid_map = snap.uid_by_ref.clone();
     for ch in &plan.changes {
         if let (Some(uref), Some(kuid)) = (ch.uid_ref.as_deref(), ch.keeper_uid.as_deref()) {
@@ -1734,7 +3447,39 @@ async fn apply_pam_environment(
         }
     }
 
-    let gateways = keeper.pam().gateways().list().await.unwrap_or_default();
+    // Resolve `shared_folders.{users,resources}` once and register into `uid_map` (R1).
+    let mut sf_users_uid: Option<String> = None;
+    let mut sf_resources_uid: Option<String> = None;
+    if let Some(sf_obj) = doc.get("shared_folders").and_then(Value::as_object) {
+        for (section, slot) in [
+            ("users", &mut sf_users_uid),
+            ("resources", &mut sf_resources_uid),
+        ] {
+            if let Some(block) = sf_obj.get(section).and_then(Value::as_object) {
+                if let Some(resolved) =
+                    resolve_shared_folder_block_uid(block, &snap.folders, &snap.shared_folders)
+                {
+                    if let Some(uref) = non_empty_str(block.get("uid_ref")) {
+                        uid_map.insert(strip_ref_prefix(uref).to_string(), resolved.clone());
+                        uid_map.insert(uref.to_string(), resolved.clone());
+                    }
+                    *slot = Some(resolved);
+                }
+            }
+        }
+    }
+
+    // Lazily fetch gateways / PAM configs only when referenced or mutated.
+    let has_gw_work = doc
+        .get("gateways")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+        || ordered.iter().any(|c| c.resource_type == "gateway");
+    let gateways = if has_gw_work {
+        keeper.pam().gateways().list().await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for gw_decl in doc
         .get("gateways")
         .and_then(Value::as_array)
@@ -1743,7 +3488,9 @@ async fn apply_pam_environment(
     {
         if gw_decl.get("mode").and_then(Value::as_str) == Some("reference_existing") {
             if let Some(uref) = non_empty_str(gw_decl.get("uid_ref")) {
-                if let Some(explicit) = non_empty_str(gw_decl.get("existing_gateway_uid")) {
+                if let Some(explicit) =
+                    resolve_reference_existing_uid(gw_decl, "existing_gateway_uid")
+                {
                     uid_map.insert(uref.to_string(), explicit.to_string());
                 } else if let Some(gname) = non_empty_str(gw_decl.get("name")) {
                     if let Some(found) = gateways.iter().find(|g| g.name.eq_ignore_ascii_case(gname))
@@ -1755,13 +3502,26 @@ async fn apply_pam_environment(
         }
     }
 
-    let configs = keeper
-        .pam()
-        .resources()
-        .configs()
-        .list()
-        .await
-        .unwrap_or_default();
+    let needs_config_list = doc
+        .get("pam_configurations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|c| {
+            c.get("mode").and_then(Value::as_str) == Some("reference_existing")
+                && resolve_reference_existing_uid(c, "existing_configuration_uid").is_none()
+        });
+    let configs = if needs_config_list {
+        keeper
+            .pam()
+            .resources()
+            .configs()
+            .list()
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for cfg_decl in doc
         .get("pam_configurations")
         .and_then(Value::as_array)
@@ -1770,7 +3530,9 @@ async fn apply_pam_environment(
     {
         if cfg_decl.get("mode").and_then(Value::as_str) == Some("reference_existing") {
             if let Some(uref) = non_empty_str(cfg_decl.get("uid_ref")) {
-                if let Some(explicit) = non_empty_str(cfg_decl.get("existing_configuration_uid")) {
+                if let Some(explicit) =
+                    resolve_reference_existing_uid(cfg_decl, "existing_configuration_uid")
+                {
                     uid_map.insert(uref.to_string(), explicit.to_string());
                 } else if let Some(ctitle) = non_empty_str(cfg_decl.get("title")) {
                     if let Some(found) = configs.iter().find(|c| c.title.eq_ignore_ascii_case(ctitle))
@@ -1782,11 +3544,134 @@ async fn apply_pam_environment(
         }
     }
 
-    for ch in ordered {
-        if let Some(out) = non_mutating_outcome(&ch, false) {
-            outcomes.push(out);
+    let mut outcome_slots: Vec<Option<ApplyOutcome>> = vec![None; ordered.len()];
+    let mut subfolder_cache: HashMap<(String, String), String> = HashMap::new();
+    let mut ksm_cache: HashMap<String, Value> = HashMap::new();
+
+    // Partition changes by stage while preserving original indices for deterministic outcome order.
+    let mut user_creates: Vec<usize> = Vec::new();
+    let mut resource_creates: Vec<usize> = Vec::new();
+    let mut entity_updates: Vec<usize> = Vec::new();
+    let mut entity_deletes: Vec<usize> = Vec::new();
+    let mut serial_indices: Vec<usize> = Vec::new();
+
+    for (idx, ch) in ordered.iter().enumerate() {
+        if let Some(out) = non_mutating_outcome(ch, false) {
+            outcome_slots[idx] = Some(out);
             continue;
         }
+        match (ch.resource_type.as_str(), ch.kind) {
+            ("pamUser" | "login", ChangeKind::Create) => user_creates.push(idx),
+            (
+                "pamMachine" | "pamDatabase" | "pamDirectory" | "pamRemoteBrowser",
+                ChangeKind::Create,
+            ) => resource_creates.push(idx),
+            (
+                "pamMachine" | "pamDatabase" | "pamDirectory" | "pamRemoteBrowser" | "pamUser"
+                | "login",
+                ChangeKind::Update,
+            ) => entity_updates.push(idx),
+            (
+                "pamMachine" | "pamDatabase" | "pamDirectory" | "pamRemoteBrowser" | "pamUser"
+                | "login",
+                ChangeKind::Delete,
+            ) => entity_deletes.push(idx),
+            _ => serial_indices.push(idx),
+        }
+    }
+
+    let desired_by_ref = collect_desired_pam_entities_by_ref(doc);
+
+    // ------------------------------------------------------------------------
+    // Stage 0a: Batched pre-delete GraphSync unlink + single `delete_batch`
+    //           for all deleted PAM entities (avoids O(N) full-vault syncs and
+    //           removes all active DAG edges including self-loop DATA edges).
+    // ------------------------------------------------------------------------
+    if !entity_deletes.is_empty() {
+        let mut del_uids: Vec<(usize, String)> = Vec::with_capacity(entity_deletes.len());
+        let mut del_uid_set: HashSet<String> = HashSet::with_capacity(entity_deletes.len());
+        for &idx in &entity_deletes {
+            let ch = &ordered[idx];
+            let uref = ch.uid_ref.as_deref().unwrap_or(&ch.title);
+            let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
+                KmError::capability(format!("PAM delete '{uref}' missing keeper_uid"), None)
+            })?;
+            del_uid_set.insert(kuid.to_string());
+            del_uids.push((idx, kuid.to_string()));
+        }
+
+        // Collect all known PAM config UIDs from manifest `pam_configurations`,
+        // plan changes (including configs being deleted), and `before` payloads.
+        let mut cfg_uids: Vec<String> = Vec::new();
+        let mut push_cfg_uid = |uid: &str| {
+            if !uid.is_empty() && !cfg_uids.iter().any(|c| c == uid) {
+                cfg_uids.push(uid.to_string());
+            }
+        };
+        for cfg_decl in doc
+            .get("pam_configurations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(explicit) =
+                resolve_reference_existing_uid(cfg_decl, "existing_configuration_uid")
+            {
+                push_cfg_uid(explicit);
+            }
+            if let Some(uref) = non_empty_str(cfg_decl.get("uid_ref")) {
+                if let Some(mapped) = uid_map.get(uref) {
+                    push_cfg_uid(mapped);
+                }
+            }
+        }
+        for ch in &ordered {
+            if ch.resource_type == "pam_configuration" {
+                if let Some(kuid) = ch.keeper_uid.as_deref() {
+                    push_cfg_uid(kuid);
+                }
+            }
+        }
+        for &idx in &entity_deletes {
+            let ch = &ordered[idx];
+            if let Some(c_uid) =
+                resolve_uid_from_map(&ch.before, "pam_configuration_uid_ref", &uid_map)
+                    .or_else(|| resolve_uid_from_map(&ch.before, "configuration_uid_ref", &uid_map))
+            {
+                push_cfg_uid(&c_uid);
+            }
+        }
+        unlink_pam_uids_batched(keeper, &cfg_uids, &del_uid_set).await;
+
+        let kuid_refs: Vec<&str> = del_uids.iter().map(|(_, u)| u.as_str()).collect();
+        let batch_del = keeper
+            .vault()
+            .records()
+            .delete_batch(&kuid_refs)
+            .await
+            .map_err(sdk_err)?;
+        if let Some(first_fail) = batch_del.failed.first() {
+            return Err(KmError::capability(
+                format!(
+                    "batch PAM delete failed ({} failed of {}): {} — {}",
+                    batch_del.failed.len(),
+                    batch_del.total,
+                    first_fail.uid,
+                    redact_str(&first_fail.message)
+                ),
+                None,
+            ));
+        }
+        for (idx, kuid) in del_uids {
+            outcome_slots[idx] = Some(make_outcome(&ordered[idx], kuid, "delete", false));
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Stage 0: Gateways, PAM Configurations, and Deletes (small count, ordered)
+    // ------------------------------------------------------------------------
+    for idx in serial_indices {
+        let ch = &ordered[idx];
         let uref = ch.uid_ref.as_deref().unwrap_or(&ch.title);
         match (ch.resource_type.as_str(), ch.kind) {
             ("gateway", ChangeKind::Create) => {
@@ -1834,10 +3719,11 @@ async fn apply_pam_environment(
                         format!("km-gateway-marker:{uref}"),
                     );
                     m_ch.after = m_payload;
-                    apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false).await?;
+                    apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false)
+                        .await?;
                 }
                 uid_map.insert(uref.to_string(), res.gateway_uid.clone());
-                outcomes.push(make_outcome(&ch, res.gateway_uid, "create", false));
+                outcome_slots[idx] = Some(make_outcome(ch, res.gateway_uid, "create", false));
             }
             ("gateway", ChangeKind::Update) => {
                 let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
@@ -1899,19 +3785,21 @@ async fn apply_pam_environment(
                     );
                     m_ch.keeper_uid = existing_marker_uid;
                     m_ch.after = m_payload;
-                    apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false).await?;
+                    apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false)
+                        .await?;
                 }
-                outcomes.push(make_outcome(&ch, kuid, "update", false));
+                outcome_slots[idx] = Some(make_outcome(ch, kuid, "update", false));
             }
             ("gateway", ChangeKind::Delete) => {
                 let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
                     KmError::capability(format!("gateway '{uref}' delete missing keeper_uid"), None)
                 })?;
                 keeper.pam().gateways().remove(kuid).await.map_err(sdk_err)?;
-                outcomes.push(make_outcome(&ch, kuid, "delete", false));
+                outcome_slots[idx] = Some(make_outcome(ch, kuid, "delete", false));
             }
             ("pam_configuration", ChangeKind::Create) => {
                 let sf_raw = non_empty_str(ch.after.get("shared_folder_uid_ref"))
+                    .or(sf_resources_uid.as_deref())
                     .or(folder_uid)
                     .ok_or_else(|| {
                         KmError::capability(
@@ -1925,7 +3813,9 @@ async fn apply_pam_environment(
                     .unwrap_or_else(|| strip_ref_prefix(sf_raw).to_string());
                 if !snap.shared_folder_uids.contains(&sf_uid) {
                     return Err(KmError::capability(
-                        format!("PAM configuration '{uref}' requires a shared folder ('{sf_uid}' is not a shared folder)"),
+                        format!(
+                            "PAM configuration '{uref}' requires a shared folder ('{sf_uid}' is not a shared folder)"
+                        ),
                         Some("place PAM configurations inside a Keeper shared folder".to_string()),
                     ));
                 }
@@ -1965,7 +3855,7 @@ async fn apply_pam_environment(
                 .await?;
                 apply_config_options(keeper, &created.uid, ch.after.get("options")).await?;
                 uid_map.insert(uref.to_string(), created.uid.clone());
-                outcomes.push(make_outcome(&ch, created.uid, "create", false));
+                outcome_slots[idx] = Some(make_outcome(ch, created.uid, "create", false));
             }
             ("pam_configuration", ChangeKind::Update) => {
                 let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
@@ -1987,7 +3877,7 @@ async fn apply_pam_environment(
                 stamp_record_marker(keeper, kuid, uref, &plan.manifest_name, "pam_configuration")
                     .await?;
                 apply_config_options(keeper, kuid, ch.after.get("options")).await?;
-                outcomes.push(make_outcome(&ch, kuid, "update", false));
+                outcome_slots[idx] = Some(make_outcome(ch, kuid, "update", false));
             }
             ("pam_configuration", ChangeKind::Delete) => {
                 let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
@@ -2003,190 +3893,7 @@ async fn apply_pam_environment(
                     .delete(kuid)
                     .await
                     .map_err(sdk_err)?;
-                outcomes.push(make_outcome(&ch, kuid, "delete", false));
-            }
-            (rt, ChangeKind::Create)
-                if matches!(
-                    rt,
-                    "pamMachine"
-                        | "pamDatabase"
-                        | "pamDirectory"
-                        | "pamRemoteBrowser"
-                        | "pamUser"
-                ) =>
-            {
-                let target_f = non_empty_str(ch.after.get("folder_uid_ref"))
-                    .map(|r| {
-                        uid_map
-                            .get(strip_ref_prefix(r))
-                            .cloned()
-                            .unwrap_or_else(|| strip_ref_prefix(r).to_string())
-                    })
-                    .or_else(|| folder_uid.map(str::to_string))
-                    .ok_or_else(|| {
-                        KmError::capability(
-                            format!("{rt} '{uref}' create requires --folder-uid or folder_uid_ref"),
-                            None,
-                        )
-                    })?;
-                let created_uid =
-                    create_pam_entity_record(keeper, rt, &ch.title, &target_f, &ch.after).await?;
-                stamp_record_marker(keeper, &created_uid, uref, &plan.manifest_name, rt).await?;
-                uid_map.insert(uref.to_string(), created_uid.clone());
-                reconcile_pam_links_and_settings(
-                    keeper,
-                    &created_uid,
-                    rt,
-                    None,
-                    &ch.after,
-                    &uid_map,
-                )
-                .await?;
-                outcomes.push(make_outcome(&ch, created_uid, "create", false));
-            }
-            (rt, ChangeKind::Update)
-                if matches!(
-                    rt,
-                    "pamMachine"
-                        | "pamDatabase"
-                        | "pamDirectory"
-                        | "pamRemoteBrowser"
-                        | "pamUser"
-                ) =>
-            {
-                let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
-                    KmError::capability(format!("{rt} '{uref}' update missing keeper_uid"), None)
-                })?;
-                let mut ub = keeper.vault().records().update(kuid).title(&ch.title);
-                let after_host =
-                    non_empty_str(ch.after.get("host").or_else(|| ch.after.get("hostname")));
-                let after_port = ch
-                    .after
-                    .get("port")
-                    .and_then(Value::as_u64)
-                    .map(|n| n.to_string())
-                    .or_else(|| non_empty_str(ch.after.get("port")).map(str::to_string));
-                if after_host.is_some() || after_port.is_some() {
-                    let host = after_host
-                        .or_else(|| {
-                            non_empty_str(
-                                ch.before.get("host").or_else(|| ch.before.get("hostname")),
-                            )
-                        })
-                        .unwrap_or("localhost");
-                    let port_str = after_port
-                        .or_else(|| {
-                            ch.before
-                                .get("port")
-                                .and_then(Value::as_u64)
-                                .map(|n| n.to_string())
-                                .or_else(|| non_empty_str(ch.before.get("port")).map(str::to_string))
-                        })
-                        .unwrap_or_default();
-                    ub = ub.set_field(
-                        "pamHostname",
-                        json!({ "hostName": host, "port": port_str }),
-                    );
-                }
-
-                match rt {
-                    "pamMachine" => {
-                        if let Some(os) = non_empty_str(
-                            ch.after
-                                .get("operating_system")
-                                .or_else(|| ch.after.get("os")),
-                        ) {
-                            ub = with_operating_system_str(ub, os);
-                        }
-                        if let Some(login) = non_empty_str(ch.after.get("login")) {
-                            ub = ub.username(login);
-                        }
-                        if let Some(pw) = non_empty_str(ch.after.get("password")) {
-                            ub = ub.password(pw);
-                        }
-                        if let Some(pk) = non_empty_str(
-                            ch.after
-                                .get("private_key")
-                                .or_else(|| ch.after.get("private_pem_key")),
-                        ) {
-                            ub = ub.set_field_labeled(
-                                "secret",
-                                "privatePEMKey",
-                                Value::String(pk.to_string()),
-                            );
-                        }
-                    }
-                    "pamDatabase" => {
-                        if let Some(dt) = non_empty_str(ch.after.get("database_type")) {
-                            ub = ub.set_field(
-                                "databaseType",
-                                Value::String(canonical_pam_database_type(dt)),
-                            );
-                        }
-                    }
-                    "pamDirectory" => {
-                        if let Some(dt) = non_empty_str(ch.after.get("directory_type")) {
-                            ub = ub.set_field(
-                                "directoryType",
-                                Value::String(canonical_pam_directory_type(dt)),
-                            );
-                        }
-                        if let Some(dn) = non_empty_str(ch.after.get("domain_name")) {
-                            ub = ub.set_field_labeled(
-                                "text",
-                                "domainName",
-                                Value::String(dn.to_string()),
-                            );
-                        }
-                        if let Some(ssl) = ch.after.get("use_ssl").and_then(Value::as_bool) {
-                            ub = ub.set_field_labeled("checkbox", "useSSL", Value::Bool(ssl));
-                        }
-                    }
-                    "pamRemoteBrowser" => {
-                        if let Some(url) = non_empty_str(ch.after.get("url")) {
-                            ub = ub.set_field("rbiUrl", Value::String(url.to_string()));
-                        }
-                    }
-                    "pamUser" => {
-                        if let Some(login) = non_empty_str(ch.after.get("login")) {
-                            ub = ub.username(login);
-                        }
-                        if let Some(pw) = non_empty_str(ch.after.get("password")) {
-                            ub = ub.password(pw);
-                        }
-                        if let Some(pk) = non_empty_str(
-                            ch.after
-                                .get("private_key")
-                                .or_else(|| ch.after.get("private_pem_key")),
-                        ) {
-                            ub = ub.set_field_labeled(
-                                "secret",
-                                "privatePEMKey",
-                                Value::String(pk.to_string()),
-                            );
-                        }
-                        if let Some(dn) = non_empty_str(ch.after.get("distinguished_name")) {
-                            ub = ub.set_field_labeled(
-                                "text",
-                                "distinguishedName",
-                                Value::String(dn.to_string()),
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-                ub.save().await.map_err(sdk_err)?;
-                stamp_record_marker(keeper, kuid, uref, &plan.manifest_name, rt).await?;
-                reconcile_pam_links_and_settings(
-                    keeper,
-                    kuid,
-                    rt,
-                    Some(&ch.before),
-                    &ch.after,
-                    &uid_map,
-                )
-                .await?;
-                outcomes.push(make_outcome(&ch, kuid, "update", false));
+                outcome_slots[idx] = Some(make_outcome(ch, kuid, "delete", false));
             }
             (rt, ChangeKind::Delete) => {
                 let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
@@ -2236,12 +3943,806 @@ async fn apply_pam_environment(
                         .await
                         .map_err(sdk_err)?,
                 }
-                outcomes.push(make_outcome(&ch, kuid, "delete", false));
+                outcome_slots[idx] = Some(make_outcome(ch, kuid, "delete", false));
             }
-            _ => outcomes.push(make_outcome(&ch, "", "noop", false)),
+            _ => outcome_slots[idx] = Some(make_outcome(ch, "", "noop", false)),
         }
     }
-    Ok(outcomes)
+
+    // Track all newly created entities for Stage 3 bulk GraphSync + optional extras.
+    let mut created_for_graph: Vec<(String, String, usize)> = Vec::new();
+    let applied_ts = utc_timestamp();
+
+    // ------------------------------------------------------------------------
+    // Stage 1: Batch-create all `pamUser` / `login` records (embedding marker +
+    //          secrets + distinguishedName + OTP in ONE batch RPC!)
+    // ------------------------------------------------------------------------
+    if !user_creates.is_empty() {
+        let mut builders = Vec::with_capacity(user_creates.len());
+        let mut metas: Vec<(usize, String, String, String)> = Vec::with_capacity(user_creates.len());
+
+        for &idx in &user_creates {
+            let ch = &ordered[idx];
+            let rt = ch.resource_type.as_str();
+            let uref = ch.uid_ref.as_deref().unwrap_or(&ch.title);
+            let base_f = resolve_pam_base_folder_uid(
+                rt,
+                &ch.after,
+                &uid_map,
+                sf_users_uid.as_deref(),
+                sf_resources_uid.as_deref(),
+                folder_uid,
+            )
+            .ok_or_else(|| {
+                KmError::capability(
+                    format!("{rt} '{uref}' create requires --folder-uid or shared_folders.users"),
+                    None,
+                )
+            })?;
+            let target_f = if let Some(sp) = non_empty_str(ch.after.get("subfolder_path")) {
+                ensure_subfolder_path(keeper, &base_f, sp, &snap.folders, &mut subfolder_cache)
+                    .await?
+            } else {
+                base_f
+            };
+
+            let secrets = resolve_user_secrets_async(
+                keeper,
+                &ch.after,
+                true,
+                ksm_config_path,
+                &mut ksm_cache,
+                &vault_records_by_uid,
+            )
+            .await?;
+            let login = non_empty_str(ch.after.get("login"))
+                .unwrap_or(&ch.title)
+                .to_string();
+            let password_str = match &secrets.password {
+                Some(p) => p.expose_secret().to_string(),
+                None if secrets.private_key.is_some() => String::new(),
+                None => generate_secure_url_safe_password(),
+            };
+
+            let mut marker = encode_marker(uref, &plan.manifest_name, rt, None);
+            marker.insert("last_applied_at".to_string(), Value::String(applied_ts.clone()));
+
+            let mut rb = keeper
+                .vault()
+                .records()
+                .create()
+                .title(&ch.title)
+                .record_type(rt)
+                .folder(&target_f)
+                .login(&login, &password_str)
+                .set_custom_field_value(
+                    "text",
+                    MARKER_FIELD_LABEL,
+                    Value::String(serialize_marker(&marker)),
+                );
+            if let Some(ref pk) = secrets.private_key {
+                rb = rb.set_field_labeled(
+                    "secret",
+                    "privatePEMKey",
+                    Value::String(pk.expose_secret().to_string()),
+                );
+            }
+            if let Some(dn) = non_empty_str(ch.after.get("distinguished_name")) {
+                rb = rb.set_field_labeled("text", "distinguishedName", Value::String(dn.to_string()));
+            }
+            if let Some(cdb) = non_empty_str(ch.after.get("connect_database")) {
+                rb = rb.set_field_labeled("text", "connectDatabase", Value::String(cdb.to_string()));
+            }
+            if rt == "pamUser" {
+                if let Some(managed) = ch.after.get("managed").and_then(Value::as_bool) {
+                    rb = rb.set_field_labeled("checkbox", "managed", Value::Bool(managed));
+                }
+            }
+            if let Some(ref otp) = secrets.otp {
+                rb = rb.set_field("oneTimeCode", Value::String(otp.expose_secret().to_string()));
+            }
+            if let Some(notes) = non_empty_str(ch.after.get("notes")) {
+                rb = rb.notes(notes);
+            }
+            builders.push(rb);
+            metas.push((idx, uref.to_string(), target_f, ch.title.clone()));
+        }
+
+        let batch = keeper
+            .vault()
+            .records()
+            .create_batch_detailed(builders)
+            .await
+            .map_err(sdk_err)?;
+
+        let mut by_marker_ref: HashMap<String, String> = HashMap::new();
+        let mut by_folder_title: HashMap<(String, String), String> = HashMap::new();
+        for rec in &batch.created {
+            if let Some(m) = extract_marker(rec) {
+                if let Some(m_ref) = non_empty_str(m.get("uid_ref")) {
+                    by_marker_ref.insert(m_ref.to_string(), rec.uid.clone());
+                }
+            }
+            by_folder_title.insert(
+                (rec.folder_uid.clone().unwrap_or_default(), rec.title.clone()),
+                rec.uid.clone(),
+            );
+        }
+
+        if let Some(first_fail) = batch.failed.first() {
+            return Err(KmError::capability(
+                format!(
+                    "batch PAM user create failed ({} failed of {}): {} — {}",
+                    batch.failed.len(),
+                    batch.total,
+                    first_fail.uid,
+                    redact_str(&first_fail.message)
+                ),
+                None,
+            ));
+        }
+
+        for (idx, uref, target_f, title) in metas {
+            let ch = &ordered[idx];
+            let created_uid = by_marker_ref
+                .remove(&uref)
+                .or_else(|| by_folder_title.remove(&(target_f, title)))
+                .ok_or_else(|| {
+                    KmError::capability(
+                        format!("batch create did not return UID for pamUser '{uref}'"),
+                        None,
+                    )
+                })?;
+            uid_map.insert(uref, created_uid.clone());
+            created_for_graph.push((created_uid.clone(), ch.resource_type.clone(), idx));
+            outcome_slots[idx] = Some(make_outcome(ch, created_uid, "create", false));
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Stage 2: Batch-create all PAM resource records (`pamMachine`,
+    //          `pamDatabase`, `pamDirectory`, `pamRemoteBrowser`), embedding
+    //          full `pamSettings` / `pamRemoteBrowserSettings` + marker!
+    // ------------------------------------------------------------------------
+    if !resource_creates.is_empty() {
+        let mut builders = Vec::with_capacity(resource_creates.len());
+        let mut metas: Vec<(usize, String, String, String)> =
+            Vec::with_capacity(resource_creates.len());
+
+        for &idx in &resource_creates {
+            let ch = &ordered[idx];
+            let rt = ch.resource_type.as_str();
+            let uref = ch.uid_ref.as_deref().unwrap_or(&ch.title);
+            let base_f = resolve_pam_base_folder_uid(
+                rt,
+                &ch.after,
+                &uid_map,
+                sf_users_uid.as_deref(),
+                sf_resources_uid.as_deref(),
+                folder_uid,
+            )
+            .ok_or_else(|| {
+                KmError::capability(
+                    format!(
+                        "{rt} '{uref}' create requires --folder-uid or shared_folders.resources"
+                    ),
+                    None,
+                )
+            })?;
+            let target_f = if let Some(sp) = non_empty_str(ch.after.get("subfolder_path")) {
+                ensure_subfolder_path(keeper, &base_f, sp, &snap.folders, &mut subfolder_cache)
+                    .await?
+            } else {
+                base_f
+            };
+
+            let mut marker = encode_marker(uref, &plan.manifest_name, rt, None);
+            marker.insert("last_applied_at".to_string(), Value::String(applied_ts.clone()));
+
+            let mut rb = keeper
+                .vault()
+                .records()
+                .create()
+                .title(&ch.title)
+                .record_type(rt)
+                .folder(&target_f)
+                .set_field(
+                    "trafficEncryptionSeed",
+                    Value::String(generate_traffic_seed()),
+                )
+                .set_custom_field_value(
+                    "text",
+                    MARKER_FIELD_LABEL,
+                    Value::String(serialize_marker(&marker)),
+                );
+
+            if rt == "pamRemoteBrowser" {
+                let url = non_empty_str(ch.after.get("url"))
+                    .unwrap_or("https://localhost")
+                    .to_string();
+                let rbi_settings = build_rbi_settings_value(&ch.after, &uid_map)?;
+                rb = rb
+                    .set_field("rbiUrl", Value::String(url))
+                    .set_field("pamRemoteBrowserSettings", rbi_settings);
+            } else {
+                let host = non_empty_str(
+                    ch.after
+                        .get("host")
+                        .or_else(|| ch.after.get("hostname")),
+                )
+                .unwrap_or("localhost");
+                let default_port = match rt {
+                    "pamDatabase" => match non_empty_str(ch.after.get("database_type"))
+                        .map(canonical_pam_database_type)
+                        .as_deref()
+                    {
+                        Some("postgresql") => "5432",
+                        Some("mssql") => "1433",
+                        Some("oracle") => "1521",
+                        _ => "3306",
+                    },
+                    "pamDirectory" => {
+                        if ch.after.get("use_ssl").and_then(Value::as_bool) == Some(true) {
+                            "636"
+                        } else {
+                            "389"
+                        }
+                    }
+                    _ => match ch
+                        .after
+                        .get("pam_settings")
+                        .and_then(|ps| ps.get("connection"))
+                        .and_then(|c| non_empty_str(c.get("protocol")))
+                    {
+                        Some("rdp") => "3389",
+                        Some("vnc") => "5901",
+                        _ => "22",
+                    },
+                };
+                let port_str = ch
+                    .after
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.to_string())
+                    .or_else(|| non_empty_str(ch.after.get("port")).map(str::to_string))
+                    .unwrap_or_else(|| default_port.to_string());
+                rb = rb.set_field(
+                    "pamHostname",
+                    json!({ "hostName": host, "port": port_str }),
+                );
+                match rt {
+                    "pamMachine" => {
+                        if let Some(os) = non_empty_str(
+                            ch.after
+                                .get("operating_system")
+                                .or_else(|| ch.after.get("os")),
+                        ) {
+                            rb = with_operating_system_str(rb, os);
+                        }
+                    }
+                    "pamDatabase" => {
+                        let dt = non_empty_str(ch.after.get("database_type"))
+                            .map(canonical_pam_database_type)
+                            .unwrap_or_else(|| "mysql".to_string());
+                        rb = rb.set_field("databaseType", Value::String(dt));
+                        if let Some(ssl) = ch.after.get("use_ssl").and_then(Value::as_bool) {
+                            rb = rb.set_field_labeled("checkbox", "useSSL", Value::Bool(ssl));
+                        }
+                    }
+                    "pamDirectory" => {
+                        let dt = non_empty_str(ch.after.get("directory_type"))
+                            .map(canonical_pam_directory_type)
+                            .unwrap_or_else(|| "active_directory".to_string());
+                        rb = rb.set_field("directoryType", Value::String(dt));
+                        if let Some(dn) = non_empty_str(ch.after.get("domain_name")) {
+                            rb = rb.set_field_labeled(
+                                "text",
+                                "domainName",
+                                Value::String(dn.to_string()),
+                            );
+                        }
+                        if let Some(ssl) = ch.after.get("use_ssl").and_then(Value::as_bool) {
+                            rb = rb.set_field_labeled("checkbox", "useSSL", Value::Bool(ssl));
+                        }
+                    }
+                    _ => {}
+                }
+                if let Some(pam_settings_val) =
+                    build_pam_settings_json_for_create(rt, &ch.after, &uid_map)?
+                {
+                    rb = rb.set_field("pamSettings", pam_settings_val);
+                }
+            }
+            if let Some(notes) = non_empty_str(ch.after.get("notes")) {
+                rb = rb.notes(notes);
+            }
+
+            builders.push(rb);
+            metas.push((idx, uref.to_string(), target_f, ch.title.clone()));
+        }
+
+        let batch = keeper
+            .vault()
+            .records()
+            .create_batch_detailed(builders)
+            .await
+            .map_err(sdk_err)?;
+
+        let mut by_marker_ref: HashMap<String, String> = HashMap::new();
+        let mut by_folder_title: HashMap<(String, String), String> = HashMap::new();
+        for rec in &batch.created {
+            if let Some(m) = extract_marker(rec) {
+                if let Some(m_ref) = non_empty_str(m.get("uid_ref")) {
+                    by_marker_ref.insert(m_ref.to_string(), rec.uid.clone());
+                }
+            }
+            by_folder_title.insert(
+                (rec.folder_uid.clone().unwrap_or_default(), rec.title.clone()),
+                rec.uid.clone(),
+            );
+        }
+
+        if let Some(first_fail) = batch.failed.first() {
+            return Err(KmError::capability(
+                format!(
+                    "batch PAM resource create failed ({} failed of {}): {} — {}",
+                    batch.failed.len(),
+                    batch.total,
+                    first_fail.uid,
+                    redact_str(&first_fail.message)
+                ),
+                None,
+            ));
+        }
+
+        for (idx, uref, target_f, title) in metas {
+            let ch = &ordered[idx];
+            let created_uid = by_marker_ref
+                .remove(&uref)
+                .or_else(|| by_folder_title.remove(&(target_f, title)))
+                .ok_or_else(|| {
+                    KmError::capability(
+                        format!(
+                            "batch create did not return UID for {} '{uref}'",
+                            ch.resource_type
+                        ),
+                        None,
+                    )
+                })?;
+            uid_map.insert(uref, created_uid.clone());
+            created_for_graph.push((created_uid.clone(), ch.resource_type.clone(), idx));
+            outcome_slots[idx] = Some(make_outcome(ch, created_uid, "create", false));
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Stage 3: Bulk GraphSync DAG edges for all created entities + bounded
+    //          parallel extras (JIT / KeeperAI / rotation_scripts)
+    // ------------------------------------------------------------------------
+    let concurrency = pam_apply_concurrency();
+    if !created_for_graph.is_empty() {
+        let graph_inputs: Vec<(String, String, &Map<String, Value>)> = created_for_graph
+            .iter()
+            .map(|(uid, rt, idx)| (uid.clone(), rt.clone(), &ordered[*idx].after))
+            .collect();
+        let edges = build_pam_graph_edges_for_creates(&graph_inputs, &uid_map)?;
+        let bulk_written = write_graph_edges_batched(keeper, edges).await?;
+
+        if !bulk_written {
+            // Fallback when session_data() is unavailable: bounded parallel PamGraph calls.
+            let sem = Arc::new(Semaphore::new(concurrency));
+            let mut futs = Vec::with_capacity(created_for_graph.len());
+            for (uid, rt, idx) in &created_for_graph {
+                let sem = sem.clone();
+                let after = &ordered[*idx].after;
+                let uid_map_ref = &uid_map;
+                futs.push(async move {
+                    let _permit = sem
+                        .acquire_owned()
+                        .await
+                        .map_err(|e| KmError::capability(e.to_string(), None))?;
+                    reconcile_pam_links_and_settings(keeper, uid, rt, None, after, uid_map_ref)
+                        .await
+                });
+            }
+            for fut in futs {
+                fut.await?;
+            }
+        } else {
+            // Apply any post-create extras (JIT / KeeperAI / rotation_scripts) in bounded parallel.
+            let extra_items: Vec<(String, String, usize)> = created_for_graph
+                .iter()
+                .filter(|(_, rt, idx)| has_post_create_extras(rt, &ordered[*idx].after))
+                .cloned()
+                .collect();
+            if !extra_items.is_empty() {
+                let sem = Arc::new(Semaphore::new(concurrency));
+                let mut set = tokio::task::JoinSet::new();
+                for (uid, rt, idx) in extra_items {
+                    let sem = sem.clone();
+                    let keeper_cl = keeper.clone();
+                    let after_cl = ordered[idx].after.clone();
+                    let uid_map_cl = uid_map.clone();
+                    set.spawn(async move {
+                        let _permit = sem
+                            .acquire_owned()
+                            .await
+                            .map_err(|e| KmError::capability(e.to_string(), None))?;
+                        retry_on_rate_limit(|| {
+                            let k = &keeper_cl;
+                            let u = &uid;
+                            let r = &rt;
+                            let a = &after_cl;
+                            let um = &uid_map_cl;
+                            async move { apply_post_create_extras(k, u, r, a, um).await }
+                        })
+                        .await
+                    });
+                }
+                let mut extra_errors: Vec<String> = Vec::new();
+                while let Some(res) = set.join_next().await {
+                    match res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => extra_errors.push(redact_str(&err.to_string())),
+                        Err(join_err) => {
+                            extra_errors.push(format!(
+                                "post-create extras task failed: {}",
+                                redact_str(&join_err.to_string())
+                            ));
+                        }
+                    }
+                }
+                if !extra_errors.is_empty() {
+                    return Err(KmError::capability(
+                        format!(
+                            "PAM post-create extras failed ({} error(s)): {}",
+                            extra_errors.len(),
+                            extra_errors[0]
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Stage 4: Bounded-parallel entity Updates (embedding marker + RBI settings
+    //          in the same record update to avoid redundant RPCs)
+    // ------------------------------------------------------------------------
+    if !entity_updates.is_empty() {
+        // Pre-resolve any KSM/env secrets for `pamUser` / `login` updates before fanning out.
+        // Never re-run `generate: true` on update so unrelated edits do not clobber existing passwords.
+        let mut resolved_user_updates: HashMap<usize, ResolvedUserSecrets> = HashMap::new();
+        for &idx in &entity_updates {
+            let ch = &ordered[idx];
+            if matches!(ch.resource_type.as_str(), "pamUser" | "login") {
+                let uref = ch.uid_ref.as_deref().unwrap_or(&ch.title);
+                let merged = merge_desired_and_after(desired_by_ref.get(uref), &ch.after);
+                let secrets = resolve_user_secrets_async(
+                    keeper,
+                    &merged,
+                    false,
+                    ksm_config_path,
+                    &mut ksm_cache,
+                    &vault_records_by_uid,
+                )
+                .await?;
+                resolved_user_updates.insert(idx, secrets);
+            }
+        }
+
+        let sem = Arc::new(Semaphore::new(concurrency));
+        let mut set = tokio::task::JoinSet::new();
+        for idx in entity_updates {
+            let sem = sem.clone();
+            let keeper_cl = keeper.clone();
+            let ch = ordered[idx].clone();
+            let uref_key = ch.uid_ref.as_deref().unwrap_or(&ch.title).to_string();
+            let merged_after = merge_desired_and_after(desired_by_ref.get(&uref_key), &ch.after);
+            let uid_map_cl = uid_map.clone();
+            let manifest_name = plan.manifest_name.clone();
+            let ts = applied_ts.clone();
+            let secrets = resolved_user_updates.remove(&idx);
+
+            set.spawn(async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| KmError::capability(e.to_string(), None))?;
+                let rt = ch.resource_type.as_str();
+                let uref = ch.uid_ref.as_deref().unwrap_or(&ch.title);
+                let kuid = ch.keeper_uid.as_deref().ok_or_else(|| {
+                    KmError::capability(format!("{rt} '{uref}' update missing keeper_uid"), None)
+                })?;
+
+                let mut marker = encode_marker(uref, &manifest_name, rt, None);
+                marker.insert("last_applied_at".to_string(), Value::String(ts));
+                let marker_str = serialize_marker(&marker);
+
+                let rbi_settings_opt = if rt == "pamRemoteBrowser"
+                    && merged_after.get("pam_settings").is_some()
+                {
+                    Some(build_rbi_settings_value(&merged_after, &uid_map_cl)?)
+                } else {
+                    None
+                };
+                let pam_settings_opt = if matches!(rt, "pamMachine" | "pamDatabase")
+                    && (merged_after.get("pam_settings").is_some()
+                        || (rt == "pamDatabase"
+                            && non_empty_str(merged_after.get("default_database")).is_some()))
+                {
+                    build_pam_settings_json_for_create(rt, &merged_after, &uid_map_cl)?
+                } else {
+                    None
+                };
+
+                retry_on_rate_limit(|| {
+                    let k = &keeper_cl;
+                    let ch_ref = &ch;
+                    let after_ref = &merged_after;
+                    let m_str = &marker_str;
+                    let sec_ref = secrets.as_ref();
+                    let rbi_ref = rbi_settings_opt.as_ref();
+                    let ps_ref = pam_settings_opt.as_ref();
+                    async move {
+                        let mut ub = k
+                            .vault()
+                            .records()
+                            .update(kuid)
+                            .title(&ch_ref.title)
+                            .set_custom_field_value(
+                                "text",
+                                MARKER_FIELD_LABEL,
+                                Value::String(m_str.clone()),
+                            );
+                        let after_host = non_empty_str(
+                            after_ref
+                                .get("host")
+                                .or_else(|| after_ref.get("hostname")),
+                        );
+                        let after_port = after_ref
+                            .get("port")
+                            .and_then(Value::as_u64)
+                            .map(|n| n.to_string())
+                            .or_else(|| {
+                                non_empty_str(after_ref.get("port")).map(str::to_string)
+                            });
+                        if after_host.is_some() || after_port.is_some() {
+                            let host = after_host
+                                .or_else(|| {
+                                    non_empty_str(
+                                        ch_ref
+                                            .before
+                                            .get("host")
+                                            .or_else(|| ch_ref.before.get("hostname")),
+                                    )
+                                })
+                                .unwrap_or("localhost");
+                            let port_str = after_port
+                                .or_else(|| {
+                                    ch_ref
+                                        .before
+                                        .get("port")
+                                        .and_then(Value::as_u64)
+                                        .map(|n| n.to_string())
+                                        .or_else(|| {
+                                            non_empty_str(ch_ref.before.get("port"))
+                                                .map(str::to_string)
+                                        })
+                                })
+                                .unwrap_or_default();
+                            ub = ub.set_field(
+                                "pamHostname",
+                                json!({ "hostName": host, "port": port_str }),
+                            );
+                        }
+
+                        match ch_ref.resource_type.as_str() {
+                            "pamMachine" => {
+                                if let Some(os) = non_empty_str(
+                                    after_ref
+                                        .get("operating_system")
+                                        .or_else(|| after_ref.get("os")),
+                                ) {
+                                    ub = with_operating_system_str(ub, os);
+                                }
+                                if let Some(login) = non_empty_str(after_ref.get("login")) {
+                                    ub = ub.username(login);
+                                }
+                                if let Some(pw) = non_empty_str(after_ref.get("password")) {
+                                    ub = ub.password(pw);
+                                }
+                                if let Some(pk) = non_empty_str(
+                                    after_ref
+                                        .get("private_pem_key")
+                                        .or_else(|| after_ref.get("private_key")),
+                                ) {
+                                    ub = ub.set_field_labeled(
+                                        "secret",
+                                        "privatePEMKey",
+                                        Value::String(pk.to_string()),
+                                    );
+                                }
+                                if let Some(ps_val) = ps_ref {
+                                    ub = ub.set_field("pamSettings", ps_val.clone());
+                                }
+                            }
+                            "pamDatabase" => {
+                                if let Some(dt) = non_empty_str(after_ref.get("database_type")) {
+                                    ub = ub.set_field(
+                                        "databaseType",
+                                        Value::String(canonical_pam_database_type(dt)),
+                                    );
+                                }
+                                if let Some(ssl) = after_ref.get("use_ssl").and_then(Value::as_bool)
+                                {
+                                    ub = ub.set_field_labeled(
+                                        "checkbox",
+                                        "useSSL",
+                                        Value::Bool(ssl),
+                                    );
+                                }
+                                if let Some(ps_val) = ps_ref {
+                                    ub = ub.set_field("pamSettings", ps_val.clone());
+                                }
+                            }
+                            "pamDirectory" => {
+                                if let Some(dt) = non_empty_str(after_ref.get("directory_type")) {
+                                    ub = ub.set_field(
+                                        "directoryType",
+                                        Value::String(canonical_pam_directory_type(dt)),
+                                    );
+                                }
+                                if let Some(dn) = non_empty_str(after_ref.get("domain_name")) {
+                                    ub = ub.set_field_labeled(
+                                        "text",
+                                        "domainName",
+                                        Value::String(dn.to_string()),
+                                    );
+                                }
+                                if let Some(ssl) = after_ref.get("use_ssl").and_then(Value::as_bool)
+                                {
+                                    ub = ub.set_field_labeled(
+                                        "checkbox",
+                                        "useSSL",
+                                        Value::Bool(ssl),
+                                    );
+                                }
+                            }
+                            "pamRemoteBrowser" => {
+                                if let Some(url) = non_empty_str(after_ref.get("url")) {
+                                    ub = ub.set_field("rbiUrl", Value::String(url.to_string()));
+                                }
+                                if let Some(rbi_val) = rbi_ref {
+                                    ub = ub.set_field(
+                                        "pamRemoteBrowserSettings",
+                                        rbi_val.clone(),
+                                    );
+                                }
+                            }
+                            "pamUser" => {
+                                if let Some(login) = non_empty_str(after_ref.get("login")) {
+                                    ub = ub.username(login);
+                                }
+                                if let Some(sec) = sec_ref {
+                                    if let Some(ref pw) = sec.password {
+                                        ub = ub.password(pw.expose_secret());
+                                    }
+                                    if let Some(ref pk) = sec.private_key {
+                                        ub = ub.set_field_labeled(
+                                            "secret",
+                                            "privatePEMKey",
+                                            Value::String(pk.expose_secret().to_string()),
+                                        );
+                                    }
+                                    if let Some(ref otp) = sec.otp {
+                                        ub = ub.set_field(
+                                            "oneTimeCode",
+                                            Value::String(otp.expose_secret().to_string()),
+                                        );
+                                    }
+                                }
+                                if let Some(dn) = non_empty_str(after_ref.get("distinguished_name"))
+                                {
+                                    ub = ub.set_field_labeled(
+                                        "text",
+                                        "distinguishedName",
+                                        Value::String(dn.to_string()),
+                                    );
+                                }
+                                if let Some(cdb) = non_empty_str(after_ref.get("connect_database"))
+                                {
+                                    ub = ub.set_field_labeled(
+                                        "text",
+                                        "connectDatabase",
+                                        Value::String(cdb.to_string()),
+                                    );
+                                }
+                                if let Some(managed) =
+                                    after_ref.get("managed").and_then(Value::as_bool)
+                                {
+                                    ub = ub.set_field_labeled(
+                                        "checkbox",
+                                        "managed",
+                                        Value::Bool(managed),
+                                    );
+                                }
+                            }
+                            "login" => {
+                                if let Some(login) = non_empty_str(after_ref.get("login")) {
+                                    ub = ub.username(login);
+                                }
+                                if let Some(sec) = sec_ref {
+                                    if let Some(ref pw) = sec.password {
+                                        ub = ub.password(pw.expose_secret());
+                                    }
+                                    if let Some(ref otp) = sec.otp {
+                                        ub = ub.set_field(
+                                            "oneTimeCode",
+                                            Value::String(otp.expose_secret().to_string()),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if let Some(notes) = non_empty_str(after_ref.get("notes")) {
+                            ub = ub.notes(notes);
+                        }
+                        ub.save().await.map_err(sdk_err)?;
+                        Ok(())
+                    }
+                })
+                .await?;
+
+                reconcile_pam_links_and_settings_ex(
+                    &keeper_cl,
+                    kuid,
+                    rt,
+                    Some(&ch.before),
+                    &merged_after,
+                    &uid_map_cl,
+                    pam_settings_opt.is_some(),
+                )
+                .await?;
+
+                Ok::<(usize, ApplyOutcome), KmError>((
+                    idx,
+                    make_outcome(&ch, kuid, "update", false),
+                ))
+            });
+        }
+        let mut update_errors: Vec<String> = Vec::new();
+        while let Some(res) = set.join_next().await {
+            match res {
+                Ok(Ok((idx, out))) => {
+                    outcome_slots[idx] = Some(out);
+                }
+                Ok(Err(err)) => {
+                    update_errors.push(redact_str(&err.to_string()));
+                }
+                Err(join_err) => {
+                    update_errors.push(format!(
+                        "PAM update task failed: {}",
+                        redact_str(&join_err.to_string())
+                    ));
+                }
+            }
+        }
+        if !update_errors.is_empty() {
+            return Err(KmError::capability(
+                format!(
+                    "PAM entity update failed ({} error(s)): {}",
+                    update_errors.len(),
+                    update_errors[0]
+                ),
+                None,
+            ));
+        }
+    }
+
+    Ok(outcome_slots.into_iter().flatten().collect())
 }
 
 async fn apply_config_options(
@@ -2282,12 +4783,276 @@ async fn apply_config_options(
     Ok(())
 }
 
+fn parse_manifest_bool(v: Option<&Value>) -> Option<bool> {
+    match v? {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => n.as_i64().map(|i| i != 0),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "on" | "yes" | "1" => Some(true),
+            "false" | "off" | "no" | "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn value_as_newline_joined(v: &Value) -> Option<String> {
+    match v {
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(s) => {
+                        let t = s.trim();
+                        (!t.is_empty()).then(|| t.to_string())
+                    }
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::Bool(b) => Some(b.to_string()),
+                    _ => None,
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn value_as_compact_json_or_string(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Value::Array(arr) if !arr.is_empty() => serde_json::to_string(arr).ok(),
+        Value::Object(obj) if !obj.is_empty() => serde_json::to_string(obj).ok(),
+        _ => None,
+    }
+}
+
+fn value_as_string_scalar(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Populate `RemoteBrowserConnectionParams` from a `pamRemoteBrowser` manifest payload
+/// (`pam_settings.connection`, falling back to top-level keys) instead of `::default()` (R3).
+pub(crate) fn build_remote_browser_connection_params(
+    after: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+) -> RemoteBrowserConnectionParams {
+    let conn = after
+        .get("pam_settings")
+        .and_then(Value::as_object)
+        .and_then(|ps| ps.get("connection"))
+        .and_then(Value::as_object);
+    let get = |k: &str| conn.and_then(|c| c.get(k)).or_else(|| after.get(k));
+
+    let http_credentials_uid = [
+        "autofill_credentials_uid_ref",
+        "http_credentials_uid",
+        "http_credentials_uid_ref",
+        "autofill_credentials",
+    ]
+    .iter()
+    .find_map(|k| {
+        conn.and_then(|c| resolve_uid_from_map(c, k, uid_map))
+            .or_else(|| resolve_uid_from_map(after, k, uid_map))
+    });
+
+    let autofill_configuration = get("autofill_targets")
+        .or_else(|| get("autofill_configuration"))
+        .and_then(value_as_compact_json_or_string);
+    let allowed_url_patterns = get("allowed_url_patterns").and_then(value_as_newline_joined);
+    let allowed_resource_url_patterns =
+        get("allowed_resource_url_patterns").and_then(value_as_newline_joined);
+    let ignore_initial_ssl_cert = parse_manifest_bool(
+        get("ignore_initial_ssl_cert").or_else(|| get("ignore_server_cert")),
+    );
+    let audio_bps = value_as_string_scalar(get("audio_bps").or_else(|| get("audio_bit_depth")));
+    let audio_channels = value_as_string_scalar(get("audio_channels"));
+    let audio_sample_rate = get("audio_sample_rate").and_then(|v| {
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u32>().ok()))
+    });
+    let session_persistence = get("session_persistence").and_then(|v| match v {
+        Value::String(s) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Value::Bool(b) => Some(if *b { "user" } else { "none" }.to_string()),
+        _ => None,
+    });
+
+    RemoteBrowserConnectionParams {
+        allow_supply_user: parse_manifest_bool(get("allow_supply_user")),
+        recording_include_keys: parse_manifest_bool(get("recording_include_keys")),
+        allow_url_manipulation: parse_manifest_bool(get("allow_url_manipulation")),
+        allowed_url_patterns,
+        allowed_resource_url_patterns,
+        http_credentials_uid,
+        autofill_configuration,
+        ignore_initial_ssl_cert,
+        session_persistence,
+        disable_audio: parse_manifest_bool(get("disable_audio")),
+        audio_channels,
+        audio_bps,
+        audio_sample_rate,
+        allow_file_uploads: parse_manifest_bool(get("allow_file_uploads")),
+        allow_file_downloads: parse_manifest_bool(get("allow_file_downloads")),
+        disable_copy: parse_manifest_bool(get("disable_copy")),
+        disable_paste: parse_manifest_bool(get("disable_paste")),
+    }
+}
+
+/// Build the validated `pamRemoteBrowserSettings` JSON (`{"connection": {protocol: "http", ...}}`)
+/// for `pamRemoteBrowser` create/update (R3).
+pub(crate) fn build_rbi_settings_value(
+    after: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+) -> Result<Value, KmError> {
+    let params = build_remote_browser_connection_params(after, uid_map);
+    let is_empty = params.allow_supply_user.is_none()
+        && params.recording_include_keys.is_none()
+        && params.allow_url_manipulation.is_none()
+        && params.allowed_url_patterns.is_none()
+        && params.allowed_resource_url_patterns.is_none()
+        && params.http_credentials_uid.is_none()
+        && params.autofill_configuration.is_none()
+        && params.ignore_initial_ssl_cert.is_none()
+        && params.session_persistence.is_none()
+        && params.disable_audio.is_none()
+        && params.audio_channels.is_none()
+        && params.audio_bps.is_none()
+        && params.audio_sample_rate.is_none()
+        && params.allow_file_uploads.is_none()
+        && params.allow_file_downloads.is_none()
+        && params.disable_copy.is_none()
+        && params.disable_paste.is_none();
+
+    if is_empty {
+        return Ok(json!({
+            "connection": {
+                "protocol": "http",
+                "recordingIncludeKeys": true,
+                "allowUrlManipulation": true
+            }
+        }));
+    }
+
+    let bs = |b: bool| if b { "true" } else { "false" };
+    let mut b = ProtocolSettings::builder("http")
+        .map_err(|e| KmError::manifest(format!("invalid RBI http protocol builder: {e}")))?;
+    if let Some(v) = params.allow_supply_user {
+        b = b.allow_supply_user(v);
+    }
+    if let Some(v) = params.recording_include_keys {
+        b = b.recording_include_keys(v);
+    }
+    if let Some(v) = params.allow_url_manipulation {
+        b = b
+            .set("allowUrlManipulation", bs(v))
+            .map_err(|e| KmError::manifest(format!("invalid RBI allowUrlManipulation: {e}")))?;
+    }
+    if let Some(ref v) = params.allowed_url_patterns {
+        b = b
+            .set("allowedUrlPatterns", v)
+            .map_err(|e| KmError::manifest(format!("invalid RBI allowedUrlPatterns: {e}")))?;
+    }
+    if let Some(ref v) = params.allowed_resource_url_patterns {
+        b = b
+            .set("allowedResourceUrlPatterns", v)
+            .map_err(|e| KmError::manifest(format!("invalid RBI allowedResourceUrlPatterns: {e}")))?;
+    }
+    if let Some(ref v) = params.http_credentials_uid {
+        b = b
+            .set("httpCredentialsUid", v)
+            .map_err(|e| KmError::manifest(format!("invalid RBI httpCredentialsUid: {e}")))?;
+    }
+    if let Some(ref v) = params.autofill_configuration {
+        b = b
+            .set("autofillConfiguration", v)
+            .map_err(|e| KmError::manifest(format!("invalid RBI autofillConfiguration: {e}")))?;
+    }
+    if let Some(v) = params.ignore_initial_ssl_cert {
+        b = b
+            .set("ignoreInitialSslCert", bs(v))
+            .map_err(|e| KmError::manifest(format!("invalid RBI ignoreInitialSslCert: {e}")))?;
+    }
+    if let Some(ref v) = params.session_persistence {
+        b = b
+            .set("sessionPersistence", v)
+            .map_err(|e| KmError::manifest(format!("invalid RBI sessionPersistence: {e}")))?;
+    }
+    if let Some(v) = params.disable_audio {
+        b = b
+            .set("disableAudio", bs(v))
+            .map_err(|e| KmError::manifest(format!("invalid RBI disableAudio: {e}")))?;
+    }
+    if let Some(ref v) = params.audio_channels {
+        b = b
+            .set("audioChannels", v)
+            .map_err(|e| KmError::manifest(format!("invalid RBI audioChannels: {e}")))?;
+    }
+    if let Some(ref v) = params.audio_bps {
+        b = b
+            .set("audioBps", v)
+            .map_err(|e| KmError::manifest(format!("invalid RBI audioBps: {e}")))?;
+    }
+    if let Some(v) = params.audio_sample_rate {
+        b = b
+            .set("audioSampleRate", &v.to_string())
+            .map_err(|e| KmError::manifest(format!("invalid RBI audioSampleRate: {e}")))?;
+    }
+    if let Some(v) = params.allow_file_uploads {
+        b = b
+            .set("allowFileUploads", bs(v))
+            .map_err(|e| KmError::manifest(format!("invalid RBI allowFileUploads: {e}")))?;
+    }
+    if let Some(v) = params.allow_file_downloads {
+        b = b
+            .set("allowFileDownloads", bs(v))
+            .map_err(|e| KmError::manifest(format!("invalid RBI allowFileDownloads: {e}")))?;
+    }
+    if let Some(v) = params.disable_copy {
+        b = b
+            .set("disableCopy", bs(v))
+            .map_err(|e| KmError::manifest(format!("invalid RBI disableCopy: {e}")))?;
+    }
+    if let Some(v) = params.disable_paste {
+        b = b
+            .set("disablePaste", bs(v))
+            .map_err(|e| KmError::manifest(format!("invalid RBI disablePaste: {e}")))?;
+    }
+    let ps = b
+        .build()
+        .map_err(|e| KmError::manifest(format!("invalid RBI http connection settings: {e}")))?;
+    let mut conn_json = ps.to_json();
+    if let Some(obj) = conn_json.as_object_mut() {
+        obj.insert("protocol".to_string(), Value::String("http".to_string()));
+        obj.remove("port");
+    }
+    Ok(json!({ "connection": conn_json }))
+}
+
+#[allow(dead_code)]
 async fn create_pam_entity_record(
     keeper: &Keeper,
     rt: &str,
     title: &str,
     folder_uid: &str,
     after: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
 ) -> Result<String, KmError> {
     let host = non_empty_str(after.get("host").or_else(|| after.get("hostname")))
         .unwrap_or("localhost")
@@ -2362,6 +5127,7 @@ async fn create_pam_entity_record(
             let url = non_empty_str(after.get("url"))
                 .unwrap_or("https://localhost")
                 .to_string();
+            let connection = build_remote_browser_connection_params(after, uid_map);
             let info = keeper
                 .pam()
                 .resources()
@@ -2370,7 +5136,7 @@ async fn create_pam_entity_record(
                     title: title.to_string(),
                     folder_uid: folder_uid.to_string(),
                     url,
-                    connection: RemoteBrowserConnectionParams::default(),
+                    connection,
                 })
                 .await
                 .map_err(sdk_err)?;
@@ -2378,10 +5144,7 @@ async fn create_pam_entity_record(
         }
         "pamUser" => {
             let login = non_empty_str(after.get("login")).unwrap_or(title).to_string();
-            let password = non_empty_str(after.get("password"))
-                .map(|s| SecureString::from(s.to_string()));
-            let private_key = non_empty_str(after.get("private_key"))
-                .map(|s| SecureString::from(s.to_string()));
+            let secrets = resolve_user_secrets_local(after)?;
             let info = keeper
                 .pam()
                 .resources()
@@ -2390,20 +5153,25 @@ async fn create_pam_entity_record(
                     title: title.to_string(),
                     folder_uid: folder_uid.to_string(),
                     login,
-                    password,
-                    private_key,
+                    password: secrets.password,
+                    private_key: secrets.private_key,
                 })
                 .await
                 .map_err(sdk_err)?;
-            if let Some(dn) = non_empty_str(after.get("distinguished_name")) {
-                keeper
-                    .vault()
-                    .records()
-                    .update(&info.uid)
-                    .set_field_labeled("text", "distinguishedName", Value::String(dn.to_string()))
-                    .save()
-                    .await
-                    .map_err(sdk_err)?;
+            let has_dn = non_empty_str(after.get("distinguished_name")).is_some();
+            if has_dn || secrets.otp.is_some() {
+                let mut ub = keeper.vault().records().update(&info.uid);
+                if let Some(dn) = non_empty_str(after.get("distinguished_name")) {
+                    ub = ub.set_field_labeled(
+                        "text",
+                        "distinguishedName",
+                        Value::String(dn.to_string()),
+                    );
+                }
+                if let Some(ref otp) = secrets.otp {
+                    ub = ub.set_field("oneTimeCode", Value::String(otp.expose_secret().to_string()));
+                }
+                ub.save().await.map_err(sdk_err)?;
             }
             Ok(info.uid)
         }
@@ -2413,7 +5181,6 @@ async fn create_pam_entity_record(
         )),
     }
 }
-
 
 fn snake_to_camel(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -2433,14 +5200,55 @@ fn snake_to_camel(s: &str) -> String {
     out
 }
 
+fn normalize_protocol_wire_name(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mssql" | "sqlserver" | "ms-sql" => "sql-server".to_string(),
+        "postgres" => "postgresql".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn protocol_field_alias(proto: &str, key: &str) -> Option<&'static str> {
+    match (proto, key) {
+        ("http", "ignore_server_cert") => Some("ignoreInitialSslCert"),
+        ("http", "autofill_credentials_uid_ref" | "http_credentials_uid_ref" | "autofill_credentials") => {
+            Some("httpCredentialsUid")
+        }
+        ("http", "autofill_targets") => Some("autofillConfiguration"),
+        ("http", "audio_bit_depth") => Some("audioBps"),
+        ("rdp", "ignore_server_cert") => Some("ignoreCert"),
+        ("rdp", "disable_authentication") => Some("disableAuth"),
+        ("rdp" | "vnc", "sftp_resource_uid_ref") => Some("sftpResourceUid"),
+        ("rdp" | "vnc", "sftp_user_credentials_uid_ref" | "sftp_user_uid_ref") => {
+            Some("sftpUserUid")
+        }
+        ("kubernetes", "ignore_server_cert") => Some("ignoreCert"),
+        (
+            "mysql" | "mariadb" | "postgresql" | "sql-server" | "oracle" | "mongodb" | "redis"
+            | "clickhouse" | "elasticsearch" | "dynamodb",
+            "default_database",
+        ) => Some("database"),
+        _ => None,
+    }
+}
+
 pub(crate) fn build_protocol_settings_from_map(
     conn: &Map<String, Value>,
 ) -> Result<Option<ProtocolSettings>, KmError> {
-    let Some(proto) = non_empty_str(conn.get("protocol")) else {
+    build_protocol_settings_from_map_with_uids(conn, &HashMap::new())
+}
+
+pub(crate) fn build_protocol_settings_from_map_with_uids(
+    conn: &Map<String, Value>,
+    uid_map: &HashMap<String, String>,
+) -> Result<Option<ProtocolSettings>, KmError> {
+    let Some(raw_proto) = non_empty_str(conn.get("protocol")) else {
         return Ok(None);
     };
+    let proto_owned = normalize_protocol_wire_name(raw_proto);
+    let proto = proto_owned.as_str();
     let mut builder = ProtocolSettings::builder(proto)
-        .map_err(|e| KmError::manifest(format!("invalid PAM protocol '{proto}': {e}")))?;
+        .map_err(|e| KmError::manifest(format!("invalid PAM protocol '{raw_proto}': {e}")))?;
     if let Some(p) = conn
         .get("port")
         .and_then(Value::as_u64)
@@ -2449,10 +5257,10 @@ pub(crate) fn build_protocol_settings_from_map(
     {
         builder = builder.port(p);
     }
-    if let Some(b) = conn.get("allow_supply_user").and_then(Value::as_bool) {
+    if let Some(b) = parse_manifest_bool(conn.get("allow_supply_user")) {
         builder = builder.allow_supply_user(b);
     }
-    if let Some(b) = conn.get("recording_include_keys").and_then(Value::as_bool) {
+    if let Some(b) = parse_manifest_bool(conn.get("recording_include_keys")) {
         builder = builder.recording_include_keys(b);
     }
     const RESERVED: &[&str] = &[
@@ -2471,29 +5279,98 @@ pub(crate) fn build_protocol_settings_from_map(
         "pam_configuration_uid_ref",
         "launch_credentials",
         "launch_credentials_uid_ref",
+        "launch_credential_uid_ref",
+        "administrative_credentials",
+        "administrative_credentials_uid_ref",
+        "admin_credential_uid_ref",
+        "admin_credentials_uid_ref",
+        "additional_credentials_uid_refs",
     ];
+
+    // Flatten nested `sftp: { enable_sftp, sftp_directory, ... }` blocks alongside top-level keys.
+    let mut entries: Vec<(String, &Value)> = Vec::with_capacity(conn.len() + 4);
     for (k, v) in conn {
+        if k == "sftp" {
+            if let Some(sftp_obj) = v.as_object() {
+                for (sk, sv) in sftp_obj {
+                    entries.push((sk.clone(), sv));
+                }
+            }
+            continue;
+        }
+        entries.push((k.clone(), v));
+    }
+
+    for (k, v) in entries {
         if RESERVED.contains(&k.as_str()) || v.is_null() {
             continue;
         }
-        let val_str = match v {
-            Value::String(s) => s.clone(),
-            Value::Bool(b) => b.to_string(),
-            Value::Number(n) => n.to_string(),
-            _ => continue,
-        };
-        if keeper_core::entities::field_for(proto, k).is_some() {
-            builder = builder
-                .set(k.as_str(), &val_str)
-                .map_err(|e| KmError::manifest(format!("invalid '{proto}' field '{k}': {e}")))?;
+        let target_key: Option<String> = if let Some(alias) = protocol_field_alias(proto, &k) {
+            keeper_core::entities::field_for(proto, alias).map(|_| alias.to_string())
+        } else if keeper_core::entities::field_for(proto, &k).is_some() {
+            Some(k.clone())
         } else {
-            let camel = snake_to_camel(k);
-            if keeper_core::entities::field_for(proto, &camel).is_some() {
-                builder = builder
-                    .set(&camel, &val_str)
-                    .map_err(|e| KmError::manifest(format!("invalid '{proto}' field '{k}': {e}")))?;
+            let camel = snake_to_camel(&k);
+            keeper_core::entities::field_for(proto, &camel).map(|_| camel)
+        };
+
+        let Some(reg_key) = target_key else {
+            continue;
+        };
+
+        let val_str = match v {
+            Value::String(s) => {
+                if matches!(
+                    reg_key.as_str(),
+                    "httpCredentialsUid" | "sftpResourceUid" | "sftpUserUid"
+                ) {
+                    let leaf = strip_ref_prefix(s);
+                    uid_map
+                        .get(leaf)
+                        .or_else(|| uid_map.get(s.trim()))
+                        .cloned()
+                        .unwrap_or_else(|| leaf.to_string())
+                } else {
+                    s.clone()
+                }
             }
-        }
+            Value::Bool(b) => {
+                if reg_key == "sessionPersistence" {
+                    if *b { "user" } else { "none" }.to_string()
+                } else {
+                    b.to_string()
+                }
+            }
+            Value::Number(n) => n.to_string(),
+            Value::Array(_) => {
+                if reg_key == "autofillConfiguration" {
+                    match value_as_compact_json_or_string(v) {
+                        Some(s) => s,
+                        None => continue,
+                    }
+                } else {
+                    match value_as_newline_joined(v) {
+                        Some(s) => s,
+                        None => continue,
+                    }
+                }
+            }
+            Value::Object(_) => {
+                if reg_key == "autofillConfiguration" {
+                    match value_as_compact_json_or_string(v) {
+                        Some(s) => s,
+                        None => continue,
+                    }
+                } else {
+                    continue;
+                }
+            }
+            Value::Null => continue,
+        };
+
+        builder = builder
+            .set(&reg_key, &val_str)
+            .map_err(|e| KmError::manifest(format!("invalid '{proto}' field '{k}': {e}")))?;
     }
     let ps = builder
         .build()
@@ -5264,5 +8141,647 @@ mod tests {
 
         assert_eq!(canonical_pam_database_type("Postgres"), "postgresql");
         assert_eq!(canonical_pam_directory_type("AD"), "active_directory");
+    }
+
+    #[test]
+    fn r1_resolve_pam_base_folder_routes_users_and_resources_to_respective_shared_folders() {
+        let mut uid_map = HashMap::new();
+        uid_map.insert("sf.users".to_string(), "SF_USR_LIVE".to_string());
+        uid_map.insert("sf.res".to_string(), "SF_RES_LIVE".to_string());
+
+        let user_after = json!({ "folder_uid_ref": "sf.users" });
+        assert_eq!(
+            resolve_pam_base_folder_uid(
+                "pamUser",
+                user_after.as_object().unwrap(),
+                &uid_map,
+                Some("SF_USR_LIVE"),
+                Some("SF_RES_LIVE"),
+                Some("CLI_FALLBACK"),
+            )
+            .as_deref(),
+            Some("SF_USR_LIVE")
+        );
+
+        let user_default = json!({});
+        assert_eq!(
+            resolve_pam_base_folder_uid(
+                "pamUser",
+                user_default.as_object().unwrap(),
+                &uid_map,
+                Some("SF_USR_LIVE"),
+                Some("SF_RES_LIVE"),
+                Some("CLI_FALLBACK"),
+            )
+            .as_deref(),
+            Some("SF_USR_LIVE")
+        );
+
+        let mach_after = json!({ "shared_folder": "resources" });
+        assert_eq!(
+            resolve_pam_base_folder_uid(
+                "pamMachine",
+                mach_after.as_object().unwrap(),
+                &uid_map,
+                Some("SF_USR_LIVE"),
+                Some("SF_RES_LIVE"),
+                Some("CLI_FALLBACK"),
+            )
+            .as_deref(),
+            Some("SF_RES_LIVE")
+        );
+
+        let fallback_only = json!({});
+        assert_eq!(
+            resolve_pam_base_folder_uid(
+                "pamMachine",
+                fallback_only.as_object().unwrap(),
+                &uid_map,
+                None,
+                None,
+                Some("CLI_FALLBACK"),
+            )
+            .as_deref(),
+            Some("CLI_FALLBACK")
+        );
+    }
+
+    #[test]
+    fn r2_resolves_nested_connection_launch_and_admin_credentials_and_builds_graph_edges() {
+        let cfg_uid = URL_SAFE_NO_PAD.encode([1u8; 16]);
+        let mach_uid = URL_SAFE_NO_PAD.encode([2u8; 16]);
+        let launch_uid = URL_SAFE_NO_PAD.encode([3u8; 16]);
+        let admin_uid = URL_SAFE_NO_PAD.encode([4u8; 16]);
+
+        let mut uid_map = HashMap::new();
+        uid_map.insert("cfg.gw1".to_string(), cfg_uid.clone());
+        uid_map.insert("usr.launch".to_string(), launch_uid.clone());
+        uid_map.insert("usr.admin".to_string(), admin_uid.clone());
+
+        let nested_after = json!({
+            "pam_configuration_uid_ref": "cfg.gw1",
+            "pam_settings": {
+                "connection": {
+                    "protocol": "ssh",
+                    "port": 22,
+                    "launch_credentials_uid_ref": "usr.launch",
+                    "administrative_credentials_uid_ref": "usr.admin"
+                }
+            }
+        });
+        assert_eq!(
+            resolve_launch_credential_uid(nested_after.as_object().unwrap(), &uid_map).as_deref(),
+            Some(launch_uid.as_str())
+        );
+        assert_eq!(
+            resolve_admin_credential_uid(nested_after.as_object().unwrap(), &uid_map).as_deref(),
+            Some(admin_uid.as_str())
+        );
+
+        // Legacy top-level fallback still works.
+        let legacy_after = json!({
+            "launch_credentials_uid_ref": "usr.launch",
+            "administrative_credentials_uid_ref": "usr.admin"
+        });
+        assert_eq!(
+            resolve_launch_credential_uid(legacy_after.as_object().unwrap(), &uid_map).as_deref(),
+            Some(launch_uid.as_str())
+        );
+        assert_eq!(
+            resolve_admin_credential_uid(legacy_after.as_object().unwrap(), &uid_map).as_deref(),
+            Some(admin_uid.as_str())
+        );
+
+        // Bulk GraphSync edge builder emits resource LINK + meta + both user LINKs + both ACLs.
+        let items = vec![(
+            mach_uid,
+            "pamMachine".to_string(),
+            nested_after.as_object().unwrap(),
+        )];
+        let edges = build_pam_graph_edges_for_creates(&items, &uid_map).unwrap();
+        assert_eq!(edges.len(), 6);
+    }
+
+    #[test]
+    fn r3_rbi_connection_params_and_protocol_aliases_map_arrays_and_snake_case() {
+        let mut uid_map = HashMap::new();
+        uid_map.insert("usr.web".to_string(), "LIVE_CRED_UID_1".to_string());
+        uid_map.insert("res.sftp".to_string(), "LIVE_SFTP_RES".to_string());
+        uid_map.insert("usr.sftp".to_string(), "LIVE_SFTP_USR".to_string());
+
+        let rbi_after = json!({
+            "url": "https://console.internal",
+            "pam_settings": {
+                "connection": {
+                    "protocol": "http",
+                    "autofill_credentials_uid_ref": "usr.web",
+                    "autofill_targets": [
+                        { "selector": "#user", "value": "${login}" },
+                        { "selector": "#pass", "value": "${password}" }
+                    ],
+                    "allowed_url_patterns": ["https://console.internal/*", "https://auth.internal/*"],
+                    "allowed_resource_url_patterns": ["https://cdn.internal/*"],
+                    "allow_url_manipulation": false,
+                    "ignore_server_cert": true,
+                    "allow_supply_user": false,
+                    "allow_file_uploads": true,
+                    "allow_file_downloads": false,
+                    "session_persistence": "user",
+                    "recording_include_keys": true,
+                    "disable_copy": true,
+                    "disable_paste": false,
+                    "disable_audio": true,
+                    "audio_channels": "2",
+                    "audio_bit_depth": "16",
+                    "audio_sample_rate": 44100
+                }
+            }
+        });
+
+        let params =
+            build_remote_browser_connection_params(rbi_after.as_object().unwrap(), &uid_map);
+        assert_eq!(params.http_credentials_uid.as_deref(), Some("LIVE_CRED_UID_1"));
+        assert_eq!(
+            params.allowed_url_patterns.as_deref(),
+            Some("https://console.internal/*\nhttps://auth.internal/*")
+        );
+        assert_eq!(
+            params.allowed_resource_url_patterns.as_deref(),
+            Some("https://cdn.internal/*")
+        );
+        assert_eq!(params.allow_url_manipulation, Some(false));
+        assert_eq!(params.ignore_initial_ssl_cert, Some(true));
+        assert_eq!(params.allow_file_uploads, Some(true));
+        assert_eq!(params.allow_file_downloads, Some(false));
+        assert_eq!(params.session_persistence.as_deref(), Some("user"));
+        assert_eq!(params.disable_copy, Some(true));
+        assert_eq!(params.disable_paste, Some(false));
+        assert_eq!(params.disable_audio, Some(true));
+        assert_eq!(params.audio_bps.as_deref(), Some("16"));
+        assert_eq!(params.audio_sample_rate, Some(44100));
+        let af_cfg = params.autofill_configuration.as_deref().unwrap();
+        assert!(af_cfg.starts_with('[') && af_cfg.contains("#user"));
+
+        let rbi_val = build_rbi_settings_value(rbi_after.as_object().unwrap(), &uid_map).unwrap();
+        let conn = rbi_val.get("connection").and_then(Value::as_object).unwrap();
+        assert_eq!(conn.get("protocol").and_then(Value::as_str), Some("http"));
+        assert_eq!(
+            conn.get("httpCredentialsUid").and_then(Value::as_str),
+            Some("LIVE_CRED_UID_1")
+        );
+        assert_eq!(
+            conn.get("ignoreInitialSslCert").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            conn.get("allowedUrlPatterns").and_then(Value::as_str),
+            Some("https://console.internal/*\nhttps://auth.internal/*")
+        );
+
+        // Protocol aliases on `http`, `rdp`, `ssh` (nested sftp), and `postgresql`.
+        let rdp_conn = json!({
+            "protocol": "rdp",
+            "port": 3389,
+            "ignore_server_cert": true,
+            "disable_authentication": true,
+            "sftp": {
+                "enable_sftp": true,
+                "sftp_resource_uid_ref": "res.sftp",
+                "sftp_user_credentials_uid_ref": "usr.sftp"
+            }
+        });
+        let rdp_ps = build_protocol_settings_from_map_with_uids(
+            rdp_conn.as_object().unwrap(),
+            &uid_map,
+        )
+        .unwrap()
+        .unwrap()
+        .to_json();
+        assert_eq!(rdp_ps.get("ignoreCert"), Some(&Value::Bool(true)));
+        assert_eq!(rdp_ps.get("disableAuth"), Some(&Value::Bool(true)));
+        let rdp_sftp = rdp_ps.get("sftp").and_then(Value::as_object).unwrap();
+        assert_eq!(rdp_sftp.get("enableSftp"), Some(&Value::Bool(true)));
+        assert_eq!(
+            rdp_sftp.get("sftpResourceUid").and_then(Value::as_str),
+            Some("LIVE_SFTP_RES")
+        );
+        assert_eq!(
+            rdp_sftp.get("sftpUserUid").and_then(Value::as_str),
+            Some("LIVE_SFTP_USR")
+        );
+
+        let pg_conn = json!({
+            "protocol": "postgresql",
+            "port": 5432,
+            "default_database": "prod_ledger"
+        });
+        let pg_ps = build_protocol_settings_from_map(pg_conn.as_object().unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json();
+        assert_eq!(
+            pg_ps.get("database").and_then(Value::as_str),
+            Some("prod_ledger")
+        );
+    }
+
+    #[test]
+    fn r5_reference_existing_prefers_keeper_uid_with_legacy_fallback() {
+        let modern_cfg = json!({
+            "uid_ref": "pam-cfg-gw1",
+            "mode": "reference_existing",
+            "keeper_uid": "ICZiYrQMSaJXkztwd-4AuQ",
+            "existing_configuration_uid": "LEGACY_UID"
+        });
+        assert_eq!(
+            resolve_reference_existing_uid(&modern_cfg, "existing_configuration_uid"),
+            Some("ICZiYrQMSaJXkztwd-4AuQ")
+        );
+
+        let legacy_gw = json!({
+            "uid_ref": "gw.1",
+            "mode": "reference_existing",
+            "existing_gateway_uid": "GW_LEGACY_1"
+        });
+        assert_eq!(
+            resolve_reference_existing_uid(&legacy_gw, "existing_gateway_uid"),
+            Some("GW_LEGACY_1")
+        );
+    }
+
+    #[test]
+    fn r6_pam_user_secrets_read_private_pem_key_env_refs_and_generate() {
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----";
+        let pem_after = json!({ "login": "ubuntu", "private_pem_key": pem });
+        let sec_pem = resolve_user_secrets_local(pem_after.as_object().unwrap()).unwrap();
+        assert_eq!(
+            sec_pem.private_key.as_ref().map(|s| s.expose_secret()),
+            Some(pem)
+        );
+        assert!(sec_pem.password.is_none());
+
+        let gen_after = json!({ "login": "svc", "generate": true });
+        let sec_gen = resolve_user_secrets_local(gen_after.as_object().unwrap()).unwrap();
+        let generated = sec_gen.password.as_ref().unwrap().expose_secret();
+        assert_eq!(generated.len(), 43); // 32 raw bytes base64url no-pad = 43 chars
+
+        std::env::set_var("KM_R6_TEST_PW", "s3cr3t-env-pw");
+        std::env::set_var("KM_R6_TEST_OTP", "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP");
+        std::env::set_var("KM_R6_TEST_PEM", "-----BEGIN OPENSSH PRIVATE KEY-----");
+        let env_after = json!({
+            "login": "svc-env",
+            "password_env_ref": "env:KM_R6_TEST_PW",
+            "otp_env_ref": "KM_R6_TEST_OTP",
+            "private_key_env_ref": "env:KM_R6_TEST_PEM"
+        });
+        let sec_env = resolve_user_secrets_local(env_after.as_object().unwrap()).unwrap();
+        assert_eq!(
+            sec_env.password.as_ref().map(|s| s.expose_secret()),
+            Some("s3cr3t-env-pw")
+        );
+        assert_eq!(
+            sec_env.otp.as_ref().map(|s| s.expose_secret()),
+            Some("otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP")
+        );
+        assert_eq!(
+            sec_env.private_key.as_ref().map(|s| s.expose_secret()),
+            Some("-----BEGIN OPENSSH PRIVATE KEY-----")
+        );
+        std::env::remove_var("KM_R6_TEST_PW");
+        std::env::remove_var("KM_R6_TEST_OTP");
+        std::env::remove_var("KM_R6_TEST_PEM");
+    }
+
+    #[test]
+    fn r7_discover_collects_dual_shared_folders_and_recursive_subfolders() {
+        let doc = json!({
+            "shared_folders": {
+                "resources": { "uid_ref": "SF_RES", "name": "KCM Resources" },
+                "users": { "uid_ref": "SF_USR", "name": "KCM Users" }
+            }
+        });
+        let folders = vec![
+            Folder {
+                uid: "SF_RES".to_string(),
+                name: "KCM Resources".to_string(),
+                folder_type: "shared_folder".to_string(),
+                parent_uid: None,
+                color: None,
+                records: vec![],
+                subfolders: vec!["SUB_LINUX".to_string()],
+                shared: true,
+            },
+            Folder {
+                uid: "SUB_LINUX".to_string(),
+                name: "Linux".to_string(),
+                folder_type: "shared_folder_folder".to_string(),
+                parent_uid: Some("SF_RES".to_string()),
+                color: None,
+                records: vec![],
+                subfolders: vec!["SUB_PROD".to_string()],
+                shared: true,
+            },
+            Folder {
+                uid: "SUB_PROD".to_string(),
+                name: "Prod".to_string(),
+                folder_type: "shared_folder_folder".to_string(),
+                parent_uid: Some("SUB_LINUX".to_string()),
+                color: None,
+                records: vec![],
+                subfolders: vec![],
+                shared: true,
+            },
+            Folder {
+                uid: "SF_USR".to_string(),
+                name: "KCM Users".to_string(),
+                folder_type: "shared_folder".to_string(),
+                parent_uid: None,
+                color: None,
+                records: vec![],
+                subfolders: vec!["SUB_USR_TEAM".to_string()],
+                shared: true,
+            },
+            Folder {
+                uid: "SUB_USR_TEAM".to_string(),
+                name: "Team".to_string(),
+                folder_type: "shared_folder_folder".to_string(),
+                parent_uid: Some("SF_USR".to_string()),
+                color: None,
+                records: vec![],
+                subfolders: vec![],
+                shared: true,
+            },
+            Folder {
+                uid: "UNRELATED_FOLDER".to_string(),
+                name: "Other".to_string(),
+                folder_type: "user_folder".to_string(),
+                parent_uid: None,
+                color: None,
+                records: vec![],
+                subfolders: vec![],
+                shared: false,
+            },
+        ];
+        let allowed =
+            collect_pam_discovery_folder_uids(Some("CLI_ROOT"), &doc, &folders, &[]).unwrap();
+        assert!(allowed.contains("CLI_ROOT"));
+        assert!(allowed.contains("SF_RES"));
+        assert!(allowed.contains("SF_USR"));
+        assert!(allowed.contains("SUB_LINUX"));
+        assert!(allowed.contains("SUB_PROD"));
+        assert!(allowed.contains("SUB_USR_TEAM"));
+        assert!(!allowed.contains("UNRELATED_FOLDER"));
+
+        assert!(is_transient_rate_limit_message("HTTP 429 Too Many Requests"));
+        assert!(is_transient_rate_limit_message("HTTP 403 rate limit exceeded"));
+        assert!(!is_transient_rate_limit_message("invalid manifest schema"));
+    }
+
+    #[test]
+    fn dogfood_regression_sftp_root_update_merge_and_graph_deletion_edges() {
+        // Bug #8 (#KPR-1 workaround) & Bug #6: sftpRootDirectory + top-level default_database
+        let uid_map = HashMap::new();
+        let ssh_after = json!({
+            "pam_settings": {
+                "connection": {
+                    "protocol": "ssh",
+                    "port": "22",
+                    "sftp": {
+                        "enable_sftp": true,
+                        "sftp_root_directory": "/srv/sftp"
+                    }
+                }
+            }
+        });
+        let ssh_ps = build_pam_settings_json_for_create(
+            "pamMachine",
+            ssh_after.as_object().unwrap(),
+            &uid_map,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            ssh_ps["connection"]["sftp"]["enableSftp"],
+            Value::Bool(true)
+        );
+        assert_eq!(
+            ssh_ps["connection"]["sftp"]["sftpRootDirectory"],
+            Value::String("/srv/sftp".to_string())
+        );
+
+        let db_after = json!({
+            "database_type": "mysql",
+            "default_database": "testdb",
+            "pam_settings": {
+                "connection": { "protocol": "mysql", "port": "3306" }
+            }
+        });
+        let db_ps = build_pam_settings_json_for_create(
+            "pamDatabase",
+            db_after.as_object().unwrap(),
+            &uid_map,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            db_ps["connection"]["database"],
+            Value::String("testdb".to_string())
+        );
+
+        // Bug #12 & #13: update diff merged with full desired manifest entity
+        let doc = json!({
+            "resources": [{
+                "uid_ref": "res-ssh",
+                "type": "pamMachine",
+                "pam_configuration_uid_ref": "cfg-1",
+                "pam_settings": {
+                    "connection": {
+                        "protocol": "ssh",
+                        "launch_credentials_uid_ref": "usr-new"
+                    }
+                }
+            }]
+        });
+        let by_ref = collect_desired_pam_entities_by_ref(&doc);
+        let diff_after = json!({ "notes": "updated note" });
+        let merged = merge_desired_and_after(by_ref.get("res-ssh"), diff_after.as_object().unwrap());
+        assert_eq!(merged["notes"], json!("updated note"));
+        assert_eq!(merged["pam_configuration_uid_ref"], json!("cfg-1"));
+        assert_eq!(
+            merged["pam_settings"]["connection"]["launch_credentials_uid_ref"],
+            json!("usr-new")
+        );
+
+        // Bug #11 (#KPR-3 workaround): replay timestamps, skip tombstoned edges, emit self-loop & ACL deletions
+        use keeper_api::proto::graph_sync::GraphSyncRef;
+        let res_bytes = vec![1u8; 16];
+        let usr_bytes = vec![2u8; 16];
+        let cfg_bytes = vec![3u8; 16];
+        let dead_usr_bytes = vec![4u8; 16];
+        let res_uid = URL_SAFE_NO_PAD.encode(&res_bytes);
+        let usr_uid = URL_SAFE_NO_PAD.encode(&usr_bytes);
+
+        let mk = |ts: i64, etype: i32, t: &[u8], tt: i32, h: &[u8], ht: i32, path: &str| {
+            GraphSyncDataPlus {
+                data: Some(GraphSyncData {
+                    r#type: etype,
+                    r#ref: Some(GraphSyncRef {
+                        r#type: tt,
+                        value: t.to_vec(),
+                        name: String::new(),
+                    }),
+                    parent_ref: Some(GraphSyncRef {
+                        r#type: ht,
+                        value: h.to_vec(),
+                        name: String::new(),
+                    }),
+                    content: vec![],
+                    path: path.to_string(),
+                }),
+                timestamp: ts,
+                actor: None,
+            }
+        };
+
+        let dumped = vec![
+            // Active self-loop allowedSettings DATA edge
+            mk(10, 0, &res_bytes, RefType::RftPamMachine as i32, &res_bytes, RefType::RftPamMachine as i32, ""),
+            // Active resource -> config LINK edge
+            mk(11, 2, &res_bytes, RefType::RftPamMachine as i32, &cfg_bytes, RefType::RftPamNetwork as i32, ""),
+            // Active user -> resource ACL edge
+            mk(12, 3, &usr_bytes, RefType::RftPamUser as i32, &res_bytes, RefType::RftPamMachine as i32, ""),
+            // Previously tombstoned user -> resource ACL edge (must NOT be emitted again)
+            mk(13, 3, &dead_usr_bytes, RefType::RftPamUser as i32, &res_bytes, RefType::RftPamMachine as i32, ""),
+            mk(14, 4, &dead_usr_bytes, RefType::RftPamUser as i32, &res_bytes, RefType::RftPamMachine as i32, ""),
+        ];
+
+        let live_acls = collect_live_acl_users_for_resource(&dumped, &res_uid);
+        assert_eq!(live_acls, vec![usr_uid]);
+
+        let mut targets = HashSet::new();
+        targets.insert(res_uid);
+        let del_edges = build_deletion_edges_for_uids(&dumped, &targets);
+        assert_eq!(del_edges.len(), 3, "expected self-loop DATA + LINK + active ACL deletions");
+        assert!(del_edges.iter().all(|e| e.r#type == 4));
+    }
+
+    #[test]
+    fn security_review_secret_precedence_no_update_clobber_and_rate_limit_classification() {
+        // 1. Update mode (`allow_generate = false`) must NOT regenerate a password for `generate: true`
+        //    so unrelated record updates never clobber existing live credentials.
+        let gen_after = json!({ "login": "svc", "generate": true });
+        let update_sec =
+            resolve_user_secrets_local_with_opts(gen_after.as_object().unwrap(), false).unwrap();
+        assert!(
+            update_sec.password.is_none(),
+            "allow_generate=false must not synthesize a new password on update"
+        );
+        let create_sec =
+            resolve_user_secrets_local_with_opts(gen_after.as_object().unwrap(), true).unwrap();
+        assert_eq!(
+            create_sec
+                .password
+                .as_ref()
+                .map(|s| s.expose_secret().len()),
+            Some(43)
+        );
+
+        // 2. Tier-2 `password_env_ref` supersedes plaintext `password` and `generate: true`.
+        std::env::set_var("KM_SEC_REVIEW_PW", "tier2-env-wins");
+        let precedence_after = json!({
+            "login": "svc",
+            "password": "plaintext-loses",
+            "password_env_ref": "env:KM_SEC_REVIEW_PW",
+            "generate": true
+        });
+        let prec_sec =
+            resolve_user_secrets_local_with_opts(precedence_after.as_object().unwrap(), true)
+                .unwrap();
+        assert_eq!(
+            prec_sec.password.as_ref().map(|s| s.expose_secret()),
+            Some("tier2-env-wins")
+        );
+        std::env::remove_var("KM_SEC_REVIEW_PW");
+
+        // 3. Empty env var must fail closed without leaking any secret value.
+        std::env::set_var("KM_SEC_REVIEW_EMPTY", "");
+        let empty_env_after = json!({ "password_env_ref": "env:KM_SEC_REVIEW_EMPTY" });
+        let err = resolve_user_secrets_local_with_opts(empty_env_after.as_object().unwrap(), true)
+            .expect_err("empty env var must be rejected");
+        assert!(err.to_string().contains("KM_SEC_REVIEW_EMPTY"));
+        assert!(err.to_string().contains("empty"));
+        std::env::remove_var("KM_SEC_REVIEW_EMPTY");
+
+        // 4. Rate-limit classifier retries transient throttling/5xx/router-403, but fails fast on
+        //    deterministic RBAC / auth / validation errors.
+        assert!(is_transient_rate_limit_message("HTTP 429 Too Many Requests"));
+        assert!(is_transient_rate_limit_message("HTTP 403 rate limit exceeded"));
+        assert!(is_transient_rate_limit_message("HTTP 401 rate limit exceeded"));
+        assert!(is_transient_rate_limit_message("HTTP 503 Service Temporarily Unavailable"));
+        assert!(!is_transient_rate_limit_message("HTTP 403 Forbidden: access_denied"));
+        assert!(!is_transient_rate_limit_message("403 permission denied on shared folder"));
+        assert!(!is_transient_rate_limit_message("401 Unauthorized: session expired"));
+        assert!(!is_transient_rate_limit_message("invalid credentials"));
+        assert!(!is_transient_rate_limit_message("bad_inputs: validation failed"));
+
+        // 5. `pamDatabase` without explicit `pam_settings` still writes top-level `default_database`.
+        let uid_map = HashMap::new();
+        let db_only_default = json!({
+            "database_type": "postgresql",
+            "port": 5432,
+            "default_database": "billing_prod"
+        });
+        let db_ps = build_pam_settings_json_for_create(
+            "pamDatabase",
+            db_only_default.as_object().unwrap(),
+            &uid_map,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(db_ps["connection"]["protocol"], json!("postgresql"));
+        assert_eq!(db_ps["connection"]["database"], json!("billing_prod"));
+
+        // 6. `build_deletion_edges_for_uids` preserves shared user's edges to live sibling resources
+        //    and preserves the PAM config vertex itself.
+        use keeper_api::proto::graph_sync::GraphSyncRef;
+        let del_res = vec![10u8; 16];
+        let live_res = vec![11u8; 16];
+        let shared_usr = vec![12u8; 16];
+        let cfg = vec![13u8; 16];
+        let del_res_uid = URL_SAFE_NO_PAD.encode(&del_res);
+        let mk = |ts: i64, etype: i32, t: &[u8], tt: i32, h: &[u8], ht: i32| GraphSyncDataPlus {
+            data: Some(GraphSyncData {
+                r#type: etype,
+                r#ref: Some(GraphSyncRef {
+                    r#type: tt,
+                    value: t.to_vec(),
+                    name: String::new(),
+                }),
+                parent_ref: Some(GraphSyncRef {
+                    r#type: ht,
+                    value: h.to_vec(),
+                    name: String::new(),
+                }),
+                content: vec![],
+                path: String::new(),
+            }),
+            timestamp: ts,
+            actor: None,
+        };
+        let dumped = vec![
+            mk(1, 0, &cfg, RefType::RftPamNetwork as i32, &cfg, RefType::RftPamNetwork as i32),
+            mk(2, 2, &shared_usr, RefType::RftPamUser as i32, &cfg, RefType::RftPamNetwork as i32),
+            mk(3, 3, &shared_usr, RefType::RftPamUser as i32, &del_res, RefType::RftPamMachine as i32),
+            mk(4, 3, &shared_usr, RefType::RftPamUser as i32, &live_res, RefType::RftPamMachine as i32),
+            mk(5, 2, &del_res, RefType::RftPamMachine as i32, &cfg, RefType::RftPamNetwork as i32),
+        ];
+        let mut targets = HashSet::new();
+        targets.insert(del_res_uid);
+        let del_edges = build_deletion_edges_for_uids(&dumped, &targets);
+        assert_eq!(
+            del_edges.len(),
+            2,
+            "must only delete edges touching del_res (ACL + LINK), never live_res/shared_usr/cfg edges"
+        );
     }
 }

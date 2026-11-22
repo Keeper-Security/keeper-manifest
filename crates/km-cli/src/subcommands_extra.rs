@@ -773,8 +773,6 @@ pub enum KsmRefSubcommand {
         ksm_fields: Vec<String>,
         #[arg(short, long)]
         interactive: bool,
-        #[arg(long = "ksm-config")]
-        ksm_config_path: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
         #[arg(long = "output")]
@@ -784,8 +782,6 @@ pub enum KsmRefSubcommand {
     },
     /// List KSM records visible to the configured provider.
     List {
-        #[arg(long = "ksm-config")]
-        ksm_config_path: Option<PathBuf>,
         #[arg(long = "json")]
         emit_json: bool,
     },
@@ -797,11 +793,9 @@ pub enum KsmRefSubcommand {
         #[arg(long)]
         show_linked: bool,
     },
-        /// Show copy-paste `keeper://` reference notations for a Keeper record UID.
+    /// Show copy-paste `keeper://` reference notations for a Keeper record UID.
     Show {
         uid: String,
-        #[arg(long = "ksm-config")]
-        ksm_config_path: Option<PathBuf>,
         #[arg(long = "json")]
         emit_json: bool,
     },
@@ -5495,13 +5489,8 @@ pub async fn cmd_ksm_ref(
             }
             EXIT_OK
         }
-        KsmRefSubcommand::List {
-            ksm_config_path,
-            emit_json,
-        } => {
-            let eff_ksm_cfg = ksm_config_path
-                .as_deref()
-                .or(kpr_cfg.ksm_config_path.as_deref());
+        KsmRefSubcommand::List { emit_json } => {
+            let eff_ksm_cfg = kpr_cfg.ksm_config_path.as_deref();
             let prov_norm = provider.trim().to_ascii_lowercase();
             if matches!(prov_norm.as_str(), "commander" | "kpr") {
                 let kpr = match KprProvider::connect(kpr_cfg).await {
@@ -5570,7 +5559,7 @@ pub async fn cmd_ksm_ref(
                 return EXIT_OK;
             }
 
-            if ksm_config_path.is_some() {
+            if eff_ksm_cfg.is_some() {
                 match list_ksm_accessible_records(eff_ksm_cfg).await {
                     Ok(pairs) => {
                         let rows: Vec<Value> = pairs
@@ -5636,18 +5625,12 @@ pub async fn cmd_ksm_ref(
             }
             EXIT_OK
         }
-        KsmRefSubcommand::Show {
-            uid,
-            ksm_config_path,
-            emit_json,
-        } => {
+        KsmRefSubcommand::Show { uid, emit_json } => {
             let prov_norm = provider.trim().to_ascii_lowercase();
-            let eff_ksm_cfg = ksm_config_path
-                .as_deref()
-                .or(kpr_cfg.ksm_config_path.as_deref());
+            let eff_ksm_cfg = kpr_cfg.ksm_config_path.as_deref();
 
             let mut live_meta: Option<(String, String, Vec<String>)> = None;
-            if ksm_config_path.is_some() {
+            if eff_ksm_cfg.is_some() {
                 match fetch_ksm_record_json(uid, eff_ksm_cfg).await {
                     Ok(rec_json) => {
                         let title = rec_json

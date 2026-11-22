@@ -836,6 +836,35 @@ pub fn extract_ksm_secret_field(
                 }
             }
         }
+        // Third pass: for PEM/private key selectors, also inspect `keyPair` object values (`sshKeys` records)
+        if matches!(
+            ft_norm.to_ascii_lowercase().as_str(),
+            "privatepemkey" | "private_pem_key" | "private_key" | "privatekey" | "keypair"
+        ) {
+            for section in ["fields", "custom"] {
+                if let Some(arr) = record_json.get(section).and_then(Value::as_array) {
+                    for item in arr {
+                        let item_ft = item.get("type").and_then(Value::as_str).unwrap_or("");
+                        if item_ft.eq_ignore_ascii_case("keyPair") {
+                            if let Some(vals) = item.get("value").and_then(Value::as_array) {
+                                for v in vals {
+                                    if let Some(obj) = v.as_object() {
+                                        if let Some(pk) = obj
+                                            .get("privateKey")
+                                            .or_else(|| obj.get("private_key"))
+                                            .and_then(Value::as_str)
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            return Ok(pk.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Err(KmError::capability(
@@ -1012,5 +1041,27 @@ mod tests {
         ] {
             assert_eq!(normalize_ksm_hostname(raw_host), expected_norm);
         }
+    }
+
+    #[test]
+    fn extract_ksm_secret_field_reads_ssh_keys_keypair_private_key() {
+        let ssh_rec = json!({
+            "uid": "SSH_REC_1",
+            "type": "sshKeys",
+            "title": "Lab Rocky SSH Key",
+            "fields": [
+                { "type": "login", "value": ["ec2-user"] },
+                {
+                    "type": "keyPair",
+                    "value": [{
+                        "privateKey": "-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----",
+                        "publicKey": "ssh-rsa AAAAB3..."
+                    }]
+                }
+            ]
+        });
+        let pem = extract_ksm_secret_field(&ssh_rec, "privatePEMKey", None)
+            .expect("must extract privateKey from sshKeys keyPair object");
+        assert!(pem.starts_with("-----BEGIN RSA PRIVATE KEY-----"));
     }
 }

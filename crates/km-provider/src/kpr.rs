@@ -154,6 +154,7 @@ pub enum PushWaitOutcome {
 pub struct KprProvider {
     keeper: Arc<Keeper>,
     folder_uid: Option<String>,
+    ksm_config_path: Option<PathBuf>,
 }
 
 impl KprProvider {
@@ -286,6 +287,7 @@ impl KprProvider {
         Ok(Self {
             keeper: Arc::new(keeper),
             folder_uid,
+            ksm_config_path: cfg.ksm_config_path.clone(),
         })
     }
 
@@ -293,6 +295,7 @@ impl KprProvider {
         Self {
             keeper: Arc::new(keeper),
             folder_uid,
+            ksm_config_path: None,
         }
     }
 
@@ -301,6 +304,7 @@ impl KprProvider {
         Self {
             keeper: Arc::clone(&self.keeper),
             folder_uid,
+            ksm_config_path: self.ksm_config_path.clone(),
         }
     }
 
@@ -628,6 +632,7 @@ impl KprProvider {
         Ok(Self {
             keeper: Arc::new(mc_keeper),
             folder_uid: self.folder_uid.clone(),
+            ksm_config_path: self.ksm_config_path.clone(),
         })
     }
 
@@ -732,6 +737,26 @@ impl KprProvider {
             "notes" | "note" => {
                 if let Some(n) = rec.notes() {
                     return Ok(n.to_string());
+                }
+            }
+            "private_key" | "private_pem_key" | "privatepemkey" | "privatekey" | "keypair" => {
+                if let Some(v) = rec
+                    .labeled_field("secret", "privatePEMKey")
+                    .or_else(|| rec.get_field("privatePEMKey"))
+                    .and_then(|f| f.raw_value())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok(v);
+                }
+                if let Some(pk) = rec
+                    .get_field("keyPair")
+                    .and_then(|f| f.value.first())
+                    .and_then(Value::as_object)
+                    .and_then(|o| o.get("privateKey").or_else(|| o.get("private_key")))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok(pk.to_string());
                 }
             }
             _ => {}
@@ -2209,6 +2234,7 @@ impl KprProvider {
         } else if let Some(v) = crate::kpr_pam_workflow::apply_slice3_live(
             &eff.keeper,
             eff.folder_uid.as_deref(),
+            eff.ksm_config_path.as_deref(),
             family,
             doc,
             &filtered_plan,

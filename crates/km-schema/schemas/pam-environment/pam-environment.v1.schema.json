@@ -199,6 +199,15 @@
         "uid_ref": {
           "$ref": "#/$defs/uid_ref"
         },
+        "keeper_uid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional live Keeper shared folder UID."
+        },
+        "subfolder_path": {
+          "type": "string",
+          "description": "Optional default nested subfolder path (e.g. 'Prod/Servers') under this shared folder."
+        },
         "name": {
           "type": "string",
           "description": "Human-readable name for the shared folder. Used for display only - does not rename the live folder."
@@ -1056,6 +1065,29 @@
         "private_pem_key": {
           "type": "string"
         },
+        "private_key_env_ref": {
+          "type": "string",
+          "description": "Tier-2 env-var ref for a PEM private key resolved at apply time."
+        },
+        "private_key_ksm_ref": {
+          "type": "string",
+          "description": "Tier-2 KSM/Vault ref for a PEM private key resolved at apply time."
+        },
+        "private_pem_key_env_ref": {
+          "type": "string",
+          "description": "Alias for private_key_env_ref."
+        },
+        "private_pem_key_ksm_ref": {
+          "type": "string",
+          "description": "Alias for private_key_ksm_ref."
+        },
+        "shared_folder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subfolder_path": {
+          "type": "string"
+        },
         "distinguished_name": {
           "type": "string"
         },
@@ -1156,6 +1188,13 @@
         "otp_env_ref": {
           "type": "string",
           "description": "Tier-2 env-var ref for the OTP/TOTP field."
+        },
+        "shared_folder": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subfolder_path": {
+          "type": "string"
         }
       }
     },
@@ -1191,6 +1230,9 @@
             "users",
             "resources"
           ]
+        },
+        "subfolder_path": {
+          "type": "string"
         },
         "otp": {
           "type": "string"
@@ -1439,6 +1481,9 @@
             "resources"
           ]
         },
+        "subfolder_path": {
+          "type": "string"
+        },
         "attachments": {
           "type": "array",
           "items": {
@@ -1482,7 +1527,14 @@
                     {
                       "type": "array",
                       "items": {
-                        "type": "string"
+                        "oneOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "object"
+                          }
+                        ]
                       }
                     }
                   ]

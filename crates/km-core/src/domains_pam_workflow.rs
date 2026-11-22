@@ -689,7 +689,14 @@ fn normalize_pam_resource(raw: &Map<String, Value>) -> Result<Map<String, Value>
                     "allowed_resource_url_patterns",
                 ] {
                     if let Some(existing) = conn.remove(key) {
-                        if let Some(list) = normalize_rbi_repeatable_list(&existing) {
+                        if key == "autofill_targets"
+                            && (existing.is_object()
+                                || existing
+                                    .as_array()
+                                    .is_some_and(|a| a.iter().any(Value::is_object)))
+                        {
+                            conn.insert(key.to_string(), existing);
+                        } else if let Some(list) = normalize_rbi_repeatable_list(&existing) {
                             conn.insert(
                                 key.to_string(),
                                 Value::Array(list.into_iter().map(Value::String).collect()),
@@ -790,13 +797,70 @@ fn normalize_pam_manifest_doc(doc: &Value) -> Result<Map<String, Value>, KmError
         }
     }
 
+    // Extract declared shared folder references (`shared_folders.users` / `shared_folders.resources`)
+    let sf_section = |section: &str| -> (Option<String>, Option<String>) {
+        let Some(block) = data
+            .get("shared_folders")
+            .and_then(Value::as_object)
+            .and_then(|sf| sf.get(section))
+            .and_then(Value::as_object)
+        else {
+            return (None, None);
+        };
+        let folder_ref = non_empty_str(block.get("uid_ref"))
+            .or_else(|| non_empty_str(block.get("keeper_uid")))
+            .map(ToOwned::to_owned);
+        let subpath = non_empty_str(block.get("subfolder_path")).map(ToOwned::to_owned);
+        (folder_ref, subpath)
+    };
+    let (sf_users_ref, sf_users_subpath) = sf_section("users");
+    let (sf_resources_ref, sf_resources_subpath) = sf_section("resources");
+
+    let assign_folder_ref = |target: &mut Map<String, Value>, default_section: &str| {
+        if non_empty_str(target.get("folder_uid_ref")).is_some() {
+            return;
+        }
+        let chosen = non_empty_str(target.get("shared_folder")).unwrap_or(default_section);
+        let (fref, subpath) = match chosen {
+            "users" => (sf_users_ref.as_deref(), sf_users_subpath.as_deref()),
+            "resources" => (sf_resources_ref.as_deref(), sf_resources_subpath.as_deref()),
+            other if !other.is_empty() => (Some(other), None),
+            _ => (None, None),
+        };
+        if let Some(f) = fref {
+            target.insert("folder_uid_ref".to_string(), Value::String(f.to_string()));
+        }
+        if non_empty_str(target.get("subfolder_path")).is_none() {
+            if let Some(sp) = subpath {
+                target.insert("subfolder_path".to_string(), Value::String(sp.to_string()));
+            }
+        }
+    };
+
     // Resources
     if let Some(raw_resources) = data.remove("resources") {
         if let Some(arr) = raw_resources.as_array() {
             let mut norm_res = Vec::with_capacity(arr.len());
             for item in arr {
                 if let Some(m) = item.as_object() {
-                    norm_res.push(Value::Object(normalize_pam_resource(m)?));
+                    let mut res_map = normalize_pam_resource(m)?;
+                    assign_folder_ref(&mut res_map, "resources");
+                    if let Some(Value::Array(nested_users)) = res_map.get_mut("users") {
+                        for u in nested_users.iter_mut() {
+                            if let Some(um) = u.as_object_mut() {
+                                assign_folder_ref(um, "users");
+                                if non_empty_str(um.get("folder_uid_ref")).is_none() {
+                                    if let Some(ref sfr) = sf_resources_ref {
+                                        um.insert(
+                                            "folder_uid_ref".to_string(),
+                                            Value::String(sfr.clone()),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    norm_res.push(Value::Object(res_map));
                 }
             }
             data.insert("resources".to_string(), Value::Array(norm_res));
@@ -808,7 +872,13 @@ fn normalize_pam_manifest_doc(doc: &Value) -> Result<Map<String, Value>, KmError
         if let Some(arr) = raw_users.as_array() {
             let norm_users: Vec<Value> = arr
                 .iter()
-                .filter_map(|u| u.as_object().map(|m| Value::Object(normalize_pam_user(m))))
+                .filter_map(|u| {
+                    u.as_object().map(|m| {
+                        let mut um = normalize_pam_user(m);
+                        assign_folder_ref(&mut um, "users");
+                        Value::Object(um)
+                    })
+                })
                 .collect();
             data.insert("users".to_string(), Value::Array(norm_users));
         }
@@ -1358,6 +1428,7 @@ fn check_pam_live_collisions(live_records: &[LiveRecord]) -> Result<(), KmError>
 
 const PAM_DIFF_IGNORED_FIELDS: &[&str] = &[
     "uid_ref",
+    "type",
     "attachments",
     "scripts",
     "custom_fields",
@@ -1367,11 +1438,64 @@ const PAM_DIFF_IGNORED_FIELDS: &[&str] = &[
     "pam_configuration",
     "pam_configuration_uid_ref",
     "shared_folder",
+    "folder_uid_ref",
+    "subfolder_path",
     "users",
     "gateway",
     "gateway_uid_ref",
     "tunnel_settings",
+    "password_env_ref",
+    "password_ksm_ref",
+    "otp_env_ref",
+    "otp_ksm_ref",
+    "private_key_env_ref",
+    "private_key_ksm_ref",
+    "private_pem_key_env_ref",
+    "private_pem_key_ksm_ref",
 ];
+
+fn pam_ports_equivalent(live: Option<&Value>, desired: Option<&Value>) -> bool {
+    let norm = |v: Option<&Value>| -> Option<String> {
+        match v? {
+            Value::Null => None,
+            Value::Number(n) => Some(n.to_string()),
+            Value::String(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            other => Some(scalar_sort_string(other).trim().to_string()),
+        }
+    };
+    norm(live) == norm(desired)
+}
+
+fn pam_canonical_db_type(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" => "postgresql".to_string(),
+        "mssql" | "sqlserver" | "sql-server" | "ms-sql" => "mssql".to_string(),
+        "oracle" | "oracledb" => "oracle".to_string(),
+        "mongodb" | "mongo" => "mongodb".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn pam_canonical_dir_type(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ad" | "activedirectory" | "active_directory" | "active-directory" => {
+            "active_directory".to_string()
+        }
+        "ldap" | "openldap" | "open_ldap" | "open-ldap" => "openldap".to_string(),
+        "ipa" | "freeipa" | "free_ipa" | "free-ipa" => "freeipa".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn pam_case_insensitive_str_eq(live: Option<&Value>, desired: Option<&Value>) -> bool {
+    match (live.and_then(Value::as_str), desired.and_then(Value::as_str)) {
+        (Some(a), Some(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
+        _ => live == desired,
+    }
+}
 
 fn dict_overlay_matches(live: &Map<String, Value>, desired: &Map<String, Value>) -> bool {
     for (k, want) in desired {
@@ -1559,13 +1683,31 @@ fn pam_rbi_settings_equivalent(live_ps: Option<&Value>, desired_ps: Option<&Valu
                 k.as_str(),
                 "autofill_targets" | "allowed_url_patterns" | "allowed_resource_url_patterns"
             ) {
-                let norm_want = normalize_rbi_repeatable_list(want);
-                if got.is_none() && norm_want.as_ref().map(|v| !v.is_empty()).unwrap_or(false) {
-                    continue;
-                }
-                let norm_got = got.and_then(normalize_rbi_repeatable_list);
-                if norm_got != norm_want {
-                    return false;
+                let want_has_obj = k == "autofill_targets"
+                    && (want.is_object()
+                        || want
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(Value::is_object)));
+                if want_has_obj {
+                    let Some(g) = got else {
+                        continue;
+                    };
+                    let parsed_got = g
+                        .as_str()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+                    let cmp_got = parsed_got.as_ref().unwrap_or(g);
+                    if cmp_got != want {
+                        return false;
+                    }
+                } else {
+                    let norm_want = normalize_rbi_repeatable_list(want);
+                    if got.is_none() && norm_want.as_ref().map(|v| !v.is_empty()).unwrap_or(false) {
+                        continue;
+                    }
+                    let norm_got = got.and_then(normalize_rbi_repeatable_list);
+                    if norm_got != norm_want {
+                        return false;
+                    }
                 }
             } else if matches!(
                 k.as_str(),
@@ -1624,6 +1766,40 @@ fn compute_pam_diff_fields(
                     ) {
                         changed.push(key.clone());
                     }
+                } else if key == "port" {
+                    if !pam_ports_equivalent(live.payload.get(key), desired.get(key)) {
+                        changed.push(key.clone());
+                    }
+                } else if key == "operating_system" {
+                    if !pam_case_insensitive_str_eq(live.payload.get(key), desired.get(key)) {
+                        changed.push(key.clone());
+                    }
+                } else if key == "database_type" {
+                    let l = live
+                        .payload
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(pam_canonical_db_type);
+                    let d = desired
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(pam_canonical_db_type);
+                    if l != d {
+                        changed.push(key.clone());
+                    }
+                } else if key == "directory_type" {
+                    let l = live
+                        .payload
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(pam_canonical_dir_type);
+                    let d = desired
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(pam_canonical_dir_type);
+                    if l != d {
+                        changed.push(key.clone());
+                    }
                 } else if matches!(key.as_str(), "ssl_verification" | "workflow_settings")
                     && live.payload.get(key).filter(|v| !v.is_null()).is_none()
                 {
@@ -1645,9 +1821,29 @@ fn compute_pam_diff_fields(
                     changed.push(key.clone());
                 }
             }
-            "pamUser" => {
+            "pamUser" | "login" => {
                 if key == "rotation_scripts" {
                     continue;
+                } else if matches!(
+                    key.as_str(),
+                    "password" | "private_pem_key" | "private_key" | "otp"
+                ) {
+                    // Secret fields are write-only on live discovery; when the live payload omits
+                    // the secret on a record owned by this manifest, treat it as converged rather
+                    // than reporting perpetual Update drift.
+                    let trusted_missing = !live.payload.contains_key(key)
+                        && !uid_ref.is_empty()
+                        && live
+                            .marker
+                            .as_ref()
+                            .map(|m| {
+                                m.get("manager").and_then(Value::as_str) == Some(MANAGER_NAME)
+                                    && m.get("uid_ref").and_then(Value::as_str) == Some(uid_ref)
+                            })
+                            .unwrap_or(false);
+                    if !trusted_missing && live.payload.get(key) != desired.get(key) {
+                        changed.push(key.clone());
+                    }
                 } else if key == "saas_plugins" {
                     let empty_arr = Value::Array(Vec::new());
                     let ls = live
@@ -4985,5 +5181,428 @@ mod tests {
         assert_eq!(p_wf.changes[0].resource_type, "workflow_approver");
         assert_eq!(p_wf.changes[1].resource_type, "workflow_config");
         assert_eq!(p_wf.changes[0].keeper_uid.as_deref(), Some("pam.db"));
+    }
+
+    #[test]
+    fn r1_shared_folders_propagate_to_resources_and_users() {
+        let doc = json!({
+            "version": "1",
+            "name": "kcm-dual-sf",
+            "shared_folders": {
+                "resources": {
+                    "uid_ref": "SF_RES_UID",
+                    "name": "KCM Resources",
+                    "subfolder_path": "Prod/Servers"
+                },
+                "users": {
+                    "uid_ref": "SF_USR_UID",
+                    "name": "KCM Users"
+                }
+            },
+            "pam_configurations": [
+                {
+                    "uid_ref": "cfg.1",
+                    "mode": "reference_existing",
+                    "keeper_uid": "CFG_UID",
+                    "title": "Existing Config"
+                }
+            ],
+            "resources": [
+                {
+                    "uid_ref": "mach.1",
+                    "type": "pamMachine",
+                    "title": "App Server",
+                    "host": "10.0.0.10",
+                    "port": 22,
+                    "operating_system": "Linux",
+                    "pam_configuration_uid_ref": "cfg.1",
+                    "shared_folder": "resources",
+                    "users": [
+                        {
+                            "uid_ref": "usr.nested",
+                            "type": "pamUser",
+                            "title": "Nested Admin",
+                            "login": "admin"
+                        }
+                    ]
+                },
+                {
+                    "uid_ref": "rbi.1",
+                    "type": "pamRemoteBrowser",
+                    "title": "Console",
+                    "url": "https://console.internal",
+                    "pam_configuration_uid_ref": "cfg.1",
+                    "subfolder_path": "Web/Consoles"
+                }
+            ],
+            "users": [
+                {
+                    "uid_ref": "usr.top",
+                    "type": "pamUser",
+                    "title": "Top Admin",
+                    "login": "root"
+                }
+            ]
+        });
+
+        let plan = compute_slice3_family_plan(
+            "pam-environment.v1",
+            &doc,
+            &Value::Null,
+            "kcm-dual-sf",
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+
+        let by_ref: HashMap<&str, &Change> = plan
+            .changes
+            .iter()
+            .filter_map(|c| c.uid_ref.as_deref().map(|u| (u, c)))
+            .collect();
+
+        assert_eq!(
+            by_ref["mach.1"].after.get("folder_uid_ref").and_then(Value::as_str),
+            Some("SF_RES_UID")
+        );
+        assert_eq!(
+            by_ref["mach.1"].after.get("subfolder_path").and_then(Value::as_str),
+            Some("Prod/Servers")
+        );
+        assert_eq!(
+            by_ref["rbi.1"].after.get("folder_uid_ref").and_then(Value::as_str),
+            Some("SF_RES_UID")
+        );
+        assert_eq!(
+            by_ref["rbi.1"].after.get("subfolder_path").and_then(Value::as_str),
+            Some("Web/Consoles")
+        );
+        assert_eq!(
+            by_ref["usr.top"].after.get("folder_uid_ref").and_then(Value::as_str),
+            Some("SF_USR_UID")
+        );
+        assert_eq!(
+            by_ref["usr.nested"]
+                .after
+                .get("folder_uid_ref")
+                .and_then(Value::as_str),
+            Some("SF_USR_UID")
+        );
+    }
+
+    #[test]
+    fn r4_clean_replan_converges_to_zero_changes_with_live_payload_shape() {
+        let doc = json!({
+            "version": "1",
+            "name": "kcm-converge",
+            "shared_folders": {
+                "resources": { "uid_ref": "SF_RES", "name": "Resources" },
+                "users": { "uid_ref": "SF_USR", "name": "Users" }
+            },
+            "pam_configurations": [
+                {
+                    "uid_ref": "cfg.1",
+                    "mode": "reference_existing",
+                    "keeper_uid": "CFG_1",
+                    "title": "GW1 Config"
+                }
+            ],
+            "resources": [
+                {
+                    "uid_ref": "mach.1",
+                    "type": "pamMachine",
+                    "title": "Linux Host",
+                    "host": "10.16.0.10",
+                    "port": "22",
+                    "operating_system": "Linux",
+                    "pam_configuration_uid_ref": "cfg.1",
+                    "shared_folder": "resources",
+                    "pam_settings": {
+                        "connection": {
+                            "protocol": "ssh",
+                            "port": 22,
+                            "launch_credentials_uid_ref": "usr.1"
+                        },
+                        "options": { "connections": "on" }
+                    }
+                },
+                {
+                    "uid_ref": "db.1",
+                    "type": "pamDatabase",
+                    "title": "Prod PG",
+                    "database_type": "Postgres",
+                    "host": "10.16.0.20",
+                    "port": 5432,
+                    "pam_configuration_uid_ref": "cfg.1",
+                    "shared_folder": "resources"
+                },
+                {
+                    "uid_ref": "rbi.1",
+                    "type": "pamRemoteBrowser",
+                    "title": "Admin Portal",
+                    "url": "https://portal.example.com",
+                    "pam_configuration_uid_ref": "cfg.1",
+                    "shared_folder": "resources",
+                    "pam_settings": {
+                        "connection": {
+                            "protocol": "http",
+                            "autofill_credentials_uid_ref": "usr.1",
+                            "allowed_url_patterns": ["https://portal.example.com/*"]
+                        }
+                    }
+                }
+            ],
+            "users": [
+                {
+                    "uid_ref": "usr.1",
+                    "type": "pamUser",
+                    "title": "SSH Admin",
+                    "login": "ec2-user",
+                    "private_pem_key": "-----BEGIN RSA PRIVATE KEY-----\nTEST\n-----END RSA PRIVATE KEY-----",
+                    "password_env_ref": "PAM_ADMIN_PW"
+                }
+            ]
+        });
+
+        // Simulate exact output of `extract_pam_live_payload` (no `type`, no `folder_uid_ref`,
+        // lowercase `operating_system`, integer `port`, canonical `database_type`, write-only secrets omitted).
+        let live = json!([
+            {
+                "keeper_uid": "K_MACH",
+                "title": "Linux Host",
+                "resource_type": "pamMachine",
+                "folder_uid": "SF_RES",
+                "payload": {
+                    "title": "Linux Host",
+                    "host": "10.16.0.10",
+                    "port": 22,
+                    "operating_system": "linux"
+                },
+                "marker": {
+                    "manager": MANAGER_NAME,
+                    "version": MARKER_VERSION,
+                    "manifest": "kcm-converge",
+                    "uid_ref": "mach.1"
+                }
+            },
+            {
+                "keeper_uid": "K_DB",
+                "title": "Prod PG",
+                "resource_type": "pamDatabase",
+                "folder_uid": "SF_RES",
+                "payload": {
+                    "title": "Prod PG",
+                    "host": "10.16.0.20",
+                    "port": 5432,
+                    "database_type": "postgresql"
+                },
+                "marker": {
+                    "manager": MANAGER_NAME,
+                    "version": MARKER_VERSION,
+                    "manifest": "kcm-converge",
+                    "uid_ref": "db.1"
+                }
+            },
+            {
+                "keeper_uid": "K_RBI",
+                "title": "Admin Portal",
+                "resource_type": "pamRemoteBrowser",
+                "folder_uid": "SF_RES",
+                "payload": {
+                    "title": "Admin Portal",
+                    "url": "https://portal.example.com"
+                },
+                "marker": {
+                    "manager": MANAGER_NAME,
+                    "version": MARKER_VERSION,
+                    "manifest": "kcm-converge",
+                    "uid_ref": "rbi.1"
+                }
+            },
+            {
+                "keeper_uid": "K_USR",
+                "title": "SSH Admin",
+                "resource_type": "pamUser",
+                "folder_uid": "SF_USR",
+                "payload": {
+                    "title": "SSH Admin",
+                    "login": "ec2-user"
+                },
+                "marker": {
+                    "manager": MANAGER_NAME,
+                    "version": MARKER_VERSION,
+                    "manifest": "kcm-converge",
+                    "uid_ref": "usr.1"
+                }
+            }
+        ]);
+
+        let plan = compute_slice3_family_plan(
+            "pam-environment.v1",
+            &doc,
+            &live,
+            "kcm-converge",
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(plan.creates().len(), 0);
+        assert_eq!(
+            plan.updates().len(),
+            0,
+            "expected zero Update drift on clean re-plan, got: {:?}",
+            plan.updates()
+        );
+        assert_eq!(plan.deletes().len(), 0);
+        assert_eq!(plan.conflicts().len(), 0);
+        assert_eq!(plan.noops().len(), 4);
+    }
+
+    #[test]
+    fn dogfood_regression_schema_and_rbi_autofill_object_array_preserved() {
+        let doc = json!({
+            "version": "1",
+            "name": "dogfood-schema-regression",
+            "shared_folders": {
+                "resources": {
+                    "uid_ref": "SF_RES",
+                    "keeper_uid": "SF_RES",
+                    "subfolder_path": "Prod",
+                    "name": "Resources"
+                },
+                "users": {
+                    "uid_ref": "SF_USR",
+                    "keeper_uid": "SF_USR",
+                    "name": "Users"
+                }
+            },
+            "users": [
+                {
+                    "uid_ref": "usr-ssh",
+                    "type": "pamUser",
+                    "title": "SSH User",
+                    "login": "ec2-user",
+                    "private_key_ksm_ref": "gDt2MLPLux67D7Hmm7Gypg",
+                    "shared_folder": "users",
+                    "subfolder_path": "Linux/Rocky"
+                }
+            ],
+            "resources": [
+                {
+                    "uid_ref": "rbi-web",
+                    "type": "pamRemoteBrowser",
+                    "title": "Web Admin",
+                    "url": "http://10.16.10.8:8888/admin",
+                    "shared_folder": "resources",
+                    "subfolder_path": "Web/Admin",
+                    "pam_settings": {
+                        "options": { "remote_browser_isolation": "on" },
+                        "connection": {
+                            "protocol": "http",
+                            "autofill_credentials_uid_ref": "usr-ssh",
+                            "autofill_targets": [
+                                { "page": "10.16.10.8:8888", "password-field": "#pw" }
+                            ],
+                            "allowed_url_patterns": ["http://10.16.10.8:8888/*"],
+                            "allow_url_manipulation": true,
+                            "ignore_server_cert": true
+                        }
+                    }
+                }
+            ]
+        });
+
+        // Bug #1: schema must accept subfolder_path, shared_folder, private_key_ksm_ref,
+        // shared_folder_block.keeper_uid, and object-array autofill_targets.
+        km_schema::validate_manifest_document(&doc)
+            .expect("dogfood PAM manifest must pass pam-environment.v1 JSON schema");
+
+        // Bug #9: normalize_pam_manifest_doc must NOT strip object-array `autofill_targets`.
+        let norm = normalize_pam_manifest_doc(&doc).expect("normalize_pam_manifest_doc should succeed");
+        let af = norm["resources"][0]["pam_settings"]["connection"]["autofill_targets"]
+            .as_array()
+            .expect("autofill_targets must remain an array after normalization");
+        assert_eq!(af.len(), 1);
+        assert_eq!(af[0]["password-field"], json!("#pw"));
+    }
+
+    #[test]
+    fn security_review_login_record_write_only_secrets_and_rbi_autofill_object_diff() {
+        let doc = json!({
+            "version": "1",
+            "name": "login-converge",
+            "users": [
+                {
+                    "uid_ref": "web.login",
+                    "type": "login",
+                    "title": "Portal Login",
+                    "login": "portal-admin",
+                    "password": "initial-secret-not-echoed",
+                    "otp": "otpauth://totp/Portal?secret=JBSWY3DPEHPK3PXP"
+                }
+            ]
+        });
+        let live = json!([
+            {
+                "keeper_uid": "K_LOGIN_1",
+                "title": "Portal Login",
+                "resource_type": "login",
+                "payload": {
+                    "title": "Portal Login",
+                    "login": "portal-admin"
+                },
+                "marker": {
+                    "manager": MANAGER_NAME,
+                    "version": MARKER_VERSION,
+                    "manifest": "login-converge",
+                    "uid_ref": "web.login"
+                }
+            }
+        ]);
+        let plan = compute_slice3_family_plan(
+            "pam-environment.v1",
+            &doc,
+            &live,
+            "login-converge",
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.creates().len(), 0);
+        assert_eq!(plan.updates().len(), 0, "login write-only secrets must not cause drift");
+        assert_eq!(plan.noops().len(), 1);
+
+        // Object-array autofill_targets must detect actual diffs and match equivalent JSON strings.
+        let desired_rbi = json!({
+            "connection": {
+                "autofill_targets": [
+                    { "page": "https://app.internal/login", "password-field": "#pw" }
+                ]
+            }
+        });
+        let live_same_str = json!({
+            "connection": {
+                "autofill_targets": "[{\"page\":\"https://app.internal/login\",\"password-field\":\"#pw\"}]"
+            }
+        });
+        let live_changed = json!({
+            "connection": {
+                "autofill_targets": [
+                    { "page": "https://app.internal/login", "password-field": "#new-pw" }
+                ]
+            }
+        });
+        assert!(pam_rbi_settings_equivalent(
+            Some(&live_same_str),
+            Some(&desired_rbi)
+        ));
+        assert!(!pam_rbi_settings_equivalent(
+            Some(&live_changed),
+            Some(&desired_rbi)
+        ));
     }
 }
