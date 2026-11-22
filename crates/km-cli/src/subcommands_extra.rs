@@ -4789,6 +4789,39 @@ fn posix_single_quote(val: &str) -> String {
     format!("'{}'", val.replace('\'', "'\\''"))
 }
 
+fn is_denylisted_run_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("DYLD_")
+        || matches!(
+            upper.as_str(),
+            "LD_PRELOAD"
+                | "LD_LIBRARY_PATH"
+                | "LD_AUDIT"
+                | "PATH"
+                | "IFS"
+                | "BASH_ENV"
+                | "ENV"
+                | "PYTHONPATH"
+                | "PYTHONSTARTUP"
+                | "NODE_OPTIONS"
+                | "PERL5OPT"
+                | "RUBYOPT"
+        )
+}
+
+fn denylisted_run_env_error(env_key: &str, record_desc: &str) -> KmError {
+    let upper = env_key.to_ascii_uppercase();
+    if upper == env_key {
+        KmError::manifest(format!(
+            "refusing to inject dangerous environment variable '{upper}' derived from record ({record_desc})"
+        ))
+    } else {
+        KmError::manifest(format!(
+            "refusing to inject dangerous environment variable '{upper}' ('{env_key}') derived from record ({record_desc})"
+        ))
+    }
+}
+
 fn describe_env_record(rec: &Value) -> String {
     let uid_opt = rec.get("uid_ref").and_then(Value::as_str);
     let title_opt = rec.get("title").and_then(Value::as_str);
@@ -5192,6 +5225,9 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
                     Ok(v) => v,
                     Err(e) => return emit_err(&e),
                 };
+                if is_denylisted_run_env_key(&env_key) {
+                    return emit_err(&denylisted_run_env_error(&env_key, &record_desc));
+                }
                 if let Err(e) = validate_record_no_embedded_nul(rec, &env_key, &record_desc) {
                     return emit_err(&e);
                 }
@@ -5267,6 +5303,9 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
             {
                 Ok(pairs) => {
                     for (k, v) in pairs {
+                        if is_denylisted_run_env_key(&k) {
+                            return emit_err(&denylisted_run_env_error(&k, "manifest-record"));
+                        }
                         if v != REDACTED_SENTINEL {
                             injected_env.insert(k, v);
                         }
@@ -5283,6 +5322,9 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
         match resolve_manifest_secrets_for_env(doc, provider, kpr_cfg, None).await {
             Ok(pairs) => {
                 for (k, v) in pairs {
+                    if is_denylisted_run_env_key(&k) {
+                        return emit_err(&denylisted_run_env_error(&k, "manifest-record"));
+                    }
                     if v != REDACTED_SENTINEL {
                         injected_env.insert(k, v);
                     }
