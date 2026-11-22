@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use km_core::{
-    ApplyCheckpoint, ApplyOutcome, Change, ChangeKind, LiveRecord, MANAGER_NAME,
+    ApplyCheckpoint, ApplyOutcome, Change, ChangeKind, LiveRecord,
     MARKER_FIELD_LABEL, Plan, encode_marker, serialize_marker, stable_uid, utc_timestamp,
 };
 use km_schema::{KSM_FAMILY, KmError, VAULT_FAMILY, normalize_vault_record_type};
@@ -120,7 +120,11 @@ impl MockProvider {
             let Some(existing_marker) = live.marker.as_ref() else {
                 continue;
             };
-            if existing_marker.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+            if !existing_marker
+                .get("manager")
+                .and_then(Value::as_str)
+                .is_some_and(km_core::is_supported_marker_manager_name)
+            {
                 continue;
             }
             let mut merged = existing_marker.clone();
@@ -144,7 +148,11 @@ impl MockProvider {
             live.marker = Some(merged);
         }
         for (_, marker) in self.ksm_markers.iter_mut() {
-            if marker.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+            if !marker
+                .get("manager")
+                .and_then(Value::as_str)
+                .is_some_and(km_core::is_supported_marker_manager_name)
+            {
                 continue;
             }
             marker.insert("manifest".to_string(), Value::String(manifest_name.to_string()));

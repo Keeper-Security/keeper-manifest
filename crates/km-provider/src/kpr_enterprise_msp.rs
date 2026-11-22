@@ -575,7 +575,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         } else if let Some((u, _)) = sidecar.get_marker(&format!("node:{}", n.node_id)) {
             u
         } else {
-            n.node_id.to_string()
+            format!("node.{}", n.node_id)
         };
         node_ref_by_id.insert(n.node_id, uref);
     }
@@ -590,7 +590,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                     .get_marker(&format!("user:{}", u.enterprise_user_id))
                     .map(|(r, _)| r)
             })
-            .unwrap_or_else(|| u.username.clone());
+            .unwrap_or_else(|| format!("user.{}", u.enterprise_user_id));
         user_ref_by_email.insert(u.username.to_lowercase(), uref);
     }
 
@@ -604,7 +604,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                     .get_marker(&format!("team:{}", t.team_uid))
                     .map(|(r, _)| r)
             })
-            .unwrap_or_else(|| t.team_uid.clone());
+            .unwrap_or_else(|| format!("team.{}", t.team_uid));
         team_ref_by_name.insert(t.name.to_lowercase(), tref.clone());
         team_ref_by_name.insert(t.team_uid.to_lowercase(), tref);
     }
@@ -619,7 +619,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                     .get_marker(&format!("role:{}", r.role_id))
                     .map(|(r, _)| r)
             })
-            .unwrap_or_else(|| r.role_id.to_string());
+            .unwrap_or_else(|| format!("role.{}", r.role_id));
         role_ref_by_name.insert(r.display_name.to_lowercase(), rref.clone());
         role_ref_by_name.insert(r.role_id.to_string(), rref);
     }
@@ -921,8 +921,14 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                 );
             }
 
+            let mut unmatched_enfs = Map::new();
             for enf in &detail.enforcements {
                 let ekey_lc = enf.enforcement_type.to_lowercase();
+                let val = if enf.value.is_empty() {
+                    json!(true)
+                } else {
+                    json!(enf.value)
+                };
                 if let Some(e_uid_ref) = declared_enf_keys
                     .get(&(uref.to_lowercase(), ekey_lc.clone()))
                     .or_else(|| {
@@ -934,10 +940,22 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                         "uid_ref": e_uid_ref,
                         "role_uid_ref": format!("keeper-enterprise:roles:{uref}"),
                         "key": enf.enforcement_type,
-                        "value": if enf.value.is_empty() { json!(true) } else { json!(enf.value) },
+                        "value": val,
                         "manager": MANAGER_NAME,
                     }));
+                } else {
+                    unmatched_enfs.insert(enf.enforcement_type.clone(), val);
                 }
+            }
+            // MSP-05 parity with Python: surface unmanaged live role enforcements
+            // as an `enforcement.<role_uid_ref>` entry so Python/Rust skip parity matches.
+            if !unmatched_enfs.is_empty() {
+                enforcements_out.push(json!({
+                    "uid_ref": format!("enforcement.{uref}"),
+                    "role_uid_ref": format!("keeper-enterprise:roles:{uref}"),
+                    "enforcements": Value::Object(unmatched_enfs),
+                    "unmanaged_live": true,
+                }));
             }
         }
         let is_system_role = matches!(
@@ -4416,7 +4434,7 @@ fn record_has_km_marker(rec: &Record) -> bool {
                 .and_then(|m| {
                     m.get("manager")
                         .and_then(Value::as_str)
-                        .map(|s| s == MANAGER_NAME)
+                        .map(km_core::is_supported_marker_manager_name)
                 })
                 .unwrap_or(false)
         } else {
@@ -5120,7 +5138,11 @@ async fn read_bootstrap_stash_index(
             }
         });
         let Some(m) = marker else { continue };
-        if m.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+        if !m
+            .get("manager")
+            .and_then(Value::as_str)
+            .is_some_and(km_core::is_supported_marker_manager_name)
+        {
             continue;
         }
         if m.get("resource_type").and_then(Value::as_str) != Some(BOOTSTRAP_STASH_RTYPE) {

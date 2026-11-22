@@ -2058,7 +2058,11 @@ mod tests {
 impl MockFamilyStore {
     pub fn restamp_managed_manifest_name(&mut self, manifest_name: &str, now: &str) {
         for (_, marker) in self.ksm_markers.iter_mut() {
-            if marker.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+            if !marker
+                .get("manager")
+                .and_then(Value::as_str)
+                .is_some_and(km_core::is_supported_marker_manager_name)
+            {
                 continue;
             }
             marker.insert("manifest".to_string(), Value::String(manifest_name.to_string()));

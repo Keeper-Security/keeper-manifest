@@ -17,8 +17,9 @@ use keeper_sdk::{
 use serde_json::{Map, Value, json};
 
 use km_core::{
-    ApplyOutcome, Change, ChangeKind, MANAGER_NAME, MARKER_FIELD_LABEL, Plan, decode_marker,
-    encode_marker, redact_str, serialize_marker, stable_uid, utc_timestamp,
+    ApplyOutcome, Change, ChangeKind, MANAGER_NAME, MARKER_FIELD_LABEL, MARKER_VERSION, Plan,
+    decode_marker, encode_marker, is_supported_marker_manager_name, redact_str, serialize_marker,
+    stable_uid, utc_timestamp,
 };
 use km_schema::{KmError, commander_vault_record_type};
 
@@ -33,6 +34,17 @@ const SLICE1_FAMILIES: &[&str] = &[
 ];
 
 const SHARING_SIDECAR_PREFIX: &str = "__km_sharing_state:";
+const SHARING_MARKER_TITLE_PREFIX: &str = "Keeper Manifest sharing marker";
+const SHARING_PAYLOAD_FIELD_LABEL: &str = "keeper_declarative_payload";
+const SHARING_DEFAULT_MANIFEST_NAME: &str = "vault-sharing";
+const SHARING_PROJECT_FOLDER_ENV: &str = "KEEPER_MANIFEST_PROJECT_FOLDER_NAME";
+const SHARING_DEFAULT_PROJECT_FOLDER: &str = "keeper-manifest";
+const SHARING_RESOURCE_TYPES: &[&str] = &[
+    "sharing_folder",
+    "sharing_shared_folder",
+    "sharing_record_share",
+    "sharing_share_folder",
+];
 
 /// Discover live Keeper state for any of the 7 Slice 1 manifest families.
 /// Returns `Ok(None)` when `family` does not belong to Slice 1.
@@ -387,6 +399,665 @@ fn strip_sharing_ref(raw: &str) -> &str {
 // Family 1: `keeper-vault-sharing.v1`
 // ============================================================================
 
+fn explicit_sharing_manifest_name(doc: &Value) -> Option<&str> {
+    doc.as_object()
+        .and_then(|o| non_empty_str(o, "name"))
+        .or_else(|| {
+            doc.get("metadata")
+                .and_then(Value::as_object)
+                .and_then(|m| non_empty_str(m, "name"))
+        })
+}
+
+fn sharing_marker_manifest_name<'a>(doc: &'a Value, fallback_manifest_name: &'a str) -> &'a str {
+    explicit_sharing_manifest_name(doc)
+        .or_else(|| {
+            let trimmed = fallback_manifest_name.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+        .unwrap_or(SHARING_DEFAULT_MANIFEST_NAME)
+}
+
+fn sharing_accepted_manifest_names(doc: &Value, manifest_name: &str) -> Vec<String> {
+    if let Some(explicit) = explicit_sharing_manifest_name(doc) {
+        return vec![explicit.to_string()];
+    }
+    let mut out = Vec::new();
+    let trimmed = manifest_name.trim();
+    if !trimmed.is_empty() {
+        out.push(trimmed.to_string());
+    }
+    if !out.iter().any(|m| m == SHARING_DEFAULT_MANIFEST_NAME) {
+        out.push(SHARING_DEFAULT_MANIFEST_NAME.to_string());
+    }
+    out
+}
+
+fn sharing_project_folder_name() -> String {
+    std::env::var(SHARING_PROJECT_FOLDER_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| SHARING_DEFAULT_PROJECT_FOLDER.to_string())
+}
+
+fn find_sharing_project_folder_uid(folders: &[Folder], sf_uids: &HashSet<&str>) -> Option<String> {
+    let target = sharing_project_folder_name();
+    folders
+        .iter()
+        .find(|f| {
+            !sf_uids.contains(f.uid.as_str())
+                && f.parent_uid.is_none()
+                && f.name.trim() == target
+        })
+        .map(|f| f.uid.clone())
+}
+
+fn extract_sharing_payload_from_sdk_record(rec: &Record) -> Option<Map<String, Value>> {
+    for cf in &rec.custom_fields {
+        if cf.label.trim().eq_ignore_ascii_case(SHARING_PAYLOAD_FIELD_LABEL)
+            || cf
+                .field_type
+                .trim()
+                .eq_ignore_ascii_case(SHARING_PAYLOAD_FIELD_LABEL)
+        {
+            if let Some(raw) = cf.first_value_str() {
+                if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw.trim()) {
+                    return Some(obj);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_sharing_marker_record_marker(marker: &Map<String, Value>) -> bool {
+    marker
+        .get("resource_type")
+        .and_then(Value::as_str)
+        .is_some_and(|rt| SHARING_RESOURCE_TYPES.contains(&rt))
+}
+
+fn sharing_marker_record_in_scope(
+    rec: &Record,
+    folder_uid: Option<&str>,
+    project_folder_uid: Option<&str>,
+) -> bool {
+    match folder_uid {
+        None => true,
+        Some(target) => {
+            record_in_scope(rec, Some(target))
+                || project_folder_uid.is_some_and(|pf| record_in_scope(rec, Some(pf)))
+        }
+    }
+}
+
+fn serialize_sorted_json_map(map: &Map<String, Value>) -> String {
+    let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+    serde_json::to_string(&sorted).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[derive(Debug, Clone, Default)]
+struct SharingOwnershipIndex {
+    legacy_sidecars: Vec<(String, SidecarState, bool)>,
+    entries: HashMap<String, (String, Map<String, Value>)>,
+    marker_records_by_key: HashMap<String, Vec<String>>,
+    marker_records_by_uid_ref: HashMap<(String, String), Vec<String>>,
+}
+
+impl SharingOwnershipIndex {
+    fn build(
+        records: &[Record],
+        folders: &[Folder],
+        sf_uids: &HashSet<&str>,
+        sf_name_by_uid: &HashMap<String, String>,
+        folder_uid: Option<&str>,
+        doc: &Value,
+        manifest_name: &str,
+        rec_uid_by_ref: &HashMap<String, String>,
+    ) -> Self {
+        let mut idx = Self::default();
+        let accepted = sharing_accepted_manifest_names(doc, manifest_name);
+        let accepted_set: HashSet<&str> = accepted.iter().map(String::as_str).collect();
+
+        // 1. Load any legacy RS SidecarState records (`__km_sharing_state:<manifest>`)
+        for mf in &accepted {
+            let title = format!("{SHARING_SIDECAR_PREFIX}{mf}");
+            let sc = SidecarState::from_records(records, folder_uid, &title);
+            if sc.record_uid.is_some() {
+                for (k, m) in &sc.entries {
+                    if let Some(uref) = non_empty_str(m, "uid_ref") {
+                        idx.entries
+                            .entry(k.clone())
+                            .or_insert_with(|| (uref.to_string(), m.clone()));
+                    }
+                }
+                idx.legacy_sidecars.push((title, sc, false));
+            }
+        }
+
+        // Lookup tables for fallback resolution when payload omits keeper_uid
+        let folder_paths = compute_folder_paths(folders);
+        let mut folder_uid_by_path: HashMap<String, String> = HashMap::new();
+        for f in folders {
+            if sf_uids.contains(f.uid.as_str()) {
+                continue;
+            }
+            if let Some(p) = folder_paths.get(&f.uid) {
+                folder_uid_by_path.insert(normalize_sharing_path(p), f.uid.clone());
+            }
+        }
+        let mut sf_uid_by_norm_name: HashMap<String, String> = HashMap::new();
+        for (uid, name) in sf_name_by_uid {
+            sf_uid_by_norm_name.insert(normalize_sharing_path(name), uid.clone());
+        }
+
+        let project_folder_uid = find_sharing_project_folder_uid(folders, sf_uids);
+
+        // 2. Discover Python / cross-runtime per-resource sharing marker records
+        //    ("Keeper Manifest sharing marker: <manifest>: <uid_ref>")
+        let mut parsed_markers: Vec<(&Record, String, String, Map<String, Value>, Map<String, Value>)> =
+            Vec::new();
+        for rec in records {
+            if !sharing_marker_record_in_scope(rec, folder_uid, project_folder_uid.as_deref()) {
+                continue;
+            }
+            let Some(marker) = extract_marker_from_sdk_record(rec) else {
+                continue;
+            };
+            let Some(mgr) = non_empty_str(&marker, "manager") else {
+                continue;
+            };
+            if !is_supported_marker_manager_name(mgr) {
+                continue;
+            }
+            if let Some(ver) = marker.get("version").filter(|v| !v.is_null()) {
+                if ver.as_str() != Some(MARKER_VERSION) {
+                    continue;
+                }
+            }
+            let Some(rt) = non_empty_str(&marker, "resource_type") else {
+                continue;
+            };
+            if !SHARING_RESOURCE_TYPES.contains(&rt) {
+                continue;
+            }
+            let Some(mf) = non_empty_str(&marker, "manifest") else {
+                continue;
+            };
+            if !accepted_set.contains(mf) {
+                continue;
+            }
+            let Some(uid_ref) = non_empty_str(&marker, "uid_ref") else {
+                continue;
+            };
+            let payload = extract_sharing_payload_from_sdk_record(rec).unwrap_or_default();
+            parsed_markers.push((
+                rec,
+                rt.to_string(),
+                uid_ref.to_string(),
+                marker,
+                payload,
+            ));
+        }
+
+        // Pass A: folders & shared_folders (also populates sf_uid_by_ref for Pass B)
+        let mut sf_uid_by_ref: HashMap<String, String> = HashMap::new();
+        for (rec, rt, uid_ref, marker, payload) in &parsed_markers {
+            match rt.as_str() {
+                "sharing_folder" => {
+                    let kuid = non_empty_str(payload, "keeper_uid")
+                        .or_else(|| non_empty_str(payload, "folder_uid"))
+                        .map(ToOwned::to_owned)
+                        .or_else(|| {
+                            non_empty_str(payload, "path").and_then(|p| {
+                                folder_uid_by_path.get(&normalize_sharing_path(p)).cloned()
+                            })
+                        });
+                    idx.record_marker_uid_ref(rt, uid_ref, &rec.uid);
+                    if let Some(k) = kuid {
+                        let key = format!("folder:{k}");
+                        idx.insert_marker_entry(key, uid_ref.clone(), marker.clone(), &rec.uid);
+                    }
+                }
+                "sharing_shared_folder" => {
+                    let kuid = non_empty_str(payload, "keeper_uid")
+                        .or_else(|| non_empty_str(payload, "shared_folder_uid"))
+                        .or_else(|| non_empty_str(payload, "folder_uid"))
+                        .map(ToOwned::to_owned)
+                        .or_else(|| {
+                            non_empty_str(payload, "name")
+                                .or_else(|| non_empty_str(payload, "path"))
+                                .and_then(|p| {
+                                    sf_uid_by_norm_name.get(&normalize_sharing_path(p)).cloned()
+                                })
+                        });
+                    idx.record_marker_uid_ref(rt, uid_ref, &rec.uid);
+                    if let Some(k) = kuid {
+                        sf_uid_by_ref.insert(uid_ref.clone(), k.clone());
+                        sf_uid_by_ref.insert(
+                            format!("keeper-vault-sharing:shared_folders:{uid_ref}"),
+                            k.clone(),
+                        );
+                        let key = format!("sf:{k}");
+                        idx.insert_marker_entry(key, uid_ref.clone(), marker.clone(), &rec.uid);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Pass B: record shares & shared-folder ACLs
+        for (rec, rt, uid_ref, marker, payload) in &parsed_markers {
+            match rt.as_str() {
+                "sharing_record_share" => {
+                    idx.record_marker_uid_ref(rt, uid_ref, &rec.uid);
+                    let email = non_empty_str(payload, "user_email")
+                        .or_else(|| {
+                            payload
+                                .get("grantee")
+                                .and_then(Value::as_object)
+                                .and_then(|g| non_empty_str(g, "user_email"))
+                        })
+                        .map(|s| s.to_lowercase());
+                    let ruid = non_empty_str(payload, "record_uid")
+                        .map(ToOwned::to_owned)
+                        .or_else(|| {
+                            non_empty_str(payload, "record_uid_ref").and_then(|rref| {
+                                rec_uid_by_ref
+                                    .get(rref)
+                                    .or_else(|| rec_uid_by_ref.get(strip_sharing_ref(rref)))
+                                    .cloned()
+                            })
+                        })
+                        .or_else(|| {
+                            non_empty_str(payload, "keeper_uid").and_then(|k| {
+                                k.split_once('|').map(|(left, _)| left.to_string())
+                            })
+                        });
+                    if let (Some(r), Some(em)) = (ruid, email) {
+                        let key = format!("rec_share:{r}:{em}");
+                        idx.insert_marker_entry(key, uid_ref.clone(), marker.clone(), &rec.uid);
+                    }
+                }
+                "sharing_share_folder" => {
+                    idx.record_marker_uid_ref(rt, uid_ref, &rec.uid);
+                    let sf_uid = non_empty_str(payload, "shared_folder_uid")
+                        .map(ToOwned::to_owned)
+                        .or_else(|| {
+                            non_empty_str(payload, "shared_folder_uid_ref").and_then(|sref| {
+                                sf_uid_by_ref
+                                    .get(sref)
+                                    .or_else(|| sf_uid_by_ref.get(strip_sharing_ref(sref)))
+                                    .cloned()
+                            })
+                        })
+                        .or_else(|| {
+                            non_empty_str(payload, "keeper_uid").and_then(|k| {
+                                k.split_once('|').map(|(left, _)| left.to_string())
+                            })
+                        });
+                    if let Some(sfu) = sf_uid {
+                        let kind = non_empty_str(payload, "kind").unwrap_or("grantee");
+                        let key = if kind == "record" {
+                            non_empty_str(payload, "record_uid")
+                                .map(ToOwned::to_owned)
+                                .or_else(|| {
+                                    non_empty_str(payload, "record_uid_ref").and_then(|rref| {
+                                        rec_uid_by_ref
+                                            .get(rref)
+                                            .or_else(|| rec_uid_by_ref.get(strip_sharing_ref(rref)))
+                                            .cloned()
+                                    })
+                                })
+                                .map(|ruid| format!("sf_rec:{sfu}:{ruid}"))
+                        } else if let Some(em) = non_empty_str(payload, "user_email").or_else(|| {
+                            payload
+                                .get("grantee")
+                                .and_then(Value::as_object)
+                                .and_then(|g| non_empty_str(g, "user_email"))
+                        }) {
+                            Some(format!("sf_user:{sfu}:{}", em.to_lowercase()))
+                        } else {
+                            non_empty_str(payload, "team_uid_ref")
+                                .or_else(|| {
+                                    payload
+                                        .get("grantee")
+                                        .and_then(Value::as_object)
+                                        .and_then(|g| non_empty_str(g, "team_uid_ref"))
+                                })
+                                .map(|t| format!("sf_team:{sfu}:{t}"))
+                        };
+                        if let Some(k) = key {
+                            idx.insert_marker_entry(k, uid_ref.clone(), marker.clone(), &rec.uid);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        idx
+    }
+
+    fn record_marker_uid_ref(&mut self, resource_type: &str, uid_ref: &str, rec_uid: &str) {
+        let entry = self
+            .marker_records_by_uid_ref
+            .entry((resource_type.to_string(), uid_ref.to_string()))
+            .or_default();
+        if !entry.iter().any(|u| u == rec_uid) {
+            entry.push(rec_uid.to_string());
+        }
+    }
+
+    fn insert_marker_entry(
+        &mut self,
+        key: String,
+        uid_ref: String,
+        marker: Map<String, Value>,
+        rec_uid: &str,
+    ) {
+        self.entries.insert(key.clone(), (uid_ref, marker));
+        let list = self.marker_records_by_key.entry(key).or_default();
+        if !list.iter().any(|u| u == rec_uid) {
+            list.push(rec_uid.to_string());
+        }
+    }
+
+    fn get_marker(&self, key: &str) -> Option<(String, Map<String, Value>)> {
+        self.entries.get(key).cloned()
+    }
+
+    fn first_marker_record_uid(&self, key: &str, resource_type: &str, uid_ref: &str) -> Option<String> {
+        self.marker_records_by_key
+            .get(key)
+            .and_then(|v| v.first())
+            .or_else(|| {
+                self.marker_records_by_uid_ref
+                    .get(&(resource_type.to_string(), uid_ref.to_string()))
+                    .and_then(|v| v.first())
+            })
+            .cloned()
+    }
+
+    fn take_marker_record_uids(
+        &mut self,
+        key: &str,
+        resource_type: &str,
+        uid_ref: &str,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(uids) = self.marker_records_by_key.remove(key) {
+            for u in uids {
+                if !out.iter().any(|x| x == &u) {
+                    out.push(u);
+                }
+            }
+        }
+        if !uid_ref.is_empty() {
+            if let Some(uids) = self
+                .marker_records_by_uid_ref
+                .remove(&(resource_type.to_string(), uid_ref.to_string()))
+            {
+                for u in uids {
+                    if !out.iter().any(|x| x == &u) {
+                        out.push(u);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn remove_key(&mut self, key: &str) {
+        self.entries.remove(key);
+        for (_, sc, dirty) in &mut self.legacy_sidecars {
+            if sc.entries.contains_key(key) {
+                sc.remove(key);
+                *dirty = true;
+            }
+        }
+    }
+
+    async fn persist_legacy_sidecars(
+        &self,
+        keeper: &Keeper,
+        folder_uid: Option<&str>,
+        manifest_name: &str,
+    ) -> Result<(), KmError> {
+        for (title, sc, dirty) in &self.legacy_sidecars {
+            if *dirty {
+                sc.persist(keeper, folder_uid, title, manifest_name).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn ensure_sharing_marker_folder(
+    keeper: &Keeper,
+    folder_uid: Option<&str>,
+    cached: &mut Option<String>,
+    folders: &[Folder],
+    sf_uids: &HashSet<&str>,
+) -> Result<Option<String>, KmError> {
+    if let Some(u) = folder_uid.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(Some(u.to_string()));
+    }
+    if let Some(ref existing) = *cached {
+        return Ok(Some(existing.clone()));
+    }
+    if let Some(found) = find_sharing_project_folder_uid(folders, sf_uids) {
+        *cached = Some(found.clone());
+        return Ok(Some(found));
+    }
+    let proj_name = sharing_project_folder_name();
+    let created = keeper
+        .vault()
+        .folders()
+        .create()
+        .name(&proj_name)
+        .save()
+        .await
+        .map_err(sdk_to_km_error)?;
+    *cached = Some(created.uid.clone());
+    Ok(Some(created.uid))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert_py_sharing_marker_record(
+    keeper: &Keeper,
+    ownership: &mut SharingOwnershipIndex,
+    marker_folder_uid: Option<&str>,
+    key: String,
+    uid_ref: &str,
+    marker_manifest: &str,
+    resource_type: &str,
+    parent_uid_ref: Option<&str>,
+    mut payload: Map<String, Value>,
+) -> Result<(), KmError> {
+    payload.remove("marker");
+    payload.remove("_sidecar_uid");
+    payload.insert("uid_ref".into(), Value::String(uid_ref.to_string()));
+    payload.insert(
+        "resource_type".into(),
+        Value::String(resource_type.to_string()),
+    );
+
+    let mut marker = encode_marker(uid_ref, marker_manifest, resource_type, None);
+    if let Some(p) = parent_uid_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        marker.insert("parent_uid_ref".into(), Value::String(p.to_string()));
+    }
+    let marker_val = Value::String(serialize_marker(&marker));
+    let payload_val = Value::String(serialize_sorted_json_map(&payload));
+    let title = format!("{SHARING_MARKER_TITLE_PREFIX}: {marker_manifest}: {uid_ref}");
+
+    let rec_uid = if let Some(existing_uid) =
+        ownership.first_marker_record_uid(&key, resource_type, uid_ref)
+    {
+        keeper
+            .vault()
+            .records()
+            .update(&existing_uid)
+            .title(&title)
+            .set_custom_field_value("text", MARKER_FIELD_LABEL, marker_val)
+            .set_custom_field_value("text", SHARING_PAYLOAD_FIELD_LABEL, payload_val)
+            .save()
+            .await
+            .map_err(sdk_to_km_error)?;
+        existing_uid
+    } else {
+        let mut rb = keeper
+            .vault()
+            .records()
+            .create()
+            .title(&title)
+            .record_type("login")
+            .set_field("login", Value::String("keeper-manifest-sharing-marker".into()))
+            .set_custom_field_value("text", MARKER_FIELD_LABEL, marker_val)
+            .set_custom_field_value("text", SHARING_PAYLOAD_FIELD_LABEL, payload_val);
+        if let Some(mf) = marker_folder_uid.map(str::trim).filter(|s| !s.is_empty()) {
+            rb = rb.folder(mf);
+        }
+        let created = rb.save().await.map_err(sdk_to_km_error)?;
+        created.uid
+    };
+
+    ownership.remove_key(&key);
+    ownership.record_marker_uid_ref(resource_type, uid_ref, &rec_uid);
+    ownership.insert_marker_entry(key, uid_ref.to_string(), marker, &rec_uid);
+    Ok(())
+}
+
+async fn delete_py_sharing_marker_records(
+    keeper: &Keeper,
+    ownership: &mut SharingOwnershipIndex,
+    key: &str,
+    resource_type: &str,
+    uid_ref: &str,
+) -> Result<(), KmError> {
+    let rec_uids = ownership.take_marker_record_uids(key, resource_type, uid_ref);
+    for ruid in rec_uids {
+        if let Err(err) = keeper.vault().records().delete(&ruid).await {
+            let msg = err.to_string().to_ascii_lowercase();
+            if !msg.contains("not found") && !msg.contains("does not exist") {
+                return Err(sdk_to_km_error(err));
+            }
+        }
+    }
+    ownership.remove_key(key);
+    Ok(())
+}
+
+fn collect_desired_sharing_targets(
+    doc: &Value,
+) -> (
+    HashSet<String>,
+    HashSet<String>,
+    HashSet<(String, String)>,
+    HashSet<(String, String, String)>,
+) {
+    let mut folder_paths = HashSet::new();
+    if let Some(arr) = doc.get("folders").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.get("path").and_then(Value::as_str) {
+                folder_paths.insert(normalize_sharing_path(p));
+            }
+        }
+    }
+    let mut sf_names = HashSet::new();
+    if let Some(arr) = doc.get("shared_folders").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item
+                .get("name")
+                .or_else(|| item.get("path"))
+                .and_then(Value::as_str)
+            {
+                sf_names.insert(normalize_sharing_path(p));
+                sf_names.insert(normalize_sharing_path(&leaf_folder_name(p)));
+            }
+        }
+    }
+    let mut rec_shares = HashSet::new();
+    if let Some(arr) = doc.get("share_records").and_then(Value::as_array) {
+        for item in arr {
+            let rref = item
+                .get("record_uid_ref")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let email = item
+                .get("user_email")
+                .or_else(|| {
+                    item.get("grantee")
+                        .and_then(Value::as_object)
+                        .and_then(|g| g.get("user_email"))
+                })
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_lowercase())
+                .unwrap_or_default();
+            if !rref.is_empty() && !email.is_empty() {
+                rec_shares.insert((rref.to_string(), email.clone()));
+                rec_shares.insert((strip_sharing_ref(rref).to_string(), email));
+            }
+        }
+    }
+    let mut sf_acls = HashSet::new();
+    if let Some(arr) = doc.get("share_folders").and_then(Value::as_array) {
+        for item in arr {
+            let sref = item
+                .get("shared_folder_uid_ref")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("grantee");
+            let id = if kind == "record" {
+                item.get("record_uid_ref")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_string())
+            } else {
+                item.get("user_email")
+                    .or_else(|| {
+                        item.get("grantee")
+                            .and_then(Value::as_object)
+                            .and_then(|g| g.get("user_email"))
+                    })
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_lowercase())
+                    .or_else(|| {
+                        item.get("team_uid_ref")
+                            .or_else(|| {
+                                item.get("grantee")
+                                    .and_then(Value::as_object)
+                                    .and_then(|g| g.get("team_uid_ref"))
+                            })
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_string())
+                    })
+            };
+            if !sref.is_empty() {
+                if let Some(ident) = id.filter(|s| !s.is_empty()) {
+                    sf_acls.insert((sref.to_string(), kind.to_string(), ident.clone()));
+                    sf_acls.insert((
+                        strip_sharing_ref(sref).to_string(),
+                        kind.to_string(),
+                        ident,
+                    ));
+                }
+            }
+        }
+    }
+    (folder_paths, sf_names, rec_shares, sf_acls)
+}
+
 async fn discover_vault_sharing(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -394,17 +1065,19 @@ async fn discover_vault_sharing(
     manifest_name: &str,
 ) -> Result<Value, KmError> {
     let (records, folders, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
-    let eff_manifest_name = doc
-        .as_object()
-        .and_then(|o| non_empty_str(o, "name"))
-        .unwrap_or(manifest_name);
-    let sidecar_title = format!("{SHARING_SIDECAR_PREFIX}{eff_manifest_name}");
-    let sidecar = SidecarState::from_records(&records, folder_uid, &sidecar_title);
+    let eff_manifest_name = explicit_sharing_manifest_name(doc).unwrap_or(manifest_name);
 
     let mut rec_ref_by_uid: HashMap<String, String> = HashMap::new();
     let mut rec_uid_by_ref: HashMap<String, String> = HashMap::new();
     for rec in &records {
-        let uref = extract_marker_from_sdk_record(rec)
+        let marker = extract_marker_from_sdk_record(rec);
+        if marker
+            .as_ref()
+            .is_some_and(is_sharing_marker_record_marker)
+        {
+            continue;
+        }
+        let uref = marker
             .and_then(|m| m.get("uid_ref").and_then(Value::as_str).map(ToOwned::to_owned))
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| rec.uid.clone());
@@ -421,6 +1094,23 @@ async fn discover_vault_sharing(
         .await
         .map_err(sdk_to_km_error)?;
     let sf_uids: HashSet<&str> = sf_list.iter().map(|s| s.uid.as_str()).collect();
+    let sf_name_by_uid: HashMap<String, String> = sf_list
+        .iter()
+        .map(|s| (s.uid.clone(), s.name.clone()))
+        .collect();
+
+    let ownership = SharingOwnershipIndex::build(
+        &records,
+        &folders,
+        &sf_uids,
+        &sf_name_by_uid,
+        folder_uid,
+        doc,
+        eff_manifest_name,
+        &rec_uid_by_ref,
+    );
+    let (desired_folder_paths, desired_sf_names, desired_rec_shares, desired_sf_acls) =
+        collect_desired_sharing_targets(doc);
 
     let folder_paths = compute_folder_paths(&folders);
     let mut folder_ref_by_uid: HashMap<String, String> = HashMap::new();
@@ -428,7 +1118,7 @@ async fn discover_vault_sharing(
         if sf_uids.contains(f.uid.as_str()) {
             continue;
         }
-        if let Some((uref, _)) = sidecar.get_marker(&format!("folder:{}", f.uid)) {
+        if let Some((uref, _)) = ownership.get_marker(&format!("folder:{}", f.uid)) {
             folder_ref_by_uid.insert(f.uid.clone(), uref);
         }
     }
@@ -442,6 +1132,10 @@ async fn discover_vault_sharing(
             .get(&f.uid)
             .cloned()
             .unwrap_or_else(|| format!("/{}", f.name));
+        let marker_opt = ownership.get_marker(&format!("folder:{}", f.uid));
+        if marker_opt.is_none() && !desired_folder_paths.contains(&normalize_sharing_path(&path)) {
+            continue;
+        }
         let mut row = Map::new();
         row.insert("keeper_uid".into(), Value::String(f.uid.clone()));
         row.insert("path".into(), Value::String(path));
@@ -456,7 +1150,7 @@ async fn discover_vault_sharing(
                 );
             }
         }
-        if let Some((uref, marker)) = sidecar.get_marker(&format!("folder:{}", f.uid)) {
+        if let Some((uref, marker)) = marker_opt {
             row.insert("uid_ref".into(), Value::String(uref));
             row.insert("marker".into(), Value::Object(marker));
         }
@@ -468,75 +1162,104 @@ async fn discover_vault_sharing(
     let mut sf_owner_emails = Map::new();
 
     for sf_info in &sf_list {
+        let sf_marker = ownership.get_marker(&format!("sf:{}", sf_info.uid));
+        let norm_sf_name = normalize_sharing_path(&sf_info.name);
+        let sf_in_desired = desired_sf_names.contains(&norm_sf_name);
+        let has_tracked_acl_for_sf = ownership.entries.keys().any(|k| {
+            k.starts_with(&format!("sf_user:{}:", sf_info.uid))
+                || k.starts_with(&format!("sf_team:{}:", sf_info.uid))
+                || k.starts_with(&format!("sf_rec:{}:", sf_info.uid))
+        });
+        if sf_marker.is_none() && !sf_in_desired && !has_tracked_acl_for_sf && desired_sf_acls.is_empty() {
+            continue;
+        }
+
         let detail = keeper
             .vault()
             .shared_folders()
             .get(&sf_info.uid)
             .await
             .map_err(sdk_to_km_error)?;
-        let sf_marker = sidecar.get_marker(&format!("sf:{}", detail.uid));
         let sf_ref_leaf = sf_marker
             .as_ref()
             .map(|(u, _)| u.clone())
             .unwrap_or_else(|| detail.uid.clone());
         let sf_full_ref = format!("keeper-vault-sharing:shared_folders:{sf_ref_leaf}");
 
-        let declared_sf_path = doc
-            .get("shared_folders")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter().find_map(|it| {
-                    let obj = it.as_object()?;
-                    if non_empty_str(obj, "uid_ref") == Some(sf_ref_leaf.as_str()) {
-                        non_empty_str(obj, "path").map(ToOwned::to_owned)
-                    } else {
-                        None
-                    }
-                })
-            });
-        let sf_path = match declared_sf_path {
-            Some(ref p) if !p.starts_with('/') => detail.name.trim_start_matches('/').to_string(),
-            _ => format!("/{}", detail.name.trim_start_matches('/')),
-        };
+        if sf_marker.is_some() || sf_in_desired {
+            let declared_sf_path = doc
+                .get("shared_folders")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter().find_map(|it| {
+                        let obj = it.as_object()?;
+                        if non_empty_str(obj, "uid_ref") == Some(sf_ref_leaf.as_str())
+                            || non_empty_str(obj, "path")
+                                .or_else(|| non_empty_str(obj, "name"))
+                                .is_some_and(|p| normalize_sharing_path(p) == norm_sf_name)
+                        {
+                            non_empty_str(obj, "path")
+                                .or_else(|| non_empty_str(obj, "name"))
+                                .map(ToOwned::to_owned)
+                        } else {
+                            None
+                        }
+                    })
+                });
+            let sf_path = match declared_sf_path {
+                Some(ref p) if !p.starts_with('/') => detail.name.trim_start_matches('/').to_string(),
+                _ => format!("/{}", detail.name.trim_start_matches('/')),
+            };
 
-        let mut sf_row = Map::new();
-        sf_row.insert("keeper_uid".into(), Value::String(detail.uid.clone()));
-        sf_row.insert("path".into(), Value::String(sf_path));
-        sf_row.insert(
-            "default_manage_records".into(),
-            Value::Bool(detail.default_manage_records),
-        );
-        sf_row.insert(
-            "default_manage_users".into(),
-            Value::Bool(detail.default_manage_users),
-        );
-        sf_row.insert(
-            "default_can_edit".into(),
-            Value::Bool(detail.default_can_edit),
-        );
-        sf_row.insert(
-            "default_can_share".into(),
-            Value::Bool(detail.default_can_share),
-        );
-        if let Some((uref, marker)) = sf_marker {
-            sf_row.insert("uid_ref".into(), Value::String(uref));
-            sf_row.insert("marker".into(), Value::Object(marker));
+            let mut sf_row = Map::new();
+            sf_row.insert("keeper_uid".into(), Value::String(detail.uid.clone()));
+            sf_row.insert("path".into(), Value::String(sf_path));
+            sf_row.insert(
+                "default_manage_records".into(),
+                Value::Bool(detail.default_manage_records),
+            );
+            sf_row.insert(
+                "default_manage_users".into(),
+                Value::Bool(detail.default_manage_users),
+            );
+            sf_row.insert(
+                "default_can_edit".into(),
+                Value::Bool(detail.default_can_edit),
+            );
+            sf_row.insert(
+                "default_can_share".into(),
+                Value::Bool(detail.default_can_share),
+            );
+            if let Some((uref, marker)) = sf_marker {
+                sf_row.insert("uid_ref".into(), Value::String(uref));
+                sf_row.insert("marker".into(), Value::Object(marker));
+            }
+            live_shared_folders.push(Value::Object(sf_row));
         }
-        live_shared_folders.push(Value::Object(sf_row));
 
         for member in &detail.users {
             if member.username.trim().is_empty() {
                 continue;
             }
-            let key = format!("sf_user:{}:{}", detail.uid, member.username.to_lowercase());
+            let email_lower = member.username.to_lowercase();
+            let key = format!("sf_user:{}:{email_lower}", detail.uid);
+            let acl_marker = ownership.get_marker(&key);
+            let in_desired = desired_sf_acls.contains(&(
+                sf_full_ref.clone(),
+                "grantee".to_string(),
+                email_lower.clone(),
+            )) || desired_sf_acls.contains(&(
+                sf_ref_leaf.clone(),
+                "grantee".to_string(),
+                email_lower.clone(),
+            ));
+            if acl_marker.is_none() && !in_desired {
+                continue;
+            }
             let mut acl = Map::new();
             acl.insert(
                 "keeper_uid".into(),
-                Value::String(format!(
-                    "{}|user|{}",
-                    detail.uid,
-                    member.username.to_lowercase()
-                )),
+                Value::String(format!("{}|user|{email_lower}", detail.uid)),
             );
             acl.insert("kind".into(), Value::String("grantee".into()));
             acl.insert(
@@ -549,7 +1272,7 @@ async fn discover_vault_sharing(
             );
             acl.insert("manage_records".into(), Value::Bool(member.manage_records));
             acl.insert("manage_users".into(), Value::Bool(member.manage_users));
-            if let Some((uref, marker)) = sidecar.get_marker(&key) {
+            if let Some((uref, marker)) = acl_marker {
                 acl.insert("uid_ref".into(), Value::String(uref));
                 acl.insert("marker".into(), Value::Object(marker));
             }
@@ -561,6 +1284,19 @@ async fn discover_vault_sharing(
                 continue;
             }
             let key = format!("sf_team:{}:{}", detail.uid, team.team_uid);
+            let acl_marker = ownership.get_marker(&key);
+            let in_desired = desired_sf_acls.contains(&(
+                sf_full_ref.clone(),
+                "grantee".to_string(),
+                team.team_uid.clone(),
+            )) || desired_sf_acls.contains(&(
+                sf_ref_leaf.clone(),
+                "grantee".to_string(),
+                team.team_uid.clone(),
+            ));
+            if acl_marker.is_none() && !in_desired {
+                continue;
+            }
             let mut acl = Map::new();
             acl.insert(
                 "keeper_uid".into(),
@@ -577,7 +1313,7 @@ async fn discover_vault_sharing(
             );
             acl.insert("manage_records".into(), Value::Bool(team.manage_records));
             acl.insert("manage_users".into(), Value::Bool(team.manage_users));
-            if let Some((uref, marker)) = sidecar.get_marker(&key) {
+            if let Some((uref, marker)) = acl_marker {
                 acl.insert("uid_ref".into(), Value::String(uref));
                 acl.insert("marker".into(), Value::Object(marker));
             }
@@ -593,6 +1329,19 @@ async fn discover_vault_sharing(
                 .get(&rec_entry.record_uid)
                 .cloned()
                 .unwrap_or_else(|| format!("keeper-vault:records:{}", rec_entry.record_uid));
+            let acl_marker = ownership.get_marker(&key);
+            let in_desired = desired_sf_acls.contains(&(
+                sf_full_ref.clone(),
+                "record".to_string(),
+                rec_ref.clone(),
+            )) || desired_sf_acls.contains(&(
+                sf_ref_leaf.clone(),
+                "record".to_string(),
+                rec_ref.clone(),
+            ));
+            if acl_marker.is_none() && !in_desired {
+                continue;
+            }
             let mut acl = Map::new();
             acl.insert(
                 "keeper_uid".into(),
@@ -606,7 +1355,7 @@ async fn discover_vault_sharing(
             acl.insert("record_uid_ref".into(), Value::String(rec_ref));
             acl.insert("can_edit".into(), Value::Bool(rec_entry.can_edit));
             acl.insert("can_share".into(), Value::Bool(rec_entry.can_share));
-            if let Some((uref, marker)) = sidecar.get_marker(&key) {
+            if let Some((uref, marker)) = acl_marker {
                 acl.insert("uid_ref".into(), Value::String(uref));
                 acl.insert("marker".into(), Value::Object(marker));
             }
@@ -615,7 +1364,7 @@ async fn discover_vault_sharing(
         let _ = &mut sf_owner_emails;
     }
 
-    // Inspect direct record shares for desired `share_records[]` + sidecar-tracked shares
+    // Inspect direct record shares for desired `share_records[]` + tracked shares
     let mut target_rec_uids: HashSet<String> = HashSet::new();
     if let Some(arr) = doc.get("share_records").and_then(Value::as_array) {
         for sr in arr {
@@ -629,7 +1378,7 @@ async fn discover_vault_sharing(
             }
         }
     }
-    for k in sidecar.entries.keys() {
+    for k in ownership.entries.keys() {
         if let Some(rest) = k.strip_prefix("rec_share:") {
             if let Some((ruid, _)) = rest.split_once(':') {
                 target_rec_uids.insert(ruid.to_string());
@@ -653,17 +1402,24 @@ async fn discover_vault_sharing(
                     .insert(rec_ref.clone(), Value::String(up.username.to_lowercase()));
                 continue;
             }
-            let key = format!("rec_share:{ruid}:{}", up.username.to_lowercase());
+            let email_lower = up.username.to_lowercase();
+            let key = format!("rec_share:{ruid}:{email_lower}");
+            let share_marker = ownership.get_marker(&key);
+            let in_desired = desired_rec_shares.contains(&(rec_ref.clone(), email_lower.clone()))
+                || desired_rec_shares.contains(&(ruid.clone(), email_lower.clone()));
+            if share_marker.is_none() && !in_desired {
+                continue;
+            }
             let mut row = Map::new();
             row.insert(
                 "keeper_uid".into(),
-                Value::String(format!("{ruid}|{}", up.username.to_lowercase())),
+                Value::String(format!("{ruid}|{email_lower}")),
             );
             row.insert("record_uid_ref".into(), Value::String(rec_ref.clone()));
             row.insert("user_email".into(), Value::String(up.username.clone()));
             row.insert("can_edit".into(), Value::Bool(up.can_edit));
             row.insert("can_share".into(), Value::Bool(up.can_share));
-            if let Some((uref, marker)) = sidecar.get_marker(&key) {
+            if let Some((uref, marker)) = share_marker {
                 row.insert("uid_ref".into(), Value::String(uref));
                 row.insert("marker".into(), Value::Object(marker));
             }
@@ -689,39 +1445,24 @@ async fn apply_vault_sharing(
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
     let (records, folders, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
-    let eff_manifest_name = doc
-        .as_object()
-        .and_then(|o| non_empty_str(o, "name"))
-        .unwrap_or(&plan.manifest_name);
-    let sidecar_title = format!("{SHARING_SIDECAR_PREFIX}{eff_manifest_name}");
-    let mut sidecar = SidecarState::from_records(&records, folder_uid, &sidecar_title);
-    let mut sidecar_dirty = false;
+    let eff_manifest_name = explicit_sharing_manifest_name(doc).unwrap_or(&plan.manifest_name);
+    let marker_manifest = sharing_marker_manifest_name(doc, eff_manifest_name);
 
     let mut rec_uid_by_ref: HashMap<String, String> = HashMap::new();
     for rec in &records {
+        let marker = extract_marker_from_sdk_record(rec);
+        if marker
+            .as_ref()
+            .is_some_and(is_sharing_marker_record_marker)
+        {
+            continue;
+        }
         rec_uid_by_ref.insert(rec.uid.clone(), rec.uid.clone());
-        if let Some(uref) = extract_marker_from_sdk_record(rec)
+        if let Some(uref) = marker
             .and_then(|m| m.get("uid_ref").and_then(Value::as_str).map(ToOwned::to_owned))
         {
             rec_uid_by_ref.insert(uref.clone(), rec.uid.clone());
             rec_uid_by_ref.insert(format!("keeper-vault:records:{uref}"), rec.uid.clone());
-        }
-    }
-
-    let folder_paths = compute_folder_paths(&folders);
-    let mut folder_uid_by_path: HashMap<String, String> = HashMap::new();
-    let mut folder_uid_by_ref: HashMap<String, String> = HashMap::new();
-    for f in &folders {
-        folder_uid_by_ref.insert(f.uid.clone(), f.uid.clone());
-        if let Some(p) = folder_paths.get(&f.uid) {
-            folder_uid_by_path.insert(normalize_sharing_path(p), f.uid.clone());
-        }
-        if let Some((uref, _)) = sidecar.get_marker(&format!("folder:{}", f.uid)) {
-            folder_uid_by_ref.insert(uref.clone(), f.uid.clone());
-            folder_uid_by_ref.insert(
-                format!("keeper-vault-sharing:folders:{uref}"),
-                f.uid.clone(),
-            );
         }
     }
 
@@ -731,13 +1472,48 @@ async fn apply_vault_sharing(
         .list()
         .await
         .map_err(sdk_to_km_error)?;
+    let sf_uids: HashSet<&str> = sf_list.iter().map(|s| s.uid.as_str()).collect();
+    let sf_name_by_uid: HashMap<String, String> = sf_list
+        .iter()
+        .map(|s| (s.uid.clone(), s.name.clone()))
+        .collect();
+
+    let mut ownership = SharingOwnershipIndex::build(
+        &records,
+        &folders,
+        &sf_uids,
+        &sf_name_by_uid,
+        folder_uid,
+        doc,
+        eff_manifest_name,
+        &rec_uid_by_ref,
+    );
+    let mut cached_marker_folder_uid: Option<String> = None;
+
+    let folder_paths = compute_folder_paths(&folders);
+    let mut folder_uid_by_path: HashMap<String, String> = HashMap::new();
+    let mut folder_uid_by_ref: HashMap<String, String> = HashMap::new();
+    for f in &folders {
+        folder_uid_by_ref.insert(f.uid.clone(), f.uid.clone());
+        if let Some(p) = folder_paths.get(&f.uid) {
+            folder_uid_by_path.insert(normalize_sharing_path(p), f.uid.clone());
+        }
+        if let Some((uref, _)) = ownership.get_marker(&format!("folder:{}", f.uid)) {
+            folder_uid_by_ref.insert(uref.clone(), f.uid.clone());
+            folder_uid_by_ref.insert(
+                format!("keeper-vault-sharing:folders:{uref}"),
+                f.uid.clone(),
+            );
+        }
+    }
+
     let mut sf_uid_by_ref: HashMap<String, String> = HashMap::new();
     for sf in &sf_list {
         sf_uid_by_ref.insert(sf.uid.clone(), sf.uid.clone());
         folder_uid_by_path
             .entry(normalize_sharing_path(&sf.name))
             .or_insert_with(|| sf.uid.clone());
-        if let Some((uref, _)) = sidecar.get_marker(&format!("sf:{}", sf.uid)) {
+        if let Some((uref, _)) = ownership.get_marker(&format!("sf:{}", sf.uid)) {
             sf_uid_by_ref.insert(uref.clone(), sf.uid.clone());
             sf_uid_by_ref.insert(
                 format!("keeper-vault-sharing:shared_folders:{uref}"),
@@ -869,6 +1645,7 @@ async fn apply_vault_sharing(
                                 parent_sharing_path(&raw_path)
                                     .and_then(|pp| folder_uid_by_path.get(&pp).cloned())
                             });
+                        let parent_ref = lookup_str("parent_folder_uid_ref");
                         let color = lookup_str("color");
                         let kuid = if dry_run {
                             change
@@ -884,13 +1661,6 @@ async fn apply_vault_sharing(
                                 b = b.color(c);
                             }
                             let created = b.save().await.map_err(sdk_to_km_error)?;
-                            sidecar.put(
-                                format!("folder:{}", created.uid),
-                                &uid_ref,
-                                &plan.manifest_name,
-                                "sharing_folder",
-                            );
-                            sidecar_dirty = true;
                             created.uid
                         } else {
                             let kuid = change.keeper_uid.clone().ok_or_else(|| {
@@ -924,6 +1694,40 @@ async fn apply_vault_sharing(
                             }
                             kuid
                         };
+                        if !dry_run {
+                            let mf_uid = ensure_sharing_marker_folder(
+                                keeper,
+                                folder_uid,
+                                &mut cached_marker_folder_uid,
+                                &folders,
+                                &sf_uids,
+                            )
+                            .await?;
+                            let mut payload = Map::new();
+                            payload.insert("keeper_uid".into(), Value::String(kuid.clone()));
+                            payload.insert("path".into(), Value::String(raw_path.clone()));
+                            if let Some(ref pref) = parent_ref {
+                                payload.insert(
+                                    "parent_folder_uid_ref".into(),
+                                    Value::String(pref.clone()),
+                                );
+                            }
+                            if let Some(ref c) = color {
+                                payload.insert("color".into(), Value::String(c.clone()));
+                            }
+                            upsert_py_sharing_marker_record(
+                                keeper,
+                                &mut ownership,
+                                mf_uid.as_deref(),
+                                format!("folder:{kuid}"),
+                                &uid_ref,
+                                marker_manifest,
+                                "sharing_folder",
+                                parent_ref.as_deref(),
+                                payload,
+                            )
+                            .await?;
+                        }
                         folder_uid_by_ref.insert(uid_ref.clone(), kuid.clone());
                         folder_uid_by_ref.insert(
                             format!("keeper-vault-sharing:folders:{uid_ref}"),
@@ -933,8 +1737,8 @@ async fn apply_vault_sharing(
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
                     "sharing_shared_folder" => {
-                        let raw_name = lookup_str("name")
-                            .or_else(|| lookup_str("path"))
+                        let raw_name = lookup_str("path")
+                            .or_else(|| lookup_str("name"))
                             .unwrap_or_else(|| change.title.clone());
                         let clean_name = leaf_folder_name(&raw_name);
                         let mr = lookup_bool("default_manage_records", false);
@@ -960,13 +1764,6 @@ async fn apply_vault_sharing(
                                 b = b.parent(p);
                             }
                             let created = b.save().await.map_err(sdk_to_km_error)?;
-                            sidecar.put(
-                                format!("sf:{}", created.uid),
-                                &uid_ref,
-                                &plan.manifest_name,
-                                "sharing_shared_folder",
-                            );
-                            sidecar_dirty = true;
                             created.uid
                         } else {
                             let kuid = change.keeper_uid.clone().ok_or_else(|| {
@@ -1000,6 +1797,36 @@ async fn apply_vault_sharing(
                                 .map_err(sdk_to_km_error)?;
                             kuid
                         };
+                        if !dry_run {
+                            let mf_uid = ensure_sharing_marker_folder(
+                                keeper,
+                                folder_uid,
+                                &mut cached_marker_folder_uid,
+                                &folders,
+                                &sf_uids,
+                            )
+                            .await?;
+                            let mut payload = Map::new();
+                            payload.insert("keeper_uid".into(), Value::String(kuid.clone()));
+                            payload.insert("path".into(), Value::String(raw_name.clone()));
+                            payload.insert("name".into(), Value::String(raw_name.clone()));
+                            payload.insert("default_manage_records".into(), Value::Bool(mr));
+                            payload.insert("default_manage_users".into(), Value::Bool(mu));
+                            payload.insert("default_can_edit".into(), Value::Bool(ce));
+                            payload.insert("default_can_share".into(), Value::Bool(cs));
+                            upsert_py_sharing_marker_record(
+                                keeper,
+                                &mut ownership,
+                                mf_uid.as_deref(),
+                                format!("sf:{kuid}"),
+                                &uid_ref,
+                                marker_manifest,
+                                "sharing_shared_folder",
+                                None,
+                                payload,
+                            )
+                            .await?;
+                        }
                         sf_uid_by_ref.insert(uid_ref.clone(), kuid.clone());
                         sf_uid_by_ref.insert(
                             format!("keeper-vault-sharing:shared_folders:{uid_ref}"),
@@ -1034,7 +1861,8 @@ async fn apply_vault_sharing(
                             })?;
                         let can_edit = lookup_bool("can_edit", false);
                         let can_share = lookup_bool("can_share", false);
-                        let kuid = format!("{rec_uid}|{}", email.to_lowercase());
+                        let email_lower = email.to_lowercase();
+                        let kuid = format!("{rec_uid}|{email_lower}");
                         if !dry_run {
                             keeper
                                 .vault()
@@ -1042,13 +1870,33 @@ async fn apply_vault_sharing(
                                 .share(&rec_uid, &email, can_edit, can_share)
                                 .await
                                 .map_err(sdk_to_km_error)?;
-                            sidecar.put(
-                                format!("rec_share:{rec_uid}:{}", email.to_lowercase()),
+                            let mf_uid = ensure_sharing_marker_folder(
+                                keeper,
+                                folder_uid,
+                                &mut cached_marker_folder_uid,
+                                &folders,
+                                &sf_uids,
+                            )
+                            .await?;
+                            let mut payload = Map::new();
+                            payload.insert("keeper_uid".into(), Value::String(kuid.clone()));
+                            payload.insert("record_uid".into(), Value::String(rec_uid.clone()));
+                            payload.insert("record_uid_ref".into(), Value::String(rec_ref.clone()));
+                            payload.insert("user_email".into(), Value::String(email_lower.clone()));
+                            payload.insert("can_edit".into(), Value::Bool(can_edit));
+                            payload.insert("can_share".into(), Value::Bool(can_share));
+                            upsert_py_sharing_marker_record(
+                                keeper,
+                                &mut ownership,
+                                mf_uid.as_deref(),
+                                format!("rec_share:{rec_uid}:{email_lower}"),
                                 &uid_ref,
-                                &plan.manifest_name,
+                                marker_manifest,
                                 "sharing_record_share",
-                            );
-                            sidecar_dirty = true;
+                                Some(&rec_ref),
+                                payload,
+                            )
+                            .await?;
                         }
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
@@ -1069,6 +1917,7 @@ async fn apply_vault_sharing(
                                 .unwrap_or_else(|| strip_sharing_ref(&rec_ref).to_string());
                             let ce = lookup_bool("can_edit", false);
                             let cs = lookup_bool("can_share", false);
+                            let out_kuid = format!("{sf_uid}|record|{rec_uid}");
                             if !dry_run {
                                 keeper
                                     .vault()
@@ -1083,15 +1932,47 @@ async fn apply_vault_sharing(
                                     )
                                     .await
                                     .map_err(sdk_to_km_error)?;
-                                sidecar.put(
+                                let mf_uid = ensure_sharing_marker_folder(
+                                    keeper,
+                                    folder_uid,
+                                    &mut cached_marker_folder_uid,
+                                    &folders,
+                                    &sf_uids,
+                                )
+                                .await?;
+                                let mut payload = Map::new();
+                                payload
+                                    .insert("keeper_uid".into(), Value::String(out_kuid.clone()));
+                                payload.insert("kind".into(), Value::String("record".into()));
+                                payload.insert(
+                                    "shared_folder_uid".into(),
+                                    Value::String(sf_uid.clone()),
+                                );
+                                payload.insert(
+                                    "shared_folder_uid_ref".into(),
+                                    Value::String(sf_ref.clone()),
+                                );
+                                payload.insert("record_uid".into(), Value::String(rec_uid.clone()));
+                                payload.insert(
+                                    "record_uid_ref".into(),
+                                    Value::String(rec_ref.clone()),
+                                );
+                                payload.insert("can_edit".into(), Value::Bool(ce));
+                                payload.insert("can_share".into(), Value::Bool(cs));
+                                upsert_py_sharing_marker_record(
+                                    keeper,
+                                    &mut ownership,
+                                    mf_uid.as_deref(),
                                     format!("sf_rec:{sf_uid}:{rec_uid}"),
                                     &uid_ref,
-                                    &plan.manifest_name,
+                                    marker_manifest,
                                     "sharing_share_folder",
-                                );
-                                sidecar_dirty = true;
+                                    Some(&sf_ref),
+                                    payload,
+                                )
+                                .await?;
                             }
-                            format!("{sf_uid}|record|{rec_uid}")
+                            out_kuid
                         } else {
                             let grantee_obj = change
                                 .after
@@ -1110,6 +1991,8 @@ async fn apply_vault_sharing(
                                     .and_then(|g| non_empty_str(g, "user_email"))
                                     .map(ToOwned::to_owned)
                             }) {
+                                let email_lower = email.to_lowercase();
+                                let out_kuid = format!("{sf_uid}|user|{email_lower}");
                                 if !dry_run {
                                     keeper
                                         .vault()
@@ -1117,15 +2000,52 @@ async fn apply_vault_sharing(
                                         .add_user(&sf_uid, &email, uperms)
                                         .await
                                         .map_err(sdk_to_km_error)?;
-                                    sidecar.put(
-                                        format!("sf_user:{sf_uid}:{}", email.to_lowercase()),
-                                        &uid_ref,
-                                        &plan.manifest_name,
-                                        "sharing_share_folder",
+                                    let mf_uid = ensure_sharing_marker_folder(
+                                        keeper,
+                                        folder_uid,
+                                        &mut cached_marker_folder_uid,
+                                        &folders,
+                                        &sf_uids,
+                                    )
+                                    .await?;
+                                    let mut payload = Map::new();
+                                    payload.insert(
+                                        "keeper_uid".into(),
+                                        Value::String(out_kuid.clone()),
                                     );
-                                    sidecar_dirty = true;
+                                    payload.insert("kind".into(), Value::String("grantee".into()));
+                                    payload.insert(
+                                        "shared_folder_uid".into(),
+                                        Value::String(sf_uid.clone()),
+                                    );
+                                    payload.insert(
+                                        "shared_folder_uid_ref".into(),
+                                        Value::String(sf_ref.clone()),
+                                    );
+                                    payload.insert(
+                                        "grantee".into(),
+                                        json!({ "kind": "user", "user_email": email_lower }),
+                                    );
+                                    payload.insert(
+                                        "user_email".into(),
+                                        Value::String(email_lower.clone()),
+                                    );
+                                    payload.insert("manage_records".into(), Value::Bool(mr));
+                                    payload.insert("manage_users".into(), Value::Bool(mu));
+                                    upsert_py_sharing_marker_record(
+                                        keeper,
+                                        &mut ownership,
+                                        mf_uid.as_deref(),
+                                        format!("sf_user:{sf_uid}:{email_lower}"),
+                                        &uid_ref,
+                                        marker_manifest,
+                                        "sharing_share_folder",
+                                        Some(&sf_ref),
+                                        payload,
+                                    )
+                                    .await?;
                                 }
-                                format!("{sf_uid}|user|{}", email.to_lowercase())
+                                out_kuid
                             } else {
                                 let team = lookup_str("team_uid_ref")
                                     .or_else(|| {
@@ -1139,6 +2059,7 @@ async fn apply_vault_sharing(
                                             None,
                                         )
                                     })?;
+                                let out_kuid = format!("{sf_uid}|team|{team}");
                                 if !dry_run {
                                     keeper
                                         .vault()
@@ -1146,15 +2067,49 @@ async fn apply_vault_sharing(
                                         .add_team(&sf_uid, &team, uperms)
                                         .await
                                         .map_err(sdk_to_km_error)?;
-                                    sidecar.put(
+                                    let mf_uid = ensure_sharing_marker_folder(
+                                        keeper,
+                                        folder_uid,
+                                        &mut cached_marker_folder_uid,
+                                        &folders,
+                                        &sf_uids,
+                                    )
+                                    .await?;
+                                    let mut payload = Map::new();
+                                    payload.insert(
+                                        "keeper_uid".into(),
+                                        Value::String(out_kuid.clone()),
+                                    );
+                                    payload.insert("kind".into(), Value::String("grantee".into()));
+                                    payload.insert(
+                                        "shared_folder_uid".into(),
+                                        Value::String(sf_uid.clone()),
+                                    );
+                                    payload.insert(
+                                        "shared_folder_uid_ref".into(),
+                                        Value::String(sf_ref.clone()),
+                                    );
+                                    payload.insert(
+                                        "grantee".into(),
+                                        json!({ "kind": "team", "team_uid_ref": team }),
+                                    );
+                                    payload.insert("team_uid_ref".into(), Value::String(team.clone()));
+                                    payload.insert("manage_records".into(), Value::Bool(mr));
+                                    payload.insert("manage_users".into(), Value::Bool(mu));
+                                    upsert_py_sharing_marker_record(
+                                        keeper,
+                                        &mut ownership,
+                                        mf_uid.as_deref(),
                                         format!("sf_team:{sf_uid}:{team}"),
                                         &uid_ref,
-                                        &plan.manifest_name,
+                                        marker_manifest,
                                         "sharing_share_folder",
-                                    );
-                                    sidecar_dirty = true;
+                                        Some(&sf_ref),
+                                        payload,
+                                    )
+                                    .await?;
                                 }
-                                format!("{sf_uid}|team|{team}")
+                                out_kuid
                             }
                         };
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
@@ -1178,8 +2133,14 @@ async fn apply_vault_sharing(
                                 .delete(&kuid)
                                 .await
                                 .map_err(sdk_to_km_error)?;
-                            sidecar.remove(&format!("folder:{kuid}"));
-                            sidecar_dirty = true;
+                            delete_py_sharing_marker_records(
+                                keeper,
+                                &mut ownership,
+                                &format!("folder:{kuid}"),
+                                "sharing_folder",
+                                &uid_ref,
+                            )
+                            .await?;
                         }
                         "sharing_shared_folder" => {
                             keeper
@@ -1188,8 +2149,14 @@ async fn apply_vault_sharing(
                                 .delete(&kuid)
                                 .await
                                 .map_err(sdk_to_km_error)?;
-                            sidecar.remove(&format!("sf:{kuid}"));
-                            sidecar_dirty = true;
+                            delete_py_sharing_marker_records(
+                                keeper,
+                                &mut ownership,
+                                &format!("sf:{kuid}"),
+                                "sharing_shared_folder",
+                                &uid_ref,
+                            )
+                            .await?;
                         }
                         "sharing_record_share" => {
                             if let Some((ruid, email)) = kuid.split_once('|') {
@@ -1199,15 +2166,21 @@ async fn apply_vault_sharing(
                                     .unshare(ruid, email)
                                     .await
                                     .map_err(sdk_to_km_error)?;
-                                sidecar.remove(&format!("rec_share:{ruid}:{email}"));
-                                sidecar_dirty = true;
+                                delete_py_sharing_marker_records(
+                                    keeper,
+                                    &mut ownership,
+                                    &format!("rec_share:{ruid}:{email}"),
+                                    "sharing_record_share",
+                                    &uid_ref,
+                                )
+                                .await?;
                             }
                         }
                         "sharing_share_folder" => {
                             let parts: Vec<&str> = kuid.splitn(3, '|').collect();
                             if parts.len() == 3 {
                                 let (sf_uid, sub_kind, target) = (parts[0], parts[1], parts[2]);
-                                match sub_kind {
+                                let marker_key = match sub_kind {
                                     "user" => {
                                         keeper
                                             .vault()
@@ -1215,7 +2188,7 @@ async fn apply_vault_sharing(
                                             .remove_user(sf_uid, target)
                                             .await
                                             .map_err(sdk_to_km_error)?;
-                                        sidecar.remove(&format!("sf_user:{sf_uid}:{target}"));
+                                        Some(format!("sf_user:{sf_uid}:{target}"))
                                     }
                                     "team" => {
                                         keeper
@@ -1224,7 +2197,7 @@ async fn apply_vault_sharing(
                                             .remove_team(sf_uid, target)
                                             .await
                                             .map_err(sdk_to_km_error)?;
-                                        sidecar.remove(&format!("sf_team:{sf_uid}:{target}"));
+                                        Some(format!("sf_team:{sf_uid}:{target}"))
                                     }
                                     "record" => {
                                         keeper
@@ -1233,11 +2206,20 @@ async fn apply_vault_sharing(
                                             .remove_record(sf_uid, target)
                                             .await
                                             .map_err(sdk_to_km_error)?;
-                                        sidecar.remove(&format!("sf_rec:{sf_uid}:{target}"));
+                                        Some(format!("sf_rec:{sf_uid}:{target}"))
                                     }
-                                    _ => {}
+                                    _ => None,
+                                };
+                                if let Some(mk) = marker_key {
+                                    delete_py_sharing_marker_records(
+                                        keeper,
+                                        &mut ownership,
+                                        &mk,
+                                        "sharing_share_folder",
+                                        &uid_ref,
+                                    )
+                                    .await?;
                                 }
-                                sidecar_dirty = true;
                             }
                         }
                         _ => {}
@@ -1248,9 +2230,9 @@ async fn apply_vault_sharing(
         }
     }
 
-    if !dry_run && sidecar_dirty {
-        sidecar
-            .persist(keeper, folder_uid, &sidecar_title, &plan.manifest_name)
+    if !dry_run {
+        ownership
+            .persist_legacy_sidecars(keeper, folder_uid, eff_manifest_name)
             .await?;
     }
     Ok(outcomes)
@@ -2038,7 +3020,7 @@ fn is_supported_marker_manager(manager: Option<&str>) -> bool {
     match manager.map(str::trim) {
         Some(m) => {
             m.eq_ignore_ascii_case(MANAGER_NAME)
-                || m.eq_ignore_ascii_case("keeper-manifest")
+                || m.eq_ignore_ascii_case(km_core::LEGACY_MANAGER_NAME)
                 || m.eq_ignore_ascii_case("keeper_manifest")
         }
         None => false,
@@ -2907,5 +3889,281 @@ mod tests {
         assert_eq!(rs_uid_ref, "spec.alpha");
         assert_eq!(py_map.get("manifest_yaml"), rs_map.get("manifest_yaml"));
         assert_eq!(py_map.get("title"), rs_map.get("title"));
+    }
+
+    fn make_test_folder(uid: &str, name: &str, folder_type: &str, shared: bool) -> Folder {
+        Folder {
+            uid: uid.to_string(),
+            name: name.to_string(),
+            folder_type: folder_type.to_string(),
+            parent_uid: None,
+            color: None,
+            records: vec![],
+            subfolders: vec![],
+            shared,
+        }
+    }
+
+    fn make_py_sharing_marker_record(
+        rec_uid: &str,
+        folder_uid: &str,
+        manager: &str,
+        manifest: &str,
+        uid_ref: &str,
+        resource_type: &str,
+        payload_json: Value,
+    ) -> Record {
+        let marker_json = serde_json::to_string(&json!({
+            "manager": manager,
+            "version": "1",
+            "manifest": manifest,
+            "uid_ref": uid_ref,
+            "resource_type": resource_type,
+        }))
+        .unwrap();
+        let payload_str = serde_json::to_string(&payload_json).unwrap();
+        serde_json::from_value(json!({
+            "uid": rec_uid,
+            "title": format!("{SHARING_MARKER_TITLE_PREFIX}: {manifest}: {uid_ref}"),
+            "record_type": "login",
+            "login": "keeper-manifest-sharing-marker",
+            "password": null,
+            "url": null,
+            "notes": null,
+            "folder_uid": folder_uid,
+            "folder_uids": [folder_uid],
+            "fields": [],
+            "custom_fields": [
+                {
+                    "field_type": "text",
+                    "label": MARKER_FIELD_LABEL,
+                    "value": [marker_json]
+                },
+                {
+                    "field_type": "text",
+                    "label": SHARING_PAYLOAD_FIELD_LABEL,
+                    "value": [payload_str]
+                }
+            ],
+            "version": 3,
+            "revision": 1,
+            "shared": false,
+            "owner": true,
+            "can_edit": true,
+            "can_share": true
+        }))
+        .expect("deserialize py sharing marker record")
+    }
+
+    #[test]
+    fn py_sharing_marker_parsing_legacy_manager_default_alias_and_cleanup() {
+        let folders = vec![
+            make_test_folder("KM_PROJ_UID", "keeper-manifest", "user_folder", false),
+            make_test_folder("FLD_PY_UID", "reval-tfnew02-py-folder", "user_folder", false),
+            make_test_folder("SF_PY_UID", "reval-tfnew02-py-sf", "shared_folder", true),
+        ];
+        let mut sf_uids = HashSet::new();
+        sf_uids.insert("SF_PY_UID");
+        let mut sf_names = HashMap::new();
+        sf_names.insert("SF_PY_UID".to_string(), "reval-tfnew02-py-sf".to_string());
+
+        let rec_fld = make_py_sharing_marker_record(
+            "MARKER_REC_FLD",
+            "KM_PROJ_UID",
+            "keeper-manifest",
+            "vault-sharing",
+            "tfnew02-py-folder",
+            "sharing_folder",
+            json!({
+                "keeper_uid": "FLD_PY_UID",
+                "path": "/reval-tfnew02-py-folder",
+                "uid_ref": "tfnew02-py-folder",
+                "resource_type": "sharing_folder"
+            }),
+        );
+        // Legacy manager name ("keeper-pam-declarative") must also be accepted
+        let rec_sf = make_py_sharing_marker_record(
+            "MARKER_REC_SF",
+            "KM_PROJ_UID",
+            "keeper-pam-declarative",
+            "vault-sharing",
+            "tfnew02-py-sf",
+            "sharing_shared_folder",
+            json!({
+                "keeper_uid": "SF_PY_UID",
+                "path": "/reval-tfnew02-py-sf",
+                "name": "/reval-tfnew02-py-sf",
+                "uid_ref": "tfnew02-py-sf",
+                "resource_type": "sharing_shared_folder"
+            }),
+        );
+        // Foreign manifest marker must NEVER be claimed
+        let rec_foreign = make_py_sharing_marker_record(
+            "MARKER_REC_FOREIGN",
+            "KM_PROJ_UID",
+            "keeper-manifest",
+            "other-team-manifest",
+            "foreign-folder",
+            "sharing_folder",
+            json!({
+                "keeper_uid": "FLD_FOREIGN_UID",
+                "path": "/foreign",
+                "uid_ref": "foreign-folder",
+                "resource_type": "sharing_folder"
+            }),
+        );
+
+        let records = vec![rec_fld, rec_sf, rec_foreign];
+        let rec_uid_by_ref = HashMap::new();
+
+        // 1. Unnamed manifest with filename stem "sharing_py" matches canonical "vault-sharing"
+        let unnamed_doc = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "folders": [{ "uid_ref": "tfnew02-py-folder", "path": "/reval-tfnew02-py-folder" }],
+            "shared_folders": [{ "uid_ref": "tfnew02-py-sf", "path": "/reval-tfnew02-py-sf" }]
+        });
+        assert_eq!(sharing_marker_manifest_name(&unnamed_doc, "sharing_py"), "sharing_py");
+        assert_eq!(sharing_marker_manifest_name(&unnamed_doc, ""), "vault-sharing");
+        let mut idx = SharingOwnershipIndex::build(
+            &records,
+            &folders,
+            &sf_uids,
+            &sf_names,
+            None,
+            &unnamed_doc,
+            "sharing_py",
+            &rec_uid_by_ref,
+        );
+        let (f_uref, f_marker) = idx
+            .get_marker("folder:FLD_PY_UID")
+            .expect("PY folder marker must be discovered");
+        assert_eq!(f_uref, "tfnew02-py-folder");
+        assert_eq!(
+            f_marker.get("manager").and_then(Value::as_str),
+            Some("keeper-manifest")
+        );
+
+        let (sf_uref, sf_marker) = idx
+            .get_marker("sf:SF_PY_UID")
+            .expect("PY legacy shared folder marker must be discovered");
+        assert_eq!(sf_uref, "tfnew02-py-sf");
+        assert_eq!(
+            sf_marker.get("manager").and_then(Value::as_str),
+            Some("keeper-pam-declarative")
+        );
+        assert!(
+            idx.get_marker("folder:FLD_FOREIGN_UID").is_none(),
+            "foreign manifest marker must not be claimed"
+        );
+
+        // Cleanup collects exact PY marker record UIDs for deletion
+        assert_eq!(
+            idx.take_marker_record_uids("folder:FLD_PY_UID", "sharing_folder", "tfnew02-py-folder"),
+            vec!["MARKER_REC_FLD".to_string()]
+        );
+        assert_eq!(
+            idx.take_marker_record_uids("sf:SF_PY_UID", "sharing_shared_folder", "tfnew02-py-sf"),
+            vec!["MARKER_REC_SF".to_string()]
+        );
+
+        // 2. Explicitly named manifest ("team-alpha") MUST NOT claim "vault-sharing" markers
+        let named_doc = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "name": "team-alpha",
+            "folders": []
+        });
+        assert_eq!(sharing_marker_manifest_name(&named_doc, "sharing_py"), "team-alpha");
+        let isolated = SharingOwnershipIndex::build(
+            &records,
+            &folders,
+            &sf_uids,
+            &sf_names,
+            None,
+            &named_doc,
+            "sharing_py",
+            &rec_uid_by_ref,
+        );
+        assert!(isolated.get_marker("folder:FLD_PY_UID").is_none());
+        assert!(isolated.get_marker("sf:SF_PY_UID").is_none());
+    }
+
+    #[test]
+    fn sharing_ownership_merges_legacy_rs_sidecar_and_py_markers() {
+        let folders = vec![
+            make_test_folder("KM_PROJ_UID", "keeper-manifest", "user_folder", false),
+            make_test_folder("FLD_RS_OLD", "legacy-rs-folder", "user_folder", false),
+            make_test_folder("FLD_PY_NEW", "py-folder", "user_folder", false),
+        ];
+        let sf_uids = HashSet::new();
+        let sf_names = HashMap::new();
+
+        let legacy_notes = serde_json::to_string(&json!({
+            "entries": {
+                "folder:FLD_RS_OLD": encode_marker("rs-old", "sharing_mix", "sharing_folder", None)
+            }
+        }))
+        .unwrap();
+        let legacy_sidecar_rec: Record = serde_json::from_value(json!({
+            "uid": "RS_SIDECAR_REC",
+            "title": format!("{SHARING_SIDECAR_PREFIX}sharing_mix"),
+            "record_type": "general",
+            "login": null,
+            "password": null,
+            "url": null,
+            "notes": legacy_notes,
+            "folder_uid": null,
+            "folder_uids": [],
+            "fields": [],
+            "custom_fields": [],
+            "version": 3,
+            "revision": 1,
+            "shared": false,
+            "owner": true,
+            "can_edit": true,
+            "can_share": true
+        }))
+        .unwrap();
+        let py_rec = make_py_sharing_marker_record(
+            "PY_MARKER_REC",
+            "KM_PROJ_UID",
+            "keeper-manifest",
+            "vault-sharing",
+            "py-new",
+            "sharing_folder",
+            json!({
+                "keeper_uid": "FLD_PY_NEW",
+                "path": "/py-folder",
+                "uid_ref": "py-new",
+                "resource_type": "sharing_folder"
+            }),
+        );
+
+        let doc = json!({ "schema": "keeper-vault-sharing.v1", "folders": [] });
+        let mut idx = SharingOwnershipIndex::build(
+            &[legacy_sidecar_rec, py_rec],
+            &folders,
+            &sf_uids,
+            &sf_names,
+            None,
+            &doc,
+            "sharing_mix",
+            &HashMap::new(),
+        );
+        assert_eq!(
+            idx.get_marker("folder:FLD_RS_OLD").map(|(u, _)| u),
+            Some("rs-old".to_string())
+        );
+        assert_eq!(
+            idx.get_marker("folder:FLD_PY_NEW").map(|(u, _)| u),
+            Some("py-new".to_string())
+        );
+
+        idx.remove_key("folder:FLD_RS_OLD");
+        assert!(idx.get_marker("folder:FLD_RS_OLD").is_none());
+        assert!(
+            idx.legacy_sidecars[0].2,
+            "removing entry from legacy sidecar must mark it dirty for cleanup"
+        );
+        assert!(idx.legacy_sidecars[0].1.entries.is_empty());
     }
 }

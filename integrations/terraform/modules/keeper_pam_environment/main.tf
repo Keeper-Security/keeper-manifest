@@ -79,6 +79,18 @@ variable "fail_on_conflict" {
   default     = true
 }
 
+variable "reapply_on_drift" {
+  description = "When true, remote drift detected by plan (exit_code == 2) triggers keeper_manifest_apply replacement. Defaults to false so 0-drift plans converge to zero Terraform changes immediately after apply; use drift_remediation_nonce for explicit one-shot drift remediation."
+  type        = bool
+  default     = false
+}
+
+variable "drift_remediation_nonce" {
+  description = "Optional operator/CI-supplied token (e.g. plan_digest or timestamp) to explicitly trigger a non-destructive re-apply when remote drift is observed"
+  type        = string
+  default     = ""
+}
+
 variable "destroy_behavior" {
   description = "Behavior on terraform destroy: 'none' (default; leaves remote Keeper objects intact) or 'apply_destroy_manifest' (applies destroy_manifest_path with --allow-delete --auto-approve)"
   type        = string
@@ -91,7 +103,7 @@ variable "destroy_behavior" {
 }
 
 variable "destroy_manifest_path" {
-  description = "Optional empty/teardown manifest YAML applied during destroy when destroy_behavior == 'apply_destroy_manifest'"
+  description = "Optional empty/teardown manifest YAML applied during terraform destroy when destroy_behavior == 'apply_destroy_manifest' (must declare/match the same manifest_name as manifest_path)"
   type        = string
   default     = ""
 }
@@ -107,39 +119,44 @@ data "external" "keeper_manifest_plan" {
   program = [var.python_executable, "${path.module}/scripts/keeper_manifest_tf_bridge.py"]
 
   query = {
-    manifest_path       = var.manifest_path
-    provider            = var.provider_name
-    command             = var.keeper_manifest_command == "validate" ? "validate" : "plan"
-    keeper_manifest_bin = var.keeper_manifest_bin
-    config_path         = var.config_path
-    folder_uid          = var.folder_uid
-    extra_args          = var.extra_args
-    allow_delete        = var.allow_delete ? "true" : "false"
-    fail_on_conflict    = var.fail_on_conflict ? "true" : "false"
+    manifest_path         = var.manifest_path
+    provider              = var.provider_name
+    command               = var.keeper_manifest_command == "validate" ? "validate" : "plan"
+    keeper_manifest_bin   = var.keeper_manifest_bin
+    config_path           = var.config_path
+    folder_uid            = var.folder_uid
+    extra_args            = var.extra_args
+    allow_delete          = var.allow_delete ? "true" : "false"
+    fail_on_conflict      = var.fail_on_conflict ? "true" : "false"
+    destroy_behavior      = var.destroy_behavior
+    destroy_manifest_path = var.destroy_manifest_path
   }
 }
 
-# Apply when triggered - controlled by null_resource triggers including remote drift digest
+# Apply when triggered. Destroy teardown is intentionally isolated onto
+# `null_resource.keeper_manifest_destroy_hook` so replacing this resource for
+# manifest edits or drift remediation NEVER triggers remote resource deletion.
 resource "null_resource" "keeper_manifest_apply" {
   count = var.keeper_manifest_command == "apply" ? 1 : 0
 
   triggers = {
-    manifest_hash         = filemd5(var.manifest_path)
-    auto_approve          = tostring(var.auto_approve)
-    allow_delete          = tostring(var.allow_delete)
-    provider_name         = var.provider_name
-    folder_uid            = var.folder_uid
-    target_mc             = var.target_mc
-    keeper_manifest_bin   = var.keeper_manifest_bin
-    config_path           = var.config_path
-    extra_args            = var.extra_args
-    destroy_behavior      = var.destroy_behavior
-    destroy_manifest_path = var.destroy_manifest_path
-    # Deterministic plan-change digest (excludes volatile stderr) so remote drift triggers re-apply
+    manifest_hash           = filemd5(var.manifest_path)
+    auto_approve            = tostring(var.auto_approve)
+    allow_delete            = tostring(var.allow_delete)
+    provider_name           = var.provider_name
+    folder_uid              = var.folder_uid
+    target_mc               = var.target_mc
+    keeper_manifest_bin     = var.keeper_manifest_bin
+    config_path             = var.config_path
+    extra_args              = var.extra_args
+    drift_remediation_nonce = var.drift_remediation_nonce
+    # Keep plan_digest stable ("stable") by default so 0-drift re-plans immediately
+    # report No changes after apply. Opt into reapply_on_drift = true (or pass
+    # drift_remediation_nonce) to automatically converge remote drift.
     plan_digest = (
-      data.external.keeper_manifest_plan.result["exit_code"] == "2"
+      var.reapply_on_drift && data.external.keeper_manifest_plan.result["exit_code"] == "2"
       ? data.external.keeper_manifest_plan.result["plan_digest"]
-      : "clean"
+      : "stable"
     )
   }
 
@@ -148,17 +165,22 @@ resource "null_resource" "keeper_manifest_apply" {
     # interpolated into the command string (avoids Terraform state + log leakage).
     environment = merge(
       {
-        KM_BIN        = var.keeper_manifest_bin
-        KM_MANIFEST   = var.manifest_path
-        KM_PROVIDER   = var.provider_name
-        KM_FOLDER_UID = var.folder_uid
-        KM_EXTRA_ARGS = var.extra_args
+        KM_BIN            = var.keeper_manifest_bin
+        KM_MANIFEST       = var.manifest_path
+        KM_PROVIDER       = var.provider_name
+        KM_FOLDER_UID     = var.folder_uid
+        KM_EXTRA_ARGS     = var.extra_args
+        KM_PLAN_EXIT_CODE = data.external.keeper_manifest_plan.result["exit_code"]
+        KM_REAPPLY_DRIFT  = var.reapply_on_drift ? "true" : "false"
       },
       var.config_path != "" ? { KEEPER_CONFIG = var.config_path } : {}
     )
 
     command = <<-EOT
       set -eu
+      if [ "$KM_REAPPLY_DRIFT" = "true" ] && [ "$KM_PLAN_EXIT_CODE" = "0" ]; then
+        exit 0
+      fi
       set -- "$KM_BIN"
       if [ -n "$KM_FOLDER_UID" ]; then
         set -- "$@" --folder-uid "$KM_FOLDER_UID"
@@ -170,6 +192,30 @@ resource "null_resource" "keeper_manifest_apply" {
       fi
       "$@"
     EOT
+  }
+}
+
+# Isolated destroy-only teardown resource. Never replaced by manifest edits,
+# flag changes, or drift remediation; `when = destroy` fires strictly on true
+# `terraform destroy` (or explicit module removal).
+resource "null_resource" "keeper_manifest_destroy_hook" {
+  count = (
+    var.keeper_manifest_command == "apply"
+    && var.destroy_behavior == "apply_destroy_manifest"
+    && var.destroy_manifest_path != ""
+  ) ? 1 : 0
+
+  triggers = {
+    keeper_manifest_bin   = var.keeper_manifest_bin
+    provider_name         = var.provider_name
+    folder_uid            = var.folder_uid
+    config_path           = var.config_path
+    destroy_behavior      = var.destroy_behavior
+    destroy_manifest_path = var.destroy_manifest_path
+  }
+
+  lifecycle {
+    ignore_changes = [triggers]
   }
 
   provisioner "local-exec" {
@@ -202,6 +248,11 @@ resource "null_resource" "keeper_manifest_apply" {
 output "plan_summary" {
   description = "Keeper Manifest plan/validate summary (create/update/delete/conflict/noop/skip/plan_digest)"
   value       = data.external.keeper_manifest_plan.result
+}
+
+output "plan_digest" {
+  description = "Deterministic SHA-256 digest of the latest keeper-manifest plan (changes only on real planned deltas)"
+  value       = data.external.keeper_manifest_plan.result["plan_digest"]
 }
 
 output "has_changes" {

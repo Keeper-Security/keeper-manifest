@@ -95,8 +95,13 @@ fn effective_stem<'a>(file_stem: &'a str, doc: &'a Value, fallback: &'a str) -> 
         .unwrap_or(fallback)
 }
 
-fn manifest_name_prefer_doc(doc: &Value, file_stem: &str, fallback: &str) -> String {
+fn explicit_doc_manifest_name(doc: &Value) -> Option<&str> {
     non_empty_str(doc.get("name"))
+        .or_else(|| doc.get("metadata").and_then(|m| non_empty_str(m.get("name"))))
+}
+
+fn manifest_name_prefer_doc(doc: &Value, file_stem: &str, fallback: &str) -> String {
+    explicit_doc_manifest_name(doc)
         .unwrap_or_else(|| effective_stem(file_stem, doc, fallback))
         .to_string()
 }
@@ -712,7 +717,7 @@ pub fn compute_vault_shared_folders_changes(
         if let Some(marker) = &live.marker {
             let mgr = marker.get("manager").and_then(Value::as_str).unwrap_or("");
             let mf = marker.get("manifest").and_then(Value::as_str).unwrap_or("");
-            if (!mgr.is_empty() && mgr != MANAGER_NAME)
+            if (!mgr.is_empty() && !is_supported_marker_manager_name(mgr))
                 || (!mf.is_empty() && mf != manifest_name)
             {
                 let mut ch = Change::new(
@@ -743,6 +748,23 @@ pub fn compute_vault_shared_folders_changes(
         for key in ["title", "manager", "permissions"] {
             let lv = live.payload.get(key);
             let dv = desired_payload.get(key);
+            if key == "manager" {
+                let live_mgr = lv
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        live.marker
+                            .as_ref()
+                            .and_then(|m| m.get("manager"))
+                            .and_then(Value::as_str)
+                    })
+                    .unwrap_or("");
+                let des_mgr = dv.and_then(Value::as_str).unwrap_or("");
+                if is_supported_marker_manager_name(live_mgr)
+                    && is_supported_marker_manager_name(des_mgr)
+                {
+                    continue;
+                }
+            }
             if lv != dv {
                 before_diff.insert(key.to_string(), lv.cloned().unwrap_or(Value::Null));
                 if let Some(d) = dv {
@@ -880,10 +902,13 @@ fn extract_sharing_marker(row: &Map<String, Value>) -> Option<Map<String, Value>
     }
 }
 
+const SHARING_CANONICAL_DEFAULT_MANIFEST: &str = "vault-sharing";
+
 fn managed_by_sharing_manifest(
     marker: Option<&Map<String, Value>>,
     uid_ref: Option<&str>,
     manifest_name: &str,
+    allow_default_alias: bool,
 ) -> Result<bool, KmError> {
     let Some(m) = marker else {
         return Ok(false);
@@ -908,7 +933,9 @@ fn managed_by_sharing_manifest(
             });
         }
     }
-    Ok(marker_owned_by_manifest(m, manifest_name))
+    Ok(marker_owned_by_manifest(m, manifest_name)
+        || (allow_default_alias
+            && marker_owned_by_manifest(m, SHARING_CANONICAL_DEFAULT_MANIFEST)))
 }
 
 fn unwrap_sharing_payload(row: &Map<String, Value>, promoted_keys: &[&str]) -> Map<String, Value> {
@@ -1459,18 +1486,28 @@ fn plan_vault_sharing(
     file_stem: &str,
     allow_delete: bool,
 ) -> Result<Plan, KmError> {
-    let manifest_name = effective_stem(file_stem, doc, "vault-sharing").to_string();
+    let has_explicit_name = explicit_doc_manifest_name(doc).is_some();
+    let manifest_name = manifest_name_prefer_doc(doc, file_stem, SHARING_CANONICAL_DEFAULT_MANIFEST);
+    let allow_default_alias = !has_explicit_name;
     let order = sharing_graph_order(doc)?;
     let buckets = parse_sharing_live_buckets(live_state)?;
     let mut changes: Vec<Change> = Vec::new();
 
     // 1. `folders[]` -> `sharing_folder`
-    diff_sharing_folders(doc, &buckets.folders, &manifest_name, allow_delete, &mut changes)?;
+    diff_sharing_folders(
+        doc,
+        &buckets.folders,
+        &manifest_name,
+        allow_default_alias,
+        allow_delete,
+        &mut changes,
+    )?;
     // 2. `shared_folders[]` -> `sharing_shared_folder`
     diff_sharing_shared_folders(
         doc,
         &buckets.shared_folders,
         &manifest_name,
+        allow_default_alias,
         allow_delete,
         &mut changes,
     )?;
@@ -1480,6 +1517,7 @@ fn plan_vault_sharing(
         &buckets.share_records,
         &buckets.record_owner_emails,
         &manifest_name,
+        allow_default_alias,
         allow_delete,
         &mut changes,
     )?;
@@ -1489,6 +1527,7 @@ fn plan_vault_sharing(
         &buckets.share_folders,
         &buckets.sf_owner_emails,
         &manifest_name,
+        allow_default_alias,
         allow_delete,
         &mut changes,
     )?;
@@ -1500,6 +1539,7 @@ fn diff_sharing_folders(
     doc: &Value,
     live_folders: &[Map<String, Value>],
     manifest_name: &str,
+    allow_default_alias: bool,
     allow_delete: bool,
     changes: &mut Vec<Change>,
 ) -> Result<(), KmError> {
@@ -1565,7 +1605,12 @@ fn diff_sharing_folders(
 
         matched.insert(idx);
         let live = &live_rows[idx];
-        if !managed_by_sharing_manifest(live.marker.as_ref(), live.uid_ref.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            live.uid_ref.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, Some(uid_ref), "sharing_folder", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -1588,6 +1633,13 @@ fn diff_sharing_folders(
             ch.after = slice_map_fields(&desired, &diff_keys);
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
+        } else {
+            let mut ch = Change::new(ChangeKind::Noop, Some(uid_ref), "sharing_folder", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.after = desired;
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
         }
     }
 
@@ -1603,7 +1655,12 @@ fn diff_sharing_folders(
             .or(orphan_uid.as_deref())
             .unwrap_or("")
             .to_string();
-        if !managed_by_sharing_manifest(live.marker.as_ref(), orphan_uid.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            orphan_uid.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, orphan_uid, "sharing_folder", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -1629,6 +1686,7 @@ fn diff_sharing_shared_folders(
     doc: &Value,
     live_sfs: &[Map<String, Value>],
     manifest_name: &str,
+    allow_default_alias: bool,
     allow_delete: bool,
     changes: &mut Vec<Change>,
 ) -> Result<(), KmError> {
@@ -1716,7 +1774,12 @@ fn diff_sharing_shared_folders(
 
         matched.insert(idx);
         let live = &live_rows[idx];
-        if !managed_by_sharing_manifest(live.marker.as_ref(), live.uid_ref.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            live.uid_ref.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, Some(uid_ref), "sharing_shared_folder", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -1751,6 +1814,13 @@ fn diff_sharing_shared_folders(
             ch.after = slice_map_fields(&desired, &diff_keys);
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
+        } else {
+            let mut ch = Change::new(ChangeKind::Noop, Some(uid_ref), "sharing_shared_folder", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.after = desired;
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
         }
     }
 
@@ -1766,7 +1836,12 @@ fn diff_sharing_shared_folders(
             .or(orphan_uid.as_deref())
             .unwrap_or("")
             .to_string();
-        if !managed_by_sharing_manifest(live.marker.as_ref(), orphan_uid.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            orphan_uid.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, orphan_uid, "sharing_shared_folder", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -1793,6 +1868,7 @@ fn diff_sharing_record_shares(
     live_rs: &[Map<String, Value>],
     record_owner_emails: &HashMap<String, String>,
     manifest_name: &str,
+    allow_default_alias: bool,
     allow_delete: bool,
     changes: &mut Vec<Change>,
 ) -> Result<(), KmError> {
@@ -1942,7 +2018,12 @@ fn diff_sharing_record_shares(
 
         matched.insert(idx);
         let live = &live_rows[idx];
-        if !managed_by_sharing_manifest(live.marker.as_ref(), live.uid_ref.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            live.uid_ref.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, Some(uid_ref), "sharing_record_share", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -1964,6 +2045,13 @@ fn diff_sharing_record_shares(
             ch.after = slice_map_fields(&desired, &diff_keys);
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
+        } else {
+            let mut ch = Change::new(ChangeKind::Noop, Some(uid_ref), "sharing_record_share", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.after = desired;
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
         }
     }
 
@@ -1973,7 +2061,12 @@ fn diff_sharing_record_shares(
         }
         let orphan_uid = live.uid_ref.clone().or_else(|| Some(live.grantee_id.clone()));
         let title = format!("{}:{}", live.record_uid_ref, live.grantee_id);
-        if !managed_by_sharing_manifest(live.marker.as_ref(), orphan_uid.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            orphan_uid.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, orphan_uid, "sharing_record_share", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -2001,6 +2094,7 @@ fn diff_sharing_share_folders(
     live_sfs: &[Map<String, Value>],
     sf_owner_emails: &HashMap<String, String>,
     manifest_name: &str,
+    allow_default_alias: bool,
     allow_delete: bool,
     changes: &mut Vec<Change>,
 ) -> Result<(), KmError> {
@@ -2127,7 +2221,12 @@ fn diff_sharing_share_folders(
 
         matched.insert(idx);
         let live = &live_rows[idx];
-        if !managed_by_sharing_manifest(live.marker.as_ref(), live.uid_ref.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            live.uid_ref.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, Some(uid_ref), "sharing_share_folder", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -2156,6 +2255,13 @@ fn diff_sharing_share_folders(
             ch.after = slice_map_fields(&desired, &diff_keys);
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
+        } else {
+            let mut ch = Change::new(ChangeKind::Noop, Some(uid_ref), "sharing_share_folder", title);
+            ch.keeper_uid = live.keeper_uid.clone();
+            ch.before = live.payload.clone();
+            ch.after = desired;
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
         }
     }
 
@@ -2168,7 +2274,12 @@ fn diff_sharing_share_folders(
             .clone()
             .or_else(|| Some(live.identifier.clone()));
         let title = format!("{}:{}:{}", live.sf_uid_ref, live.kind, live.identifier);
-        if !managed_by_sharing_manifest(live.marker.as_ref(), orphan_uid.as_deref(), manifest_name)? {
+        if !managed_by_sharing_manifest(
+            live.marker.as_ref(),
+            orphan_uid.as_deref(),
+            manifest_name,
+            allow_default_alias,
+        )? {
             let mut ch = Change::new(ChangeKind::Skip, orphan_uid, "sharing_share_folder", title);
             ch.keeper_uid = live.keeper_uid.clone();
             ch.before = live.payload.clone();
@@ -2242,7 +2353,7 @@ fn is_drive_row_managed_by_manifest(row: &Map<String, Value>, manifest_name: &st
     if row.contains_key("marker") || row.contains_key("_marker") || row.contains_key("_ownership") {
         let marker = crate::extract_row_marker_map(row);
         let uid_opt = non_empty_str(row.get("uid_ref"));
-        return managed_by_sharing_manifest(marker.as_ref(), uid_opt, manifest_name);
+        return managed_by_sharing_manifest(marker.as_ref(), uid_opt, manifest_name, false);
     }
     if let Some(mgr) = non_empty_str(row.get("managed_by")).or_else(|| non_empty_str(row.get("manager"))) {
         let exp = manifest_name.trim();
@@ -3665,5 +3776,117 @@ mod tests {
             mcp_plan.changes[0].uid_ref.as_deref(),
             Some("acme-mcp-secrets.servers.0")
         );
+    }
+
+    #[test]
+    fn vault_sharing_cross_runtime_default_alias_legacy_and_isolation() {
+        let unnamed_doc = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "folders": [
+                { "uid_ref": "tfnew02-py-folder", "path": "/reval-tfnew02-py-folder" }
+            ],
+            "shared_folders": [
+                {
+                    "uid_ref": "tfnew02-py-sf",
+                    "path": "/reval-tfnew02-py-sf",
+                    "defaults": {
+                        "manage_users": false,
+                        "manage_records": true,
+                        "can_edit": true,
+                        "can_share": false
+                    }
+                }
+            ]
+        });
+        let py_live = json!({
+            "folders": [{
+                "keeper_uid": "FLD_PY_1",
+                "uid_ref": "tfnew02-py-folder",
+                "path": "/reval-tfnew02-py-folder",
+                "marker": {
+                    "manager": "keeper-manifest",
+                    "version": "1",
+                    "manifest": "vault-sharing",
+                    "uid_ref": "tfnew02-py-folder",
+                    "resource_type": "sharing_folder"
+                }
+            }],
+            "shared_folders": [{
+                "keeper_uid": "SF_PY_1",
+                "uid_ref": "tfnew02-py-sf",
+                "path": "/reval-tfnew02-py-sf",
+                "default_manage_users": false,
+                "default_manage_records": true,
+                "default_can_edit": true,
+                "default_can_share": false,
+                "marker": {
+                    "manager": "keeper-pam-declarative",
+                    "version": "1",
+                    "manifest": "vault-sharing",
+                    "uid_ref": "tfnew02-py-sf",
+                    "resource_type": "sharing_shared_folder"
+                }
+            }]
+        });
+
+        // Unnamed manifest with different file stem matches PY canonical "vault-sharing" + legacy manager
+        let plan_same = compute_slice1_family_plan(
+            "keeper-vault-sharing.v1",
+            &unnamed_doc,
+            &py_live,
+            "sharing_py",
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(plan_same.is_clean());
+        assert_eq!(plan_same.noops().len(), 2);
+        assert_eq!(plan_same.skips().len(), 0);
+        assert_eq!(plan_same.creates().len(), 0);
+        assert_eq!(plan_same.updates().len(), 0);
+        assert_eq!(plan_same.deletes().len(), 0);
+
+        // Empty unnamed manifest with another stem deletes PY-owned folders when allow_delete=true
+        let empty_doc = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "folders": [],
+            "shared_folders": []
+        });
+        let plan_del = compute_slice1_family_plan(
+            "keeper-vault-sharing.v1",
+            &empty_doc,
+            &py_live,
+            "sharing_empty",
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan_del.deletes().len(), 2);
+        assert_eq!(plan_del.skips().len(), 0);
+
+        // Explicitly named manifest MUST NOT claim "vault-sharing" markers
+        let named_doc = json!({
+            "schema": "keeper-vault-sharing.v1",
+            "name": "team-alpha",
+            "folders": [
+                { "uid_ref": "tfnew02-py-folder", "path": "/reval-tfnew02-py-folder" }
+            ]
+        });
+        let plan_isolated = compute_slice1_family_plan(
+            "keeper-vault-sharing.v1",
+            &named_doc,
+            &py_live,
+            "sharing_py",
+            true,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan_isolated.manifest_name, "team-alpha");
+        assert_eq!(plan_isolated.deletes().len(), 0);
+        assert_eq!(plan_isolated.noops().len(), 0);
+        assert!(plan_isolated.skips().len() >= 1);
     }
 }

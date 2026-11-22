@@ -11,8 +11,8 @@ use serde_json::{json, Map, Value};
 use km_schema::{check_live_family_supported, KmError};
 
 use crate::{
-    marker_owned_by_manifest, row_owned_by_manifest, Change, ChangeKind, LiveRecord, Plan,
-    MANAGER_NAME, MARKER_VERSION,
+    is_supported_marker_manager_name, marker_owned_by_manifest, row_owned_by_manifest, Change,
+    ChangeKind, LiveRecord, Plan, MANAGER_NAME, MARKER_VERSION,
 };
 
 const SLICE3_FAMILIES: &[&str] = &[
@@ -1877,7 +1877,9 @@ fn compute_pam_diff_fields(
                             .marker
                             .as_ref()
                             .map(|m| {
-                                m.get("manager").and_then(Value::as_str) == Some(MANAGER_NAME)
+                                m.get("manager")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(is_supported_marker_manager_name)
                                     && m.get("uid_ref").and_then(Value::as_str) == Some(uid_ref)
                             })
                             .unwrap_or(false);
@@ -1911,7 +1913,9 @@ fn compute_pam_diff_fields(
                             .marker
                             .as_ref()
                             .map(|m| {
-                                m.get("manager").and_then(Value::as_str) == Some(MANAGER_NAME)
+                                m.get("manager")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(is_supported_marker_manager_name)
                                     && m.get("uid_ref").and_then(Value::as_str) == Some(uid_ref)
                             })
                             .unwrap_or(false);
@@ -2140,7 +2144,7 @@ fn plan_pam_environment(
         let empty_marker = Map::new();
         let marker = live.marker.as_ref().unwrap_or(&empty_marker);
         if let Some(mgr) = non_empty_str(marker.get("manager")) {
-            if mgr != MANAGER_NAME {
+            if !is_supported_marker_manager_name(mgr) {
                 let mut ch = Change::new(ChangeKind::Conflict, opt_uid_ref, rtype, title);
                 ch.keeper_uid = Some(live.keeper_uid.clone());
                 ch.reason = Some(format!("record managed by '{mgr}', refusing to touch"));

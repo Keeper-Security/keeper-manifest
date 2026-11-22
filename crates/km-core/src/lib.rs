@@ -25,7 +25,8 @@ pub mod domains_remaining;
 pub mod governance;
 pub mod migrate_and_gen;
 
-pub const MANAGER_NAME: &str = "keeper-pam-declarative";
+pub const MANAGER_NAME: &str = "keeper-manifest";
+pub const LEGACY_MANAGER_NAME: &str = "keeper-pam-declarative";
 pub const MARKER_VERSION: &str = "1";
 pub const MARKER_FIELD_LABEL: &str = "keeper_declarative_manager";
 pub const REDACTED_SENTINEL: &str = "***redacted***";
@@ -101,7 +102,7 @@ pub fn decode_marker(raw: &str) -> Option<Map<String, Value>> {
 
 pub fn is_supported_marker_manager_name(mgr: &str) -> bool {
     let m = mgr.trim();
-    m == MANAGER_NAME || m == "keeper-manifest"
+    m == MANAGER_NAME || m == LEGACY_MANAGER_NAME
 }
 
 pub fn marker_owned_by_manifest(marker: &Map<String, Value>, expected_manifest: &str) -> bool {
@@ -1239,7 +1240,7 @@ pub fn compute_vault_diff(
 
         let marker = live.marker.clone().unwrap_or_default();
         if let Some(mgr) = marker.get("manager").and_then(Value::as_str) {
-            if !mgr.is_empty() && mgr != MANAGER_NAME {
+            if !mgr.is_empty() && !is_supported_marker_manager_name(mgr) {
                 let mut ch = Change::new(ChangeKind::Conflict, Some(uid_ref.clone()), rtype, title);
                 ch.keeper_uid = Some(live.keeper_uid.clone());
                 ch.reason = Some(format!("record managed by '{mgr}', refusing to touch"));
