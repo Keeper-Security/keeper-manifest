@@ -224,9 +224,7 @@ def _rotate_expired_password_if_needed(
             if self._approved:
                 raise RuntimeError("device approval required for newly created admin")
             self._approved = True
-            channel = getattr(
-                getattr(login_steps, "DeviceApprovalChannel", None), "KeeperPush", 0
-            )
+            channel = getattr(getattr(login_steps, "DeviceApprovalChannel", None), "KeeperPush", 0)
             if hasattr(step, "send_push"):
                 step.send_push(channel)
             api.query_enterprise(mc_params, force=True)

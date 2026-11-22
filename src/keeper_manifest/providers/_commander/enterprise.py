@@ -355,7 +355,11 @@ def _enterprise_sidecar_enterprise_id(params: Any) -> str:
             if val is not None and str(val).strip():
                 return str(val).strip()
         for node in enterprise.get("nodes") or []:
-            if isinstance(node, Mapping) and "parent_id" not in node and node.get("node_id") is not None:
+            if (
+                isinstance(node, Mapping)
+                and "parent_id" not in node
+                and node.get("node_id") is not None
+            ):
                 return f"root-{node['node_id']}"
     raw = getattr(params, "enterprise_id", None)
     return str(raw).strip() if raw is not None else "default"
@@ -367,7 +371,9 @@ def _enterprise_sidecar_title(params: Any, manifest_name: str) -> str:
     return f"km_sidecar_index::enterprise::{eid}::{mname}"
 
 
-def _load_enterprise_ownership_index(params: Any, manifest_name: str) -> dict[str, dict[str, dict[str, Any]]]:
+def _load_enterprise_ownership_index(
+    params: Any, manifest_name: str
+) -> dict[str, dict[str, dict[str, Any]]]:
     """Load persisted enterprise ownership sidecar index from admin vault ``record_cache``."""
     import json
 
@@ -402,14 +408,12 @@ def _load_enterprise_ownership_index(params: Any, manifest_name: str) -> dict[st
             continue
         managed = parsed.get("managed") if isinstance(parsed, Mapping) else None
         if isinstance(managed, Mapping):
-            out = {k: {} for k in empty}
+            out: dict[str, dict[str, dict[str, Any]]] = {k: {} for k in empty}
             for block in out:
                 block_entries = managed.get(block)
                 if isinstance(block_entries, Mapping):
                     out[block] = {
-                        str(k): dict(v)
-                        for k, v in block_entries.items()
-                        if isinstance(v, Mapping)
+                        str(k): dict(v) for k, v in block_entries.items() if isinstance(v, Mapping)
                     }
             return out
     return empty
@@ -462,7 +466,11 @@ def _save_enterprise_ownership_index(
                 break
 
     try:
-        if existing_uid and hasattr(vault, "KeeperRecord") and hasattr(record_management, "update_record"):
+        if (
+            existing_uid
+            and hasattr(vault, "KeeperRecord")
+            and hasattr(record_management, "update_record")
+        ):
             rec_obj = vault.KeeperRecord.load(params, existing_uid)
             if rec_obj is not None:
                 rec_obj.notes = payload
@@ -568,16 +576,21 @@ def _sync_enterprise_ownership_sidecar_index(
         block_map = managed.setdefault(block, {})
         if change.kind is ChangeKind.DELETE:
             target_id = str(change.keeper_uid or "").strip()
-            target_name = str(
-                (change.before or {}).get("name")
-                or (change.before or {}).get("email")
-                or change.title
-                or ""
-            ).strip().casefold()
+            target_name = (
+                str(
+                    (change.before or {}).get("name")
+                    or (change.before or {}).get("email")
+                    or change.title
+                    or ""
+                )
+                .strip()
+                .casefold()
+            )
             for k in list(block_map):
                 entry = block_map[k]
                 if (
-                    target_id and (k == target_id or str(entry.get("keeper_uid") or "") == target_id)
+                    target_id
+                    and (k == target_id or str(entry.get("keeper_uid") or "") == target_id)
                 ) or (
                     target_name
                     and str(entry.get("name") or entry.get("email") or "").strip().casefold()
@@ -609,7 +622,10 @@ def _sync_enterprise_ownership_sidecar_index(
                     if block == "users"
                     else (row.get("data") or {}).get("displayname") or row.get("name") or ""
                 ).strip()
-                if row_label.casefold() == display_name.casefold() and row.get(id_field) is not None:
+                if (
+                    row_label.casefold() == display_name.casefold()
+                    and row.get(id_field) is not None
+                ):
                     kuid = str(row[id_field])
                     break
         entry_key = kuid or str(change.uid_ref or display_name)

@@ -726,10 +726,22 @@ class VaultHandler:
                 # For typed vault records like databaseCredentials where Commander
                 # materializes host/login/password inside typed fields[] vs top-level keys,
                 # verify every explicitly desired non-secret key is satisfied.
-                if diff_fields and change.resource_type not in {"login", "pamUser", "pamMachine", "pamDatabase", "pamDirectory", "pamRemoteBrowser"}:
+                if diff_fields and change.resource_type not in {
+                    "login",
+                    "pamUser",
+                    "pamMachine",
+                    "pamDatabase",
+                    "pamDirectory",
+                    "pamRemoteBrowser",
+                }:
                     live_flat = dict(norm_live.payload)
                     for f in norm_live.payload.get("fields") or []:
-                        if isinstance(f, Mapping) and f.get("type") and isinstance(f.get("value"), list) and f["value"]:
+                        if (
+                            isinstance(f, Mapping)
+                            and f.get("type")
+                            and isinstance(f.get("value"), list)
+                            and f["value"]
+                        ):
                             ftype = str(f["type"])
                             fval = f["value"][0]
                             live_flat.setdefault(ftype, fval)

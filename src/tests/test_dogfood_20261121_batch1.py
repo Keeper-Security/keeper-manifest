@@ -15,7 +15,6 @@ import pytest
 from keeper_manifest.core.redact import REDACTED, redact, redact_command_output
 from keeper_manifest.providers._commander.provider_helpers import (
     _durable_context_for_bundle,
-    _durable_context_for_provider,
     _with_resolved_mc,
 )
 from keeper_manifest.providers._commander_mixins import auth_as_user

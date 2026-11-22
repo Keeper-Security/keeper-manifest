@@ -47,9 +47,7 @@ def positive_int_env(name: str, default: int) -> int:
 
 def _check_json_depth(node: Any, *, max_depth: int, depth_limit_name: str, depth: int = 1) -> None:
     if depth > max_depth:
-        raise ResourceLimitError(
-            f"JSON nesting depth exceeded {depth_limit_name}={max_depth}"
-        )
+        raise ResourceLimitError(f"JSON nesting depth exceeded {depth_limit_name}={max_depth}")
     if isinstance(node, dict):
         for val in node.values():
             if isinstance(val, (dict, list)):
@@ -75,9 +73,7 @@ def json_loads_limited(
 ) -> Any:
     raw_bytes = raw if isinstance(raw, (bytes, bytearray)) else raw.encode("utf-8")
     if len(raw_bytes) > max_bytes:
-        raise ResourceLimitError(
-            f"{label} exceeds {byte_limit_name}={max_bytes} bytes"
-        )
+        raise ResourceLimitError(f"{label} exceeds {byte_limit_name}={max_bytes} bytes")
     text = raw_bytes.decode("utf-8") if isinstance(raw_bytes, (bytes, bytearray)) else raw
     parsed = json.loads(text)
     _check_json_depth(parsed, max_depth=max_depth, depth_limit_name=depth_limit_name)
@@ -181,7 +177,10 @@ def main() -> None:
         manifest_path = _query_string(query, "manifest_path", "")
         provider = _query_string(query, "provider", "commander")
         command = _query_string(query, "command", "plan").strip() or "plan"
-        km_bin = _query_string(query, "keeper_manifest_bin", "keeper-manifest").strip() or "keeper-manifest"
+        km_bin = (
+            _query_string(query, "keeper_manifest_bin", "keeper-manifest").strip()
+            or "keeper-manifest"
+        )
         config_path = _query_string(query, "config_path", "").strip()
         folder_uid = _query_string(query, "folder_uid", "").strip()
         extra_args_raw = _query_string(query, "extra_args", "").strip()
@@ -254,7 +253,9 @@ def main() -> None:
         json_parse_error = str(exc)
 
     plan_digest = (
-        _plan_change_digest(summary, plan_data.get("changes")) if has_summary and command != "validate" else ""
+        _plan_change_digest(summary, plan_data.get("changes"))
+        if has_summary and command != "validate"
+        else ""
     )
 
     output = {

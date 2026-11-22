@@ -12,7 +12,6 @@ from keeper_manifest.core.errors import CollisionError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import (
-    ACCEPTED_MANAGER_NAMES,
     MANAGER_NAME,
     MARKER_FIELD_LABEL,
     MARKER_VERSION,

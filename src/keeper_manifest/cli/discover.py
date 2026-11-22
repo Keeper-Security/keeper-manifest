@@ -14,7 +14,7 @@ from rich.table import Table
 from keeper_manifest.cli._provider_warnings import warn_if_mock_provider_skips_discovery
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.manifest import dump_manifest, load_manifest_string
-from keeper_manifest.core.metadata import MANAGER_NAME, decode_marker, is_accepted_manager
+from keeper_manifest.core.metadata import decode_marker, is_accepted_manager
 from keeper_manifest.core.normalize import canonicalize, from_pam_import_json
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (

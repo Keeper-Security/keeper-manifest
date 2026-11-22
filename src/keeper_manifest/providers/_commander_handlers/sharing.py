@@ -22,7 +22,6 @@ from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import (
-    ACCEPTED_MANAGER_NAMES,
     MANAGER_NAME,
     MARKER_VERSION,
     encode_marker,
@@ -674,7 +673,7 @@ class SharingHandler:
                     pending_sf_uids.add(str(del_change.keeper_uid))
                 if isinstance(del_change.before, Mapping) and del_change.before.get("keeper_uid"):
                     pending_sf_uids.add(str(del_change.before["keeper_uid"]))
-        owner = self._state_owner if self._state_owner is not None else self
+        owner: Any = self._state_owner if self._state_owner is not None else self
         prev_sf_uids = getattr(owner, "_pending_deleted_sf_uids", None)
         prev_sf_refs = getattr(owner, "_pending_deleted_sf_refs", None)
         prev_deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
@@ -1143,7 +1142,10 @@ class SharingHandler:
         folder_getter = getattr(self, "_get_folder_uid", None)
         expected_folder = folder_getter() if callable(folder_getter) else None
         if session is not None:
-            if not is_accepted_manager(marker.get("manager")) or marker.get("version") != MARKER_VERSION:
+            if (
+                not is_accepted_manager(marker.get("manager"))
+                or marker.get("version") != MARKER_VERSION
+            ):
                 return False
             if expected_manifest and marker.get("manifest") != expected_manifest:
                 return False
@@ -1772,7 +1774,7 @@ class SharingHandler:
                                 for u in acl[collection]
                             )
                             if not absent:
-                                owner = (
+                                owner: Any = (
                                     self._state_owner if self._state_owner is not None else self
                                 )
                                 deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
@@ -1872,10 +1874,13 @@ class SharingHandler:
             if change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
                 # Sync folders best-effort before live folder readback so newly created folders are visible.
                 try:
-                    params = self._get_keeper_params()
-                    api_mod = keeper_api_module()
-                    if hasattr(api_mod, "sync_down"):
-                        api_mod.sync_down(params)
+                    get_params = getattr(self._state_owner, "_get_keeper_params", None)
+                    if callable(get_params):
+                        params = get_params()
+                        from keepercommander import api as _keeper_api  # noqa: PLC0415
+
+                        if hasattr(_keeper_api, "sync_down"):
+                            _keeper_api.sync_down(params)
                 except Exception:  # noqa: BLE001
                     pass
                 # Prove the real folder, not merely the sidecar describing one.
@@ -1888,11 +1893,15 @@ class SharingHandler:
                     if isinstance(remote, dict)
                     else ""
                 ).strip("/")
-                remote_leaf = remote_path.rsplit("/", 1)[-1] if remote_path else ""
                 expected_leaf = expected_path.rsplit("/", 1)[-1] if expected_path else ""
                 path_matches = bool(
                     remote_path == expected_path
-                    or (remote_path and expected_leaf and remote_path == expected_leaf and not remote.get("path"))
+                    or (
+                        remote_path
+                        and expected_leaf
+                        and remote_path == expected_leaf
+                        and not remote.get("path")
+                    )
                 )
                 desired = bool(
                     desired
@@ -2375,16 +2384,15 @@ class SharingHandler:
                     identifier=identifier,
                 )
             except CapabilityError as exc:
-                owner = self._state_owner if self._state_owner is not None else self
+                owner: Any = self._state_owner if self._state_owner is not None else self
                 sf_ref = str(payload.get("shared_folder_uid_ref") or "")
                 pending_uids = getattr(owner, "_pending_deleted_sf_uids", None) or set()
                 pending_refs = getattr(owner, "_pending_deleted_sf_refs", None) or set()
                 parent_being_deleted = sf_uid in pending_uids or (sf_ref and sf_ref in pending_refs)
-                exc_text = (
-                    f"{exc} {exc.reason} {exc.context.get('stderr', '')}".lower()
-                )
+                exc_text = f"{exc} {exc.reason} {exc.context.get('stderr', '')}".lower()
                 is_sole_owner_self_remove = (
-                    "no other participant has manage users and manage records permission" in exc_text
+                    "no other participant has manage users and manage records permission"
+                    in exc_text
                     and "yourself from this shared folder" in exc_text
                 )
                 if parent_being_deleted and is_sole_owner_self_remove:

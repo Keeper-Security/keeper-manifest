@@ -721,17 +721,21 @@ def _apply_node_ref_remap(
     for list_key in ("role_uid_refs", "team_uid_refs", "user_uid_refs", "managed_node_uid_refs"):
         val_list = payload.get(list_key)
         if isinstance(val_list, list) and val_list:
-            mapped = [
-                remap.get(item, item) if isinstance(item, str) else item for item in val_list
-            ]
+            mapped = [remap.get(item, item) if isinstance(item, str) else item for item in val_list]
             if mapped != val_list:
                 if updated is None:
                     updated = dict(payload)
-                updated[list_key] = sorted(mapped) if all(isinstance(x, str) for x in mapped) else mapped
+                updated[list_key] = (
+                    sorted(mapped) if all(isinstance(x, str) for x in mapped) else mapped
+                )
     # When a desired node omits parent_uid_ref (implicit root parent), normalise
     # a live parent_uid_ref pointing at the enterprise root node to None so
     # top-level nodes do not perpetually drift.
-    if desired_payload is not None and desired_payload.get("parent_uid_ref") is None and live_root_refs:
+    if (
+        desired_payload is not None
+        and desired_payload.get("parent_uid_ref") is None
+        and live_root_refs
+    ):
         current_parent = (updated if updated is not None else payload).get("parent_uid_ref")
         if isinstance(current_parent, str) and current_parent in live_root_refs:
             if updated is None:

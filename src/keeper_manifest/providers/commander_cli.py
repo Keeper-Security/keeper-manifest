@@ -587,10 +587,7 @@ def _resolve_post_import_tuning_argvs(
                         rec
                         for rec in live_records
                         if (rec.marker or {}).get("uid_ref") == change.uid_ref
-                        or (
-                            rec.resource_type == change.resource_type
-                            and rec.title == change.title
-                        )
+                        or (rec.resource_type == change.resource_type and rec.title == change.title)
                     ),
                     None,
                 )

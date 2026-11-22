@@ -28,7 +28,9 @@ from keeper_manifest.providers._commander_handlers.sharing import SharingHandler
 from keeper_manifest.providers._commander_handlers.vault import VaultHandler
 
 
-def _make_journal_session(tmp_path: Path, content: str = "schema: keeper-vault.v1\n") -> tuple[Path, RunJournal, ApplyRunSession]:
+def _make_journal_session(
+    tmp_path: Path, content: str = "schema: keeper-vault.v1\n"
+) -> tuple[Path, RunJournal, ApplyRunSession]:
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text(content, encoding="utf-8")
     digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
@@ -129,7 +131,8 @@ def test_py12_vault_observe_database_credentials_create_and_login_update(tmp_pat
         },
     )
     db_obs = handler._observe_journal_row(
-        db_change, ApplyOutcome(uid_ref="db.prod", keeper_uid="DB_UID_1", action="create", details={})
+        db_change,
+        ApplyOutcome(uid_ref="db.prod", keeper_uid="DB_UID_1", action="create", details={}),
     )
     assert db_obs.ownership_matches is True
     assert db_obs.desired_state_matches is True
@@ -182,7 +185,9 @@ def test_py13_manager_identity_migrated_with_legacy_compat_and_sharing_path_norm
     assert is_accepted_manager("keeper-pam-declarative") is True
     assert is_accepted_manager("other-tool") is False
 
-    marker = encode_marker(uid_ref="sf.eng", manifest="share", resource_type="sharing_shared_folder")
+    marker = encode_marker(
+        uid_ref="sf.eng", manifest="share", resource_type="sharing_shared_folder"
+    )
     assert marker["manager"] == "keeper-manifest"
 
     _manifest, _journal, session = _make_journal_session(tmp_path)
@@ -316,6 +321,8 @@ def test_py16_pilot_row_never_marks_already_completed_mutation_uncertain(tmp_pat
         return _pilot_observation(session, ch, res, [], owned=True, desired=True)
 
     with _pilot_row(owner, change, outcomes, dry_run=False, observer=observer):
-        outcomes.append(ApplyOutcome(uid_ref="rec.ok", keeper_uid="UID_OK", action="create", details={}))
+        outcomes.append(
+            ApplyOutcome(uid_ref="rec.ok", keeper_uid="UID_OK", action="create", details={})
+        )
 
     assert journal.unresolved == []

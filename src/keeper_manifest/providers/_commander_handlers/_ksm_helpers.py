@@ -482,9 +482,7 @@ def _ksm_load_sidecar_markers(params: Any, manifest_name: str | None) -> dict[st
                 continue
             if isinstance(parsed, Mapping) and isinstance(parsed.get("apps"), Mapping):
                 return {
-                    str(k): dict(v)
-                    for k, v in parsed["apps"].items()
-                    if isinstance(v, Mapping)
+                    str(k): dict(v) for k, v in parsed["apps"].items() if isinstance(v, Mapping)
                 }
     return {}
 
@@ -531,7 +529,11 @@ def _ksm_save_sidecar_markers(
                 break
 
     try:
-        if existing_uid and hasattr(vault, "KeeperRecord") and hasattr(record_management, "update_record"):
+        if (
+            existing_uid
+            and hasattr(vault, "KeeperRecord")
+            and hasattr(record_management, "update_record")
+        ):
             rec_obj = vault.KeeperRecord.load(params, existing_uid)
             if rec_obj is not None:
                 rec_obj.notes = payload

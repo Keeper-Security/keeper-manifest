@@ -40,9 +40,11 @@ def _make_handler(
         vault_record_ref_for_uid=lambda uid: f"keeper-vault:records:{uid}",
         write_marker=lambda _uid, _marker: write_marker_result,
         sharing_resolve_record_ref=lambda ref: ref,
-        get_manifest_source=lambda: {"schema": "keeper-ksm.v1", "target_mc": target_mc}
-        if target_mc is not None
-        else {"schema": "keeper-ksm.v1"},
+        get_manifest_source=lambda: (
+            {"schema": "keeper-ksm.v1", "target_mc": target_mc}
+            if target_mc is not None
+            else {"schema": "keeper-ksm.v1"}
+        ),
         get_manifest_name=lambda: "dogfood-ksm",
         get_app_rows_cache=lambda: app_rows_cache["val"],
         set_app_rows_cache=lambda rows: app_rows_cache.__setitem__("val", rows),
@@ -61,7 +63,7 @@ def test_py04_discover_ksm_state_wraps_with_mc_context() -> None:
     mc_calls: list[Any] = []
     seen_params_tags: list[str] = []
     handler = _make_handler(target_mc=358193, mc_calls=mc_calls)
-    handler._app_rows = lambda: (seen_params_tags.append(handler._get_keeper_params().tag) or [])  # type: ignore[method-assign]
+    handler._app_rows = lambda: seen_params_tags.append(handler._get_keeper_params().tag) or []  # type: ignore[method-assign]
 
     state = handler.discover_ksm_state()
     assert state["apps"] == []
@@ -79,8 +81,9 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
     monkeypatch.setattr(
         handler,
         "ksm_client_add",
-        lambda app_uid, **kw: seen_tags.append(("client_create", handler._get_keeper_params().tag))
-        or [],
+        lambda app_uid, **kw: (
+            seen_tags.append(("client_create", handler._get_keeper_params().tag)) or []
+        ),
     )
     monkeypatch.setattr(
         handler,
@@ -185,7 +188,11 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="share.1",
             resource_type="ksm_record_share",
             title="Share 1",
-            after={"app_uid_ref": "APP1", "record_uid_ref": "REC12345678901234567890", "editable": True},
+            after={
+                "app_uid_ref": "APP1",
+                "record_uid_ref": "REC12345678901234567890",
+                "editable": True,
+            },
         ),
         name="Share 1",
         dry_run=False,

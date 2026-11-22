@@ -709,11 +709,7 @@ class RunJournal:
         value = copy.deepcopy(data)
         reconciled_ops: list[dict[str, Any]] = []
         remaining: list[dict[str, Any]] = []
-        next_seq = (
-            value["events"][-1]["seq"] + 1
-            if value["events"]
-            else value.get("first_seq", 1)
-        )
+        next_seq = value["events"][-1]["seq"] + 1 if value["events"] else value.get("first_seq", 1)
         for event in pending:
             verified = False
             keeper_uid = event.get("keeper_uid") or event.get("target_uid") or ""
@@ -756,7 +752,9 @@ class RunJournal:
             if source.is_file():
                 raw = read_bytes_limited(
                     source,
-                    max_bytes=positive_int_env("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", 20 * 1024 * 1024),
+                    max_bytes=positive_int_env(
+                        "KEEPER_MANIFEST_MAX_MANIFEST_BYTES", 20 * 1024 * 1024
+                    ),
                     label="manifest source",
                     limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
                 )

@@ -321,6 +321,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 from keepercommander.commands.enterprise import (
                     EnterpriseInfoCommand,
                 )
+
                 from keeper_manifest.providers._commander.provider_helpers import (
                     _KeeperSessionExpiredError,
                 )

@@ -902,7 +902,7 @@ def _pilot_row(owner: Any, change: Any, outcomes: list, *, dry_run: bool, observ
                     ),
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
-                    context={"readback_diff": diff_detail} if diff_detail else None,
+                    context={"readback_diff": diff_detail} if diff_detail else {},
                     next_action=(
                         "run `keeper-manifest state reconcile <manifest>` or "
                         "`keeper-manifest apply --reconcile-journal <manifest>` after inspecting live state"
@@ -1004,8 +1004,10 @@ def _pilot_project_batch(
                 details = result.details if isinstance(result.details, dict) else {}
                 details_uid = str(details.get("keeper_uid") or "")
                 uid = result.keeper_uid or change.keeper_uid or ""
-                if not uid and details_uid and (
-                    details.get("marker_written") or details.get("reused_existing")
+                if (
+                    not uid
+                    and details_uid
+                    and (details.get("marker_written") or details.get("reused_existing"))
                 ):
                     uid = details_uid
                 # A bare title-selected UID without marker/reuse proof is not a creation UID.
@@ -1015,7 +1017,9 @@ def _pilot_project_batch(
                 session.journal.record_returned(operation, keeper_uid=uid)
                 returned.append((child, change, operation, result))
             prefetched = False
-            if len(returned) > 1 and all(ch.kind is not ChangeKind.DELETE for _, ch, _, _ in returned):
+            if len(returned) > 1 and all(
+                ch.kind is not ChangeKind.DELETE for _, ch, _, _ in returned
+            ):
                 try:
                     from keeper_manifest.providers._commander_handlers import pam_core as _pc_mod
 

@@ -21,7 +21,7 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _extract_live_marker,
     _owned_by_current_manifest,
 )
-from keeper_manifest.core.metadata import MANAGER_NAME, is_accepted_manager
+from keeper_manifest.core.metadata import is_accepted_manager
 from keeper_manifest.core.msp_models import MspManifestV1
 
 _MANAGED_COMPANY_RESOURCE = "managed_company"

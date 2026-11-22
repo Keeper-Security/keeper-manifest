@@ -150,9 +150,7 @@ def _ensure_subfolder_path(
     sf_cache = getattr(params, "shared_folder_cache", None)
     sf_entry = sf_cache.get(root_sf_uid) if isinstance(sf_cache, Mapping) else None
     sf_key = (
-        sf_entry.get("shared_folder_key_unencrypted")
-        if isinstance(sf_entry, Mapping)
-        else None
+        sf_entry.get("shared_folder_key_unencrypted") if isinstance(sf_entry, Mapping) else None
     )
 
     for seg in segments:
@@ -480,8 +478,7 @@ def _flush_records_add(
 
         rpc_count += 1
         status_by_uid = {
-            utils.base64_url_encode(entry.record_uid): entry
-            for entry in getattr(rs, "records", [])
+            utils.base64_url_encode(entry.record_uid): entry for entry in getattr(rs, "records", [])
         }
         for uid_ref, rec_uid in chunk_meta:
             rs_status = status_by_uid.get(rec_uid)
@@ -578,9 +575,7 @@ def apply_pam_fast_batch(
         item_sub = _normalize_subfolder_path(item.get("subfolder_path"))
         return item_sub or default_sub
 
-    needed_user_subs = {
-        sub for _, u in user_entries if (sub := _effective_sub(u, default_usr_sub))
-    }
+    needed_user_subs = {sub for _, u in user_entries if (sub := _effective_sub(u, default_usr_sub))}
     needed_res_subs = {
         sub for _, r in resource_entries if (sub := _effective_sub(r, default_res_sub))
     }

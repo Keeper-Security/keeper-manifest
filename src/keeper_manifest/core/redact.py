@@ -218,9 +218,7 @@ _NON_SECRET_KEY_PREFIXES: tuple[str, ...] = (
     "minimum_",
 )
 
-_NON_SECRET_LITERALS: frozenset[str] = frozenset(
-    {"true", "false", "yes", "no", "none", "null"}
-)
+_NON_SECRET_LITERALS: frozenset[str] = frozenset({"true", "false", "yes", "no", "none", "null"})
 
 REDACTED = "***redacted***"
 _INLINE_REDACTED = "***"

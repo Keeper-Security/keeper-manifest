@@ -182,9 +182,7 @@ def test_py15_team_roles_reuses_in_process_session_and_vault_health_ignores_side
         quiet=False,
         sanitize_uids=False,
     )
-    orphan_uids = [
-        r["record_uid"] for r in report["records"] if "orphan" in r.get("issues", [])
-    ]
+    orphan_uids = [r["record_uid"] for r in report["records"] if "orphan" in r.get("issues", [])]
     assert orphan_uids == ["ORPHAN_1"]
     assert report["meta"]["observation"]["status"] == "complete"
 
@@ -213,9 +211,7 @@ def test_py15_team_roles_reuses_in_process_session_and_vault_health_ignores_side
             return json.dumps(
                 [{"team_uid": "T1", "name": "Platform", "node": "Root", "roles": ["Dev"]}]
             )
-        return json.dumps(
-            [{"role_id": 10, "name": "Dev", "managed_nodes_permissions": []}]
-        )
+        return json.dumps([{"role_id": 10, "name": "Dev", "managed_nodes_permissions": []}])
 
     monkeypatch.setattr(team_roles.keeper_runner, "run_keeper_batch", fake_team_roles_batch)
     tr = team_roles.run_team_roles_report(node=None, quiet=False, sanitize_uids=False)

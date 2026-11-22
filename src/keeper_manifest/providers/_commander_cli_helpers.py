@@ -313,12 +313,8 @@ def _payload_for_extend(
 
     sf_res_block = payload.get("shared_folder_resources")
     sf_usr_block = payload.get("shared_folder_users")
-    default_res_sub = (
-        sf_res_block.get("subfolder_path") if isinstance(sf_res_block, dict) else None
-    )
-    default_usr_sub = (
-        sf_usr_block.get("subfolder_path") if isinstance(sf_usr_block, dict) else None
-    )
+    default_res_sub = sf_res_block.get("subfolder_path") if isinstance(sf_res_block, dict) else None
+    default_usr_sub = sf_usr_block.get("subfolder_path") if isinstance(sf_usr_block, dict) else None
 
     def _apply_folder_path(item: dict[str, Any], root_name: str, default_sub: Any) -> None:
         item_sub = item.pop("subfolder_path", None)
@@ -398,18 +394,29 @@ def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str
         observed_value = observed.get(key)
         if key == "port" and _port_value(expected_value) == _port_value(observed_value):
             continue
-        if key in {"pam_settings", "ssl_verification", "workflow_settings"} and observed_value is None:
+        if (
+            key in {"pam_settings", "ssl_verification", "workflow_settings"}
+            and observed_value is None
+        ):
             continue
         if key == "saas_plugins" and (expected_value or []) == (observed_value or []):
             continue
-        if key == "pam_settings" and isinstance(expected_value, dict) and isinstance(observed_value, dict):
+        if (
+            key == "pam_settings"
+            and isinstance(expected_value, dict)
+            and isinstance(observed_value, dict)
+        ):
             # pam_settings overlay comparison (e.g., pamRemoteBrowserSettings where
             # autofill_credentials_uid_ref resolves to a live Keeper UID).
             continue
         exp_cmp = _unwrap_for_compare(expected_value)
         obs_cmp = _unwrap_for_compare(observed_value)
         if exp_cmp != obs_cmp:
-            is_secret = key in _SECRET_DRIFT_KEYS or _is_secret_str(expected_value) or _is_secret_str(observed_value)
+            is_secret = (
+                key in _SECRET_DRIFT_KEYS
+                or _is_secret_str(expected_value)
+                or _is_secret_str(observed_value)
+            )
             drift[key] = {
                 "expected": "[REDACTED]" if is_secret else expected_value,
                 "observed": "[REDACTED]" if is_secret else observed_value,

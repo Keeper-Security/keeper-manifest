@@ -177,7 +177,12 @@ def apply(
 
             click.echo(
                 _json.dumps(
-                    {"ok": False, "error_kind": "schema_error", "error": str(exc), "exit_code": EXIT_SCHEMA},
+                    {
+                        "ok": False,
+                        "error_kind": "schema_error",
+                        "error": str(exc),
+                        "exit_code": EXIT_SCHEMA,
+                    },
                     indent=2,
                 )
             )
@@ -190,7 +195,12 @@ def apply(
 
             click.echo(
                 _json.dumps(
-                    {"ok": False, "error_kind": "manifest_error", "error": str(exc), "exit_code": EXIT_GENERIC},
+                    {
+                        "ok": False,
+                        "error_kind": "manifest_error",
+                        "error": str(exc),
+                        "exit_code": EXIT_GENERIC,
+                    },
                     indent=2,
                 )
             )

@@ -398,6 +398,8 @@ def _discover_folder_tree_in_memory(
                 records.append(record)
     records.sort(key=lambda r: (r.title.casefold(), r.keeper_uid))
     return records
+
+
 SessionRefresh = Callable[[Callable[[], Any]], Any]
 McContext = Callable[[Any, Callable[[Any], Any]], Any]
 GetManifestSource = Callable[[], dict[str, Any]]
@@ -802,7 +804,10 @@ class PamCoreHandler:
             existing_uid_refs = {(r.marker or {}).get("uid_ref") for r in records if r.marker}
             for ref_rec in self._keeper_uid_reference_pam_config_records():
                 ref_marker_uid = (ref_rec.marker or {}).get("uid_ref")
-                if ref_rec.keeper_uid not in existing_config_uids and ref_marker_uid not in existing_uid_refs:
+                if (
+                    ref_rec.keeper_uid not in existing_config_uids
+                    and ref_marker_uid not in existing_uid_refs
+                ):
                     records.append(ref_rec)
                     existing_config_uids.add(ref_rec.keeper_uid)
                     if ref_marker_uid:
@@ -875,6 +880,7 @@ class PamCoreHandler:
             else getattr(source, "target_mc", None)
         )
         if target_mc is not None:
+
             def _scoped(mc_params: Any) -> dict[str, list[dict[str, Any]]]:
                 prev_get = self._get_keeper_params
                 self._get_keeper_params = lambda: mc_params
@@ -2296,20 +2302,27 @@ class PamCoreHandler:
                         isinstance(res_sf, Mapping)
                         and _normalize_subfolder_path(res_sf.get("subfolder_path"))
                     ) or any(
-                        isinstance(r, Mapping) and bool(_normalize_subfolder_path(r.get("subfolder_path")))
+                        isinstance(r, Mapping)
+                        and bool(_normalize_subfolder_path(r.get("subfolder_path")))
                         for r in src_resources
                     )
-                    has_usr_subfolder = bool(
-                        isinstance(usr_sf, Mapping)
-                        and _normalize_subfolder_path(usr_sf.get("subfolder_path"))
-                    ) or any(
-                        isinstance(u, Mapping) and bool(_normalize_subfolder_path(u.get("subfolder_path")))
-                        for u in src_users
-                    ) or any(
-                        isinstance(u, Mapping) and bool(_normalize_subfolder_path(u.get("subfolder_path")))
-                        for r in src_resources
-                        if isinstance(r, Mapping)
-                        for u in (r.get("users") or [])
+                    has_usr_subfolder = (
+                        bool(
+                            isinstance(usr_sf, Mapping)
+                            and _normalize_subfolder_path(usr_sf.get("subfolder_path"))
+                        )
+                        or any(
+                            isinstance(u, Mapping)
+                            and bool(_normalize_subfolder_path(u.get("subfolder_path")))
+                            for u in src_users
+                        )
+                        or any(
+                            isinstance(u, Mapping)
+                            and bool(_normalize_subfolder_path(u.get("subfolder_path")))
+                            for r in src_resources
+                            if isinstance(r, Mapping)
+                            for u in (r.get("users") or [])
+                        )
                     )
                     if ext_res_folder and not has_res_subfolder:
                         extend_folder_args += ["--resources-folder", str(ext_res_folder)]
@@ -2513,9 +2526,7 @@ class PamCoreHandler:
                         outcomes[outcome_idx] = replace(_apc_outcome, keeper_uid=cfg_uid)
                         continue
                     created_uid = (
-                        fast_batch_created_uids.get(change.uid_ref)
-                        if change.uid_ref
-                        else None
+                        fast_batch_created_uids.get(change.uid_ref) if change.uid_ref else None
                     )
                     exact_matches = live_by_key.get((change.resource_type, change.title), [])
                     matches = exact_matches or _live_matches_by_identity(
@@ -2744,7 +2755,12 @@ class PamCoreHandler:
                 chunks.append(
                     (
                         f"users[{offset}:{offset + users_batch_size}]",
-                        {"pam_data": {"users": users[offset : offset + users_batch_size], "resources": []}},
+                        {
+                            "pam_data": {
+                                "users": users[offset : offset + users_batch_size],
+                                "resources": [],
+                            }
+                        },
                     )
                 )
         for offset in range(0, len(resources), max(1, resource_batch_size)):

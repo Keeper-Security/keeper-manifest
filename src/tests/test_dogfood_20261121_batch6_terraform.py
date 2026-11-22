@@ -29,9 +29,7 @@ _BRIDGE_PATH = (
     _REPO_ROOT
     / "integrations/terraform/modules/keeper_pam_environment/scripts/keeper_manifest_tf_bridge.py"
 )
-_MAIN_TF_PATH = (
-    _REPO_ROOT / "integrations/terraform/modules/keeper_pam_environment/main.tf"
-)
+_MAIN_TF_PATH = _REPO_ROOT / "integrations/terraform/modules/keeper_pam_environment/main.tf"
 
 
 def _write_stub_km(tmp_path: Path, body: str) -> Path:
@@ -359,7 +357,9 @@ def test_tf10_apply_terraform_manifest_with_commander_provider_needs_no_keeper_a
     )
 
     def _forbidden_auth(self, *args, **kwargs):
-        raise AssertionError("Commander auth must NOT be invoked for local keeper-terraform.v1 apply")
+        raise AssertionError(
+            "Commander auth must NOT be invoked for local keeper-terraform.v1 apply"
+        )
 
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", _forbidden_auth)
     monkeypatch.setattr(CommanderCliProvider, "_context_identity_for_params", _forbidden_auth)

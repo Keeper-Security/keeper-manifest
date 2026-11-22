@@ -6,7 +6,6 @@ Private implementation module. Not a public API.
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -173,7 +172,11 @@ class KsmHandler:
         if mc is not None or manifest is None:
             return mc
         fallback = self._get_manifest_source()
-        return fallback.get("target_mc") if isinstance(fallback, Mapping) else getattr(fallback, "target_mc", None)
+        return (
+            fallback.get("target_mc")
+            if isinstance(fallback, Mapping)
+            else getattr(fallback, "target_mc", None)
+        )
 
     def _run_in_mc_if_needed(self, target_mc: str | int | None, fn: Callable[[], Any]) -> Any:
         if target_mc is None or self._in_mc_scope:
@@ -648,7 +651,12 @@ class KsmHandler:
         return self._run_in_mc_if_needed(
             target_mc,
             lambda: self._ksm_apply_share_update_inner(
-                change, name=name, dry_run=dry_run, app_uid=app_uid, secret_uid=secret_uid, editable=editable
+                change,
+                name=name,
+                dry_run=dry_run,
+                app_uid=app_uid,
+                secret_uid=secret_uid,
+                editable=editable,
             ),
         )
 
@@ -776,6 +784,7 @@ class KsmHandler:
                 "delete",
                 {"dry_run": True, "purge": False, "force": True},
             )
+
         def _delete_app() -> None:
             self.ksm_app_remove(app_uid_or_name, purge=False, force=True)
             if change.keeper_uid:
@@ -1187,7 +1196,9 @@ class KsmHandler:
                     pass
             self._set_app_rows_cache(None)
             raise
-        from keeper_manifest.providers._commander_handlers._ksm_helpers import _ksm_app_create_details
+        from keeper_manifest.providers._commander_handlers._ksm_helpers import (
+            _ksm_app_create_details,
+        )
 
         marker_storage = "record" if marker_written else "none"
         if not marker_written and self._persist_ksm_sidecar_marker(app_uid, marker):

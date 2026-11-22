@@ -48,11 +48,7 @@ def normalize_rbi_repeatable_connection_list(value: Any) -> list[str] | None:
     if value is None:
         return None
     if isinstance(value, list):
-        out = [
-            norm
-            for x in value
-            if x is not None and (norm := _normalize_rbi_repeatable_item(x))
-        ]
+        out = [norm for x in value if x is not None and (norm := _normalize_rbi_repeatable_item(x))]
         return out
     if isinstance(value, str):
         s = value.strip()

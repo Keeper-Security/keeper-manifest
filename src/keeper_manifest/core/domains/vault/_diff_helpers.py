@@ -8,7 +8,6 @@ from typing import Any
 from keeper_manifest.core.diff_helpers import _marker_value
 from keeper_manifest.core.errors import OwnershipError
 from keeper_manifest.core.metadata import (
-    MANAGER_NAME,
     MARKER_FIELD_LABEL,
     MARKER_VERSION,
     encode_marker,

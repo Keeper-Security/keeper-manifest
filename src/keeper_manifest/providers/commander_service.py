@@ -21,12 +21,11 @@ from keeper_manifest.core.interfaces import (
     VerifiedOutcome,
 )
 from keeper_manifest.core.metadata import (
-    MANAGER_NAME,
-    is_accepted_manager,
     MARKER_FIELD_LABEL,
     MARKER_VERSION,
     decode_marker,
     encode_marker,
+    is_accepted_manager,
     serialize_marker,
 )
 from keeper_manifest.core.planner import Plan, PreparedPlan

@@ -479,7 +479,9 @@ def _run_login_flow(
                     except TypeError:
                         query_ent(admin_params)
             except Exception as q_exc:  # noqa: BLE001
-                LOGGER.debug("auth_as_user: admin query_enterprise before approval failed: %s", q_exc)
+                LOGGER.debug(
+                    "auth_as_user: admin query_enterprise before approval failed: %s", q_exc
+                )
             try:
                 _pre_approve_devices_for_user(admin_params, str(resolved_email))
                 resume = getattr(step, "resume", None)

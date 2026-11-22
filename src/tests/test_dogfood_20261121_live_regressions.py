@@ -297,9 +297,7 @@ def test_drift_watch_accepts_6_key_plan_summary() -> None:
         },
         "changes": [],
     }
-    summary, _fp = _validate_plan_envelope(
-        payload_6, returncode=0, manifest_path="demo.yaml"
-    )
+    summary, _fp = _validate_plan_envelope(payload_6, returncode=0, manifest_path="demo.yaml")
     assert summary["noop"] == 0
     assert summary["skip"] == 2
 
@@ -413,4 +411,3 @@ def test_enterprise_nested_node_path_parent_and_team_role_ref_remap_zero_drift()
     assert all(c.kind is ChangeKind.NOOP for c in non_skip), [
         (c.uid_ref, c.kind, c.before, c.after) for c in non_skip
     ]
-

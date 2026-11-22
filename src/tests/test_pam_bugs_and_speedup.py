@@ -50,9 +50,7 @@ def _bare_provider(
     manifest_source: dict[str, Any] | None = None,
 ) -> CommanderCliProvider:
     monkeypatch.setattr(pam_core_mixin, "_ensure_keepercommander_version_for_apply", lambda: None)
-    monkeypatch.setattr(
-        pam_core_mixin, "_detect_unsupported_capabilities", lambda *_a, **_kw: []
-    )
+    monkeypatch.setattr(pam_core_mixin, "_detect_unsupported_capabilities", lambda *_a, **_kw: [])
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     provider._manifest_source = manifest_source or {"version": "1", "name": "kcm-mirror"}
     provider._manifest_name = str(provider._manifest_source.get("name") or "kcm-mirror")
@@ -103,8 +101,16 @@ def test_p1_resolve_pam_config_symmetric_resources_and_vault_root(
         if args == ["ls", "--format", "json"]:
             return json.dumps(
                 [
-                    {"type": "shared_folder", "uid": "RES_ROOT_UID", "name": "KCM Mirror - GW1 - Resources"},
-                    {"type": "shared_folder", "uid": "USR_ROOT_UID", "name": "KCM Mirror - GW1 - Users"},
+                    {
+                        "type": "shared_folder",
+                        "uid": "RES_ROOT_UID",
+                        "name": "KCM Mirror - GW1 - Resources",
+                    },
+                    {
+                        "type": "shared_folder",
+                        "uid": "USR_ROOT_UID",
+                        "name": "KCM Mirror - GW1 - Users",
+                    },
                 ]
             )
         raise AssertionError(f"unexpected cmd: {args}")
@@ -357,11 +363,35 @@ def test_p7_discover_traverses_nested_subfolders_and_users_sf(
         if args == ["ls", "USR_SF", "--format", "json"]:
             return json.dumps([{"type": "record", "uid": "REC_USER", "name": "svc-admin"}])
         if args == ["get", "REC_TOP", "--format", "json"]:
-            return json.dumps({"record_uid": "REC_TOP", "title": "top-box", "type": "pamMachine", "fields": [], "custom": []})
+            return json.dumps(
+                {
+                    "record_uid": "REC_TOP",
+                    "title": "top-box",
+                    "type": "pamMachine",
+                    "fields": [],
+                    "custom": [],
+                }
+            )
         if args == ["get", "REC_DEEP", "--format", "json"]:
-            return json.dumps({"record_uid": "REC_DEEP", "title": "deep-box", "type": "pamMachine", "fields": [], "custom": []})
+            return json.dumps(
+                {
+                    "record_uid": "REC_DEEP",
+                    "title": "deep-box",
+                    "type": "pamMachine",
+                    "fields": [],
+                    "custom": [],
+                }
+            )
         if args == ["get", "REC_USER", "--format", "json"]:
-            return json.dumps({"record_uid": "REC_USER", "title": "svc-admin", "type": "pamUser", "fields": [], "custom": []})
+            return json.dumps(
+                {
+                    "record_uid": "REC_USER",
+                    "title": "svc-admin",
+                    "type": "pamUser",
+                    "fields": [],
+                    "custom": [],
+                }
+            )
         raise AssertionError(f"unexpected cmd: {args}")
 
     monkeypatch.setattr(provider, "_run_cmd", fake_run_cmd)
@@ -574,7 +604,9 @@ def test_speedup_in_memory_discover_traverses_subfolders_without_rpc(
             "title": "linux-01",
             "type": "pamMachine",
             "fields": [{"type": "pamHostname", "value": [{"hostName": "10.0.0.1", "port": "22"}]}],
-            "custom": [{"type": "text", "label": MARKER_FIELD_LABEL, "value": [json.dumps(marker_res)]}],
+            "custom": [
+                {"type": "text", "label": MARKER_FIELD_LABEL, "value": [json.dumps(marker_res)]}
+            ],
         }
     ).encode("utf-8")
     usr_data = json.dumps(
@@ -667,7 +699,9 @@ def test_speedup_skip_redundant_post_import_tuning_on_create_only() -> None:
     ]
     c_simple_create = Change(ChangeKind.CREATE, "res.simple", "pamMachine", "simple-ssh")
     c_tuned_create = Change(ChangeKind.CREATE, "res.tuned", "pamMachine", "tuned-ssh")
-    c_simple_update = Change(ChangeKind.UPDATE, "res.simple", "pamMachine", "simple-ssh", keeper_uid="RES_SIMPLE_UID")
+    c_simple_update = Change(
+        ChangeKind.UPDATE, "res.simple", "pamMachine", "simple-ssh", keeper_uid="RES_SIMPLE_UID"
+    )
     plan = Plan("kcm-mirror", [c_simple_create, c_tuned_create], ["res.simple", "res.tuned"])
 
     argvs_create = _resolve_post_import_tuning_argvs(
@@ -754,7 +788,9 @@ def test_speedup_write_markers_batch_chunks_updates_into_100_per_rpc(
         rec.fields = []
         rec.custom = []
         records_by_uid[uid] = rec
-        items.append((uid, encode_marker(uid_ref=f"res.{i}", manifest="m", resource_type="pamMachine")))
+        items.append(
+            (uid, encode_marker(uid_ref=f"res.{i}", manifest="m", resource_type="pamMachine"))
+        )
 
     fake_params = types.SimpleNamespace(
         record_cache={},
@@ -764,8 +800,12 @@ def test_speedup_write_markers_batch_chunks_updates_into_100_per_rpc(
     sync_calls = {"count": 0}
     rpc_batch_sizes: list[int] = []
 
-    monkeypatch.setattr(kc_api, "sync_down", lambda _p: sync_calls.__setitem__("count", sync_calls["count"] + 1))
-    monkeypatch.setattr(kc_vault.KeeperRecord, "load", staticmethod(lambda _p, uid: records_by_uid[uid]))
+    monkeypatch.setattr(
+        kc_api, "sync_down", lambda _p: sync_calls.__setitem__("count", sync_calls["count"] + 1)
+    )
+    monkeypatch.setattr(
+        kc_vault.KeeperRecord, "load", staticmethod(lambda _p, uid: records_by_uid[uid])
+    )
     monkeypatch.setattr(kc_rm, "attach_security_data", lambda _p, _r, ru: ru)
     monkeypatch.setattr(kc_rm, "_sync_cached_record", lambda *_a, **_kw: None)
 
@@ -827,7 +867,9 @@ def test_speedup_apply_pam_fast_batch_embeds_markers_and_single_dag_save(
     created_records: list[Any] = []
     orig_add = kc_rm.add_record_to_folder
 
-    def fake_add(params: Any, record: Any, folder_uid: str | None = None, pb_only: bool = False) -> Any:
+    def fake_add(
+        params: Any, record: Any, folder_uid: str | None = None, pb_only: bool = False
+    ) -> Any:
         created_records.append((folder_uid, record))
         return orig_add(params, record, folder_uid=folder_uid, pb_only=pb_only)
 
@@ -882,13 +924,19 @@ def test_speedup_apply_pam_fast_batch_embeds_markers_and_single_dag_save(
     monkeypatch.setattr(kc_api, "communicate_rest", fake_comm_rest)
     monkeypatch.setattr(kc_api, "sync_down", lambda _p: None)
     monkeypatch.setattr(fb_mod, "tunnel_dag_class", lambda: FakeTunnelDAG)
-    monkeypatch.setattr(fb_mod, "tunnel_get_keeper_tokens", lambda: (lambda _p: (b"s", b"t", b"k")))
+    monkeypatch.setattr(fb_mod, "tunnel_get_keeper_tokens", lambda: lambda _p: (b"s", b"t", b"k"))
 
     manifest = {
         "version": "1",
         "name": "kcm-mirror",
         "users": [
-            {"uid_ref": "usr.1", "type": "pamUser", "title": "svc-1", "login": "sa", "password": SecretStr("pw1")},
+            {
+                "uid_ref": "usr.1",
+                "type": "pamUser",
+                "title": "svc-1",
+                "login": "sa",
+                "password": SecretStr("pw1"),
+            },
         ],
         "resources": [
             {
@@ -1041,7 +1089,9 @@ def test_p3_schema_and_model_parity_with_rust() -> None:
             "pamUser",
             "SUB_SSH_PROD",
             {"type": "pamUser", "title": "ssh-bot", "login": "ubuntu"},
-            encode_marker(uid_ref="usr.ssh", manifest="rust-parity-manifest", resource_type="pamUser"),
+            encode_marker(
+                uid_ref="usr.ssh", manifest="rust-parity-manifest", resource_type="pamUser"
+            ),
         ),
         LiveRecord(
             "RES_UID_1",
@@ -1058,7 +1108,11 @@ def test_p3_schema_and_model_parity_with_rust() -> None:
             "admin-portal",
             "pamRemoteBrowser",
             "SUB_WEB_CONSOLES",
-            {"type": "pamRemoteBrowser", "title": "admin-portal", "url": "https://portal.example.com"},
+            {
+                "type": "pamRemoteBrowser",
+                "title": "admin-portal",
+                "url": "https://portal.example.com",
+            },
             encode_marker(
                 uid_ref="res.rbi",
                 manifest="rust-parity-manifest",
@@ -1140,7 +1194,9 @@ def test_p3_fast_batch_creates_nested_subfolders_and_respects_create_uid_refs(
     created_pairs: list[tuple[str | None, Any]] = []
     orig_add = kc_rm.add_record_to_folder
 
-    def fake_add(params: Any, record: Any, folder_uid: str | None = None, pb_only: bool = False) -> Any:
+    def fake_add(
+        params: Any, record: Any, folder_uid: str | None = None, pb_only: bool = False
+    ) -> Any:
         created_pairs.append((folder_uid, record))
         return orig_add(params, record, folder_uid=folder_uid, pb_only=pb_only)
 
@@ -1162,7 +1218,7 @@ def test_p3_fast_batch_creates_nested_subfolders_and_respects_create_uid_refs(
     import keeper_manifest.providers._commander.pam_fast_batch as fb_mod
 
     monkeypatch.setattr(fb_mod, "tunnel_dag_class", lambda: types.SimpleNamespace)
-    monkeypatch.setattr(fb_mod, "tunnel_get_keeper_tokens", lambda: (lambda _p: (b"s", b"t", b"k")))
+    monkeypatch.setattr(fb_mod, "tunnel_get_keeper_tokens", lambda: lambda _p: (b"s", b"t", b"k"))
 
     manifest = {
         "version": "1",
@@ -1258,21 +1314,21 @@ def test_p6_disambiguate_post_apply_matches_by_marker_folder_and_unmarked() -> N
     assert _disambiguate_post_apply_matches([m_a, m_b], change=change_a) == [m_a]
     # (b) Target folder_uid disambiguates cross-folder duplicates even when both unmarked
     m_a_unmarked = LiveRecord("UID_A", "db-primary", "pamDatabase", "FOLDER_A", {}, None)
-    assert (
-        _disambiguate_post_apply_matches(
-            [m_a_unmarked, m_b], change=change_b, expected_folder_uid="FOLDER_B"
-        )
-        == [m_b]
-    )
+    assert _disambiguate_post_apply_matches(
+        [m_a_unmarked, m_b], change=change_b, expected_folder_uid="FOLDER_B"
+    ) == [m_b]
     # (c) Single unmarked newly created record disambiguated when sibling has another uid_ref marker
     assert _disambiguate_post_apply_matches([m_a, m_b], change=change_b) == [m_b]
     # Strict safety preserved: 2 unmarked records in same folder remain ambiguous -> CollisionError
     m_b_same_folder = LiveRecord("UID_B", "db-primary", "pamDatabase", "FOLDER_A", {}, None)
-    assert len(
-        _disambiguate_post_apply_matches(
-            [m_a_unmarked, m_b_same_folder], change=change_b, expected_folder_uid="FOLDER_A"
+    assert (
+        len(
+            _disambiguate_post_apply_matches(
+                [m_a_unmarked, m_b_same_folder], change=change_b, expected_folder_uid="FOLDER_A"
+            )
         )
-    ) == 2
+        == 2
+    )
 
 
 # ── P12: Safe retry handling for pre-marker records ──────────────────────────
@@ -1283,18 +1339,32 @@ def test_p12_pre_marker_retry_recovers_owned_intent_without_weakening_conflict_s
         "version": "1",
         "name": "retry-safety",
         "resources": [
-            {"uid_ref": "res.partial", "type": "pamMachine", "title": "partial-box", "host": "10.0.0.1"},
-            {"uid_ref": "res.unmanaged", "type": "pamMachine", "title": "legacy-box", "host": "10.0.0.2"},
+            {
+                "uid_ref": "res.partial",
+                "type": "pamMachine",
+                "title": "partial-box",
+                "host": "10.0.0.1",
+            },
+            {
+                "uid_ref": "res.unmanaged",
+                "type": "pamMachine",
+                "title": "legacy-box",
+                "host": "10.0.0.2",
+            },
         ],
     }
     manifest = Manifest.model_validate(doc)
     live = [
-        LiveRecord("UID_PARTIAL", "partial-box", "pamMachine", "F1", {"title": "partial-box"}, None),
+        LiveRecord(
+            "UID_PARTIAL", "partial-box", "pamMachine", "F1", {"title": "partial-box"}, None
+        ),
         LiveRecord("UID_LEGACY", "legacy-box", "pamMachine", "F1", {"title": "legacy-box"}, None),
     ]
 
     # Without pre_marker_uid_refs, BOTH unmarked records trigger strict CONFLICT
-    strict_changes = {c.uid_ref: c for c in compute_diff(manifest, live, manifest_name="retry-safety")}
+    strict_changes = {
+        c.uid_ref: c for c in compute_diff(manifest, live, manifest_name="retry-safety")
+    }
     assert strict_changes["res.partial"].kind is ChangeKind.CONFLICT
     assert strict_changes["res.unmanaged"].kind is ChangeKind.CONFLICT
 
@@ -1436,10 +1506,13 @@ def test_live_dogfood_regressions_port_type_db_field_and_rbi_uid_ref() -> None:
     # _field_drift: SecretStr matches plaintext str without false drift, and redacts any mismatch
     from keeper_manifest.providers._commander_cli_helpers import _field_drift
 
-    assert _field_drift(
-        {"password": SecretStr("pw123"), "saas_plugins": [], "rotation_scripts": []},
-        {"password": "pw123"},
-    ) == {}
+    assert (
+        _field_drift(
+            {"password": SecretStr("pw123"), "saas_plugins": [], "rotation_scripts": []},
+            {"password": "pw123"},
+        )
+        == {}
+    )
     mismatch = _field_drift({"password": SecretStr("new-pw")}, {"password": "old-pw"})
     assert mismatch == {"password": {"expected": "[REDACTED]", "observed": "[REDACTED]"}}
 

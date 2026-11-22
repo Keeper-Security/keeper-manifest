@@ -174,10 +174,9 @@ class EnterpriseMutationMixin:
                 "node": ("nodes", "node_id"),
             }[kind]
             enterprise = getattr(params, "enterprise", None)
-            has_ent_tree = isinstance(enterprise, dict) and any(
+            if not isinstance(enterprise, dict) or not any(
                 k in enterprise for k in ("nodes", "roles", "users", "teams", "enterprise_name")
-            )
-            if not has_ent_tree:
+            ):
                 raise CapabilityError(
                     reason="enterprise delete authoritative readback is unavailable",
                     uid_ref=change.uid_ref,
@@ -212,9 +211,7 @@ class EnterpriseMutationMixin:
                 reason="team membership requires native enterprise readback", uid_ref=change.uid_ref
             )
         target_team_uid = str(
-            change.keeper_uid
-            or ctx.created_team_uids.get(str(change.uid_ref or ""), "")
-            or ""
+            change.keeper_uid or ctx.created_team_uids.get(str(change.uid_ref or ""), "") or ""
         ).strip()
         if target_team_uid:
             teams = [
@@ -296,9 +293,7 @@ class EnterpriseMutationMixin:
                     )
                 desired_ids.add(str(matches[0][id_field]))
             current_ids = {
-                str(row[join_id])
-                for row in join_rows
-                if str(row.get("team_uid")) == team_uid
+                str(row[join_id]) for row in join_rows if str(row.get("team_uid")) == team_uid
             }
             expected[joins] = desired_ids
             if desired_ids - current_ids:

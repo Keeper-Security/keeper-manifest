@@ -76,9 +76,8 @@ class MockProvider(MockEnterpriseMspMixin, MockDiscoveryMixin, MockFamilyApplyMi
         DELETE rows instead of drifting foreign-managed orphans.
         """
         from keeper_manifest.core.metadata import (  # noqa: PLC0415
-            MANAGER_NAME,
-            is_accepted_manager,
             MARKER_FIELD_LABEL,
+            is_accepted_manager,
             serialize_marker,
             utc_timestamp,
         )

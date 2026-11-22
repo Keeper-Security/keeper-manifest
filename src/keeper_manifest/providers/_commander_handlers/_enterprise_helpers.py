@@ -61,10 +61,9 @@ def _team_create_execute_kwargs(
     raw_node_ref = str(payload_after.get("node_uid_ref") or "").strip()
     resolved_node = ""
     if raw_node_ref:
-        resolved_node = (
-            _resolve_node_ref_to_display_name(manifest, raw_node_ref, node_map=node_map)
-            or _strip_node_ref(raw_node_ref)
-        )
+        resolved_node = _resolve_node_ref_to_display_name(
+            manifest, raw_node_ref, node_map=node_map
+        ) or _strip_node_ref(raw_node_ref)
     return {
         **({"node": resolved_node} if resolved_node else {}),
         "add": True,

@@ -25,7 +25,7 @@ import yaml
 
 import keeper_manifest
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
+from keeper_manifest.core.metadata import MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.sbom import build_cyclonedx_bom, build_spdx_document
 
 _RESOURCE_TYPES = ("machine", "database", "directory", "remote_browser")
@@ -68,7 +68,10 @@ def _unmanaged_rows(
     by_type: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         marker = row.marker or {}
-        if is_accepted_manager(marker.get("manager")) and str(marker.get("version")) == MARKER_VERSION:
+        if (
+            is_accepted_manager(marker.get("manager"))
+            and str(marker.get("version")) == MARKER_VERSION
+        ):
             continue
         kind = _resource_kind(row.resource_type)
         if kind in resource_types:

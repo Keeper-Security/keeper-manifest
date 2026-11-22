@@ -262,15 +262,16 @@ class MspHandler:
                         ),
                         exc=exc,
                     ) from exc
-            saved_server = (
-                getattr(msp_params, "server", None)
-                or (
-                    msp_params.config.get("server")
-                    if isinstance(getattr(msp_params, "config", None), dict)
-                    else None
-                )
+            saved_server = getattr(msp_params, "server", None) or (
+                msp_params.config.get("server")
+                if isinstance(getattr(msp_params, "config", None), dict)
+                else None
             )
-            if hasattr(msp_params, "server") and not getattr(msp_params, "server", None) and saved_server:
+            if (
+                hasattr(msp_params, "server")
+                and not getattr(msp_params, "server", None)
+                and saved_server
+            ):
                 try:
                     msp_params.server = saved_server
                 except (AttributeError, TypeError):
@@ -282,7 +283,9 @@ class MspHandler:
                 switch_attempts = 0
                 while True:
                     try:
-                        if hasattr(msp_params, "server") and not getattr(msp_params, "server", None):
+                        if hasattr(msp_params, "server") and not getattr(
+                            msp_params, "server", None
+                        ):
                             msp_params.server = saved_server or "keepersecurity.com"
                         SwitchToMcCommand().execute(msp_params, mc=str(mc))
                         break
@@ -299,8 +302,7 @@ class MspHandler:
                                 isinstance(exc, TypeError)
                                 and "nonetype" in exc_text
                                 and (
-                                    getattr(msp_params, "server", None) is None
-                                    or "str" in exc_text
+                                    getattr(msp_params, "server", None) is None or "str" in exc_text
                                 )
                             )
                         )
@@ -313,7 +315,9 @@ class MspHandler:
                             )
                             self._invalidate_keeper_params()
                             msp_params = self._get_keeper_params()
-                            if hasattr(msp_params, "server") and not getattr(msp_params, "server", None):
+                            if hasattr(msp_params, "server") and not getattr(
+                                msp_params, "server", None
+                            ):
                                 try:
                                     msp_params.server = saved_server or "keepersecurity.com"
                                 except (AttributeError, TypeError):

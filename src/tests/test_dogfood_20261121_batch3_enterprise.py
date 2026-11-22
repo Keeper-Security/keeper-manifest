@@ -190,11 +190,15 @@ def test_py10_team_create_verifies_materialization_queries_enterprise_and_keys_m
             cmd_calls.append(kwargs)
             if kwargs.get("add"):
                 # Simulate Commander creating the team with server-assigned team_uid
-                p.enterprise["teams"].append({"team_uid": "TEAM_UID_NEW_1", "name": kwargs["team_name"]})
+                p.enterprise["teams"].append(
+                    {"team_uid": "TEAM_UID_NEW_1", "name": kwargs["team_name"]}
+                )
                 return "TEAM_UID_NEW_1"
             if kwargs.get("add_role"):
                 for rid in kwargs["add_role"]:
-                    p.enterprise["role_teams"].append({"team_uid": kwargs["team"][0], "role_id": rid})
+                    p.enterprise["role_teams"].append(
+                        {"team_uid": kwargs["team"][0], "role_id": rid}
+                    )
             return None
 
     query_count = {"n": 0}

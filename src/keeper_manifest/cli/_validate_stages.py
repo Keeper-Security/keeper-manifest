@@ -104,9 +104,7 @@ def _exit_if_online_binding_stages_failed(*, stage4_failed: bool, stage5_failed:
         sys.exit(EXIT_CAPABILITY)
 
 
-def _emit_validate_error(
-    kind: str, message: str, exit_code: int, *, as_json: bool = False
-) -> None:
+def _emit_validate_error(kind: str, message: str, exit_code: int, *, as_json: bool = False) -> None:
     if as_json:
         click.echo(
             json.dumps(
@@ -143,6 +141,11 @@ def _prepare_validate_manifest_path(
         _emit_validate_error("validation failed", str(exc), EXIT_SCHEMA, as_json=as_json)
     except ManifestError as exc:
         _emit_validate_error("manifest error", str(exc), EXIT_GENERIC, as_json=as_json)
+    if manifest_path is None:
+        _emit_validate_error(
+            "manifest error", "manifest path is required", EXIT_GENERIC, as_json=as_json
+        )
+        raise SystemExit(EXIT_GENERIC)
     return manifest_path
 
 
