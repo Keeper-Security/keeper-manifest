@@ -104,6 +104,19 @@ def compute_ksm_diff(
             )
             continue
 
+        noop_reason = "no drift"
+        if desired_obj.block == "apps":
+            unverified_app_fields = [
+                field
+                for field in ("scopes", "allowed_ips")
+                if desired_obj.payload.get(field)
+                and live_obj.payload.get(field) != desired_obj.payload.get(field)
+            ]
+            if unverified_app_fields:
+                noop_reason = (
+                    "warning: Commander KSM app API does not enforce/return "
+                    f"{', '.join(unverified_app_fields)}; declared values are unverified live"
+                )
         changes.append(
             Change(
                 kind=ChangeKind.NOOP,
@@ -113,7 +126,7 @@ def compute_ksm_diff(
                 keeper_uid=live_obj.keeper_uid,
                 before=live_obj.payload,
                 after=desired_obj.payload,
-                reason="no drift",
+                reason=noop_reason,
                 manifest_name=manifest_name,
             )
         )

@@ -6,6 +6,7 @@ Private implementation module. Not a public API.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -163,9 +164,166 @@ class KsmHandler:
         self._throttle_otat_request_rate = throttle_otat_request_rate
         self._supports_secrets_manager_token_add = supports_secrets_manager_token_add
         self._utc_timestamp = utc_timestamp
+        self._in_mc_scope: bool = False
+        self._ksm_sidecar_markers_cache: dict[str, dict[str, Any]] | None = None
+
+    def _resolve_target_mc(self, manifest: Any = None) -> str | int | None:
+        if manifest is not None:
+            mc = (
+                manifest.get("target_mc")
+                if isinstance(manifest, Mapping)
+                else getattr(manifest, "target_mc", None)
+            )
+            if mc is not None:
+                return mc
+        source = self._get_manifest_source()
+        if source is None:
+            return None
+        if isinstance(source, Mapping):
+            return source.get("target_mc")
+        return getattr(source, "target_mc", None)
+
+    def _run_in_mc_if_needed(
+        self, target_mc: str | int | None, fn: Callable[[], Any]
+    ) -> Any:
+        if target_mc is None or self._in_mc_scope:
+            return fn()
+
+        def _scoped(mc_params: Any) -> Any:
+            prev_get = self._get_keeper_params
+            prev_in_mc = self._in_mc_scope
+            prev_sidecar_cache = self._ksm_sidecar_markers_cache
+            self._get_keeper_params = lambda: mc_params
+            self._in_mc_scope = True
+            self._ksm_sidecar_markers_cache = None
+            self._set_app_rows_cache(None)
+            try:
+                return fn()
+            finally:
+                self._get_keeper_params = prev_get
+                self._in_mc_scope = prev_in_mc
+                self._ksm_sidecar_markers_cache = prev_sidecar_cache
+                self._set_app_rows_cache(None)
+
+        return self._with_mc_context(target_mc, _scoped)
+
+    def _ksm_sidecar_title(self) -> str:
+        manifest_name = str(self._get_manifest_name() or "keeper-ksm").strip() or "keeper-ksm"
+        return f"km_sidecar_index::ksm::{manifest_name}"
+
+    def _load_ksm_sidecar_markers(self) -> dict[str, dict[str, Any]]:
+        if self._ksm_sidecar_markers_cache is not None:
+            return self._ksm_sidecar_markers_cache
+        markers: dict[str, dict[str, Any]] = {}
+        try:
+            params = self._get_keeper_params()
+            record_cache = getattr(params, "record_cache", None)
+            if isinstance(record_cache, dict):
+                title = self._ksm_sidecar_title()
+                for rec in record_cache.values():
+                    if not isinstance(rec, dict):
+                        continue
+                    raw = rec.get("data_unencrypted")
+                    if not raw:
+                        continue
+                    try:
+                        data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if not isinstance(data, dict) or data.get("title") != title:
+                        continue
+                    notes = data.get("notes")
+                    if isinstance(notes, str) and notes.strip():
+                        parsed = json.loads(notes)
+                        if isinstance(parsed, dict) and isinstance(parsed.get("apps"), dict):
+                            markers = {
+                                str(k): dict(v)
+                                for k, v in parsed["apps"].items()
+                                if isinstance(v, dict)
+                            }
+                            break
+        except Exception:  # noqa: BLE001
+            markers = {}
+        self._ksm_sidecar_markers_cache = markers
+        return markers
+
+    def _persist_ksm_sidecar_marker(
+        self, app_uid: str, marker: dict[str, Any] | None
+    ) -> bool:
+        """Persist or remove a KSM app ownership marker in an admin-vault sidecar note.
+
+        Used when Commander's ``ApplicationRecord`` cannot carry custom fields
+        inline so ``marker_written=True`` and ``--allow-delete`` ownership
+        checks still work reliably across applies.
+        """
+        markers = dict(self._load_ksm_sidecar_markers())
+        if marker is None:
+            markers.pop(app_uid, None)
+        else:
+            markers[app_uid] = dict(marker)
+        self._ksm_sidecar_markers_cache = markers
+        payload = json.dumps(
+            {
+                "kind": "km_sidecar_index",
+                "family": "keeper-ksm.v1",
+                "manifest": str(self._get_manifest_name() or "keeper-ksm"),
+                "apps": markers,
+            },
+            sort_keys=True,
+        )
+        title = self._ksm_sidecar_title()
+        try:
+            params = self._get_keeper_params()
+            record_cache = getattr(params, "record_cache", None)
+            commander_api = _commander_api_or_none()
+            from keepercommander import record_management, vault  # type: ignore[import-not-found]
+        except Exception:  # noqa: BLE001
+            return False
+
+        existing_uid: str | None = None
+        if isinstance(record_cache, dict):
+            for uid, rec in record_cache.items():
+                if not isinstance(rec, dict):
+                    continue
+                raw = rec.get("data_unencrypted")
+                if not raw:
+                    continue
+                try:
+                    data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+                except Exception:  # noqa: BLE001
+                    continue
+                if isinstance(data, dict) and data.get("title") == title:
+                    existing_uid = str(uid)
+                    break
+
+        try:
+            if existing_uid and hasattr(vault, "KeeperRecord") and hasattr(record_management, "update_record"):
+                rec_obj = vault.KeeperRecord.load(params, existing_uid)
+                if rec_obj is not None:
+                    rec_obj.notes = payload
+                    record_management.update_record(params, rec_obj)
+                    if commander_api is not None and hasattr(commander_api, "sync_down"):
+                        commander_api.sync_down(params)
+                    return True
+            if hasattr(vault, "TypedRecord") and hasattr(record_management, "add_record_to_folder"):
+                note_rec = vault.TypedRecord()
+                note_rec.type_name = "general"
+                note_rec.title = title
+                note_rec.notes = payload
+                record_management.add_record_to_folder(params, note_rec)
+                if commander_api is not None and hasattr(commander_api, "sync_down"):
+                    commander_api.sync_down(params)
+                return True
+        except Exception:  # noqa: BLE001
+            return False
+        return False
 
     def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
         """Return live KSM apps, clients, and shares from Commander JSON readback."""
+        target_mc = self._resolve_target_mc()
+        return self._run_in_mc_if_needed(target_mc, self._discover_ksm_state_inner)
+
+    def _discover_ksm_state_inner(self) -> dict[str, list[dict[str, Any]]]:
         state: dict[str, list[dict[str, Any]]] = {block: [] for block in _KSM_DISCOVER_BLOCKS}
         # Back-compat/reporting alias. ``compute_ksm_diff`` consumes
         # ``record_shares``; operators often ask for "shares".
@@ -420,10 +578,29 @@ class KsmHandler:
         dry_run: bool = False,
         manifest: KsmManifestV1 | None = None,
     ) -> list[ApplyOutcome]:
-        """Apply supported ``keeper-ksm.v1`` app-create rows via Commander."""
-        target_mc: str | int | None = manifest.target_mc if manifest is not None else None
+        """Apply supported ``keeper-ksm.v1`` rows via Commander."""
+        target_mc: str | int | None = self._resolve_target_mc(manifest)
         changes = _ksm_plan_changes(plan)
         self._ensure_keepercommander_version_for_apply()
+        if target_mc is not None and not dry_run:
+            return self._run_in_mc_if_needed(
+                target_mc,
+                lambda: self._apply_ksm_plan_inner(
+                    plan, changes=changes, dry_run=False, target_mc=None
+                ),
+            )
+        return self._apply_ksm_plan_inner(
+            plan, changes=changes, dry_run=dry_run, target_mc=target_mc
+        )
+
+    def _apply_ksm_plan_inner(
+        self,
+        plan: Plan,
+        *,
+        changes: list[Change],
+        dry_run: bool,
+        target_mc: str | int | None,
+    ) -> list[ApplyOutcome]:
         outcomes: list[ApplyOutcome] = []
         app_uid_by_uid_ref = _ksm_seed_app_uid_map_from_plan(changes)
         for change in changes:
@@ -550,6 +727,24 @@ class KsmHandler:
                     "`<app_uid>|<secret_uid>` or use UID-shaped refs"
                 ),
             )
+        target_mc = None if dry_run else self._resolve_target_mc()
+        return self._run_in_mc_if_needed(
+            target_mc,
+            lambda: self._ksm_apply_share_update_inner(
+                change, name=name, dry_run=dry_run, app_uid=app_uid, secret_uid=secret_uid, editable=editable
+            ),
+        )
+
+    def _ksm_apply_share_update_inner(
+        self,
+        change: Change,
+        *,
+        name: str,
+        dry_run: bool,
+        app_uid: str,
+        secret_uid: str,
+        editable: bool,
+    ) -> ApplyOutcome:
         self.ksm_app_share_update(app_uid, [secret_uid], editable)
         return outcome(
             change,
@@ -588,7 +783,10 @@ class KsmHandler:
                     "`<app_uid>|<secret_uid>` or use UID-shaped refs"
                 ),
             )
-        self.ksm_app_share_remove(app_uid, [secret_uid])
+        self._run_in_mc_if_needed(
+            self._resolve_target_mc(),
+            lambda: self.ksm_app_share_remove(app_uid, [secret_uid]),
+        )
         return outcome(
             change,
             "delete",
@@ -631,7 +829,10 @@ class KsmHandler:
                     "change.keeper_uid as `<app_uid>|<client_id>`"
                 ),
             )
-        self.ksm_client_remove(app_uid, client_ids, force=True)
+        self._run_in_mc_if_needed(
+            self._resolve_target_mc(),
+            lambda: self.ksm_client_remove(app_uid, client_ids, force=True),
+        )
         return outcome(
             change,
             "delete",
@@ -658,7 +859,12 @@ class KsmHandler:
                 "delete",
                 {"dry_run": True, "purge": False, "force": True},
             )
-        self.ksm_app_remove(app_uid_or_name, purge=False, force=True)
+        def _delete_app() -> None:
+            self.ksm_app_remove(app_uid_or_name, purge=False, force=True)
+            if change.keeper_uid:
+                self._persist_ksm_sidecar_marker(change.keeper_uid, None)
+
+        self._run_in_mc_if_needed(self._resolve_target_mc(), _delete_app)
         self._set_app_rows_cache(None)
         return outcome(
             change,
@@ -717,7 +923,10 @@ class KsmHandler:
             rename_command.update_app(params, app_uid_or_name, new_name)
 
         try:
-            self._with_keeper_session_refresh(_run_update_app)
+            self._run_in_mc_if_needed(
+                self._resolve_target_mc(),
+                lambda: self._with_keeper_session_refresh(_run_update_app),
+            )
         except CapabilityError:
             raise
         except Exception as exc:
@@ -768,7 +977,10 @@ class KsmHandler:
                     "command": command,
                 },
             )
-        self.ksm_client_edit(command)
+        self._run_in_mc_if_needed(
+            self._resolve_target_mc(),
+            lambda: self.ksm_client_edit(command),
+        )
         return outcome(
             change,
             "update",
@@ -867,7 +1079,10 @@ class KsmHandler:
                 resource_type=change.resource_type,
                 next_action="refresh plan from a keeper-ksm.v1 manifest with clients[].app_uid_ref",
             )
-        tokens = self.ksm_client_add(app_uid, **add_kwargs)
+        tokens = self._run_in_mc_if_needed(
+            self._resolve_target_mc(),
+            lambda: self.ksm_client_add(app_uid, **add_kwargs),
+        )
         return outcome(
             change,
             "create",
@@ -902,14 +1117,17 @@ class KsmHandler:
                     "install a Commander build that exposes `secrets-manager token add <app_uid>`"
                 ),
             )
-        return [
-            self.apply_ksm_token_add(
-                change,
-                plan,
-                dry_run=dry_run,
-                app_uid_by_uid_ref=app_uid_by_uid_ref,
-            )
-        ]
+        return self._run_in_mc_if_needed(
+            None if dry_run else self._resolve_target_mc(),
+            lambda: [
+                self.apply_ksm_token_add(
+                    change,
+                    plan,
+                    dry_run=dry_run,
+                    app_uid_by_uid_ref=app_uid_by_uid_ref,
+                )
+            ],
+        )
 
     def _ksm_apply_record_share_create(
         self,
@@ -952,7 +1170,10 @@ class KsmHandler:
                     "or change.keeper_uid as `<app_uid>|<secret_uid>`"
                 ),
             )
-        self.ksm_app_share_add(app_uid, [secret_uid], editable)
+        self._run_in_mc_if_needed(
+            self._resolve_target_mc(),
+            lambda: self.ksm_app_share_add(app_uid, [secret_uid], editable),
+        )
         return outcome(
             change,
             "create",
@@ -1049,12 +1270,41 @@ class KsmHandler:
                     pass
             self._set_app_rows_cache(None)
             raise
+        marker_storage = "record" if marker_written else "none"
+        if not marker_written:
+            if self._persist_ksm_sidecar_marker(app_uid, marker):
+                marker_written = True
+                marker_storage = "vault_sidecar"
         self._set_app_rows_cache(None)
+        unapplied_fields: list[str] = []
+        warnings: list[str] = []
+        declared_scopes = change.after.get("scopes") if isinstance(change.after, Mapping) else None
+        declared_ips = change.after.get("allowed_ips") if isinstance(change.after, Mapping) else None
+        if declared_scopes:
+            unapplied_fields.append("scopes")
+            warnings.append(
+                "Commander KSM app API does not persist app-level 'scopes'; "
+                "declared scopes were recorded as declarative-only metadata"
+            )
+        if declared_ips:
+            unapplied_fields.append("allowed_ips")
+            warnings.append(
+                "Commander KSM app API does not persist app-level 'allowed_ips'; "
+                "configure IP locking at the client level instead"
+            )
+        create_details: dict[str, Any] = {
+            "dry_run": False,
+            "marker_written": bool(marker_written),
+            "marker_storage": marker_storage,
+        }
+        if unapplied_fields:
+            create_details["unapplied_fields"] = unapplied_fields
+            create_details["warnings"] = warnings
         results: list[ApplyOutcome] = [
             outcome(
                 change,
                 "create",
-                {"dry_run": False, "marker_written": bool(marker_written)},
+                create_details,
                 keeper_uid=app_uid,
             )
         ]
@@ -1864,16 +2114,19 @@ class KsmHandler:
             ) from exc
 
     def ksm_app_marker(self, app_uid: str) -> dict[str, Any] | None:
-        """Best-effort read of the SDK ownership marker from a KSM app record."""
+        """Best-effort read of the SDK ownership marker from a KSM app record or sidecar."""
         try:
             raw = self._run_cmd(["get", app_uid, "--format", "json"])
             item = _load_json(raw, command="get <ksm_app_uid> --format json")
         except CapabilityError:
-            return None
-        if not isinstance(item, dict):
-            return None
-        marker = decode_marker(_extract_marker_field(item))
-        return marker if isinstance(marker, dict) else None
+            item = None
+        if isinstance(item, dict):
+            marker = decode_marker(_extract_marker_field(item))
+            if isinstance(marker, dict):
+                return marker
+        sidecar_markers = self._load_ksm_sidecar_markers()
+        sidecar_marker = sidecar_markers.get(app_uid)
+        return dict(sidecar_marker) if isinstance(sidecar_marker, dict) else None
 
     def ksm_app_share_rows(self, app_uid: str, *, app_uid_ref: str) -> list[dict[str, Any]]:
         """Best-effort KSM app-share readback for editable-permission updates."""

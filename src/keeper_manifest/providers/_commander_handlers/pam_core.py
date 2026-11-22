@@ -868,6 +868,25 @@ class PamCoreHandler:
 
     def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
         """Load SDK-owned KSM applications from Commander app-list output."""
+        source = self._get_manifest_source() or {}
+        target_mc = (
+            source.get("target_mc")
+            if isinstance(source, Mapping)
+            else getattr(source, "target_mc", None)
+        )
+        if target_mc is not None:
+            def _scoped(mc_params: Any) -> dict[str, list[dict[str, Any]]]:
+                prev_get = self._get_keeper_params
+                self._get_keeper_params = lambda: mc_params
+                try:
+                    return self._discover_ksm_state_inner()
+                finally:
+                    self._get_keeper_params = prev_get
+
+            return self._with_mc_context(target_mc, _scoped)
+        return self._discover_ksm_state_inner()
+
+    def _discover_ksm_state_inner(self) -> dict[str, list[dict[str, Any]]]:
         state: dict[str, list[dict[str, Any]]] = {block: [] for block in _KSM_BLOCKS}
         rows = self._ksm_app_rows()
         manifest_name = self._get_manifest_name()
