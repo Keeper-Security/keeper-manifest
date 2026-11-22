@@ -408,6 +408,7 @@ fn non_mutating_outcome(change: &Change, dry_run: bool) -> Option<ApplyOutcome> 
 fn discover_artifacts_from_records(
     records: &[Record],
     folder_uid: Option<&str>,
+    manifest_name: &str,
     resource_type: &str,
 ) -> Vec<Value> {
     let mut items = Vec::new();
@@ -418,6 +419,13 @@ fn discover_artifacts_from_records(
         let Some(marker) = extract_marker(rec) else {
             continue;
         };
+        if !manifest_name.is_empty() {
+            if !km_core::marker_owned_by_manifest(&marker, manifest_name) {
+                continue;
+            }
+        } else if !km_core::is_supported_marker_manager_name(marker.get("manager").and_then(Value::as_str).unwrap_or("")) {
+            continue;
+        }
         if marker.get("resource_type").and_then(Value::as_str) != Some(resource_type) {
             continue;
         }
@@ -432,6 +440,7 @@ fn discover_artifacts_from_records(
                 .or_insert_with(|| Value::String(uref.to_string()));
         }
         obj.insert("keeper_uid".to_string(), Value::String(rec.uid.clone()));
+        obj.insert("marker".to_string(), serde_json::Value::Object(marker.clone()));
         items.push(Value::Object(obj));
     }
     items
@@ -444,7 +453,7 @@ async fn discover_wrapped_artifacts(
     resource_type: &str,
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
-    let rows = discover_artifacts_from_records(&snap.records, folder_uid, resource_type);
+    let rows = discover_artifacts_from_records(&snap.records, folder_uid, "", resource_type);
     let mut out = Map::new();
     out.insert(wrapper_key.to_string(), Value::Array(rows));
     Ok(Value::Object(out))
@@ -2482,7 +2491,7 @@ async fn discover_pam_extended(
     keeper: &Keeper,
     folder_uid: Option<&str>,
     _doc: &Value,
-    _manifest_name: &str,
+    manifest_name: &str,
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
     let mut out = Map::new();
@@ -2492,12 +2501,12 @@ async fn discover_pam_extended(
         ("rotation_schedules", "pam_extended_rotation_schedule"),
         ("service_mappings", "pam_extended_service_mapping"),
     ] {
-        let rows = discover_artifacts_from_records(&snap.records, folder_uid, rtype);
+        let rows = discover_artifacts_from_records(&snap.records, folder_uid, manifest_name, rtype);
         out.insert(block.to_string(), Value::Array(rows));
     }
 
     let mut rule_artifacts =
-        discover_artifacts_from_records(&snap.records, folder_uid, "pam_extended_discovery_rule");
+        discover_artifacts_from_records(&snap.records, folder_uid, "", "pam_extended_discovery_rule");
     let mut by_rule_key: HashMap<String, Map<String, Value>> = HashMap::new();
     for item in &rule_artifacts {
         if let Some(m) = item.as_object() {
@@ -2735,7 +2744,7 @@ async fn discover_pam_connection_profile(
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
     let artifacts =
-        discover_artifacts_from_records(&snap.records, folder_uid, "pam_connection_profile");
+        discover_artifacts_from_records(&snap.records, folder_uid, "", "pam_connection_profile");
     let mut by_ref: HashMap<String, Map<String, Value>> = HashMap::new();
     for item in artifacts {
         if let Some(m) = item.as_object() {
@@ -2919,7 +2928,7 @@ async fn discover_keeper_tunnel(
     doc: &Value,
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
-    let mut tunnels = discover_artifacts_from_records(&snap.records, folder_uid, "tunnel_config");
+    let mut tunnels = discover_artifacts_from_records(&snap.records, folder_uid, "", "tunnel_config");
     let mut seen_refs: HashSet<String> = tunnels
         .iter()
         .filter_map(|v| non_empty_str(v.get("uid_ref")).map(str::to_string))
@@ -2976,9 +2985,9 @@ async fn discover_keeper_tunnel(
     }
 
     let bindings =
-        discover_artifacts_from_records(&snap.records, folder_uid, "tunnel_gateway_binding");
+        discover_artifacts_from_records(&snap.records, folder_uid, "", "tunnel_gateway_binding");
     let mappings =
-        discover_artifacts_from_records(&snap.records, folder_uid, "tunnel_host_mapping");
+        discover_artifacts_from_records(&snap.records, folder_uid, "", "tunnel_host_mapping");
     let mut out = Map::new();
     out.insert("tunnels".to_string(), Value::Array(tunnels));
     out.insert("gateway_bindings".to_string(), Value::Array(bindings));
@@ -3533,7 +3542,7 @@ async fn discover_rotation_policy(
         .map(|r| (r.record_uid.clone(), r))
         .collect();
     let meta_rows =
-        discover_artifacts_from_records(&snap.records, folder_uid, "rotation_policy_meta");
+        discover_artifacts_from_records(&snap.records, folder_uid, "", "rotation_policy_meta");
     let mut meta_by_ref: HashMap<String, Map<String, Value>> = HashMap::new();
     for m in meta_rows {
         if let Some(obj) = m.as_object() {
@@ -3958,7 +3967,7 @@ async fn discover_cspm_remediation(
         }
     }
 
-    let webhooks = discover_artifacts_from_records(&snap.records, folder_uid, "cspm_webhook");
+    let webhooks = discover_artifacts_from_records(&snap.records, folder_uid, "", "cspm_webhook");
     if !webhooks.is_empty() {
         out.insert("webhook".to_string(), Value::Array(webhooks));
     }
@@ -4518,7 +4527,7 @@ async fn discover_keeper_workflow(
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
     let sidecars =
-        discover_artifacts_from_records(&snap.records, folder_uid, "workflow_config_meta");
+        discover_artifacts_from_records(&snap.records, folder_uid, "", "workflow_config_meta");
     let mut sidecar_by_ref: HashMap<String, Map<String, Value>> = HashMap::new();
     for sc in sidecars {
         if let Some(obj) = sc.as_object() {
@@ -4834,7 +4843,7 @@ async fn discover_workflow_gate(
 ) -> Result<Value, KmError> {
     let snap = sync_vault_snapshot(keeper, folder_uid).await?;
     let sidecars =
-        discover_artifacts_from_records(&snap.records, folder_uid, "workflow_gate_meta");
+        discover_artifacts_from_records(&snap.records, folder_uid, "", "workflow_gate_meta");
     let mut sidecar_by_ref: HashMap<String, Map<String, Value>> = HashMap::new();
     for sc in sidecars {
         if let Some(obj) = sc.as_object() {

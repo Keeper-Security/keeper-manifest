@@ -99,6 +99,49 @@ pub fn decode_marker(raw: &str) -> Option<Map<String, Value>> {
     }
 }
 
+pub fn is_supported_marker_manager_name(mgr: &str) -> bool {
+    let m = mgr.trim();
+    m == MANAGER_NAME || m == "keeper-manifest"
+}
+
+pub fn marker_owned_by_manifest(marker: &Map<String, Value>, expected_manifest: &str) -> bool {
+    let exp = expected_manifest.trim();
+    if exp.is_empty() {
+        return false;
+    }
+    let Some(mgr) = marker.get("manager").and_then(Value::as_str) else {
+        return false;
+    };
+    if !is_supported_marker_manager_name(mgr) {
+        return false;
+    }
+    let Some(mf) = marker.get("manifest").and_then(Value::as_str).map(str::trim) else {
+        return false;
+    };
+    !mf.is_empty() && mf == exp
+}
+
+pub fn extract_row_marker_map(row: &Map<String, Value>) -> Option<Map<String, Value>> {
+    for key in ["marker", "_marker", "_ownership"] {
+        match row.get(key) {
+            Some(Value::Object(m)) => return Some(m.clone()),
+            Some(Value::String(s)) => {
+                if let Some(m) = decode_marker(s) {
+                    return Some(m);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub fn row_owned_by_manifest(row: &Map<String, Value>, expected_manifest: &str) -> bool {
+    extract_row_marker_map(row)
+        .as_ref()
+        .is_some_and(|m| marker_owned_by_manifest(m, expected_manifest))
+}
+
 // ============================================================================
 // Core Data Structures (`LiveRecord`, `Change`, `Plan`, `ApplyOutcome`)
 // ============================================================================
@@ -1288,14 +1331,8 @@ pub fn compute_vault_diff(
         let Some(marker) = &live.marker else {
             continue;
         };
-        let mgr = marker.get("manager").and_then(Value::as_str).unwrap_or("");
-        if mgr != MANAGER_NAME && mgr != "keeper-manifest" {
+        if !marker_owned_by_manifest(marker, manifest_name) {
             continue;
-        }
-        if let Some(m_name) = marker.get("manifest").and_then(Value::as_str) {
-            if !m_name.is_empty() && !manifest_name.is_empty() && m_name != manifest_name {
-                continue;
-            }
         }
         let m_uid = marker
             .get("uid_ref")
@@ -1414,19 +1451,9 @@ pub fn compute_vault_attachment_changes(
         .collect();
 
     let is_managed_for_manifest = |live: &LiveRecord| -> bool {
-        let Some(marker) = &live.marker else {
-            return false;
-        };
-        let mgr = marker.get("manager").and_then(Value::as_str).unwrap_or("");
-        if mgr != MANAGER_NAME && mgr != "keeper-manifest" {
-            return false;
-        }
-        if let Some(m_name) = marker.get("manifest").and_then(Value::as_str) {
-            if !m_name.is_empty() && !manifest_name.is_empty() && m_name != manifest_name {
-                return false;
-            }
-        }
-        true
+        live.marker
+            .as_ref()
+            .is_some_and(|marker| marker_owned_by_manifest(marker, manifest_name))
     };
 
     let mut changes = Vec::new();
@@ -1955,7 +1982,10 @@ const KSM_BLOCKS: &[(&str, &str)] = &[
     ("config_outputs", "ksm_config_output"),
 ];
 
-const KSM_DELETE_SKIP_REASON: &str = "unmanaged KSM object (skipped; out of manifest scope)";
+const KSM_DELETE_SKIP_REASON: &str =
+    "unmanaged KSM object (skipped; no matching manifest ownership marker)";
+const KSM_MANAGED_DELETE_SKIP_REASON: &str =
+    "managed KSM object absent from manifest; pass --allow-delete to remove";
 
 #[derive(Debug, Clone)]
 struct IndexedKsmObj {
@@ -1966,6 +1996,7 @@ struct IndexedKsmObj {
     title: String,
     keeper_uid: Option<String>,
     payload: Map<String, Value>,
+    owned_by_manifest: bool,
 }
 
 fn canonicalize_ksm_val(v: &Value) -> Value {
@@ -1993,7 +2024,9 @@ fn build_ksm_indexed_obj(
     block: &'static str,
     resource_type: &'static str,
     raw: &Map<String, Value>,
+    manifest_name: &str,
 ) -> Option<IndexedKsmObj> {
+    let owned_by_manifest = row_owned_by_manifest(raw, manifest_name);
     let keeper_uid = raw
         .get("keeper_uid")
         .and_then(Value::as_str)
@@ -2004,6 +2037,10 @@ fn build_ksm_indexed_obj(
         _ => Map::new(),
     };
     payload.remove("keeper_uid");
+    payload.remove("marker");
+    payload.remove("_marker");
+    payload.remove("_ownership");
+    payload.remove("manager");
 
     let share_secret = |p: &Map<String, Value>| -> Option<String> {
         for k in ["record_uid_ref", "secret_uid_ref", "shared_folder_uid_ref"] {
@@ -2066,6 +2103,7 @@ fn build_ksm_indexed_obj(
         title,
         keeper_uid,
         payload,
+        owned_by_manifest,
     })
 }
 
@@ -2091,7 +2129,11 @@ fn ksm_field_delta(
     let mut before = Map::new();
     let mut after = Map::new();
     for k in std::mem::take(&mut keys) {
-        if k == "uid_ref" || ignored.contains(&k.as_str()) {
+        if matches!(
+            k.as_str(),
+            "uid_ref" | "marker" | "_marker" | "_ownership" | "manager"
+        ) || ignored.contains(&k.as_str())
+        {
             continue;
         }
         let lv = live.get(k);
@@ -2124,7 +2166,7 @@ pub fn compute_ksm_diff(
         if let Some(rows) = desired_val.get(block).and_then(Value::as_array) {
             for row in rows {
                 if let Some(obj) = row.as_object() {
-                    if let Some(indexed) = build_ksm_indexed_obj(block, rtype, obj) {
+                    if let Some(indexed) = build_ksm_indexed_obj(block, rtype, obj, manifest_name) {
                         desired_order.push(indexed.key.clone());
                         desired_map.insert(indexed.key.clone(), indexed);
                     }
@@ -2139,7 +2181,7 @@ pub fn compute_ksm_diff(
         if let Some(rows) = live_state.get(block).and_then(Value::as_array) {
             for row in rows {
                 if let Some(obj) = row.as_object() {
-                    if let Some(indexed) = build_ksm_indexed_obj(block, rtype, obj) {
+                    if let Some(indexed) = build_ksm_indexed_obj(block, rtype, obj, manifest_name) {
                         if !live_grouped.contains_key(&indexed.key) {
                             live_keys_in_order.push(indexed.key.clone());
                         }
@@ -2224,10 +2266,15 @@ pub fn compute_ksm_diff(
             continue;
         }
         if let Some(l_obj) = live_single.get(key) {
-            let kind = if allow_delete {
-                ChangeKind::Delete
+            let (kind, reason) = if !l_obj.owned_by_manifest {
+                (ChangeKind::Skip, Some(KSM_DELETE_SKIP_REASON.to_string()))
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
             } else {
-                ChangeKind::Skip
+                (
+                    ChangeKind::Skip,
+                    Some(KSM_MANAGED_DELETE_SKIP_REASON.to_string()),
+                )
             };
             let mut ch = Change::new(
                 kind,
@@ -2237,9 +2284,7 @@ pub fn compute_ksm_diff(
             );
             ch.keeper_uid = l_obj.keeper_uid.clone();
             ch.before = l_obj.payload.clone();
-            if !allow_delete {
-                ch.reason = Some(KSM_DELETE_SKIP_REASON.to_string());
-            }
+            ch.reason = reason;
             ch.manifest_name = Some(m_name.to_string());
             changes.push(ch);
         }

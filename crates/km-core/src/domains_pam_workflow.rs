@@ -10,7 +10,10 @@ use serde_json::{json, Map, Value};
 
 use km_schema::{check_live_family_supported, KmError};
 
-use crate::{Change, ChangeKind, LiveRecord, Plan, MANAGER_NAME, MARKER_VERSION};
+use crate::{
+    marker_owned_by_manifest, row_owned_by_manifest, Change, ChangeKind, LiveRecord, Plan,
+    MANAGER_NAME, MARKER_VERSION,
+};
 
 const SLICE3_FAMILIES: &[&str] = &[
     "pam-environment.v1",
@@ -209,7 +212,7 @@ fn field_delta(
     let mut before = Map::new();
     let mut after = Map::new();
     for key in keys {
-        if key == key_field {
+        if key == key_field || matches!(key.as_str(), "marker" | "_marker" | "_ownership") {
             continue;
         }
         let lv = live_payload.get(key);
@@ -432,9 +435,26 @@ fn append_orphan_deletes_from_rows(
     manifest_name: &str,
     allow_delete: bool,
 ) {
-    if !allow_delete {
-        return;
-    }
+    append_orphan_deletes_from_rows_with_owner(
+        changes,
+        raw_rows,
+        matched_rows,
+        default_resource_type,
+        manifest_name,
+        manifest_name,
+        allow_delete,
+    );
+}
+
+fn append_orphan_deletes_from_rows_with_owner(
+    changes: &mut Vec<Change>,
+    raw_rows: &[(String, Map<String, Value>)],
+    matched_rows: &[Map<String, Value>],
+    default_resource_type: &str,
+    manifest_name: &str,
+    expected_manifest: &str,
+    allow_delete: bool,
+) {
     let desired_uids: HashSet<String> = changes
         .iter()
         .filter_map(|c| c.uid_ref.clone())
@@ -471,11 +491,31 @@ fn append_orphan_deletes_from_rows(
             .or_else(|| row.get("resource_type"))
             .and_then(Value::as_str)
             .unwrap_or(default_resource_type);
-        let mut del = Change::new(ChangeKind::Delete, Some(uid_ref), rtype, title);
-        del.keeper_uid = extract_keeper_uid_from_row(row);
-        del.before = row.clone();
-        del.manifest_name = Some(manifest_name.to_string());
-        changes.push(del);
+        let owned = row_owned_by_manifest(row, expected_manifest)
+            || (expected_manifest != manifest_name && row_owned_by_manifest(row, manifest_name));
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(format!(
+                    "unmanaged {rtype} (skipped; no matching manifest ownership marker)"
+                )),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
+        } else {
+            (
+                ChangeKind::Skip,
+                Some(format!(
+                    "managed {rtype} absent from manifest; pass --allow-delete to remove"
+                )),
+            )
+        };
+        let mut ch = Change::new(kind, Some(uid_ref), rtype, title);
+        ch.keeper_uid = extract_keeper_uid_from_row(row);
+        ch.before = row.clone();
+        ch.reason = reason;
+        ch.manifest_name = Some(manifest_name.to_string());
+        changes.push(ch);
     }
 }
 
@@ -1986,14 +2026,8 @@ fn plan_pam_environment(
         let Some(marker) = live.marker.as_ref() else {
             continue;
         };
-        let mgr = non_empty_str(marker.get("manager")).unwrap_or("");
-        if mgr != MANAGER_NAME && mgr != "keeper-manifest" {
+        if !marker_owned_by_manifest(marker, &manifest_name) {
             continue;
-        }
-        if let Some(m_manifest) = non_empty_str(marker.get("manifest")) {
-            if m_manifest != manifest_name {
-                continue;
-            }
         }
         if let Some(ver) = non_empty_str(marker.get("version")) {
             if ver != MARKER_VERSION {
@@ -2048,6 +2082,7 @@ struct PamExtendedObject {
     uid_ref: String,
     title: String,
     keeper_uid: Option<String>,
+    owned: bool,
     payload: Map<String, Value>,
 }
 
@@ -2059,7 +2094,11 @@ const PAM_EXTENDED_BLOCKS: &[(&str, &str, &str)] = &[
     ("service_mappings", "pam_extended_service_mapping", "uid_ref"),
 ];
 
-fn build_pam_extended_object(block: &str, raw: &Map<String, Value>) -> Option<PamExtendedObject> {
+fn build_pam_extended_object(
+    block: &str,
+    raw: &Map<String, Value>,
+    owned: bool,
+) -> Option<PamExtendedObject> {
     let (_, resource_type, key_field) = PAM_EXTENDED_BLOCKS
         .iter()
         .find(|&&(b, _, _)| b == block)
@@ -2068,7 +2107,12 @@ fn build_pam_extended_object(block: &str, raw: &Map<String, Value>) -> Option<Pa
     let keeper_uid = raw.get("keeper_uid").and_then(value_as_string_id);
     let mut payload = Map::new();
     for (k, v) in raw {
-        if !v.is_null() && k != "keeper_uid" {
+        if !v.is_null()
+            && !matches!(
+                k.as_str(),
+                "keeper_uid" | "marker" | "_marker" | "_ownership"
+            )
+        {
             payload.insert(k.clone(), normalise_value(v));
         }
     }
@@ -2123,6 +2167,7 @@ fn build_pam_extended_object(block: &str, raw: &Map<String, Value>) -> Option<Pa
         uid_ref: id,
         title,
         keeper_uid,
+        owned,
         payload,
     })
 }
@@ -2139,6 +2184,7 @@ fn kind_sort_rank(kind: ChangeKind) -> usize {
 
 fn plan_pam_extended(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan, KmError> {
     let manifest_name = "keeper-pam-extended.v1";
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
     let mut order: Vec<String> = Vec::new();
     let mut desired_list: Vec<PamExtendedObject> = Vec::new();
     let mut desired_by_key: HashMap<String, PamExtendedObject> = HashMap::new();
@@ -2151,7 +2197,7 @@ fn plan_pam_extended(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
             .flatten()
         {
             if let Some(m) = item.as_object() {
-                if let Some(obj) = build_pam_extended_object(block, m) {
+                if let Some(obj) = build_pam_extended_object(block, m, false) {
                     order.push(obj.uid_ref.clone());
                     desired_by_key.insert(obj.key.clone(), obj.clone());
                     desired_list.push(obj);
@@ -2167,7 +2213,10 @@ fn plan_pam_extended(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
             if let Some(arr) = live_map.get(block).and_then(Value::as_array) {
                 for item in arr {
                     if let Some(m) = item.as_object() {
-                        if let Some(obj) = build_pam_extended_object(block, m) {
+                        let owned = row_owned_by_manifest(m, expected_manifest)
+                            || (expected_manifest != manifest_name
+                                && row_owned_by_manifest(m, manifest_name));
+                        if let Some(obj) = build_pam_extended_object(block, m, owned) {
                             if !grouped_live.contains_key(&obj.key) {
                                 live_key_order.push(obj.key.clone());
                             }
@@ -2245,10 +2294,24 @@ fn plan_pam_extended(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
             continue;
         }
         if let Some(lobj) = live_single.get(k) {
-            let kind = if allow_delete {
-                ChangeKind::Delete
+            let (kind, reason) = if !lobj.owned {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "unmanaged PAM extended object (skipped; no matching manifest ownership marker)"
+                            .to_string(),
+                    ),
+                )
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
             } else {
-                ChangeKind::Skip
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "managed PAM extended object absent from manifest; pass allow_delete=True to remove"
+                            .to_string(),
+                    ),
+                )
             };
             let mut ch = Change::new(
                 kind,
@@ -2258,11 +2321,7 @@ fn plan_pam_extended(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
             );
             ch.keeper_uid = lobj.keeper_uid.clone();
             ch.before = lobj.payload.clone();
-            if !allow_delete {
-                ch.reason = Some(
-                    "unmanaged PAM extended object; pass allow_delete=True to remove".to_string(),
-                );
-            }
+            ch.reason = reason;
             ch.manifest_name = Some("keeper-pam-extended".to_string());
             changes.push(ch);
         }
@@ -3016,35 +3075,49 @@ fn plan_gateway_ha(
         changes.push(ch);
     }
 
-    if allow_delete {
-        if let Some(live_map) = live_obj_opt {
-            for (lk, lv) in live_map {
-                if matched_gw_keys.contains(lk) {
-                    continue;
-                }
-                if let Some(entry) = lv.as_object() {
-                    let uid_ref = entry
-                        .get("uid_ref")
-                        .and_then(value_as_string_id)
-                        .unwrap_or_else(|| lk.clone());
-                    let title = entry
-                        .get("name")
-                        .and_then(value_as_string_id)
-                        .unwrap_or_else(|| uid_ref.clone());
-                    let mut del = Change::new(
-                        ChangeKind::Delete,
-                        Some(uid_ref),
-                        "gateway_ha_cluster",
-                        title,
-                    );
-                    del.keeper_uid = entry
-                        .get("uid")
-                        .or_else(|| entry.get("gateway_uid"))
-                        .and_then(value_as_string_id);
-                    del.before = entry.clone();
-                    del.manifest_name = Some(manifest_name.clone());
-                    changes.push(del);
-                }
+    if let Some(live_map) = live_obj_opt {
+        for (lk, lv) in live_map {
+            if matched_gw_keys.contains(lk) {
+                continue;
+            }
+            if let Some(entry) = lv.as_object() {
+                let uid_ref = entry
+                    .get("uid_ref")
+                    .and_then(value_as_string_id)
+                    .unwrap_or_else(|| lk.clone());
+                let title = entry
+                    .get("name")
+                    .and_then(value_as_string_id)
+                    .unwrap_or_else(|| uid_ref.clone());
+                let owned = row_owned_by_manifest(entry, &manifest_name);
+                let (kind, reason) = if !owned {
+                    (
+                        ChangeKind::Skip,
+                        Some(
+                            "unmanaged gateway_ha_cluster (skipped; no matching manifest ownership marker)"
+                                .to_string(),
+                        ),
+                    )
+                } else if allow_delete {
+                    (ChangeKind::Delete, None)
+                } else {
+                    (
+                        ChangeKind::Skip,
+                        Some(
+                            "managed gateway_ha_cluster absent from manifest; pass --allow-delete to remove"
+                                .to_string(),
+                        ),
+                    )
+                };
+                let mut ch = Change::new(kind, Some(uid_ref), "gateway_ha_cluster", title);
+                ch.keeper_uid = entry
+                    .get("uid")
+                    .or_else(|| entry.get("gateway_uid"))
+                    .and_then(value_as_string_id);
+                ch.before = entry.clone();
+                ch.reason = reason;
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
             }
         }
     }
@@ -3374,27 +3447,49 @@ fn plan_rotation_policy(
         }
     }
 
-    if allow_delete {
-        let mut emitted = HashSet::new();
-        for (k, row) in &live_map {
-            let ref_id = row
-                .get("record_uid_ref")
-                .and_then(value_as_string_id)
-                .unwrap_or_else(|| k.clone());
-            if matched_refs.contains(&ref_id) || !emitted.insert(ref_id.clone()) {
-                continue;
-            }
-            let title = row
-                .get("policy_name")
-                .or_else(|| row.get("name"))
-                .and_then(value_as_string_id)
-                .unwrap_or_else(|| ref_id.clone());
-            let mut del = Change::new(ChangeKind::Delete, Some(ref_id), "rotation_policy", title);
-            del.keeper_uid = extract_keeper_uid_from_row(row);
-            del.before = row.clone();
-            del.manifest_name = Some(manifest_name.clone());
-            changes.push(del);
+    let mut live_keys_sorted: Vec<&String> = live_map.keys().collect();
+    live_keys_sorted.sort();
+    let mut emitted = HashSet::new();
+    for k in live_keys_sorted {
+        let row = &live_map[k];
+        let ref_id = row
+            .get("record_uid_ref")
+            .and_then(value_as_string_id)
+            .unwrap_or_else(|| k.clone());
+        if matched_refs.contains(&ref_id) || !emitted.insert(ref_id.clone()) {
+            continue;
         }
+        let title = row
+            .get("policy_name")
+            .or_else(|| row.get("name"))
+            .and_then(value_as_string_id)
+            .unwrap_or_else(|| ref_id.clone());
+        let owned = row_owned_by_manifest(row, &manifest_name);
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "unmanaged rotation_policy (skipped; no matching manifest ownership marker)"
+                        .to_string(),
+                ),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
+        } else {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "managed rotation_policy absent from manifest; pass --allow-delete to remove"
+                        .to_string(),
+                ),
+            )
+        };
+        let mut ch = Change::new(kind, Some(ref_id), "rotation_policy", title);
+        ch.keeper_uid = extract_keeper_uid_from_row(row);
+        ch.before = row.clone();
+        ch.reason = reason;
+        ch.manifest_name = Some(manifest_name.clone());
+        changes.push(ch);
     }
 
     Ok(Plan::new(manifest_name, changes, order))
@@ -3541,12 +3636,14 @@ fn plan_secrets_sync(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
         changes.push(ch);
     }
 
-    append_orphan_deletes_from_rows(
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
+    append_orphan_deletes_from_rows_with_owner(
         &mut changes,
         &raw_live_rows,
         &matched_rows,
         "secrets_sync_config",
         manifest_name,
+        expected_manifest,
         allow_delete,
     );
 
@@ -4193,12 +4290,14 @@ fn plan_keeper_workflow(doc: &Value, live_state: &Value, allow_delete: bool) -> 
         }
     }
 
-    append_orphan_deletes_from_rows(
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
+    append_orphan_deletes_from_rows_with_owner(
         &mut changes,
         &raw_live_rows,
         &matched_rows,
         "workflow_config",
         manifest_name,
+        expected_manifest,
         allow_delete,
     );
 

@@ -15,7 +15,8 @@ use km_schema::{
 
 use crate::{
     Change, ChangeKind, LiveRecord, MANAGER_NAME, Plan, compute_ksm_diff, compute_vault_diff,
-    decode_marker, ksm_apply_order, redact_str, vault_record_apply_order,
+    decode_marker, is_supported_marker_manager_name, ksm_apply_order, redact_str,
+    row_owned_by_manifest, vault_record_apply_order,
 };
 
 pub const ENTERPRISE_FAMILY: &str = "keeper-enterprise.v1";
@@ -61,7 +62,7 @@ pub fn compute_slice2_family_plan(
         APPLY_ENVELOPE_FAMILY => {
             plan_apply_envelope(doc, live_state, file_stem, allow_delete, is_live_provider)?
         }
-        SIEM_FAMILY => plan_siem(doc, live_state, allow_delete)?,
+        SIEM_FAMILY => plan_siem(doc, live_state, file_stem, allow_delete)?,
         INTEGRATIONS_EVENTS_FAMILY => {
             plan_integrations_events(doc, live_state, file_stem, allow_delete)?
         }
@@ -521,7 +522,7 @@ fn field_delta_simple(
     let mut before = Map::new();
     let mut after = Map::new();
     for k in keys {
-        if k == key_field {
+        if k == key_field || matches!(k.as_str(), "marker" | "_marker" | "_ownership") {
             continue;
         }
         let lv = live_payload.get(k);
@@ -688,7 +689,7 @@ const ENTERPRISE_BLOCKS: &[(&str, &str)] = &[
 ];
 
 const ENTERPRISE_DELETE_SKIP_REASON: &str =
-    "unmanaged enterprise object; pass allow_delete=True to remove";
+    "managed enterprise object absent from manifest; pass allow_delete=True to remove";
 const ENTERPRISE_DEFAULT_FALSE_FIELDS: &[&str] =
     &["manage_nodes", "visible_below", "new_user_inherit"];
 
@@ -700,6 +701,7 @@ struct EnterpriseObject {
     title: String,
     keeper_uid: Option<String>,
     manager: Option<String>,
+    owned_by_manifest: bool,
     is_external: bool,
     is_root: bool,
     is_system_role: bool,
@@ -709,13 +711,19 @@ struct EnterpriseObject {
 }
 
 impl EnterpriseObject {
-    fn from_row(block: &'static str, resource_type: &'static str, raw: &Map<String, Value>) -> Self {
+    fn from_row(
+        block: &'static str,
+        resource_type: &'static str,
+        raw: &Map<String, Value>,
+        manifest_name: &str,
+    ) -> Self {
         let keeper_uid = raw.get("keeper_uid").and_then(|v| match v {
             Value::Null => None,
             Value::String(s) => Some(s.clone()),
             other => Some(py_str_sort_key(other)),
         });
         let manager = enterprise_manager_from_payload(raw);
+        let owned_by_manifest = row_owned_by_manifest(raw, manifest_name);
         let is_external = raw.get("external").and_then(Value::as_bool).unwrap_or(false);
         let is_root = raw.get("is_root").and_then(Value::as_bool).unwrap_or(false);
         let is_system_role = raw
@@ -744,6 +752,7 @@ impl EnterpriseObject {
             title,
             keeper_uid,
             manager,
+            owned_by_manifest,
             is_external,
             is_root,
             is_system_role,
@@ -765,7 +774,7 @@ fn plan_enterprise(
 
     let desired = index_desired_enterprise(doc);
     let desired_keys: HashSet<&str> = desired.iter().map(|(k, _)| k.as_str()).collect();
-    let (live, duplicate_live) = index_live_enterprise(live_state);
+    let (live, duplicate_live) = index_live_enterprise(live_state, &manifest_name);
     let live_by_key: HashMap<&str, &EnterpriseObject> =
         live.iter().map(|(k, o)| (k.as_str(), o)).collect();
     let live_user_by_email = index_enterprise_users_by_email(&live);
@@ -918,8 +927,7 @@ fn plan_enterprise(
             && (live_obj.is_system_role
                 || matches!(tlow.as_str(), "keeper administrator" | "all users"));
         let is_current_user = live_obj.block == "users" && live_obj.is_current_user;
-        let is_unmanaged_live =
-            live_obj.unmanaged_live && live_obj.manager.as_deref() != Some(MANAGER_NAME);
+        let is_unmanaged_live = !live_obj.owned_by_manifest;
         let protected_reason = if is_root_node {
             Some("protected tenant root node cannot be deleted")
         } else if is_builtin_role {
@@ -1201,7 +1209,7 @@ fn index_desired_enterprise(doc: &Value) -> Vec<(String, EnterpriseObject)> {
     for &(block, rt) in ENTERPRISE_BLOCKS {
         for raw_row in block_rows_from_val(doc, block) {
             let row = apply_enterprise_model_defaults(block, raw_row);
-            let obj = EnterpriseObject::from_row(block, rt, &row);
+            let obj = EnterpriseObject::from_row(block, rt, &row, "");
             if let Some(&idx) = pos.get(&obj.uid_ref) {
                 out[idx] = (obj.uid_ref.clone(), obj);
             } else {
@@ -1215,6 +1223,7 @@ fn index_desired_enterprise(doc: &Value) -> Vec<(String, EnterpriseObject)> {
 
 fn index_live_enterprise(
     live_state: &Value,
+    manifest_name: &str,
 ) -> (
     Vec<(String, EnterpriseObject)>,
     BTreeMap<String, Vec<EnterpriseObject>>,
@@ -1223,7 +1232,7 @@ fn index_live_enterprise(
     let mut grouped: HashMap<String, Vec<EnterpriseObject>> = HashMap::new();
     for &(block, rt) in ENTERPRISE_BLOCKS {
         for row in block_rows_from_val(live_state, block) {
-            let obj = EnterpriseObject::from_row(block, rt, &row);
+            let obj = EnterpriseObject::from_row(block, rt, &row, manifest_name);
             if !grouped.contains_key(&obj.uid_ref) {
                 order_keys.push(obj.uid_ref.clone());
             }
@@ -1482,7 +1491,7 @@ fn enterprise_change_with_live(
     node_ref_remap: &HashMap<String, String>,
 ) -> Change {
     if let Some(ref mgr) = live_obj.manager {
-        if mgr != MANAGER_NAME {
+        if !is_supported_marker_manager_name(mgr) {
             let mut ch = Change::new(
                 ChangeKind::Conflict,
                 Some(desired_obj.uid_ref.clone()),
@@ -1557,6 +1566,8 @@ fn enterprise_normalise_payload(raw: &Map<String, Value>) -> Map<String, Value> 
                 "keeper_uid"
                     | "manager"
                     | "marker"
+                    | "_marker"
+                    | "_ownership"
                     | "external"
                     | "lock"
                     | "is_root"
@@ -1871,22 +1882,30 @@ fn plan_enterprise_api_key(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let mut ch = Change::new(
-            if allow_delete {
-                ChangeKind::Delete
-            } else {
-                ChangeKind::Skip
-            },
-            Some(uid_ref),
-            "enterprise_api_key",
-            name,
-        );
+        let owned = row_owned_by_manifest(&lr, &manifest_name);
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "unmanaged enterprise API key (skipped; no matching manifest ownership marker)"
+                        .to_string(),
+                ),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
+        } else {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "managed enterprise API key absent from manifest; pass allow_delete=True to revoke"
+                        .to_string(),
+                ),
+            )
+        };
+        let mut ch = Change::new(kind, Some(uid_ref), "enterprise_api_key", name);
         ch.keeper_uid = Some(keeper_uid);
         ch.before = lr;
-        if !allow_delete {
-            ch.reason =
-                Some("unmanaged enterprise API key; pass allow_delete=True to revoke".to_string());
-        }
+        ch.reason = reason;
         ch.manifest_name = Some(manifest_name.clone());
         changes.push(ch);
     }
@@ -1943,6 +1962,9 @@ fn extract_api_key_live_rows(live_state: &Value) -> Vec<Map<String, Value>> {
                 row.get("enterprise_id").cloned().unwrap_or(Value::Null),
             );
             m.insert("name".to_string(), Value::String(name));
+            if let Some(mk) = row.get("marker") { m.insert("marker".to_string(), mk.clone()); }
+            if let Some(mk) = row.get("_marker") { m.insert("_marker".to_string(), mk.clone()); }
+            if let Some(mk) = row.get("_ownership") { m.insert("_ownership".to_string(), mk.clone()); }
             m.insert(
                 "status".to_string(),
                 row.get("status").cloned().unwrap_or(Value::Null),
@@ -2382,16 +2404,24 @@ fn plan_policy(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let mut ch = Change::new(
-                if allow_delete {
-                    ChangeKind::Delete
-                } else {
-                    ChangeKind::Skip
-                },
-                Some(uid_ref),
-                rt,
-                title,
-            );
+            let owned = row_owned_by_manifest(lr, &manifest_name);
+            let (kind, reason) = if !owned {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "unmanaged policy (skipped; no matching manifest ownership marker)"
+                            .to_string(),
+                    ),
+                )
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
+            } else {
+                (
+                    ChangeKind::Skip,
+                    Some("delete requires --allow-delete".to_string()),
+                )
+            };
+            let mut ch = Change::new(kind, Some(uid_ref), rt, title);
             ch.keeper_uid = Some(
                 lr.get("keeper_uid")
                     .and_then(Value::as_str)
@@ -2399,9 +2429,7 @@ fn plan_policy(
                     .to_string(),
             );
             ch.before = normalise_live_policy_payload(lr);
-            if !allow_delete {
-                ch.reason = Some("delete requires --allow-delete".to_string());
-            }
+            ch.reason = reason;
             ch.manifest_name = Some(manifest_name.clone());
             changes.push(ch);
         }
@@ -2838,7 +2866,7 @@ fn scim_endpoint_active(row: &Map<String, Value>) -> Option<bool> {
 pub const MSP_UNLIMITED_SEATS: i64 = 1_000_000_000;
 const MSP_DELETE_SKIP_REASON: &str = "unmanaged managed_company; pass allow_delete=True to remove";
 const MSP_UNOWNED_DELETE_SKIP_REASON: &str =
-    "live managed_company has no keeper-manifest ownership marker (manager); never deleted (no marker = no edit)";
+    "live managed_company has no keeper-manifest ownership marker (unmanaged); never deleted (no marker = no edit)";
 
 fn plan_msp_environment(
     doc: &Value,
@@ -2946,7 +2974,9 @@ fn plan_msp_environment(
             .filter(|v| !v.is_null())
             .map(py_str_sort_key);
         if let Some(lmgr) = non_empty_str(live, "manager") {
-            if lmgr != manifest_manager {
+            let marker_matches = row_owned_by_manifest(live, &manifest_name)
+                && is_supported_marker_manager_name(lmgr);
+            if !marker_matches && lmgr != manifest_manager {
                 let mut ch = Change::new(
                     ChangeKind::Conflict,
                     Some(d_name.clone()),
@@ -3000,7 +3030,17 @@ fn plan_msp_environment(
             .get("mc_enterprise_id")
             .filter(|v| !v.is_null())
             .map(py_str_sort_key);
-        let owned = non_empty_str(live, "manager") == Some(manifest_manager.as_str());
+        let has_marker_key = live.contains_key("marker")
+            || live.contains_key("_marker")
+            || live.contains_key("_ownership");
+        let owned = if has_marker_key {
+            row_owned_by_manifest(live, &manifest_name)
+        } else {
+            let mm = manifest_manager.trim();
+            !mm.is_empty()
+                && !is_supported_marker_manager_name(mm)
+                && non_empty_str(live, "manager") == Some(mm)
+        };
         if !owned {
             let mut ch = Change::new(
                 ChangeKind::Skip,
@@ -3142,6 +3182,11 @@ fn normalise_msp_mc(row: &Map<String, Value>, include_live_id: bool) -> Map<Stri
         }
         if let Some(mgr) = non_empty_str(row, "manager") {
             out.insert("manager".to_string(), Value::String(mgr.to_string()));
+        }
+        for mk_key in ["marker", "_marker", "_ownership"] {
+            if let Some(mk) = row.get(mk_key).filter(|v| !v.is_null()) {
+                out.insert(mk_key.to_string(), mk.clone());
+            }
         }
     }
     out
@@ -3451,7 +3496,8 @@ const SIEM_BLOCKS: &[(&str, &str)] = &[
     ("alerts", "siem_alert"),
 ];
 
-const SIEM_DELETE_SKIP_REASON: &str = "unmanaged SIEM object; pass allow_delete=True to remove";
+const SIEM_DELETE_SKIP_REASON: &str =
+    "managed SIEM object absent from manifest; pass allow_delete=True to remove";
 
 #[derive(Debug, Clone)]
 struct SiemObject {
@@ -3460,11 +3506,17 @@ struct SiemObject {
     uid_ref: String,
     title: String,
     keeper_uid: Option<String>,
+    owned: bool,
     payload: Map<String, Value>,
 }
 
 impl SiemObject {
-    fn from_row(block: &'static str, resource_type: &'static str, raw: &Map<String, Value>) -> Self {
+    fn from_row(
+        block: &'static str,
+        resource_type: &'static str,
+        raw: &Map<String, Value>,
+        owned: bool,
+    ) -> Self {
         let keeper_uid = raw
             .get("keeper_uid")
             .filter(|v| !v.is_null())
@@ -3485,12 +3537,18 @@ impl SiemObject {
             uid_ref,
             title,
             keeper_uid,
+            owned,
             payload,
         }
     }
 }
 
-fn plan_siem(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan, KmError> {
+fn plan_siem(
+    doc: &Value,
+    live_state: &Value,
+    file_stem: &str,
+    allow_delete: bool,
+) -> Result<Plan, KmError> {
     let sinks = block_rows_from_val(doc, "sinks");
     let routes = block_rows_from_val(doc, "routes");
     let alerts = block_rows_from_val(doc, "alerts");
@@ -3568,6 +3626,10 @@ fn plan_siem(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan
     }
 
     let order: Vec<String> = all_uids.into_iter().map(ToOwned::to_owned).collect();
+    let has_explicit_name = doc
+        .as_object()
+        .and_then(|o| non_empty_str(o, "name"))
+        .is_some();
     let manifest_name = doc
         .as_object()
         .and_then(|o| non_empty_str(o, "name"))
@@ -3578,7 +3640,7 @@ fn plan_siem(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan
     let mut desired_pos: HashMap<String, usize> = HashMap::new();
     for &(block, rt) in SIEM_BLOCKS {
         for row in block_rows_from_val(doc, block) {
-            let obj = SiemObject::from_row(block, rt, &row);
+            let obj = SiemObject::from_row(block, rt, &row, false);
             if let Some(&idx) = desired_pos.get(&obj.key) {
                 desired[idx] = (obj.key.clone(), obj);
             } else {
@@ -3602,7 +3664,9 @@ fn plan_siem(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan
     let mut live_grouped: HashMap<String, Vec<SiemObject>> = HashMap::new();
     for &(block, rt) in SIEM_BLOCKS {
         for row in block_rows_from_val(&normalised_live_doc, block) {
-            let obj = SiemObject::from_row(block, rt, &row);
+            let owned = row_owned_by_manifest(&row, &manifest_name)
+                || (!has_explicit_name && row_owned_by_manifest(&row, file_stem));
+            let obj = SiemObject::from_row(block, rt, &row, owned);
             if !live_grouped.contains_key(&obj.key) {
                 live_order_keys.push(obj.key.clone());
             }
@@ -3678,21 +3742,28 @@ fn plan_siem(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan
             continue;
         }
         let l_obj = &live_map[k];
+        let (kind, reason) = if !l_obj.owned {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "unmanaged SIEM object (skipped; no matching manifest ownership marker)"
+                        .to_string(),
+                ),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
+        } else {
+            (ChangeKind::Skip, Some(SIEM_DELETE_SKIP_REASON.to_string()))
+        };
         let mut ch = Change::new(
-            if allow_delete {
-                ChangeKind::Delete
-            } else {
-                ChangeKind::Skip
-            },
+            kind,
             Some(l_obj.uid_ref.clone()),
             l_obj.resource_type,
             l_obj.title.clone(),
         );
         ch.keeper_uid = l_obj.keeper_uid.clone();
         ch.before = l_obj.payload.clone();
-        if !allow_delete {
-            ch.reason = Some(SIEM_DELETE_SKIP_REASON.to_string());
-        }
+        ch.reason = reason;
         ch.manifest_name = Some(manifest_name.clone());
         changes.push(ch);
     }
@@ -3735,6 +3806,9 @@ fn siem_normalise_payload(block: &str, raw: &Map<String, Value>) -> Map<String, 
     let mut prepared = raw.clone();
     prepared.remove("lock");
     prepared.remove("keeper_uid");
+    prepared.remove("marker");
+    prepared.remove("_marker");
+    prepared.remove("_ownership");
 
     if block == "sinks" {
         if let Some(Value::Object(fm)) = prepared.get_mut("filter") {
@@ -3802,7 +3876,8 @@ const EVENTS_BLOCKS: &[(&str, &str)] = &[
     ("event_routes", "events_event_route"),
 ];
 
-const EVENTS_DELETE_SKIP_REASON: &str = "unmanaged events object; pass allow_delete=True to remove";
+const EVENTS_DELETE_SKIP_REASON: &str =
+    "managed events object absent from manifest; pass allow_delete=True to remove";
 
 #[derive(Debug, Clone)]
 struct EventsObject {
@@ -3812,11 +3887,17 @@ struct EventsObject {
     uid_ref: String,
     title: String,
     keeper_uid: Option<String>,
+    owned: bool,
     payload: Map<String, Value>,
 }
 
 impl EventsObject {
-    fn from_row(block: &'static str, resource_type: &'static str, raw: &Map<String, Value>) -> Self {
+    fn from_row(
+        block: &'static str,
+        resource_type: &'static str,
+        raw: &Map<String, Value>,
+        owned: bool,
+    ) -> Self {
         let keeper_uid = raw
             .get("keeper_uid")
             .or_else(|| raw.get("id"))
@@ -3841,6 +3922,7 @@ impl EventsObject {
             uid_ref,
             title,
             keeper_uid,
+            owned,
             payload,
         }
     }
@@ -3883,7 +3965,7 @@ fn plan_integrations_events(
     let mut desired_pos: HashMap<String, usize> = HashMap::new();
     for &(block, rt) in EVENTS_BLOCKS {
         for row in block_rows_from_val(doc, block) {
-            let obj = EventsObject::from_row(block, rt, &row);
+            let obj = EventsObject::from_row(block, rt, &row, false);
             if let Some(&idx) = desired_pos.get(&obj.key) {
                 desired[idx] = (obj.key.clone(), obj);
             } else {
@@ -3897,7 +3979,8 @@ fn plan_integrations_events(
     let mut live_grouped: HashMap<String, Vec<EventsObject>> = HashMap::new();
     for &(block, rt) in EVENTS_BLOCKS {
         for row in block_rows_from_val(live_state, block) {
-            let obj = EventsObject::from_row(block, rt, &row);
+            let owned = row_owned_by_manifest(&row, &manifest_name);
+            let obj = EventsObject::from_row(block, rt, &row, owned);
             if !live_grouped.contains_key(&obj.key) {
                 live_order_keys.push(obj.key.clone());
             }
@@ -3983,21 +4066,28 @@ fn plan_integrations_events(
         {
             continue;
         }
+        let (kind, reason) = if !l_obj.owned {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "unmanaged events object (skipped; no matching manifest ownership marker)"
+                        .to_string(),
+                ),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
+        } else {
+            (ChangeKind::Skip, Some(EVENTS_DELETE_SKIP_REASON.to_string()))
+        };
         let mut ch = Change::new(
-            if allow_delete {
-                ChangeKind::Delete
-            } else {
-                ChangeKind::Skip
-            },
+            kind,
             Some(l_obj.uid_ref.clone()),
             l_obj.resource_type,
             l_obj.title.clone(),
         );
         ch.keeper_uid = l_obj.keeper_uid.clone();
         ch.before = l_obj.payload.clone();
-        if !allow_delete {
-            ch.reason = Some(EVENTS_DELETE_SKIP_REASON.to_string());
-        }
+        ch.reason = reason;
         ch.manifest_name = Some(manifest_name.clone());
         changes.push(ch);
     }
@@ -4040,6 +4130,9 @@ fn events_normalise_payload(block: &str, raw: &Map<String, Value>) -> Map<String
     let mut prepared = raw.clone();
     prepared.remove("lock");
     prepared.remove("keeper_uid");
+    prepared.remove("marker");
+    prepared.remove("_marker");
+    prepared.remove("_ownership");
 
     if block == "api_keys" {
         if let Some(Value::Array(r_arr)) = prepared.get_mut("roles") {
@@ -4208,7 +4301,8 @@ fn events_payload_for_delta(live_obj: &EventsObject, desired_obj: &EventsObject)
 // 11. `nhi-agent.v1`
 // ============================================================================
 
-const NHI_DELETE_SKIP_REASON: &str = "unmanaged NHI resource; pass allow_delete=True to remove";
+const NHI_DELETE_SKIP_REASON: &str =
+    "managed NHI resource absent from manifest; pass allow_delete=True to remove";
 
 fn plan_nhi_agent(
     doc: &Value,
@@ -4315,21 +4409,24 @@ fn plan_nhi_agent(
             .iter()
             .find_map(|k| non_empty_str(lr, k))
             .map(ToOwned::to_owned);
-        let mut ch = Change::new(
-            if allow_delete {
-                ChangeKind::Delete
-            } else {
-                ChangeKind::Skip
-            },
-            Some(uid_ref),
-            "nhi_agent",
-            title,
-        );
+        let owned = row_owned_by_manifest(lr, &manifest_name);
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "unmanaged NHI resource (skipped; no matching manifest ownership marker)"
+                        .to_string(),
+                ),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
+        } else {
+            (ChangeKind::Skip, Some(NHI_DELETE_SKIP_REASON.to_string()))
+        };
+        let mut ch = Change::new(kind, Some(uid_ref), "nhi_agent", title);
         ch.keeper_uid = keeper_uid;
         ch.before = lr.clone();
-        if !allow_delete {
-            ch.reason = Some(NHI_DELETE_SKIP_REASON.to_string());
-        }
+        ch.reason = reason;
         ch.manifest_name = Some(manifest_name.clone());
         changes.push(ch);
     }
@@ -4538,16 +4635,41 @@ mod tests {
                 { "uid_ref": "user.999", "email": "ALICE@example.com", "node_uid_ref": "keeper-enterprise:nodes:node.sec", "status": "active", "role_uid_refs": [], "team_uid_refs": [], "aliases": [], "keeper_uid": "201" }
             ]
         });
-        let p_skip = compute_slice2_family_plan(ENTERPRISE_FAMILY, &doc, &live, "ent", false, false)
-            .unwrap()
-            .unwrap();
+        let p_unmarked =
+            compute_slice2_family_plan(ENTERPRISE_FAMILY, &doc, &live, "ent", true, false)
+                .unwrap()
+                .unwrap();
+        assert_eq!(p_unmarked.noops().len(), 3);
+        assert!(p_unmarked.deletes().is_empty());
+        assert_eq!(p_unmarked.skips().len(), 1);
+
+        let live_marked = json!({
+            "nodes": [
+                { "uid_ref": "node.root", "name": "Root", "keeper_uid": "100" },
+                { "uid_ref": "node.sec", "name": "Security", "parent_uid_ref": "keeper-enterprise:nodes:node.root", "keeper_uid": "101" },
+                {
+                    "uid_ref": "node.orphan",
+                    "name": "Orphan",
+                    "keeper_uid": "102",
+                    "marker": crate::encode_marker("node.orphan", "acme-enterprise-setup", "enterprise_node", None)
+                }
+            ],
+            "users": [
+                { "uid_ref": "user.999", "email": "ALICE@example.com", "node_uid_ref": "keeper-enterprise:nodes:node.sec", "status": "active", "role_uid_refs": [], "team_uid_refs": [], "aliases": [], "keeper_uid": "201" }
+            ]
+        });
+        let p_skip =
+            compute_slice2_family_plan(ENTERPRISE_FAMILY, &doc, &live_marked, "ent", false, false)
+                .unwrap()
+                .unwrap();
         assert_eq!(p_skip.noops().len(), 3);
         assert_eq!(p_skip.skips().len(), 1);
 
-        let p_del = compute_slice2_family_plan(ENTERPRISE_FAMILY, &doc, &live, "ent", true, false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(p_del.deletes().len(), 1);
+        let p_del =
+            compute_slice2_family_plan(ENTERPRISE_FAMILY, &doc, &live_marked, "ent", true, false)
+                .unwrap()
+                .unwrap();
+        assert_eq!(p_del.deletes().len(), 0); assert_eq!(p_del.skips().len(), 1);
     }
 
     #[test]

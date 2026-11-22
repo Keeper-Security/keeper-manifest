@@ -9,7 +9,10 @@ use serde_json::{json, Map, Value};
 
 use km_schema::{check_live_family_supported, KmError};
 
-use crate::{Change, ChangeKind, Plan, MANAGER_NAME, MARKER_VERSION};
+use crate::{
+    extract_row_marker_map, is_supported_marker_manager_name, row_owned_by_manifest, Change,
+    ChangeKind, Plan, MARKER_VERSION,
+};
 
 const SLICE4_FAMILIES: &[&str] = &[
     "keeper-automator.v1",
@@ -68,7 +71,7 @@ pub fn compute_slice4_family_plan(
         "keeper-integrations-identity.v1" => {
             plan_integrations_identity(doc, live_state, allow_delete)?
         }
-        "keeper-email.v1" => plan_keeper_email(doc, live_state, allow_delete)?,
+        "keeper-email.v1" => plan_keeper_email(doc, live_state, file_stem, allow_delete)?,
         "compliance-bundle.v1" => {
             plan_compliance_bundle(doc, live_state, file_stem, allow_delete)?
         }
@@ -238,7 +241,7 @@ fn field_delta(
     let mut before = Map::new();
     let mut after = Map::new();
     for key in keys {
-        if key == key_field {
+        if key == key_field || matches!(key.as_str(), "marker" | "_marker" | "_ownership") {
             continue;
         }
         let lv = live_payload.get(key);
@@ -478,9 +481,26 @@ fn append_orphan_deletes_from_rows(
     manifest_name: &str,
     allow_delete: bool,
 ) {
-    if !allow_delete {
-        return;
-    }
+    append_orphan_deletes_from_rows_with_owner(
+        changes,
+        raw_rows,
+        matched_rows,
+        default_resource_type,
+        manifest_name,
+        manifest_name,
+        allow_delete,
+    );
+}
+
+fn append_orphan_deletes_from_rows_with_owner(
+    changes: &mut Vec<Change>,
+    raw_rows: &[(String, Map<String, Value>)],
+    matched_rows: &[Map<String, Value>],
+    default_resource_type: &str,
+    manifest_name: &str,
+    expected_manifest: &str,
+    allow_delete: bool,
+) {
     let desired_uids: HashSet<String> = changes
         .iter()
         .filter_map(|c| c.uid_ref.clone())
@@ -517,11 +537,31 @@ fn append_orphan_deletes_from_rows(
             .or_else(|| row.get("resource_type"))
             .and_then(Value::as_str)
             .unwrap_or(default_resource_type);
-        let mut del = Change::new(ChangeKind::Delete, Some(uid_ref), rtype, title);
-        del.keeper_uid = extract_keeper_uid_from_row(row);
-        del.before = row.clone();
-        del.manifest_name = Some(manifest_name.to_string());
-        changes.push(del);
+        let owned = row_owned_by_manifest(row, expected_manifest)
+            || (expected_manifest != manifest_name && row_owned_by_manifest(row, manifest_name));
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(format!(
+                    "unmanaged {rtype} (skipped; no matching manifest ownership marker)"
+                )),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
+        } else {
+            (
+                ChangeKind::Skip,
+                Some(format!(
+                    "managed {rtype} absent from manifest; pass --allow-delete to remove"
+                )),
+            )
+        };
+        let mut ch = Change::new(kind, Some(uid_ref), rtype, title);
+        ch.keeper_uid = extract_keeper_uid_from_row(row);
+        ch.before = row.clone();
+        ch.reason = reason;
+        ch.manifest_name = Some(manifest_name.to_string());
+        changes.push(ch);
     }
 }
 
@@ -654,6 +694,9 @@ fn normalize_live_automator_row(raw: &Map<String, Value>) -> Option<Map<String, 
         "skills".to_string(),
         Value::Array(skills.into_iter().map(Value::String).collect()),
     );
+    if let Some(mk) = raw.get("marker") { out.insert("marker".to_string(), mk.clone()); }
+    if let Some(mk) = raw.get("_marker") { out.insert("_marker".to_string(), mk.clone()); }
+    if let Some(mk) = raw.get("_ownership") { out.insert("_ownership".to_string(), mk.clone()); }
     if let Some(u) = raw.get("uid_ref").and_then(value_as_string_id) {
         out.insert("uid_ref".to_string(), Value::String(u));
     }
@@ -811,24 +854,36 @@ fn plan_automator(
                 .get("name")
                 .and_then(value_as_string_id)
                 .unwrap_or_else(|| key.clone());
+            let uid_ref = live_row.get("uid_ref").and_then(value_as_string_id);
             let keeper_uid = live_row
                 .get("automator_id")
                 .and_then(value_as_string_id);
-            if allow_delete {
-                let mut del = Change::new(ChangeKind::Delete, None, "automator", name);
-                del.keeper_uid = keeper_uid;
-                del.before = live_row.clone();
-                del.manifest_name = Some(manifest_name.clone());
-                changes.push(del);
+            let owned = row_owned_by_manifest(live_row, &manifest_name);
+            let (kind, reason) = if !owned {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "unmanaged automator (skipped; no matching manifest ownership marker)"
+                            .to_string(),
+                    ),
+                )
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
             } else {
-                let mut skip = Change::new(ChangeKind::Skip, None, "automator", name);
-                skip.keeper_uid = keeper_uid;
-                skip.before = live_row.clone();
-                skip.reason =
-                    Some("unmanaged automator; pass allow_delete=True to remove".to_string());
-                skip.manifest_name = Some(manifest_name.clone());
-                changes.push(skip);
-            }
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "managed automator absent from manifest; pass allow_delete=True to remove"
+                            .to_string(),
+                    ),
+                )
+            };
+            let mut ch = Change::new(kind, uid_ref, "automator", name);
+            ch.keeper_uid = keeper_uid;
+            ch.before = live_row.clone();
+            ch.reason = reason;
+            ch.manifest_name = Some(manifest_name.clone());
+            changes.push(ch);
         }
     }
 
@@ -1128,30 +1183,50 @@ fn plan_epm_policy(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
         changes.push(ch);
     }
 
-    if allow_delete {
-        for lk in &live_key_order {
-            if matched_live_keys.contains(lk) {
-                continue;
-            }
-            if let Some(lrow) = live_rules.get(lk) {
-                let uid_ref = lrow
-                    .get("uid_ref")
-                    .and_then(value_as_string_id)
-                    .unwrap_or_else(|| lk.clone());
-                let title = lrow
-                    .get("name")
-                    .or_else(|| lrow.get("policy_name"))
-                    .and_then(value_as_string_id)
-                    .unwrap_or_else(|| uid_ref.clone());
-                let mut del =
-                    Change::new(ChangeKind::Delete, Some(uid_ref), "epm_policy_rule", title);
-                del.keeper_uid = lrow
-                    .get("policy_id")
-                    .or_else(|| lrow.get("keeper_uid"))
-                    .and_then(value_as_string_id);
-                del.before = lrow.clone();
-                changes.push(del);
-            }
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
+    for lk in &live_key_order {
+        if matched_live_keys.contains(lk) {
+            continue;
+        }
+        if let Some(lrow) = live_rules.get(lk) {
+            let uid_ref = lrow
+                .get("uid_ref")
+                .and_then(value_as_string_id)
+                .unwrap_or_else(|| lk.clone());
+            let title = lrow
+                .get("name")
+                .or_else(|| lrow.get("policy_name"))
+                .and_then(value_as_string_id)
+                .unwrap_or_else(|| uid_ref.clone());
+            let owned = row_owned_by_manifest(lrow, expected_manifest)
+                || (expected_manifest != manifest_name && row_owned_by_manifest(lrow, manifest_name));
+            let (kind, reason) = if !owned {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "unmanaged epm_policy_rule (skipped; no matching manifest ownership marker)"
+                            .to_string(),
+                    ),
+                )
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
+            } else {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "managed epm_policy_rule absent from manifest; pass --allow-delete to remove"
+                            .to_string(),
+                    ),
+                )
+            };
+            let mut ch = Change::new(kind, Some(uid_ref), "epm_policy_rule", title);
+            ch.keeper_uid = lrow
+                .get("policy_id")
+                .or_else(|| lrow.get("keeper_uid"))
+                .and_then(value_as_string_id);
+            ch.before = lrow.clone();
+            ch.reason = reason;
+            changes.push(ch);
         }
     }
 
@@ -1170,6 +1245,7 @@ struct EpmObject {
     uid_ref: String,
     title: String,
     keeper_uid: Option<String>,
+    owned: bool,
     payload: Map<String, Value>,
 }
 
@@ -1191,7 +1267,11 @@ const KEEPER_EPM_EXTENDED_ARRAY_BLOCKS: &[&str] = &[
     "collection_links",
 ];
 
-fn build_keeper_epm_object(block: &str, raw: &Map<String, Value>) -> Option<EpmObject> {
+fn build_keeper_epm_object(
+    block: &str,
+    raw: &Map<String, Value>,
+    owned: bool,
+) -> Option<EpmObject> {
     let (_, resource_type) = KEEPER_EPM_BLOCKS
         .iter()
         .find(|&&(b, _)| b == block)
@@ -1259,7 +1339,13 @@ fn build_keeper_epm_object(block: &str, raw: &Map<String, Value>) -> Option<EpmO
 
     let mut payload = Map::new();
     for (k, v) in raw {
-        if !v.is_null() && k != "keeper_uid" && !readonly_keys.contains(&k.as_str()) {
+        if !v.is_null()
+            && !matches!(
+                k.as_str(),
+                "keeper_uid" | "marker" | "_marker" | "_ownership"
+            )
+            && !readonly_keys.contains(&k.as_str())
+        {
             payload.insert(k.clone(), normalise_value(v));
         }
     }
@@ -1366,6 +1452,7 @@ fn build_keeper_epm_object(block: &str, raw: &Map<String, Value>) -> Option<EpmO
             uid_ref: "audit_config".to_string(),
             title: "audit_config".to_string(),
             keeper_uid,
+            owned,
             payload,
         });
     }
@@ -1384,12 +1471,14 @@ fn build_keeper_epm_object(block: &str, raw: &Map<String, Value>) -> Option<EpmO
         uid_ref,
         title,
         keeper_uid,
+        owned,
         payload,
     })
 }
 
 fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan, KmError> {
     let manifest_name = "keeper-epm.v1";
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
     let mut order: Vec<String> = Vec::new();
     let mut desired_list: Vec<EpmObject> = Vec::new();
     let mut desired_by_key: HashMap<String, EpmObject> = HashMap::new();
@@ -1402,7 +1491,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             .flatten()
         {
             if let Some(m) = item.as_object() {
-                if let Some(obj) = build_keeper_epm_object(block, m) {
+                if let Some(obj) = build_keeper_epm_object(block, m, false) {
                     order.push(obj.uid_ref.clone());
                     desired_by_key.insert(obj.key.clone(), obj.clone());
                     desired_list.push(obj);
@@ -1411,7 +1500,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
         }
     }
     if let Some(ac) = doc.get("audit_config").and_then(Value::as_object) {
-        if let Some(obj) = build_keeper_epm_object("audit_config", ac) {
+        if let Some(obj) = build_keeper_epm_object("audit_config", ac, false) {
             order.push("audit_config".to_string());
             desired_by_key.insert(obj.key.clone(), obj.clone());
             desired_list.push(obj);
@@ -1425,7 +1514,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             .flatten()
         {
             if let Some(m) = item.as_object() {
-                if let Some(obj) = build_keeper_epm_object(block, m) {
+                if let Some(obj) = build_keeper_epm_object(block, m, false) {
                     order.push(obj.uid_ref.clone());
                     desired_by_key.insert(obj.key.clone(), obj.clone());
                     desired_list.push(obj);
@@ -1434,6 +1523,11 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
         }
     }
 
+    let is_epm_row_owned = |m: &Map<String, Value>| -> bool {
+        row_owned_by_manifest(m, expected_manifest)
+            || (expected_manifest != manifest_name && row_owned_by_manifest(m, manifest_name))
+    };
+
     let mut grouped_live: HashMap<String, Vec<EpmObject>> = HashMap::new();
     let mut live_key_order: Vec<String> = Vec::new();
     if let Some(lobj) = live_state.as_object().filter(|m| !m.is_empty()) {
@@ -1441,7 +1535,9 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             if let Some(arr) = lobj.get(block).and_then(Value::as_array) {
                 for item in arr {
                     if let Some(m) = item.as_object() {
-                        if let Some(obj) = build_keeper_epm_object(block, m) {
+                        if let Some(obj) =
+                            build_keeper_epm_object(block, m, is_epm_row_owned(m))
+                        {
                             if !grouped_live.contains_key(&obj.key) {
                                 live_key_order.push(obj.key.clone());
                             }
@@ -1452,7 +1548,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             }
         }
         if let Some(ac) = lobj.get("audit_config").and_then(Value::as_object) {
-            if let Some(obj) = build_keeper_epm_object("audit_config", ac) {
+            if let Some(obj) = build_keeper_epm_object("audit_config", ac, is_epm_row_owned(ac)) {
                 if !grouped_live.contains_key(&obj.key) {
                     live_key_order.push(obj.key.clone());
                 }
@@ -1466,7 +1562,9 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             if let Some(arr) = lobj.get(block).and_then(Value::as_array) {
                 for item in arr {
                     if let Some(m) = item.as_object() {
-                        if let Some(obj) = build_keeper_epm_object(block, m) {
+                        if let Some(obj) =
+                            build_keeper_epm_object(block, m, is_epm_row_owned(m))
+                        {
                             if !grouped_live.contains_key(&obj.key) {
                                 live_key_order.push(obj.key.clone());
                             }
@@ -1505,7 +1603,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
                 &dobj.title,
             );
             ch.after = dobj.payload.clone();
-            ch.manifest_name = Some("keeper-epm".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
             continue;
         };
@@ -1521,7 +1619,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             ch.keeper_uid = lobj.keeper_uid.clone();
             ch.before = before;
             ch.after = after;
-            ch.manifest_name = Some("keeper-epm".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         } else {
             let mut ch = Change::new(
@@ -1534,7 +1632,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             ch.before = lobj.payload.clone();
             ch.after = dobj.payload.clone();
             ch.reason = Some("no drift".to_string());
-            ch.manifest_name = Some("keeper-epm".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         }
     }
@@ -1544,10 +1642,24 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             continue;
         }
         if let Some(lobj) = live_single.get(k) {
-            let kind = if allow_delete {
-                ChangeKind::Delete
+            let (kind, reason) = if !lobj.owned {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "unmanaged EPM object (skipped; no matching manifest ownership marker)"
+                            .to_string(),
+                    ),
+                )
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
             } else {
-                ChangeKind::Skip
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "managed EPM object absent from manifest; pass allow_delete=True to remove"
+                            .to_string(),
+                    ),
+                )
             };
             let mut ch = Change::new(
                 kind,
@@ -1557,11 +1669,8 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             );
             ch.keeper_uid = lobj.keeper_uid.clone();
             ch.before = lobj.payload.clone();
-            if !allow_delete {
-                ch.reason =
-                    Some("unmanaged EPM object; pass allow_delete=True to remove".to_string());
-            }
-            ch.manifest_name = Some("keeper-epm".to_string());
+            ch.reason = reason;
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         }
     }
@@ -1577,7 +1686,7 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             ch.before.insert("key".to_string(), Value::String(first.key.clone()));
             ch.before.insert("count".to_string(), json!(rows.len()));
             ch.reason = Some(format!("duplicate live EPM object key: {}", first.key));
-            ch.manifest_name = Some("keeper-epm".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         }
     }
@@ -2273,12 +2382,14 @@ fn plan_saas_rotation(doc: &Value, live_state: &Value, allow_delete: bool) -> Re
         }
     }
 
-    append_orphan_deletes_from_rows(
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
+    append_orphan_deletes_from_rows_with_owner(
         &mut changes,
         &raw_live_rows,
         &matched_rows,
         "saas_rotation_config",
         manifest_name,
+        expected_manifest,
         allow_delete,
     );
 
@@ -2298,6 +2409,7 @@ struct IdentityObject {
     uid_ref: String,
     title: String,
     keeper_uid: Option<String>,
+    owned: bool,
     payload: Map<String, Value>,
 }
 
@@ -2372,7 +2484,12 @@ fn roles_from_readback(val: &Value) -> Vec<Value> {
 fn normalise_identity_payload(block: &str, raw: &Map<String, Value>, from_manifest: bool) -> Map<String, Value> {
     let mut pre = Map::new();
     for (k, v) in raw {
-        if !v.is_null() && k != "keeper_uid" {
+        if !v.is_null()
+            && !matches!(
+                k.as_str(),
+                "keeper_uid" | "marker" | "_marker" | "_ownership"
+            )
+        {
             pre.insert(k.clone(), v.clone());
         }
     }
@@ -2469,6 +2586,7 @@ fn build_identity_object(
     block: &'static str,
     raw: &Map<String, Value>,
     from_manifest: bool,
+    owned: bool,
 ) -> Option<IdentityObject> {
     let (_, resource_type) = IDENTITY_BLOCKS.iter().find(|&&(b, _)| b == block).copied()?;
     let keeper_uid = raw
@@ -2492,6 +2610,7 @@ fn build_identity_object(
             uid_ref: "outbound_email".to_string(),
             title,
             keeper_uid,
+            owned,
             payload,
         });
     }
@@ -2505,6 +2624,7 @@ fn build_identity_object(
             uid_ref: name.clone(),
             title: name,
             keeper_uid,
+            owned,
             payload,
         });
     }
@@ -2522,6 +2642,7 @@ fn build_identity_object(
         uid_ref,
         title,
         keeper_uid,
+        owned,
         payload,
     })
 }
@@ -2562,11 +2683,7 @@ fn identity_has_readback_only(payload: &Map<String, Value>) -> bool {
     .any(|k| payload.contains_key(*k))
 }
 
-fn plan_integrations_identity(
-    doc: &Value,
-    live_state: &Value,
-    allow_delete: bool,
-) -> Result<Plan, KmError> {
+fn plan_integrations_identity(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan, KmError> {
     let manifest_name = "keeper-integrations-identity.v1";
     let empty_doc = Map::new();
     let doc_map = doc.as_object().unwrap_or(&empty_doc);
@@ -2575,9 +2692,15 @@ fn plan_integrations_identity(
     let mut desired_list: Vec<IdentityObject> = Vec::new();
     let mut desired_by_key: HashMap<String, IdentityObject> = HashMap::new();
 
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
+    let is_id_row_owned = |m: &Map<String, Value>| -> bool {
+        row_owned_by_manifest(m, expected_manifest)
+            || (expected_manifest != manifest_name && row_owned_by_manifest(m, manifest_name))
+    };
+
     for &block in &["domains", "scim", "api_keys", "automators", "sso_providers"] {
         for row in block_rows_vec(doc_map, block) {
-            if let Some(obj) = build_identity_object(block, &row, true) {
+            if let Some(obj) = build_identity_object(block, &row, true, false) {
                 order.push(obj.uid_ref.clone());
                 desired_by_key.insert(obj.key.clone(), obj.clone());
                 desired_list.push(obj);
@@ -2585,7 +2708,7 @@ fn plan_integrations_identity(
         }
     }
     if let Some(oe) = doc_map.get("outbound_email").and_then(Value::as_object) {
-        if let Some(obj) = build_identity_object("outbound_email", oe, true) {
+        if let Some(obj) = build_identity_object("outbound_email", oe, true, false) {
             order.push("outbound_email".to_string());
             desired_by_key.insert(obj.key.clone(), obj.clone());
             desired_list.push(obj);
@@ -2603,7 +2726,7 @@ fn plan_integrations_identity(
         }
         for &block in &["domains", "scim", "api_keys", "automators", "sso_providers"] {
             for row in block_rows_vec(&lobj, block) {
-                if let Some(obj) = build_identity_object(block, &row, false) {
+                if let Some(obj) = build_identity_object(block, &row, false, is_id_row_owned(&row)) {
                     if !grouped_live.contains_key(&obj.key) {
                         live_key_order.push(obj.key.clone());
                     }
@@ -2612,7 +2735,7 @@ fn plan_integrations_identity(
             }
         }
         if let Some(oe) = lobj.get("outbound_email").and_then(Value::as_object) {
-            if let Some(obj) = build_identity_object("outbound_email", oe, false) {
+            if let Some(obj) = build_identity_object("outbound_email", oe, false, is_id_row_owned(oe)) {
                 if !grouped_live.contains_key(&obj.key) {
                     live_key_order.push(obj.key.clone());
                 }
@@ -2668,7 +2791,7 @@ fn plan_integrations_identity(
                 &dobj.title,
             );
             ch.after = dobj.payload.clone();
-            ch.manifest_name = Some("keeper-integrations-identity".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
             continue;
         };
@@ -2707,7 +2830,7 @@ fn plan_integrations_identity(
             ch.keeper_uid = lobj.keeper_uid.clone();
             ch.before = before;
             ch.after = after;
-            ch.manifest_name = Some("keeper-integrations-identity".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         } else {
             let mut ch = Change::new(
@@ -2720,7 +2843,7 @@ fn plan_integrations_identity(
             ch.before = live_payload_for_delta;
             ch.after = dobj.payload.clone();
             ch.reason = Some("no drift".to_string());
-            ch.manifest_name = Some("keeper-integrations-identity".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         }
     }
@@ -2730,10 +2853,24 @@ fn plan_integrations_identity(
             continue;
         }
         if let Some(lobj) = live_single.get(k) {
-            let kind = if allow_delete {
-                ChangeKind::Delete
+            let (kind, reason) = if !lobj.owned {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "unmanaged identity object (skipped; no matching manifest ownership marker)"
+                            .to_string(),
+                    ),
+                )
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
             } else {
-                ChangeKind::Skip
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "managed identity object absent from manifest; pass allow_delete=True to remove"
+                            .to_string(),
+                    ),
+                )
             };
             let mut ch = Change::new(
                 kind,
@@ -2743,11 +2880,8 @@ fn plan_integrations_identity(
             );
             ch.keeper_uid = lobj.keeper_uid.clone();
             ch.before = lobj.payload.clone();
-            if !allow_delete {
-                ch.reason =
-                    Some("unmanaged identity object; pass allow_delete=True to remove".to_string());
-            }
-            ch.manifest_name = Some("keeper-integrations-identity".to_string());
+            ch.reason = reason;
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         }
     }
@@ -2763,7 +2897,7 @@ fn plan_integrations_identity(
             ch.before.insert("key".to_string(), Value::String(first.key.clone()));
             ch.before.insert("count".to_string(), json!(rows.len()));
             ch.reason = Some(format!("duplicate live identity object key: {}", first.key));
-            ch.manifest_name = Some("keeper-integrations-identity".to_string());
+            ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         }
     }
@@ -2793,19 +2927,39 @@ fn plan_integrations_identity(
 
 fn owned_email_payload(
     payload: &Map<String, Value>,
-    manifest_name: &str,
+    plan_manifest_name: &str,
+    diff_manifest_name: &str,
     uid_ref: Option<&str>,
 ) -> bool {
-    let Some(marker) = payload.get("_ownership").and_then(Value::as_object) else {
+    if payload.get("_current_owner") == Some(&Value::Bool(false)) {
+        return false;
+    }
+    let Some(marker) = extract_row_marker_map(payload) else {
         return false;
     };
-    marker.get("manager").and_then(Value::as_str) == Some(MANAGER_NAME)
-        && marker.get("version").and_then(Value::as_str) == Some(MARKER_VERSION)
-        && marker.get("manifest").and_then(Value::as_str) == Some(manifest_name)
-        && non_empty_str(marker.get("uid_ref")).is_some()
-        && uid_ref.map(|u| marker.get("uid_ref").and_then(Value::as_str) == Some(u)).unwrap_or(true)
-        && payload.get("_current_owner").and_then(Value::as_bool) == Some(true)
-        && non_empty_str(payload.get("record_uid")).is_some()
+    if let Some(ver) = non_empty_str(marker.get("version")) {
+        if ver != MARKER_VERSION {
+            return false;
+        }
+    }
+    if payload.contains_key("_ownership")
+        && !payload.contains_key("marker")
+        && !payload.contains_key("_marker")
+    {
+        if payload.get("_current_owner").and_then(Value::as_bool) != Some(true)
+            || non_empty_str(payload.get("record_uid")).is_none()
+        {
+            return false;
+        }
+    }
+    if let Some(u) = uid_ref {
+        if marker.get("uid_ref").and_then(Value::as_str) != Some(u) {
+            return false;
+        }
+    }
+    row_owned_by_manifest(payload, plan_manifest_name)
+        || (diff_manifest_name != plan_manifest_name
+            && row_owned_by_manifest(payload, diff_manifest_name))
 }
 
 fn normalise_email_map(raw: &Map<String, Value>) -> Map<String, Value> {
@@ -2818,10 +2972,8 @@ fn normalise_email_map(raw: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-fn plan_keeper_email(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<Plan, KmError> {
-    let manifest_name = non_empty_str(doc.get("name"))
-        .unwrap_or("keeper-email.v1")
-        .to_string();
+fn plan_keeper_email(doc: &Value, live_state: &Value, file_stem: &str, allow_delete: bool) -> Result<Plan, KmError> {
+    let m_name = crate::resolve_stem_or_doc_name(doc, file_stem, "keeper-email.v1"); let manifest_name = m_name.clone();
     let diff_manifest_name = non_empty_str(doc.get("name"))
         .unwrap_or("keeper-email")
         .to_string();
@@ -2839,10 +2991,8 @@ fn plan_keeper_email(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
     }
 
     let mut live_index: Vec<(String, Map<String, Value>)> = Vec::new();
-    let mut from_configs_array = false;
     if let Some(lobj) = live_state.as_object().filter(|m| !m.is_empty()) {
         if let Some(arr) = lobj.get("configs").and_then(Value::as_array) {
-            from_configs_array = true;
             for (idx, item) in arr.iter().enumerate() {
                 if let Some(m) = item.as_object() {
                     let norm = normalise_email_map(m);
@@ -2889,10 +3039,15 @@ fn plan_keeper_email(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
         let ownership_candidates: Vec<&(String, Map<String, Value>)> = live_index
             .iter()
             .filter(|(_, p)| {
-                p.get("_ownership")
-                    .and_then(Value::as_object)
+                extract_row_marker_map(p)
                     .map(|om| {
-                        om.get("manifest").and_then(Value::as_str) == Some(&diff_manifest_name)
+                        om.get("manager")
+                            .and_then(Value::as_str)
+                            .is_some_and(is_supported_marker_manager_name)
+                            && (om.get("manifest").and_then(Value::as_str)
+                                == Some(&manifest_name)
+                                || om.get("manifest").and_then(Value::as_str)
+                                    == Some(&diff_manifest_name))
                             && om.get("uid_ref").and_then(Value::as_str) == Some(&uid_ref)
                     })
                     .unwrap_or(false)
@@ -2932,8 +3087,17 @@ fn plan_keeper_email(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
 
         matched_names.insert(live_name.clone());
         let record_uid = non_empty_str(live_payload.get("record_uid")).map(ToOwned::to_owned);
-        if live_payload.contains_key("_ownership") || record_uid.is_some() {
-            if !owned_email_payload(live_payload, &diff_manifest_name, Some(&uid_ref)) {
+        if live_payload.contains_key("_ownership")
+            || live_payload.contains_key("marker")
+            || live_payload.contains_key("_marker")
+            || record_uid.is_some()
+        {
+            if !owned_email_payload(
+                live_payload,
+                &manifest_name,
+                &diff_manifest_name,
+                Some(&uid_ref),
+            ) {
                 let mut ch = Change::new(
                     ChangeKind::Conflict,
                     Some(uid_ref),
@@ -2995,30 +3159,35 @@ fn plan_keeper_email(doc: &Value, live_state: &Value, allow_delete: bool) -> Res
         if matched_names.contains(lname) {
             continue;
         }
-        let owned = owned_email_payload(lpayload, &diff_manifest_name, None)
-            || (from_configs_array
-                && !lpayload.contains_key("_ownership")
-                && !lpayload.contains_key("record_uid"));
-        let kind = if owned && allow_delete {
-            ChangeKind::Delete
+        let owned =
+            owned_email_payload(lpayload, &manifest_name, &diff_manifest_name, None);
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "unmanaged email_config (skipped; no matching manifest ownership marker)"
+                        .to_string(),
+                ),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
         } else {
-            ChangeKind::Skip
+            (
+                ChangeKind::Skip,
+                Some(
+                    "email config lacks verified current-manifest ownership or explicit deletion consent"
+                        .to_string(),
+                ),
+            )
         };
-        let uid_ref = lpayload
-            .get("_ownership")
-            .and_then(Value::as_object)
+        let uid_ref = extract_row_marker_map(lpayload)
             .and_then(|m| non_empty_str(m.get("uid_ref")).map(ToOwned::to_owned))
             .or_else(|| lpayload.get("uid_ref").and_then(value_as_string_id))
             .unwrap_or_else(|| lname.clone());
         let mut ch = Change::new(kind, Some(uid_ref), "email_config", lname);
         ch.keeper_uid = non_empty_str(lpayload.get("record_uid")).map(ToOwned::to_owned);
         ch.before = lpayload.clone();
-        if kind != ChangeKind::Delete {
-            ch.reason = Some(
-                "email config lacks verified current-manifest ownership or explicit deletion consent"
-                    .to_string(),
-            );
-        }
+        ch.reason = reason;
         ch.manifest_name = Some(diff_manifest_name.clone());
         changes.push(ch);
     }
@@ -3550,7 +3719,7 @@ fn plan_ai_token(
                     if let Some(u) = norm.get("uid_ref").and_then(value_as_string_id) {
                         live_by_key.insert(u, norm.clone());
                     }
-                    raw_live_rows.push((id, m.clone()));
+                    raw_live_rows.push((id, norm));
                 }
             }
         } else {
@@ -3559,9 +3728,9 @@ fn plan_ai_token(
                     let norm = normalize_ai_token_payload(m);
                     live_by_key.insert(k.clone(), norm.clone());
                     if let Some(n) = norm.get("name").and_then(value_as_string_id) {
-                        live_by_key.insert(n, norm);
+                        live_by_key.insert(n, norm.clone());
                     }
-                    raw_live_rows.push((k.clone(), m.clone()));
+                    raw_live_rows.push((k.clone(), norm));
                 }
             }
         }
@@ -3605,7 +3774,14 @@ fn plan_ai_token(
         matched_rows.push(live_norm.clone());
         let mut live_cmp = live_norm.clone();
         let mut desired_cmp = payload.clone();
-        for k in ["uid_ref", "keeper_uid", "record_uid"] {
+        for k in [
+            "uid_ref",
+            "keeper_uid",
+            "record_uid",
+            "marker",
+            "_marker",
+            "_ownership",
+        ] {
             live_cmp.remove(k);
             desired_cmp.remove(k);
         }
@@ -3704,7 +3880,7 @@ fn plan_ai_policy(
                     if let Some(u) = norm.get("uid_ref").and_then(value_as_string_id) {
                         live_by_key.insert(u, norm.clone());
                     }
-                    raw_live_rows.push((id, m.clone()));
+                    raw_live_rows.push((id, norm));
                 }
             }
         } else {
@@ -3713,9 +3889,9 @@ fn plan_ai_policy(
                     let norm = normalize_ai_policy_payload(m);
                     live_by_key.insert(k.clone(), norm.clone());
                     if let Some(n) = norm.get("name").and_then(value_as_string_id) {
-                        live_by_key.insert(n, norm);
+                        live_by_key.insert(n, norm.clone());
                     }
-                    raw_live_rows.push((k.clone(), m.clone()));
+                    raw_live_rows.push((k.clone(), norm));
                 }
             }
         }
@@ -3758,7 +3934,14 @@ fn plan_ai_policy(
         matched_rows.push(live_norm.clone());
         let mut live_cmp = live_norm.clone();
         let mut desired_cmp = payload.clone();
-        for k in ["uid_ref", "keeper_uid", "record_uid"] {
+        for k in [
+            "uid_ref",
+            "keeper_uid",
+            "record_uid",
+            "marker",
+            "_marker",
+            "_ownership",
+        ] {
             live_cmp.remove(k);
             desired_cmp.remove(k);
         }
@@ -3988,34 +4171,43 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
         .map(|(u, _, _, _)| u.clone())
         .collect();
 
-    let mut live_by_uid: HashMap<String, Map<String, Value>> = HashMap::new();
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
+    let is_k8s_owned = |m: &Map<String, Value>| -> bool {
+        row_owned_by_manifest(m, expected_manifest)
+            || (expected_manifest != manifest_name && row_owned_by_manifest(m, manifest_name))
+    };
+
+    let mut live_by_uid: HashMap<String, (Map<String, Value>, bool)> = HashMap::new();
     let mut live_order: Vec<String> = Vec::new();
     if let Some(arr) = live_state.as_array() {
         for item in arr {
             if let Some(m) = item.as_object() {
+                let owned = is_k8s_owned(m);
                 let norm = normalize_k8s_resource(m);
                 let u = k8s_eso_uid_ref(&norm);
                 if !live_by_uid.contains_key(&u) {
                     live_order.push(u.clone());
                 }
-                live_by_uid.insert(u, norm);
+                live_by_uid.insert(u, (norm, owned));
             }
         }
     } else if let Some(lobj) = live_state.as_object().filter(|m| !m.is_empty()) {
         if let Some(arr) = lobj.get("items").and_then(Value::as_array) {
             for item in arr {
                 if let Some(m) = item.as_object() {
+                    let owned = is_k8s_owned(m);
                     let norm = normalize_k8s_resource(m);
                     let u = k8s_eso_uid_ref(&norm);
                     if !live_by_uid.contains_key(&u) {
                         live_order.push(u.clone());
                     }
-                    live_by_uid.insert(u, norm);
+                    live_by_uid.insert(u, (norm, owned));
                 }
             }
         } else {
             for (k, v) in lobj {
                 if let Some(m) = v.as_object() {
+                    let owned = is_k8s_owned(m);
                     let norm = normalize_k8s_resource(m);
                     let u = if k.contains(':') {
                         k.clone()
@@ -4025,7 +4217,7 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
                     if !live_by_uid.contains_key(&u) {
                         live_order.push(u.clone());
                     }
-                    live_by_uid.insert(u, norm);
+                    live_by_uid.insert(u, (norm, owned));
                 }
             }
         }
@@ -4035,7 +4227,7 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
     let mut matched_uids: HashSet<String> = HashSet::new();
 
     for (uid_ref, rtype, title, desired_map) in desired_resources {
-        let Some(live_norm) = live_by_uid.get(&uid_ref) else {
+        let Some((live_norm, _)) = live_by_uid.get(&uid_ref) else {
             let mut ch = Change::new(ChangeKind::Create, Some(uid_ref), rtype, title);
             ch.after = desired_map;
             ch.manifest_name = Some(manifest_name.to_string());
@@ -4077,29 +4269,47 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
         }
     }
 
-    if allow_delete {
-        for u in &live_order {
-            if matched_uids.contains(u) {
-                continue;
-            }
-            if let Some(lnorm) = live_by_uid.get(u) {
-                let rtype = lnorm
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("ExternalSecret")
-                    .to_string();
-                let title = lnorm
-                    .get("metadata")
-                    .and_then(Value::as_object)
-                    .and_then(|m| m.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or(u)
-                    .to_string();
-                let mut del = Change::new(ChangeKind::Delete, Some(u.clone()), rtype, title);
-                del.before = lnorm.clone();
-                del.manifest_name = Some(manifest_name.to_string());
-                changes.push(del);
-            }
+    for u in &live_order {
+        if matched_uids.contains(u) {
+            continue;
+        }
+        if let Some((lnorm, owned)) = live_by_uid.get(u) {
+            let rtype = lnorm
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("ExternalSecret")
+                .to_string();
+            let title = lnorm
+                .get("metadata")
+                .and_then(Value::as_object)
+                .and_then(|m| m.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or(u)
+                .to_string();
+            let (kind, reason) = if !*owned {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "unmanaged k8s_eso_resource (skipped; no matching manifest ownership marker)"
+                            .to_string(),
+                    ),
+                )
+            } else if allow_delete {
+                (ChangeKind::Delete, None)
+            } else {
+                (
+                    ChangeKind::Skip,
+                    Some(
+                        "managed k8s_eso_resource absent from manifest; pass --allow-delete to remove"
+                            .to_string(),
+                    ),
+                )
+            };
+            let mut ch = Change::new(kind, Some(u.clone()), rtype, title);
+            ch.before = lnorm.clone();
+            ch.reason = reason;
+            ch.manifest_name = Some(manifest_name.to_string());
+            changes.push(ch);
         }
     }
 
@@ -4280,12 +4490,14 @@ fn plan_terraform(doc: &Value, live_state: &Value, allow_delete: bool) -> Result
         }
     }
 
-    append_orphan_deletes_from_rows(
+    let expected_manifest = non_empty_str(doc.get("name")).unwrap_or(manifest_name);
+    append_orphan_deletes_from_rows_with_owner(
         &mut changes,
         &raw_live_rows,
         &matched_rows,
         "terraform_mapping",
         manifest_name,
+        expected_manifest,
         allow_delete,
     );
 
@@ -4606,7 +4818,13 @@ fn plan_jit_access(
             };
 
             matched_rows.push(live_row.clone());
-            if live_row == &desired {
+            let mut live_cmp = live_row.clone();
+            let mut desired_cmp = desired.clone();
+            for k in ["marker", "_marker", "_ownership", "keeper_uid"] {
+                live_cmp.remove(k);
+                desired_cmp.remove(k);
+            }
+            if live_cmp == desired_cmp {
                 let mut ch = Change::new(ChangeKind::Noop, Some(uid_ref), "jit_access", &pol_name);
                 ch.before = live_row.clone();
                 ch.after = desired;

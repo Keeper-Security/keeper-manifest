@@ -41,6 +41,6 @@ share_folders:
 ## Design Notes
 
 * **One-hop sharing topology:** `keeper-vault-sharing.v1` models shared-folder and record grants as explicit edges between a declared folder/record (`shared_folder_uid_ref` / `record_uid_ref`) and a principal (`user_email`, `team_uid_ref`, or `team_name`).
-* **Deterministic convergence:** On `plan`, live ACLs returned by Commander (`tree --format json` when supported, or per-folder `share-folder` / `share-record` readback) are normalized against declared grantee rows; unmanaged principals are preserved unless `--allow-delete` is set.
+* **Deterministic convergence:** On `plan`, live ACLs returned by Commander (`tree --format json` when supported, or per-folder `share-folder` / `share-record` readback) are normalized against declared grantee rows; unmanaged principals are preserved; only managed principals absent from the manifest are deleted when `--allow-delete` is set.
 * **Batch execution:** Compatible `share-folder` and `share-record` mutations are coalesced into a bounded `keeper --batch-mode` stream with cooperative rate-limit pacing.
 

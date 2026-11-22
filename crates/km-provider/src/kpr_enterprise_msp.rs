@@ -66,7 +66,7 @@ pub async fn discover_slice2_live(
         return Ok(None);
     }
     let state = match family {
-        ENTERPRISE_FAMILY => discover_enterprise(keeper, doc).await?,
+        ENTERPRISE_FAMILY => discover_enterprise(keeper, doc, manifest_name).await?,
         ENTERPRISE_API_KEY_FAMILY => discover_enterprise_api_keys(keeper, doc).await?,
         POLICY_FAMILY => discover_policy(keeper, folder_uid, doc, manifest_name).await?,
         DEVICE_APPROVAL_FAMILY => discover_device_approval(keeper, doc).await?,
@@ -263,11 +263,12 @@ async fn read_marked_vault_rows(
             }
         });
         let Some(m) = marker else { continue };
-        if m.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+        let mgr = m.get("manager").and_then(Value::as_str).unwrap_or("");
+        if !km_core::is_supported_marker_manager_name(mgr) {
             continue;
         }
         let mf = m.get("manifest").and_then(Value::as_str).unwrap_or("");
-        if !manifest_name.is_empty() && !mf.is_empty() && mf != manifest_name {
+        if !manifest_name.trim().is_empty() && mf != manifest_name {
             continue;
         }
         if m.get("resource_type").and_then(Value::as_str) != Some(expected_rtype) {
@@ -282,6 +283,7 @@ async fn read_marked_vault_rows(
             .and_then(|n| serde_json::from_str::<Value>(n).ok())
             .and_then(|v| v.as_object().cloned())
             .unwrap_or_default();
+        payload.insert("marker".to_string(), Value::Object(m.clone()));
         payload.insert("keeper_uid".to_string(), Value::String(rec.uid.clone()));
         payload.insert("uid_ref".to_string(), Value::String(uid_ref.to_string()));
         rows.push(payload);
@@ -301,6 +303,9 @@ async fn write_marked_vault_row(
 ) -> Result<String, KmError> {
     let mut clean = payload.clone();
     clean.remove("keeper_uid");
+    clean.remove("marker");
+    clean.remove("_marker");
+    clean.remove("_ownership");
     let notes = serde_json::to_string(&clean).unwrap_or_else(|_| "{}".to_string());
     let now = utc_timestamp();
     let marker = encode_marker(uid_ref, manifest_name, resource_type, Some(&now));
@@ -358,7 +363,7 @@ async fn delete_marked_vault_row(keeper: &Keeper, kuid: &str) -> Result<(), KmEr
 // 1. `keeper-enterprise.v1`
 // ============================================================================
 
-async fn discover_enterprise(keeper: &Keeper, doc: &Value) -> Result<Value, KmError> {
+async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) -> Result<Value, KmError> {
     keeper
         .enterprise()
         .sync_data()
@@ -478,6 +483,12 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value) -> Result<Value, KmEr
         }
         if doc_node_refs.contains_key(&n.display_name.to_lowercase()) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -577,6 +588,12 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value) -> Result<Value, KmEr
         }
         if doc_user_refs.contains_key(&u.username.to_lowercase()) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -741,6 +758,12 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value) -> Result<Value, KmEr
         }
         if doc_role_refs.contains_key(&r.display_name.to_lowercase()) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -812,6 +835,12 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value) -> Result<Value, KmEr
         }
         if doc_team_refs.contains_key(&t.name.to_lowercase()) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -3155,6 +3184,12 @@ async fn discover_scim(
             }
         }
         row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         nodes_out.push(Value::Object(row));
     }
 
@@ -3207,6 +3242,12 @@ async fn discover_scim(
             Value::Bool(disable_offline_mode),
         );
         row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         roles_out.push(Value::Object(row));
     }
 
@@ -3253,6 +3294,12 @@ async fn discover_scim(
         );
         row.insert("restrict_view".to_string(), Value::Bool(t.restrict_view));
         row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         teams_out.push(Value::Object(row));
     }
 
@@ -3320,6 +3367,12 @@ async fn discover_scim(
             Value::Array(team_refs.into_iter().map(Value::String).collect()),
         );
         row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            let mut m = Map::new();
+            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            if !manifest_name.trim().is_empty() {
+                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            }
+            row.insert("marker".to_string(), Value::Object(m));
         users_out.push(Value::Object(row));
     }
 
@@ -4053,7 +4106,7 @@ async fn discover_msp_environment(
     keeper: &Keeper,
     folder_uid: Option<&str>,
     _doc: &Value,
-    _manifest_name: &str,
+    manifest_name: &str,
 ) -> Result<Value, KmError> {
     let companies = keeper
         .enterprise()
@@ -4062,14 +4115,20 @@ async fn discover_msp_environment(
         .await
         .map_err(sdk_to_km_error)?;
     let ownership_rows =
-        read_marked_vault_rows(keeper, folder_uid, "", "msp_mc_ownership").await?;
-    let mut mgr_by_mc_id: HashMap<i32, String> = HashMap::new();
+        read_marked_vault_rows(keeper, folder_uid, manifest_name, "msp_mc_ownership").await?;
+    let mut marker_by_mc_id: HashMap<i32, Map<String, Value>> = HashMap::new();
     for r in ownership_rows {
         if let Some(mc_id) = r.get("mc_enterprise_id").and_then(Value::as_i64) {
-            let mgr = non_empty_str(&r, "manager")
-                .unwrap_or(MANAGER_NAME)
-                .to_string();
-            mgr_by_mc_id.insert(mc_id as i32, mgr);
+            if let Some(m) = r.get("marker").and_then(Value::as_object) {
+                marker_by_mc_id.insert(mc_id as i32, m.clone());
+            } else {
+                let mgr = non_empty_str(&r, "manager")
+                    .unwrap_or(MANAGER_NAME)
+                    .to_string();
+                let mut fallback = Map::new();
+                fallback.insert("manager".to_string(), Value::String(mgr));
+                marker_by_mc_id.insert(mc_id as i32, fallback);
+            }
         }
     }
 
@@ -4095,8 +4154,11 @@ async fn discover_msp_environment(
         row.insert("file_plan".to_string(), file_plan);
         row.insert("status".to_string(), Value::String(status.to_string()));
         row.insert("addons".to_string(), Value::Array(addons));
-        if let Some(mgr) = mgr_by_mc_id.get(&c.mc_enterprise_id) {
-            row.insert("manager".to_string(), Value::String(mgr.clone()));
+        if let Some(marker) = marker_by_mc_id.get(&c.mc_enterprise_id) {
+            row.insert("marker".to_string(), Value::Object(marker.clone()));
+            if let Some(mgr) = marker.get("manager") {
+                row.insert("manager".to_string(), mgr.clone());
+            }
         }
         out.push(Value::Object(row));
     }

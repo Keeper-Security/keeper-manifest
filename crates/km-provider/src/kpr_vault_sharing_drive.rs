@@ -1998,8 +1998,13 @@ fn parse_marked_record_row(
     if !is_supported_marker_manager(mgr) && !(mgr.is_none() && has_py_fields) {
         return None;
     }
-    let mf = marker.get("manifest").and_then(Value::as_str).unwrap_or("");
-    if !mf.is_empty() && mf != manifest_name {
+    let mf = marker
+        .get("manifest")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let exp_mf = manifest_name.trim();
+    if !exp_mf.is_empty() && (mf.is_empty() || mf != exp_mf) {
         return None;
     }
 
@@ -2073,6 +2078,7 @@ fn parse_marked_record_row(
 
     payload.insert("keeper_uid".to_string(), Value::String(rec.uid.clone()));
     payload.insert("uid_ref".to_string(), Value::String(uid_ref_str.clone()));
+    payload.insert("marker".to_string(), Value::Object(marker));
     if !payload.contains_key("title") && !rec.title.is_empty() {
         payload.insert("title".to_string(), Value::String(rec.title.clone()));
     }
@@ -2263,6 +2269,9 @@ async fn apply_marked_vault_collection(
                     merged.insert(k.clone(), v.clone());
                 }
                 merged.remove("keeper_uid");
+                merged.remove("marker");
+                merged.remove("_marker");
+                merged.remove("_ownership");
                 let rtype_hint = non_empty_str(&merged, "record_type").unwrap_or("generalNote");
                 let kuid = if dry_run {
                     change
@@ -2489,6 +2498,9 @@ async fn apply_mcp_secrets_binding(
                     merged.insert(k.clone(), v.clone());
                 }
                 merged.remove("keeper_uid");
+                merged.remove("marker");
+                merged.remove("_marker");
+                merged.remove("_ownership");
                 merged.remove("agent_uid");
                 merged.remove("status");
 

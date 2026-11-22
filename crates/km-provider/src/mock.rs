@@ -143,6 +143,14 @@ impl MockProvider {
                 .insert("custom_fields".to_string(), Value::Object(cf));
             live.marker = Some(merged);
         }
+        for (_, marker) in self.ksm_markers.iter_mut() {
+            if marker.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+                continue;
+            }
+            marker.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            marker.insert("last_applied_at".to_string(), Value::String(now.clone()));
+        }
+        self.family_store.restamp_managed_manifest_name(manifest_name, &now);
     }
 
     pub fn apply_vault_plan(
@@ -605,11 +613,18 @@ impl MockProvider {
     pub fn discover_ksm_state(&self) -> BTreeMap<String, Vec<Map<String, Value>>> {
         let mut out = BTreeMap::new();
         for &b in KSM_BLOCKS {
-            let rows = self
+            let mut rows: Vec<Map<String, Value>> = self
                 .ksm_state
                 .get(b)
                 .map(|m| m.values().cloned().collect())
                 .unwrap_or_default();
+            for r in &mut rows {
+                if let Some(uid) = r.get("keeper_uid").and_then(serde_json::Value::as_str) {
+                    if let Some(m) = self.ksm_markers.get(uid) {
+                        r.insert("marker".to_string(), serde_json::Value::Object(m.clone()));
+                    }
+                }
+            }
             out.insert(b.to_string(), rows);
         }
         out

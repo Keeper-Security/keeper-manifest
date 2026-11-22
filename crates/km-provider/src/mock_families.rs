@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use km_core::domains_enterprise_msp::ordered_envelope_contexts;
 use km_core::{
     encode_marker, serialize_marker, stable_uid, utc_timestamp, ApplyCheckpoint, ApplyOutcome,
-    Change, ChangeKind, LiveRecord, Plan, MANAGER_NAME, MARKER_FIELD_LABEL, MARKER_VERSION,
+    Change, ChangeKind, LiveRecord, Plan, MANAGER_NAME, MARKER_FIELD_LABEL,
 };
 use km_schema::{
     normalize_vault_record_type, validate_manifest_document, KmError, KSM_FAMILY, VAULT_FAMILY,
@@ -219,12 +219,19 @@ impl MockFamilyStore {
     fn snapshot_ksm(&self) -> Value {
         let mut out = Map::new();
         for &b in KSM_BLOCKS {
-            let rows: Vec<Value> = self
+            let mut rows: Vec<Map<String, Value>> = self
                 .ksm_state
                 .get(b)
-                .map(|m| m.values().cloned().map(Value::Object).collect())
+                .map(|m| m.values().cloned().collect())
                 .unwrap_or_default();
-            out.insert(b.to_string(), Value::Array(rows));
+            for r in &mut rows {
+                if let Some(uid) = r.get("keeper_uid").and_then(Value::as_str) {
+                    if let Some(m) = self.ksm_markers.get(uid) {
+                        r.insert("marker".to_string(), Value::Object(m.clone()));
+                    }
+                }
+            }
+            out.insert(b.to_string(), Value::Array(rows.into_iter().map(Value::Object).collect()));
         }
         Value::Object(out)
     }
@@ -1123,6 +1130,15 @@ fn apply_msp_mutation(
                 }
                 row.insert("mc_enterprise_id".to_string(), json!(mc_id));
                 row.insert("manager".to_string(), Value::String(manager.to_string()));
+                row.insert(
+                    "marker".to_string(),
+                    serde_json::Value::Object(encode_marker(
+                        change.uid_ref.as_deref().unwrap_or(&change.title),
+                        manifest_name,
+                        &change.resource_type,
+                        None,
+                    )),
+                );
                 bucket.keyed.insert(mc_key, row);
             }
             (kuid, details, true)
@@ -1224,6 +1240,17 @@ fn apply_keyed_mutation(
                         bucket.keyed.insert(uid_seed.to_string(), change.after.clone());
                     }
                 }
+                let marker = serde_json::Value::Object(encode_marker(
+                    uid_seed,
+                    manifest_name,
+                    &change.resource_type,
+                    None,
+                ));
+                if let Some(r) = bucket.keyed.get_mut(uid_seed) {
+                    r.insert("marker".to_string(), marker.clone());
+                } else if let Some(r) = bucket.keyed.get_mut(&kuid) {
+                    r.insert("marker".to_string(), marker.clone());
+                }
             }
             (kuid, details, true)
         }
@@ -1277,6 +1304,15 @@ fn apply_sectioned_mutation(
                         change.after.clone()
                     };
                     row.insert("keeper_uid".to_string(), Value::String(kuid.clone()));
+                    row.insert(
+                        "marker".to_string(),
+                        serde_json::Value::Object(encode_marker(
+                            uid_seed,
+                            manifest_name,
+                            &change.resource_type,
+                            None,
+                        )),
+                    );
                     bucket.singletons.insert(sec_key.to_string(), row);
                 } else {
                     let rows = bucket.sections.entry(sec_key.to_string()).or_default();
@@ -1349,7 +1385,12 @@ fn stamp_section_row(
     let clean_uid = uid_ref.map(str::trim).filter(|s| !s.is_empty());
 
     match family {
-        "keeper-k8s-eso.v1" => {}
+        "keeper-k8s-eso.v1" => {
+            row.insert(
+                "marker".to_string(),
+                Value::Object(encode_marker(uid_seed, manifest_name, resource_type, None)),
+            );
+        }
         "keeper-policy.v1" => {
             row.insert("keeper_uid".to_string(), Value::String(kuid.to_string()));
             row.insert(
@@ -1377,6 +1418,10 @@ fn stamp_section_row(
         }
         f if is_delta_update_family(f) => {
             row.insert("keeper_uid".to_string(), Value::String(kuid.to_string()));
+            row.insert(
+                "marker".to_string(),
+                Value::Object(encode_marker(uid_seed, manifest_name, resource_type, None)),
+            );
             let skip_uid =
                 f == "keeper-integrations-identity.v1" && resource_type == "identity_domain";
             if !skip_uid {
@@ -1392,13 +1437,8 @@ fn stamp_section_row(
             row.insert("record_uid".to_string(), Value::String(kuid.to_string()));
             row.insert("_current_owner".to_string(), Value::Bool(true));
             row.insert(
-                "_ownership".to_string(),
-                json!({
-                    "manager": MANAGER_NAME,
-                    "version": MARKER_VERSION,
-                    "manifest": manifest_name,
-                    "uid_ref": u,
-                }),
+                "marker".to_string(),
+                Value::Object(encode_marker(uid_seed, manifest_name, resource_type, None)),
             );
         }
         "keeper-automator.v1" => {
@@ -1444,6 +1484,10 @@ fn stamp_section_row(
             if is_policy_artifact {
                 row.insert("_policy_artifact".to_string(), Value::Bool(true));
             }
+            row.insert(
+                "marker".to_string(),
+                Value::Object(encode_marker(uid_seed, manifest_name, resource_type, None)),
+            );
         }
     }
 }
@@ -2008,5 +2052,17 @@ mod tests {
         let snap1 = store.snapshot_for_family(fam, &env_doc, "envelope", &records);
         let replan = compute_any_family_plan(fam, &env_doc, &snap1, "envelope", false, false).unwrap();
         assert!(replan.is_clean(), "expected clean envelope replan, got {:?}", replan.changes);
+    }
+}
+
+impl MockFamilyStore {
+    pub fn restamp_managed_manifest_name(&mut self, manifest_name: &str, now: &str) {
+        for (_, marker) in self.ksm_markers.iter_mut() {
+            if marker.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+                continue;
+            }
+            marker.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            marker.insert("last_applied_at".to_string(), Value::String(now.to_string()));
+        }
     }
 }

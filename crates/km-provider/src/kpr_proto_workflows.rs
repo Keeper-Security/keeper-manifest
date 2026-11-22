@@ -1311,7 +1311,7 @@ async fn discover_epm_policy(keeper: &Keeper) -> Result<Value, KmError> {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&p.data.policy_name);
-            json!({
+            let mut row = json!({
                 "policy_id": p.policy_uid,
                 "uid_ref": uid_ref,
                 "name": p.data.policy_name,
@@ -1320,7 +1320,11 @@ async fn discover_epm_policy(keeper: &Keeper) -> Result<Value, KmError> {
                 "status": p.data.status,
                 "enabled": !p.disabled,
                 "controls": p.data.actions.on_success.controls,
-            })
+            });
+            if let Some(m) = p.admin_data.get("manifest").or_else(|| p.admin_data.get("marker")) {
+                row.as_object_mut().unwrap().insert("marker".to_string(), m.clone());
+            }
+            row
         })
         .collect();
     Ok(json!({ "policies": rows }))
@@ -1344,6 +1348,9 @@ async fn discover_keeper_epm(keeper: &Keeper) -> Result<Value, KmError> {
             });
         let mut obj = payload.as_object().cloned().unwrap_or_default();
         obj.insert("id".to_string(), Value::String(uid.clone()));
+        if let Some(m) = obj.remove("manifest") {
+            obj.insert("marker".to_string(), m);
+        }
         match kind {
             "epm_approver" => approvers.push(Value::Object(obj)),
             "epm_audit_config" => audit_config = Value::Object(obj),
@@ -1374,6 +1381,9 @@ async fn discover_keeper_epm(keeper: &Keeper) -> Result<Value, KmError> {
             obj.entry("name".to_string())
                 .or_insert_with(|| Value::String(p.data.policy_name.clone()));
             obj.insert("enabled".to_string(), Value::Bool(!p.disabled));
+            if let Some(m) = p.admin_data.get("manifest").or_else(|| p.admin_data.get("marker")) {
+                obj.insert("marker".to_string(), m.clone());
+            }
             Value::Object(obj)
         })
         .collect();
@@ -2871,9 +2881,19 @@ async fn discover_scoped_artifact_records(
         let Some(marker) = extract_record_manifest_marker(&rec) else {
             continue;
         };
-        if marker.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME)
-            || marker.get("version").and_then(Value::as_str) != Some(MARKER_VERSION)
-        {
+        if marker.get("version").and_then(Value::as_str) != Some(MARKER_VERSION) {
+            continue;
+        }
+        if let Some(mf) = manifest_filter.filter(|s| !s.is_empty()) {
+            if !km_core::marker_owned_by_manifest(&marker, mf) {
+                let mf_base = mf.trim_end_matches(".v1");
+                let mm_base = marker.get("manifest").and_then(Value::as_str).unwrap_or("").trim_end_matches(".v1");
+                // Allow fuzzy match on .v1
+                if mm_base != mf_base || !km_core::is_supported_marker_manager_name(marker.get("manager").and_then(Value::as_str).unwrap_or("")) {
+                    continue;
+                }
+            }
+        } else if !km_core::is_supported_marker_manager_name(marker.get("manager").and_then(Value::as_str).unwrap_or("")) {
             continue;
         }
         let m_manifest = marker
@@ -2881,13 +2901,6 @@ async fn discover_scoped_artifact_records(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        if let Some(mf) = manifest_filter.filter(|s| !s.is_empty()) {
-            let mf_base = mf.trim_end_matches(".v1");
-            let mm_base = m_manifest.trim_end_matches(".v1");
-            if !m_manifest.is_empty() && m_manifest != mf && mm_base != mf_base {
-                continue;
-            }
-        }
         let resource_type = marker
             .get("resource_type")
             .and_then(Value::as_str)
@@ -2910,6 +2923,7 @@ async fn discover_scoped_artifact_records(
             .or_insert_with(|| Value::String(uid_ref.clone()));
         payload.insert("keeper_uid".to_string(), Value::String(rec.uid.clone()));
         payload.insert("record_uid".to_string(), Value::String(rec.uid.clone()));
+        payload.insert("marker".to_string(), Value::Object(marker.clone()));
 
         out.push(ScopedArtifactRecord {
             keeper_uid: rec.uid,
@@ -3539,12 +3553,12 @@ pub(crate) fn parse_native_email_record(
             .unwrap_or("")
             .to_string();
         let owner_matches = match expected_manifest {
-            Some(exp) => {
+            Some(exp) => km_core::marker_owned_by_manifest(&marker, exp) || {
                 let exp_base = exp.trim_end_matches(".v1");
                 let m_base = m_manifest.trim_end_matches(".v1");
-                !m_manifest.is_empty() && (m_manifest == exp || m_base == exp_base)
-            }
-            None => !m_manifest.is_empty(),
+                !m_manifest.is_empty() && m_base == exp_base && km_core::is_supported_marker_manager_name(marker.get("manager").and_then(Value::as_str).unwrap_or(""))
+            },
+            None => !m_manifest.is_empty() && km_core::is_supported_marker_manager_name(marker.get("manager").and_then(Value::as_str).unwrap_or("")),
         };
         if owner_matches {
             if let Some(exp) = expected_manifest {
@@ -3558,7 +3572,7 @@ pub(crate) fn parse_native_email_record(
                 payload.insert("secret_ref".to_string(), Value::String(sr.to_string()));
             }
         }
-        payload.insert("_ownership".to_string(), Value::Object(marker));
+        payload.insert("marker".to_string(), Value::Object(marker));
         payload.insert("_current_owner".to_string(), Value::Bool(owner_matches));
     } else {
         payload

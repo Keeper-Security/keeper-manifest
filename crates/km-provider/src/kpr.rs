@@ -469,8 +469,9 @@ impl KprProvider {
 
     /// Delete a single KSM application only after verifying both its exact Keeper UID and title.
     ///
-    /// Unlike `apply --allow-delete` on `keeper-ksm.v1` (which treats all unmanaged tenant KSM
-    /// objects as delete candidates), this method strictly scopes deletion to one verified KSM app.
+    /// While `apply --allow-delete` on `keeper-ksm.v1` only deletes KSM resources carrying a
+    /// verified ownership marker matching the current manifest, this method provides targeted
+    /// single-app cleanup verified by exact UID and title.
     pub async fn delete_ksm_app_exact(
         &self,
         app_uid: &str,
@@ -1624,6 +1625,8 @@ impl KprProvider {
                 .to_string();
 
             let marker = record_marker_by_uid.get(&app_uid);
+            let parent_owned_marker =
+                marker.filter(|m| km_core::marker_owned_by_manifest(m, manifest_name));
             let uid_ref = resolve_live_ksm_app_uid_ref(
                 &app_uid,
                 &app_name,
@@ -1646,6 +1649,9 @@ impl KprProvider {
             app_row.insert("keeper_uid".to_string(), Value::String(app_uid.clone()));
             app_row.insert("scopes".to_string(), Value::Array(vec![]));
             app_row.insert("allowed_ips".to_string(), Value::Array(vec![]));
+            if let Some(m) = marker {
+                app_row.insert("marker".to_string(), Value::Object(m.clone()));
+            }
             app_rows.push(app_row);
 
             if let Some(detail) = detail_opt {
@@ -1689,6 +1695,9 @@ impl KprProvider {
                             marker_ref.unwrap_or(raw_ref)
                         };
                         s_row.insert("record_uid_ref".to_string(), Value::String(chosen));
+                    }
+                    if let Some(pm) = parent_owned_marker {
+                        s_row.insert("marker".to_string(), Value::Object(pm.clone()));
                     }
                     share_rows.push(s_row);
                 }
@@ -1755,6 +1764,9 @@ impl KprProvider {
                         c_row.insert("count".to_string(), json!(1));
                         c_row.insert("first_access_expires_in_min".to_string(), json!(60));
                         c_row.insert("client_type".to_string(), json!(1));
+                    }
+                    if let Some(pm) = parent_owned_marker {
+                        c_row.insert("marker".to_string(), Value::Object(pm.clone()));
                     }
                     client_rows.push(c_row);
                 }

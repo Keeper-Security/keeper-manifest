@@ -14,7 +14,8 @@ use sha2::{Digest, Sha256};
 use km_schema::{check_live_family_supported, KmError};
 
 use crate::{
-    decode_marker, encode_marker, Change, ChangeKind, Plan, MANAGER_NAME, MARKER_FIELD_LABEL,
+    decode_marker, encode_marker, is_supported_marker_manager_name, marker_owned_by_manifest,
+    row_owned_by_manifest, Change, ChangeKind, Plan, MANAGER_NAME, MARKER_FIELD_LABEL,
     MARKER_VERSION,
 };
 
@@ -55,7 +56,9 @@ pub fn compute_slice1_family_plan(
         "keeper-drive.v1" => {
             plan_keeper_drive(doc, live_state, file_stem, allow_delete, is_live_provider)?
         }
-        "keeper-manifest-spec.v1" => plan_manifest_spec(doc, live_state, allow_delete)?,
+        "keeper-manifest-spec.v1" => {
+            plan_manifest_spec(doc, live_state, file_stem, allow_delete)?
+        }
         "agentic-skill-policy.v1" => {
             plan_agentic_skill_policy(doc, live_state, file_stem, allow_delete)?
         }
@@ -414,13 +417,6 @@ fn emit_collection_orphan_changes(
         if matched_sigs.contains(&sig) {
             continue;
         }
-        let is_policy_artifact = row
-            .get("_policy_artifact")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !allow_delete && !is_policy_artifact {
-            continue;
-        }
 
         let uid_ref = row
             .get("uid_ref")
@@ -453,19 +449,30 @@ fn emit_collection_orphan_changes(
                     .unwrap_or(default_resource_type)
             });
 
-        let kind = if allow_delete {
-            ChangeKind::Delete
+        let owned = row_owned_by_manifest(row, manifest_name);
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(format!(
+                    "unmanaged {rtype} (skipped; no matching manifest ownership marker)"
+                )),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
         } else {
-            ChangeKind::Skip
+            (
+                ChangeKind::Skip,
+                Some(
+                    "owned policy artifact absent from desired state; allow-delete required"
+                        .to_string(),
+                ),
+            )
         };
         let mut ch = Change::new(kind, Some(uid_ref), rtype, title);
         ch.keeper_uid = extract_keeper_uid(row, &[]);
         ch.before = row.clone();
         ch.manifest_name = Some(manifest_name.to_string());
-        if !allow_delete {
-            ch.reason =
-                Some("owned policy artifact absent from desired state; allow-delete required".to_string());
-        }
+        ch.reason = reason;
         changes.push(ch);
     }
 }
@@ -541,6 +548,7 @@ struct LiveVaultSharedFolder {
     title: String,
     payload: Map<String, Value>,
     marker: Option<Map<String, Value>>,
+    #[allow(dead_code)]
     from_dedicated_section: bool,
 }
 
@@ -770,17 +778,18 @@ pub fn compute_vault_shared_folders_changes(
             continue;
         }
         let owned = if let Some(marker) = &live.marker {
-            let mgr = marker.get("manager").and_then(Value::as_str).unwrap_or("");
-            let mf = marker.get("manifest").and_then(Value::as_str).unwrap_or("");
-            mgr == MANAGER_NAME && (mf.is_empty() || mf == manifest_name)
+            marker_owned_by_manifest(marker, manifest_name)
+        } else if row_owned_by_manifest(&live.payload, manifest_name) {
+            true
         } else {
-            live.from_dedicated_section
+            let exp = manifest_name.trim();
+            !exp.is_empty()
                 && live
                     .payload
                     .get("manager")
                     .and_then(Value::as_str)
-                    .map(|m| m.is_empty() || m == MANAGER_NAME)
-                    .unwrap_or(true)
+                    .is_some_and(is_supported_marker_manager_name)
+                && non_empty_str(live.payload.get("manifest")) == Some(exp)
         };
         if !owned {
             continue;
@@ -879,7 +888,10 @@ fn managed_by_sharing_manifest(
     let Some(m) = marker else {
         return Ok(false);
     };
-    if m.get("manager").and_then(Value::as_str) != Some(MANAGER_NAME) {
+    let Some(mgr) = m.get("manager").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    if !is_supported_marker_manager_name(mgr) {
         return Ok(false);
     }
     if let Some(ver) = m.get("version").filter(|v| !v.is_null()) {
@@ -896,8 +908,7 @@ fn managed_by_sharing_manifest(
             });
         }
     }
-    let mf = m.get("manifest").and_then(Value::as_str).unwrap_or("");
-    Ok(mf.is_empty() || mf == manifest_name)
+    Ok(marker_owned_by_manifest(m, manifest_name))
 }
 
 fn unwrap_sharing_payload(row: &Map<String, Value>, promoted_keys: &[&str]) -> Map<String, Value> {
@@ -2228,22 +2239,21 @@ fn find_live_drive_row<'a>(
 }
 
 fn is_drive_row_managed_by_manifest(row: &Map<String, Value>, manifest_name: &str) -> Result<bool, KmError> {
+    if row.contains_key("marker") || row.contains_key("_marker") || row.contains_key("_ownership") {
+        let marker = crate::extract_row_marker_map(row);
+        let uid_opt = non_empty_str(row.get("uid_ref"));
+        return managed_by_sharing_manifest(marker.as_ref(), uid_opt, manifest_name);
+    }
     if let Some(mgr) = non_empty_str(row.get("managed_by")).or_else(|| non_empty_str(row.get("manager"))) {
-        if mgr == MANAGER_NAME {
+        let exp = manifest_name.trim();
+        if is_supported_marker_manager_name(mgr) && !exp.is_empty() {
             if let Some(mname) = non_empty_str(row.get("manifest")) {
-                return Ok(mname == manifest_name);
+                return Ok(mname == exp);
             }
-            return Ok(true);
         }
         return Ok(false);
     }
-    let marker = row.get("marker").and_then(|v| match v {
-        Value::Object(m) => Some(m.clone()),
-        Value::String(s) => decode_marker(s),
-        _ => None,
-    });
-    let uid_opt = non_empty_str(row.get("uid_ref"));
-    managed_by_sharing_manifest(marker.as_ref(), uid_opt, manifest_name)
+    Ok(false)
 }
 
 fn compute_keeper_drive_order(
@@ -2707,8 +2717,10 @@ fn canonical_sha256_hex(text: &str) -> String {
 fn plan_manifest_spec(
     doc: &Value,
     live_state: &Value,
+    file_stem: &str,
     allow_delete: bool,
 ) -> Result<Plan, KmError> {
+    let has_explicit_name = non_empty_str(doc.get("name")).is_some();
     let manifest_name = non_empty_str(doc.get("name"))
         .unwrap_or("keeper-manifest-spec.v1")
         .to_string();
@@ -2856,18 +2868,28 @@ fn plan_manifest_spec(
         let title = non_empty_str(live_row.get("title"))
             .unwrap_or(&live_uid)
             .to_string();
-        let kind = if allow_delete {
-            ChangeKind::Delete
+        let owned = row_owned_by_manifest(&live_row, &manifest_name)
+            || (!has_explicit_name && row_owned_by_manifest(&live_row, file_stem));
+        let (kind, reason) = if !owned {
+            (
+                ChangeKind::Skip,
+                Some(
+                    "unmanaged keeper_manifest_spec (skipped; no matching manifest ownership marker)"
+                        .to_string(),
+                ),
+            )
+        } else if allow_delete {
+            (ChangeKind::Delete, None)
         } else {
-            ChangeKind::Skip
+            (
+                ChangeKind::Skip,
+                Some("omitted from manifest; rerun with --allow-delete to remove".to_string()),
+            )
         };
         let mut ch = Change::new(kind, Some(live_uid), "keeper_manifest_spec", title);
         ch.keeper_uid = extract_keeper_uid(&live_row, &[]);
         ch.before = live_row;
-        if !allow_delete {
-            ch.reason =
-                Some("omitted from manifest; rerun with --allow-delete to remove".to_string());
-        }
+        ch.reason = reason;
         ch.manifest_name = Some(manifest_name.clone());
         changes.push(ch);
     }
@@ -3345,6 +3367,7 @@ mod tests {
                 "uid_ref": "sf.ops",
                 "title": "Ops Shared",
                 "manager": MANAGER_NAME,
+                "manifest": "acme-vault",
                 "members": [
                     { "email": "alice@acme.com", "role": "read" },
                     { "email": "Bob@Acme.com", "role": "edit" }
@@ -3364,6 +3387,7 @@ mod tests {
                 "uid_ref": "sf.ops",
                 "title": "Ops Shared",
                 "manager": MANAGER_NAME,
+                "manifest": "acme-vault",
                 "members": [
                     { "email": "alice@acme.com", "role": "read" },
                     { "email": "Bob@Acme.com", "role": "edit" }
@@ -3378,7 +3402,7 @@ mod tests {
         assert_eq!(updates[0].after.len(), 1);
         assert!(updates[0].after.contains_key("permissions"));
 
-        // Orphan -> Conflict without allow_delete, Delete with allow_delete
+        // Orphan -> Conflict without allow_delete, Delete with allow_delete (only when owned!)
         let empty_doc = json!({ "schema": "keeper-vault.v1", "shared_folders": [] });
         let conflicts =
             compute_vault_shared_folders_changes(&empty_doc, &live_converged, "acme-vault", false);
@@ -3386,6 +3410,21 @@ mod tests {
         let deletes =
             compute_vault_shared_folders_changes(&empty_doc, &live_converged, "acme-vault", true);
         assert_eq!(deletes[0].kind, ChangeKind::Delete);
+
+        // Unmarked shared_folder without manifest ownership is never deleted
+        let unmarked_sf = json!({
+            "shared_folders": [{
+                "keeper_uid": "SFUID_UNMARKED",
+                "uid_ref": "sf.unmarked",
+                "title": "Unmarked Shared",
+                "manager": MANAGER_NAME,
+                "members": [],
+                "permissions": { "manage_records": true, "manage_users": false }
+            }]
+        });
+        let unmarked_changes =
+            compute_vault_shared_folders_changes(&empty_doc, &unmarked_sf, "acme-vault", true);
+        assert!(unmarked_changes.is_empty());
     }
 
     #[test]
