@@ -95,14 +95,37 @@ fn parse_p256_private_scalar(raw_b64: &str) -> Result<Zeroizing<[u8; 32]>, KmErr
     Ok(out)
 }
 
+const KNOWN_KEEPER_HOSTS: &[&str] = &[
+    "keepersecurity.com",
+    "keepersecurity.eu",
+    "keepersecurity.com.au",
+    "keepersecurity.ca",
+    "keepersecurity.jp",
+    "govcloud.keepersecurity.us",
+];
+
+fn strip_ascii_http_scheme(s: &str) -> &str {
+    if s.as_bytes()
+        .get(..8)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"))
+    {
+        &s[8..]
+    } else if s
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"http://"))
+    {
+        &s[7..]
+    } else {
+        s
+    }
+}
+
 fn normalize_ksm_hostname(raw: &str) -> String {
     let trimmed = raw.trim();
-    let without_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
+    let without_scheme = strip_ascii_http_scheme(trimmed);
     let host = without_scheme
-        .split('/')
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or(without_scheme)
         .trim();
@@ -115,6 +138,95 @@ fn normalize_ksm_hostname(raw: &str) -> String {
         "US_GOV" | "GOV" => "govcloud.keepersecurity.us".to_string(),
         _ => host.to_string(),
     }
+}
+
+fn normalize_valid_keeper_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if !trimmed.contains(['/', ':', '?', '#', '@', '.', '\\']) {
+        return match trimmed.to_ascii_uppercase().as_str() {
+            "US" => Some("keepersecurity.com".to_string()),
+            "EU" => Some("keepersecurity.eu".to_string()),
+            "AU" => Some("keepersecurity.com.au".to_string()),
+            "CA" => Some("keepersecurity.ca".to_string()),
+            "JP" => Some("keepersecurity.jp".to_string()),
+            "US_GOV" | "GOV" => Some("govcloud.keepersecurity.us".to_string()),
+            _ => None,
+        };
+    }
+
+    let rest = if trimmed.contains("://") {
+        if trimmed
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"))
+        {
+            &trimmed[8..]
+        } else if trimmed
+            .as_bytes()
+            .get(..7)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"http://"))
+        {
+            &trimmed[7..]
+        } else {
+            return None;
+        }
+    } else {
+        trimmed
+    };
+
+    let authority = rest.split(['/', '?', '#', '\\']).next()?.trim();
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_ascii_control())
+    {
+        return None;
+    }
+
+    let (host_part, port) = if let Some((h, p)) = authority.split_once(':') {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let parsed_port = p.parse::<u16>().ok().filter(|&n| n > 0)?;
+        (h, Some(parsed_port))
+    } else {
+        (authority, None)
+    };
+
+    let h = host_part.to_ascii_lowercase();
+    if h.is_empty() || h.starts_with('.') || h.ends_with('.') || h.contains("..") {
+        return None;
+    }
+    for label in h.split('.') {
+        if label.is_empty()
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return None;
+        }
+    }
+
+    let is_known_keeper_host = KNOWN_KEEPER_HOSTS.iter().any(|&kh| {
+        h == kh
+            || h.strip_suffix(kh)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    });
+    if !is_known_keeper_host {
+        return None;
+    }
+
+    Some(match port {
+        Some(p) => format!("{h}:{p}"),
+        None => h,
+    })
 }
 
 fn resolve_raw_ksm_config_input(explicit_path: Option<&Path>) -> Result<(String, String), KmError> {
@@ -163,10 +275,15 @@ fn resolve_raw_ksm_config_input(explicit_path: Option<&Path>) -> Result<(String,
         }
     }
 
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    let home_dir = std::env::var_os("HOME")
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|v| !v.to_string_lossy().trim().is_empty())
+        })
+        .map(PathBuf::from);
+    if let Some(home) = home_dir {
         let candidates = [
-            home.join(".config/dsk/profiles/lab/ksm-config.json"),
-            home.join(".keeper/caravan-ksm-config.json"),
             home.join(".config/keeper/ksm-config.json"),
             home.join(".keeper/ksm-config.json"),
         ];
@@ -278,10 +395,13 @@ fn load_ksm_config(explicit_path: Option<&Path>) -> Result<ParsedKsmConfig, KmEr
 
     let skip_tls_verify = std::env::var("KEEPER_INSECURE_SKIP_TLS_VERIFY")
         .ok()
-        .is_some_and(|val| matches!(val.trim(), "1" | "true" | "TRUE"))
+        .is_some_and(|val| matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         || v.get("verifySsl").and_then(Value::as_bool) == Some(false);
 
     let tls_config = if skip_tls_verify {
+        eprintln!(
+            "warning: TLS certificate verification is disabled for KSM connection; connection is insecure"
+        );
         TlsConfig::insecure_skip_verify()
     } else if let Ok(ca_file) = std::env::var("KEEPER_CA_FILE") {
         let trimmed = ca_file.trim();
@@ -616,8 +736,7 @@ pub async fn fetch_ksm_keeper_credentials(
         .filter(|s| !s.is_empty())
         .or_else(|| {
             extract_ksm_field_str(&rec_json, &["url"], &["server", "keeper_server"])
-                .map(|u| normalize_ksm_hostname(&u))
-                .filter(|s| s.contains("keepersecurity"))
+                .and_then(|u| normalize_valid_keeper_server(&u))
         })
         .unwrap_or(cfg.hostname);
 
@@ -837,5 +956,61 @@ mod tests {
             Some("admin@acme.example")
         );
         assert!(extract_ksm_field_str(&rec, &["oneTimeCode"], &["totp"]).is_some());
+    }
+
+    #[test]
+    fn ksm_keeper_host_suffix_validation_accepts_canonical_hosts_and_rejects_spoofs() {
+        for (raw, expected) in [
+            ("https://keepersecurity.com/vault", "keepersecurity.com"),
+            ("https://keepersecurity.eu", "keepersecurity.eu"),
+            ("https://keepersecurity.com.au", "keepersecurity.com.au"),
+            ("https://keepersecurity.ca", "keepersecurity.ca"),
+            ("https://keepersecurity.jp", "keepersecurity.jp"),
+            ("https://govcloud.keepersecurity.us", "govcloud.keepersecurity.us"),
+            ("https://us.keepersecurity.com", "us.keepersecurity.com"),
+            ("https://keepersecurity.eu:443/api", "keepersecurity.eu:443"),
+        ] {
+            assert_eq!(
+                normalize_valid_keeper_server(raw).as_deref(),
+                Some(expected),
+                "expected {raw} to normalize to {expected}"
+            );
+        }
+
+        for spoof in [
+            "",
+            "https://keepersecurity.com.evil.invalid",
+            "https://evil-keepersecurity.com",
+            "https://evilkeepersecurity.com",
+            "https://keepersecurity.com@evil.invalid",
+            "https://evil.invalid?x=.keepersecurity.com",
+            "https://evil.invalid#.keepersecurity.com",
+            "ftp://keepersecurity.com",
+            "https://keepersecurity.com:0",
+            "伺服器://keepersecurity.com",
+            "müncheä://keepersecurity.com",
+            "a🔒🔒://keepersecurity.com",
+            "abcdefä.keepersecurity.com",
+            "https://伺服器.keepersecurity.com",
+            "https://keepersecurity.com.伺服器",
+        ] {
+            assert!(
+                normalize_valid_keeper_server(spoof).is_none(),
+                "spoofed or invalid Keeper URL '{spoof}' must be rejected"
+            );
+        }
+
+        for (raw_host, expected_norm) in [
+            ("abcdefä.keepersecurity.com", "abcdefä.keepersecurity.com"),
+            ("伺服器://keepersecurity.com", "伺服器:"),
+            ("müncheä://keepersecurity.com", "müncheä:"),
+            ("a🔒🔒://keepersecurity.com", "a🔒🔒:"),
+            (
+                "HTTPS://abcdefä.keepersecurity.com/vault",
+                "abcdefä.keepersecurity.com",
+            ),
+        ] {
+            assert_eq!(normalize_ksm_hostname(raw_host), expected_norm);
+        }
     }
 }
