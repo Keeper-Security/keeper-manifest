@@ -1087,7 +1087,44 @@ def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation:
     return operation(None)
 
 
-def _durable_context_for_bundle(provider: Any, bundle: Any, provider_name: str) -> Any:
+def _is_local_terraform_bundle(provider: Any, bundle: Any) -> bool:
+    from keeper_manifest.providers.terraform_provider import TerraformProvider
+
+    if isinstance(provider, TerraformProvider):
+        return True
+    if getattr(bundle, "terraform", None) is not None:
+        from keeper_manifest.core.capabilities import DISPATCH_ATTR_TO_FAMILY
+
+        non_tf = [
+            key
+            for key in DISPATCH_ATTR_TO_FAMILY
+            if key != "terraform" and getattr(bundle, key, None) is not None
+        ]
+        if not non_tf:
+            return True
+    return False
+
+
+def _durable_context_for_bundle(
+    provider: Any,
+    bundle: Any,
+    provider_name: str,
+    *,
+    workdir: Any = None,
+) -> Any:
+    if _is_local_terraform_bundle(provider, bundle):
+        from pathlib import Path
+
+        from keeper_manifest.core.apply_state import DurableContextIdentity
+
+        effective_workdir = workdir or getattr(provider, "workdir", None) or Path.cwd()
+        resolved = str(Path(effective_workdir).expanduser().resolve())
+        return DurableContextIdentity(
+            provider="terraform",
+            principal="local-workspace",
+            provider_scope=hashlib.sha256(resolved.encode("utf-8")).hexdigest(),
+            account_binding_verified=True,
+        )
     target = _bundle_target_mc(bundle)
     return _with_resolved_mc(
         provider,

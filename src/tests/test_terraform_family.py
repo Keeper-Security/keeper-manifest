@@ -15,7 +15,7 @@ def _terraform_manifest() -> TerraformIntegrationManifestV1:
             "resource_mappings": [
                 {
                     "keeper_manifest_family": "pam-environment.v1",
-                    "tf_resource_type": "keeper_pam_machine",
+                    "tf_resource_type": "secretsmanager_pam_machine",
                     "direction": "keeper_manifest_source",
                 }
             ],
@@ -52,4 +52,4 @@ def test_terraform_cli_shim_rendered_hcl_includes_mapping() -> None:
 
     assert "keeper_manifest_resource_mappings" in hcl
     assert 'keeper_manifest_family       = "pam-environment.v1"' in hcl
-    assert 'tf_resource_type = "keeper_pam_machine"' in hcl
+    assert 'tf_resource_type = "secretsmanager_pam_machine"' in hcl

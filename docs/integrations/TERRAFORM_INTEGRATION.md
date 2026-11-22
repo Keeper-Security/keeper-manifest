@@ -38,10 +38,10 @@ resource_mappings:
 Operational hand-off:
 
 ```bash
-terraform -chdir=integrations/terraform/acme output -json > /tmp/acme.tfoutputs.json
+terraform -chdir=integrations/terraform/examples/acme-lab output -json > /tmp/acme.tfoutputs.json
 # Values feed YAML via your templating; then:
-keeper-manifest validate manifests/acme-pam.yaml
-keeper-manifest --provider commander plan manifests/acme-pam.yaml --json
+keeper-manifest validate integrations/terraform/examples/acme-lab/manifest.yaml
+keeper-manifest --provider commander plan integrations/terraform/examples/acme-lab/manifest.yaml --json
 ```
 
 ## What's supported today
@@ -63,9 +63,9 @@ Declarative `apply(commander)` does **not** exist for `keeper-terraform.v1`; Ter
 ## Try it
 
 ```bash
-keeper-manifest validate integrations/terraform/examples/acme-keeper-mapping.yaml  # illustrative path - adjust to repo fixtures
-terraform -chdir=integrations/terraform/acme plan
- keeper-manifest --provider mock plan manifests/acme-shared-intent.yaml --json | jq '.summary'
+keeper-manifest validate examples/terraform/acme-terraform.yaml
+terraform -chdir=integrations/terraform/examples/acme-lab plan
+keeper-manifest --provider mock plan integrations/terraform/examples/acme-lab/manifest.yaml --json | jq '.summary'
 ```
 
 ## Where to go next

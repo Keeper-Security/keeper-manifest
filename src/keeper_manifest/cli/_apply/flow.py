@@ -304,7 +304,10 @@ def _run_apply_body(
 
         admitted_bundle = ctx.obj["_plan_bundle"]
         identity = _durable_context_for_bundle(
-            admitted_bundle.provider, admitted_bundle, str(ctx.obj.get("provider", "mock"))
+            admitted_bundle.provider,
+            admitted_bundle,
+            str(ctx.obj.get("provider", "mock")),
+            workdir=source_workdir,
         )
         from keeper_manifest.core.apply_state import _apply_namespace
 

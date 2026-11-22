@@ -155,7 +155,15 @@ def _dispatch_apply_plan_bound(
     manifest_workdir: Path | None = None,
 ) -> list[ApplyOutcome]:
     if isinstance(plan_obj, PreparedPlan):
-        context_fn = getattr(provider, "_context_identity_for_params", None)
+        from keeper_manifest.providers._commander.provider_helpers import (
+            _is_local_terraform_bundle,
+        )
+
+        context_fn = (
+            None
+            if _is_local_terraform_bundle(provider, bundle)
+            else getattr(provider, "_context_identity_for_params", None)
+        )
         plan_obj.assert_ready_for_apply(
             dry_run=dry_run,
             expected_manifest_name=bundle.manifest_name,
@@ -238,8 +246,11 @@ def _dispatch_apply_plan_unchecked(
         if attr == "terraform":
             if provider_name == "mock":
                 return provider.apply_plan(plan_obj, dry_run=dry_run)
+            tf_plan = plan_obj.to_plan() if isinstance(plan_obj, PreparedPlan) else plan_obj
+            if getattr(tf_plan, "_terraform_manifest", None) is None:
+                tf_plan._terraform_manifest = manifest  # type: ignore[attr-defined]
             return TerraformProvider(workdir=workdir).apply_plan(
-                plan_obj.to_plan() if isinstance(plan_obj, PreparedPlan) else plan_obj,
+                tf_plan,
                 dry_run=dry_run,
             )
 
@@ -279,7 +290,9 @@ def _dispatch_apply_plan_for_context(
     from keeper_manifest.core.checkpoint import ApplyRunSession
     from keeper_manifest.providers._commander.provider_helpers import (
         _bundle_target_mc,
+        _durable_context_for_bundle,
         _durable_context_for_provider,
+        _is_local_terraform_bundle,
     )
 
     ctx = click.get_current_context(silent=True)
@@ -291,6 +304,10 @@ def _dispatch_apply_plan_for_context(
         for name in ("_apply_run_session", "_apply_manifest_path")
     }
     target_mc = _bundle_target_mc(bundle)
+    is_local_tf = _is_local_terraform_bundle(provider, bundle)
+    effective_workdir = manifest_workdir or (
+        Path(manifest_path).parent if manifest_path is not None else None
+    )
     try:
         if parent is not None and not dry_run:
             assert ctx is not None
@@ -305,17 +322,27 @@ def _dispatch_apply_plan_for_context(
                 "pam",
             )
             namespace = _apply_namespace(bundle, fallback)
-            identity = _durable_context_for_provider(
-                provider,
-                provider_name,
-                mc_params=mc_params,
-                target_mc=target_mc,
-            )
+            if is_local_tf:
+                identity = _durable_context_for_bundle(
+                    provider,
+                    bundle,
+                    provider_name,
+                    workdir=effective_workdir,
+                )
+            else:
+                identity = _durable_context_for_provider(
+                    provider,
+                    provider_name,
+                    mc_params=mc_params,
+                    target_mc=target_mc,
+                )
             admitted = ctx.obj.get("_apply_plan_context_identity")
             if admitted is not None and admitted.key() != identity.key():
                 raise CapabilityError(reason="apply account/context changed after planning")
             view = parent.registry.for_scope(identity, namespace)
-            context_fn = getattr(provider, "_context_identity_for_params", None)
+            context_fn = (
+                None if is_local_tf else getattr(provider, "_context_identity_for_params", None)
+            )
             if provider_name == "service":
                 from keeper_manifest.core.interfaces import ContextIdentity
 
@@ -341,11 +368,24 @@ def _dispatch_apply_plan_for_context(
                 identity,
                 namespace,
                 runtime_context=current_runtime,
-                _identity_resolver=lambda: _durable_context_for_provider(
-                    provider,
-                    provider_name,
-                    mc_params=mc_params,
-                    target_mc=target_mc,
+                _identity_resolver=(
+                    (
+                        lambda: _durable_context_for_bundle(
+                            provider,
+                            bundle,
+                            provider_name,
+                            workdir=effective_workdir,
+                        )
+                    )
+                    if is_local_tf
+                    else (
+                        lambda: _durable_context_for_provider(
+                            provider,
+                            provider_name,
+                            mc_params=mc_params,
+                            target_mc=target_mc,
+                        )
+                    )
                 ),
                 _runtime_resolver=context_fn if callable(context_fn) else None,
             )

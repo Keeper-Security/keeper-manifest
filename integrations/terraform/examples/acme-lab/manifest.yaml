@@ -1,10 +1,6 @@
 version: "1"
 name: acme-lab-minimal
 
-projects:
-  - uid_ref: acme-lab
-    project: "Acme Lab"
-
 shared_folders:
   users:
     uid_ref: acme-lab-sf-users
@@ -70,7 +66,7 @@ resources:
         type: pamUser
         title: "lab-linux-1-root"
         login: root
-        password: "REPLACE_ME"
+        password_env_ref: ACME_LAB_LINUX1_ROOT_PASSWORD
         rotation_settings:
           rotation: general
           enabled: "on"
