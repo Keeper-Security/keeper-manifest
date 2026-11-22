@@ -202,12 +202,24 @@ class EnterpriseMutationMixin:
             raise CapabilityError(
                 reason="team membership requires native enterprise readback", uid_ref=change.uid_ref
             )
-        teams = [
-            row
-            for row in enterprise.get("teams", [])
-            if str(row.get("team_uid")) == change.keeper_uid
-            or row.get("name") == payload.get("name", change.title)
-        ]
+        target_team_uid = str(
+            change.keeper_uid
+            or ctx.created_team_uids.get(str(change.uid_ref or ""), "")
+            or ""
+        ).strip()
+        if target_team_uid:
+            teams = [
+                row
+                for row in enterprise.get("teams", [])
+                if str(row.get("team_uid")) == target_team_uid
+            ]
+        else:
+            target_name = str(payload.get("name") or change.title or "").strip()
+            teams = [
+                row
+                for row in enterprise.get("teams", [])
+                if str(row.get("name") or "").strip().casefold() == target_name.casefold()
+            ]
         if len(teams) != 1:
             raise CapabilityError(
                 reason="team membership target identity is ambiguous or unavailable",

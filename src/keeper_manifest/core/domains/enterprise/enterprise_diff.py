@@ -60,6 +60,7 @@ def compute_enterprise_diff(
     live_role_by_name = _index_roles_by_name(live)
     manifest_name = manifest_name or "keeper-enterprise"
     node_ref_remap = _build_node_ref_remap(desired, live)
+    live_root_refs = _live_root_node_refs(live, node_ref_remap)
     matched_live_keys: set[str] = set()
 
     changes: list[Change] = []
@@ -143,6 +144,7 @@ def compute_enterprise_diff(
                 adopt=adopt,
                 manifest_name=manifest_name,
                 node_ref_remap=node_ref_remap,
+                live_root_refs=live_root_refs,
             )
         )
 
@@ -446,6 +448,7 @@ def _change_for_desired_with_live(
     adopt: bool,
     manifest_name: str,
     node_ref_remap: dict[str, str],
+    live_root_refs: frozenset[str] = frozenset(),
 ) -> Change:
     live_manager = live_obj.manager
     if live_manager is not None:
@@ -487,7 +490,12 @@ def _change_for_desired_with_live(
             manifest_name=manifest_name,
         )
 
-    live_payload = _apply_node_ref_remap(live_obj.payload, node_ref_remap)
+    live_payload = _apply_node_ref_remap(
+        live_obj.payload,
+        node_ref_remap,
+        desired_payload=desired_obj.payload,
+        live_root_refs=live_root_refs,
+    )
     before, after = _field_delta(live_payload, desired_obj.payload)
     if before or after:
         return Change(
@@ -644,44 +652,78 @@ def _build_node_ref_remap(
     remap: dict[str, str] = {}
     _NODE_PREFIX = "keeper-enterprise:nodes:"
 
-    # Index live nodes by name (case-insensitive) for fast lookup.
+    # Index live nodes by name (case-insensitive) for fast lookup, and find root node(s).
     live_nodes_by_name: dict[str, str] = {}
+    live_roots: list[str] = []
     for live_ref, live_obj in live.items():
         if live_obj.block != "nodes":
             continue
         name = (live_obj.payload.get("name") or "").strip().casefold()
         if name:
             live_nodes_by_name[name] = live_ref
+        if not live_obj.payload.get("parent_uid_ref"):
+            live_roots.append(live_ref)
+
+    single_live_root = live_roots[0] if len(live_roots) == 1 else None
 
     for manifest_ref, desired_obj in desired.items():
         if desired_obj.block != "nodes" or not desired_obj.is_external:
             continue
         name = (desired_obj.payload.get("name") or "").strip().casefold()
-        if not name:
-            continue
-        matched_live_ref = live_nodes_by_name.get(name)
+        matched_live_ref = live_nodes_by_name.get(name) if name else None
+        if (
+            matched_live_ref is None
+            and single_live_root is not None
+            and not desired_obj.payload.get("parent_uid_ref")
+        ):
+            matched_live_ref = single_live_root
         if matched_live_ref is not None:
-            # Full ref form used in node_uid_ref values of roles/users.
+            # Full ref form used in node_uid_ref / parent_uid_ref values.
             remap[f"{_NODE_PREFIX}{matched_live_ref}"] = f"{_NODE_PREFIX}{manifest_ref}"
 
     return remap
 
 
+def _live_root_node_refs(
+    live: Mapping[str, _EnterpriseObject],
+    node_ref_remap: Mapping[str, str],
+) -> frozenset[str]:
+    _NODE_PREFIX = "keeper-enterprise:nodes:"
+    roots: set[str] = set()
+    for live_ref, live_obj in live.items():
+        if live_obj.block == "nodes" and not live_obj.payload.get("parent_uid_ref"):
+            full = f"{_NODE_PREFIX}{live_ref}"
+            roots.add(full)
+            if full in node_ref_remap:
+                roots.add(node_ref_remap[full])
+    return frozenset(roots)
+
+
 def _apply_node_ref_remap(
     payload: dict[str, Any],
     remap: dict[str, str],
+    *,
+    desired_payload: Mapping[str, Any] | None = None,
+    live_root_refs: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Return a copy of *payload* with ``node_uid_ref`` normalised via *remap*.
-
-    All other fields are returned unchanged. Returns the original dict when
-    *remap* is empty or ``node_uid_ref`` is absent / not a remapped key.
-    """
-    if not remap:
-        return payload
-    node_ref = payload.get("node_uid_ref")
-    if node_ref is None or node_ref not in remap:
-        return payload
-    return {**payload, "node_uid_ref": remap[node_ref]}
+    """Return a copy of *payload* with ``node_uid_ref`` and ``parent_uid_ref`` normalised."""
+    updated: dict[str, Any] | None = None
+    for ref_key in ("node_uid_ref", "parent_uid_ref"):
+        val = payload.get(ref_key)
+        if isinstance(val, str) and val in remap:
+            if updated is None:
+                updated = dict(payload)
+            updated[ref_key] = remap[val]
+    # When a desired node omits parent_uid_ref (implicit root parent), normalise
+    # a live parent_uid_ref pointing at the enterprise root node to None so
+    # top-level nodes do not perpetually drift.
+    if desired_payload is not None and desired_payload.get("parent_uid_ref") is None and live_root_refs:
+        current_parent = (updated if updated is not None else payload).get("parent_uid_ref")
+        if isinstance(current_parent, str) and current_parent in live_root_refs:
+            if updated is None:
+                updated = dict(payload)
+            updated.pop("parent_uid_ref", None)
+    return updated if updated is not None else payload
 
 
 # Boolean fields on enterprise roles that Commander always materialises as

@@ -29,6 +29,7 @@ class _EnterpriseApplyCtx:
     external_role_uids: set[str]
     external_node_uids: set[str]
     node_uid_to_name: dict[str, str] = field(default_factory=dict)
+    created_team_uids: dict[str, str] = field(default_factory=dict)
 
 
 def _build_enforcement_flags(
@@ -50,13 +51,22 @@ def _build_enforcement_flags(
     return flags
 
 
-def _team_create_execute_kwargs(team_name: str, payload_after: dict[str, Any]) -> dict[str, Any]:
+def _team_create_execute_kwargs(
+    team_name: str,
+    payload_after: dict[str, Any],
+    *,
+    manifest: Any = None,
+    node_map: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    raw_node_ref = str(payload_after.get("node_uid_ref") or "").strip()
+    resolved_node = ""
+    if raw_node_ref:
+        resolved_node = (
+            _resolve_node_ref_to_display_name(manifest, raw_node_ref, node_map=node_map)
+            or _strip_node_ref(raw_node_ref)
+        )
     return {
-        **(
-            {"node": _strip_node_ref(str(payload_after["node_uid_ref"]))}
-            if payload_after.get("node_uid_ref")
-            else {}
-        ),
+        **({"node": resolved_node} if resolved_node else {}),
         "add": True,
         "team": [team_name],
         "team_name": team_name,

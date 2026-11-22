@@ -333,3 +333,177 @@ def _enterprise_bool(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in _TRUTHY_ENV_VALUES
     return bool(value)
+
+
+def _enterprise_sidecar_enterprise_id(params: Any) -> str:
+    enterprise = getattr(params, "enterprise", None)
+    if isinstance(enterprise, Mapping):
+        for key in ("enterprise_id", "mc_enterprise_id"):
+            val = enterprise.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        for node in enterprise.get("nodes") or []:
+            if isinstance(node, Mapping) and "parent_id" not in node and node.get("node_id") is not None:
+                return f"root-{node['node_id']}"
+    raw = getattr(params, "enterprise_id", None)
+    return str(raw).strip() if raw is not None else "default"
+
+
+def _enterprise_sidecar_title(params: Any, manifest_name: str) -> str:
+    eid = _enterprise_sidecar_enterprise_id(params)
+    mname = (manifest_name or "keeper-enterprise").strip() or "keeper-enterprise"
+    return f"km_sidecar_index::enterprise::{eid}::{mname}"
+
+
+def _load_enterprise_ownership_index(params: Any, manifest_name: str) -> dict[str, dict[str, dict[str, Any]]]:
+    """Load persisted enterprise ownership sidecar index from admin vault ``record_cache``."""
+    import json
+
+    empty: dict[str, dict[str, dict[str, Any]]] = {
+        "nodes": {},
+        "roles": {},
+        "teams": {},
+        "users": {},
+    }
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(record_cache, Mapping):
+        return empty
+    title = _enterprise_sidecar_title(params, manifest_name)
+    for rec in record_cache.values():
+        if not isinstance(rec, Mapping):
+            continue
+        raw = rec.get("data_unencrypted")
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(data, Mapping) or data.get("title") != title:
+            continue
+        notes = data.get("notes")
+        if not isinstance(notes, str) or not notes.strip():
+            continue
+        try:
+            parsed = json.loads(notes)
+        except Exception:  # noqa: BLE001
+            continue
+        managed = parsed.get("managed") if isinstance(parsed, Mapping) else None
+        if isinstance(managed, Mapping):
+            out = {k: {} for k in empty}
+            for block in out:
+                block_entries = managed.get(block)
+                if isinstance(block_entries, Mapping):
+                    out[block] = {
+                        str(k): dict(v)
+                        for k, v in block_entries.items()
+                        if isinstance(v, Mapping)
+                    }
+            return out
+    return empty
+
+
+def _save_enterprise_ownership_index(
+    params: Any,
+    manifest_name: str,
+    managed: Mapping[str, Mapping[str, Any]],
+) -> bool:
+    """Persist enterprise ownership index sidecar note in the admin vault."""
+    import json
+
+    title = _enterprise_sidecar_title(params, manifest_name)
+    eid = _enterprise_sidecar_enterprise_id(params)
+    payload = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-enterprise.v1",
+            "enterprise_id": eid,
+            "manifest": manifest_name or "keeper-enterprise",
+            "managed": {
+                block: {str(k): dict(v) for k, v in (managed.get(block) or {}).items()}
+                for block in ("nodes", "roles", "teams", "users")
+            },
+        },
+        sort_keys=True,
+    )
+    try:
+        from keepercommander import api as kc_api  # type: ignore[import-not-found]
+        from keepercommander import record_management, vault  # type: ignore[import-not-found]
+    except Exception:  # noqa: BLE001
+        return False
+
+    record_cache = getattr(params, "record_cache", None)
+    existing_uid: str | None = None
+    if isinstance(record_cache, Mapping):
+        for uid, rec in record_cache.items():
+            if not isinstance(rec, Mapping):
+                continue
+            raw = rec.get("data_unencrypted")
+            if not raw:
+                continue
+            try:
+                data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(data, Mapping) and data.get("title") == title:
+                existing_uid = str(uid)
+                break
+
+    try:
+        if existing_uid and hasattr(vault, "KeeperRecord") and hasattr(record_management, "update_record"):
+            rec_obj = vault.KeeperRecord.load(params, existing_uid)
+            if rec_obj is not None:
+                rec_obj.notes = payload
+                record_management.update_record(params, rec_obj)
+                if hasattr(kc_api, "sync_down"):
+                    kc_api.sync_down(params)
+                return True
+        if hasattr(vault, "TypedRecord") and hasattr(record_management, "add_record_to_folder"):
+            note_rec = vault.TypedRecord()
+            note_rec.type_name = "general"
+            note_rec.title = title
+            note_rec.notes = payload
+            record_management.add_record_to_folder(params, note_rec)
+            if hasattr(kc_api, "sync_down"):
+                kc_api.sync_down(params)
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _apply_enterprise_ownership_markers(
+    provisional: dict[str, Any],
+    params: Any,
+    manifest_name: str,
+) -> dict[str, Any]:
+    """Attach ownership markers from the admin-vault sidecar index onto discovered rows."""
+    index = _load_enterprise_ownership_index(params, manifest_name)
+    for block in ("nodes", "roles", "teams", "users"):
+        entries = index.get(block) or {}
+        if not entries:
+            continue
+        by_id: dict[str, dict[str, Any]] = {}
+        by_name: dict[str, dict[str, Any]] = {}
+        for key, entry in entries.items():
+            marker = entry.get("marker")
+            if not isinstance(marker, Mapping):
+                continue
+            eid = str(entry.get("keeper_uid") or key).strip()
+            if eid:
+                by_id[eid] = dict(marker)
+            ename = str(entry.get("name") or entry.get("email") or "").strip().casefold()
+            if ename:
+                by_name[ename] = dict(marker)
+        for row in provisional.get(block) or []:
+            if not isinstance(row, dict) or row.get("marker"):
+                continue
+            kuid = str(row.get("keeper_uid") or "").strip()
+            name_val = str(row.get("name") or row.get("email") or "").strip().casefold()
+            matched = by_id.get(kuid) or (by_name.get(name_val) if name_val else None)
+            if matched is not None:
+                marker_copy = dict(matched)
+                if row.get("uid_ref"):
+                    marker_copy["uid_ref"] = str(row["uid_ref"])
+                row["marker"] = marker_copy
+    return provisional

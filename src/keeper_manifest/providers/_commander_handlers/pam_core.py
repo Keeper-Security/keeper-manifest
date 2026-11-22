@@ -1004,6 +1004,7 @@ class PamCoreHandler:
         alias_rows: list[dict[str, Any]] = []
         try:
             from keeper_manifest.providers._commander.enterprise import (
+                _apply_enterprise_ownership_markers,
                 _enterprise_aliases_from_params,
                 _enterprise_role_enforcements_from_params,
             )
@@ -1056,6 +1057,8 @@ class PamCoreHandler:
                             )
                 if enf_rows:
                     provisional["enforcements"] = enf_rows
+            manifest_name = str(self._get_manifest_name() or "keeper-enterprise")
+            _apply_enterprise_ownership_markers(provisional, params, manifest_name)
             return provisional
         except Exception:  # noqa: BLE001 - best-effort alias readback
             return _enterprise_manifest_from_commander_rows(

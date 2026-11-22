@@ -12,7 +12,7 @@ injected as callables so class- or instance-level monkeypatches on
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -722,20 +722,41 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         is_team_create = change.kind is ChangeKind.CREATE
 
         team_exec_kwargs = (
-            _team_create_execute_kwargs(team_name, payload_after)
+            _team_create_execute_kwargs(
+                team_name,
+                payload_after,
+                manifest=ctx.manifest,
+                node_map=ctx.node_uid_to_name,
+            )
             if is_team_create
             else _team_update_execute_kwargs(change, team_name, payload_after)
         )
 
+        captured_stderr = ""
+        used_params_holder: list[Any] = []
+
         def _run_team_op() -> Any:
+            nonlocal captured_stderr
+            import contextlib
+            import io
+
             _params = ctx.active_params()
+            used_params_holder[:] = [_params]
             _cmd = enterprise_team_command_cls()
-            return self._execute_enterprise_checked(
-                _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
-            )
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                res = self._execute_enterprise_checked(
+                    _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
+                )
+            captured_stderr = err_buf.getvalue()
+            if is_team_create:
+                api_mod = keeper_api_module()
+                if hasattr(api_mod, "query_enterprise"):
+                    api_mod.query_enterprise(_params)
+            return res
 
         try:
-            self._with_keeper_session_refresh(_run_team_op)
+            create_result = self._with_keeper_session_refresh(_run_team_op)
         except CapabilityError:
             raise
         except Exception as exc:
@@ -749,10 +770,53 @@ class EnterpriseHandler(EnterpriseMutationMixin):
                 next_action="verify Commander enterprise admin permissions, then retry",
             ) from exc
 
+        resolved_team_uid = str(change.keeper_uid or "").strip()
+        if is_team_create:
+            if isinstance(create_result, str) and create_result.strip():
+                resolved_team_uid = create_result.strip()
+            params_after = used_params_holder[0] if used_params_holder else None
+            ent_after = getattr(params_after, "enterprise", None) if params_after is not None else None
+            if isinstance(ent_after, Mapping) and isinstance(ent_after.get("teams"), list):
+                matched_teams = [
+                    row
+                    for row in ent_after["teams"]
+                    if isinstance(row, Mapping)
+                    and (
+                        (resolved_team_uid and str(row.get("team_uid")) == resolved_team_uid)
+                        or str(row.get("name") or "").strip().casefold() == team_name.casefold()
+                    )
+                ]
+                if not matched_teams:
+                    err_hint = captured_stderr.strip() or "Commander returned without creating the team"
+                    raise CapabilityError.from_command(
+                        family=rt,
+                        command="enterprise-team",
+                        reason=(
+                            f"Enterprise team create for {team_name!r} did not materialize in "
+                            f"enterprise teams: {err_hint}"
+                        ),
+                        uid_ref=change.uid_ref or "",
+                        next_action="inspect Commander stderr/node name and retry",
+                    )
+                resolved_team_uid = str(matched_teams[0].get("team_uid") or resolved_team_uid)
+            elif captured_stderr.strip() and any(
+                tok in captured_stderr.lower() for tok in ("error", "failed", "cannot", "not found")
+            ):
+                raise CapabilityError.from_command(
+                    family=rt,
+                    command="enterprise-team",
+                    reason=f"Enterprise team create failed for {team_name!r}: {captured_stderr.strip()}",
+                    uid_ref=change.uid_ref or "",
+                    next_action="inspect Commander stderr and retry",
+                )
+            if resolved_team_uid and change.uid_ref:
+                ctx.created_team_uids[str(change.uid_ref)] = resolved_team_uid
+
         return outcome(
             change,
             "create" if is_team_create else "update",
             {"team_name": team_name},
+            keeper_uid=resolved_team_uid,
         )
 
     def _apply_enterprise_user_create(
@@ -1182,9 +1246,20 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         if change.kind is ChangeKind.DELETE:
             return self._apply_enterprise_delete(change, ctx)
         rt = change.resource_type
-        node_name = str(payload_after.get("name") or change.uid_ref or "")
-        if change.uid_ref and node_name:
-            ctx.node_uid_to_name[_strip_node_ref(str(change.uid_ref))] = node_name
+        node_key = _strip_node_ref(str(change.uid_ref)) if change.uid_ref else ""
+        explicit_name = str(payload_after.get("name") or "").strip()
+        if explicit_name:
+            node_name = explicit_name
+            if node_key:
+                ctx.node_uid_to_name[node_key] = explicit_name
+        else:
+            existing_name = ctx.node_uid_to_name.get(node_key, "") if node_key else ""
+            node_name = (
+                existing_name
+                or str((change.before or {}).get("name") or "").strip()
+                or str(change.title or "").strip()
+                or str(change.uid_ref or "")
+            )
         is_external_node = (
             bool(payload_after.get("external")) or (change.uid_ref or "") in ctx.external_node_uids
         )
@@ -1562,7 +1637,118 @@ class EnterpriseHandler(EnterpriseMutationMixin):
 
                 self._with_keeper_session_refresh(reconcile_team)
 
+        if not dry_run:
+            self._sync_enterprise_ownership_sidecar(plan, ctx, outcomes)
+
         return outcomes
+
+    def _sync_enterprise_ownership_sidecar(
+        self,
+        plan: Plan,
+        ctx: _EnterpriseApplyCtx,
+        outcomes: list[ApplyOutcome],
+    ) -> None:
+        """Persist managed enterprise node/role/team/user ownership in admin-vault sidecar."""
+        from keeper_manifest.core.metadata import encode_marker
+        from keeper_manifest.providers._commander.enterprise import (
+            _load_enterprise_ownership_index,
+            _save_enterprise_ownership_index,
+        )
+
+        mutated = [
+            c
+            for c in plan.ordered()
+            if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE)
+            and c.resource_type in ("enterprise_node", "enterprise_role", "enterprise_team", "enterprise_user")
+            and not ((c.after or {}).get("external") or (c.uid_ref or "") in (ctx.external_node_uids | ctx.external_role_uids))
+        ]
+        if not mutated:
+            return
+        try:
+            params = ctx.active_params()
+        except Exception:  # noqa: BLE001
+            return
+        manifest_name = plan.manifest_name or "keeper-enterprise"
+        managed = _load_enterprise_ownership_index(params, manifest_name)
+        enterprise = getattr(params, "enterprise", None)
+        if not isinstance(enterprise, Mapping):
+            enterprise = {}
+
+        rt_to_block = {
+            "enterprise_node": ("nodes", "node_id"),
+            "enterprise_role": ("roles", "role_id"),
+            "enterprise_team": ("teams", "team_uid"),
+            "enterprise_user": ("users", "enterprise_user_id"),
+        }
+        outcome_uids = {o.uid_ref: o.keeper_uid for o in outcomes if o.uid_ref and o.keeper_uid}
+
+        for change in mutated:
+            block, id_field = rt_to_block[change.resource_type]
+            block_map = managed.setdefault(block, {})
+            if change.kind is ChangeKind.DELETE:
+                target_id = str(change.keeper_uid or "").strip()
+                target_name = str(
+                    (change.before or {}).get("name")
+                    or (change.before or {}).get("email")
+                    or change.title
+                    or ""
+                ).strip().casefold()
+                for k in list(block_map):
+                    entry = block_map[k]
+                    if (
+                        (target_id and (k == target_id or str(entry.get("keeper_uid") or "") == target_id))
+                        or (
+                            target_name
+                            and str(entry.get("name") or entry.get("email") or "").strip().casefold()
+                            == target_name
+                        )
+                    ):
+                        block_map.pop(k, None)
+                continue
+
+            display_name = str(
+                (change.after or {}).get("name")
+                or (change.after or {}).get("email")
+                or ctx.node_uid_to_name.get(_strip_node_ref(str(change.uid_ref or "")), "")
+                or (change.before or {}).get("name")
+                or change.title
+                or ""
+            ).strip()
+            kuid = str(
+                change.keeper_uid
+                or outcome_uids.get(change.uid_ref or "", "")
+                or ctx.created_team_uids.get(str(change.uid_ref or ""), "")
+                or ""
+            ).strip()
+            if not kuid and display_name:
+                for row in enterprise.get(block) or []:
+                    if not isinstance(row, Mapping):
+                        continue
+                    row_label = str(
+                        row.get("username")
+                        if block == "users"
+                        else (row.get("data") or {}).get("displayname") or row.get("name") or ""
+                    ).strip()
+                    if row_label.casefold() == display_name.casefold() and row.get(id_field) is not None:
+                        kuid = str(row[id_field])
+                        break
+            entry_key = kuid or str(change.uid_ref or display_name)
+            if not entry_key:
+                continue
+            marker = encode_marker(
+                uid_ref=str(change.uid_ref or entry_key),
+                manifest=manifest_name,
+                resource_type=change.resource_type,
+                last_applied_at="",
+            )
+            block_map[entry_key] = {
+                "uid_ref": str(change.uid_ref or entry_key),
+                "keeper_uid": kuid,
+                "name": display_name,
+                "marker": marker,
+            }
+
+        _save_enterprise_ownership_index(params, manifest_name, managed)
 
     def discover_governance_transfer(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
         """Commander readback for governance_transfer not yet available."""
