@@ -528,7 +528,7 @@ def test_py_07_auth_as_user_retries_sync_down_after_session_refresh(
     params, pwd = auth_as_user.authenticate_as_bootstrapped_user(
         SimpleNamespace(server="keepersecurity.com"),
         email="mc-admin@augenblik.eu",
-        one_time_password="OneTimePassword1!",
+        one_time_password="OneTimePassword1!",  # pragma: allowlist secret
         target_mc=358221,
     )
     assert sync_calls["n"] == 2
