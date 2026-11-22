@@ -2,13 +2,13 @@
 //! and deployment/CI artifact generators for `km-core`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use base64::{
     engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD},
     Engine as _,
 };
-use km_schema::{validate_manifest_document, KmError, VAULT_FAMILY};
+use km_schema::{read_manifest_text_safe, validate_manifest_document, KmError, VAULT_FAMILY};
 use regex::Regex;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
@@ -616,6 +616,91 @@ pub fn verify_manifest_bundle(
     }))
 }
 
+fn trim_trailing_slashes_core(path: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.len() > 1 && bytes.ends_with(b"/") {
+            let mut end = bytes.len();
+            while end > 1 && bytes[end - 1] == b'/' {
+                end -= 1;
+            }
+            return PathBuf::from(OsStr::from_bytes(&bytes[..end]));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let lossy = path.as_os_str().to_string_lossy();
+        if lossy.len() > 1 && (lossy.ends_with('/') || lossy.ends_with('\\')) {
+            let trimmed = lossy.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+fn resolve_bundle_child_nofollow(
+    clean_bundle_dir: &Path,
+    rel: &str,
+) -> Result<Option<PathBuf>, KmError> {
+    let clean_rel = validate_bundle_rel_path(rel)?;
+    let rel_path = Path::new(&clean_rel);
+    let mut comps = Vec::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => comps.push(seg),
+            _ => {
+                return Err(KmError::manifest(format!(
+                    "unsafe bundle file path {rel:?}: non-normal path component"
+                )));
+            }
+        }
+    }
+    if comps.is_empty() {
+        return Err(KmError::manifest("empty bundle relative path"));
+    }
+
+    let mut cur = clean_bundle_dir.to_path_buf();
+    for (idx, seg) in comps.iter().enumerate() {
+        cur.push(seg);
+        let is_last = idx + 1 == comps.len();
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(KmError::manifest(format!(
+                        "refusing symlink inside bundle directory: {}",
+                        cur.display()
+                    )));
+                }
+                if is_last {
+                    if !meta.is_file() {
+                        return Err(KmError::manifest(format!(
+                            "bundle entry is not a regular file: {}",
+                            cur.display()
+                        )));
+                    }
+                } else if !meta.is_dir() {
+                    return Ok(None);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(e) => {
+                return Err(KmError::manifest(format!(
+                    "failed inspecting bundle path '{}': {e}",
+                    cur.display()
+                )));
+            }
+        }
+    }
+    Ok(Some(cur))
+}
+
 /// Verify an extracted bundle directory on disk (`bundle.json` or `SHA256SUMS.txt` + optional sidecars).
 pub fn verify_bundle_directory(
     bundle_dir: &Path,
@@ -623,34 +708,56 @@ pub fn verify_bundle_directory(
     strict: bool,
     require_signature: bool,
 ) -> Result<Value, KmError> {
-    if !bundle_dir.is_dir() {
-        return Err(KmError::manifest(format!(
+    let clean_bundle_dir = trim_trailing_slashes_core(bundle_dir);
+    let dir_meta = std::fs::symlink_metadata(&clean_bundle_dir).map_err(|_| {
+        KmError::manifest(format!(
             "bundle directory does not exist: {}",
+            bundle_dir.display()
+        ))
+    })?;
+    if dir_meta.file_type().is_symlink() {
+        return Err(KmError::manifest(format!(
+            "refusing symlinked bundle directory: {}",
             bundle_dir.display()
         )));
     }
-    let bundle_json_path = bundle_dir.join("bundle.json");
-    if bundle_json_path.is_file() {
-        let text = std::fs::read_to_string(&bundle_json_path)
-            .map_err(|e| KmError::manifest(format!("failed reading bundle.json: {e}")))?;
+    if !dir_meta.is_dir() {
+        return Err(KmError::manifest(format!(
+            "bundle directory does not exist: {}",
+            bundle_dir.display()
+        ))
+        );
+    }
+
+    if let Some(bundle_json_path) = resolve_bundle_child_nofollow(&clean_bundle_dir, "bundle.json")?
+    {
+        let text = read_manifest_text_safe(&bundle_json_path)?;
         let val: Value = serde_json::from_str(&text)
             .map_err(|e| KmError::manifest(format!("invalid bundle.json: {e}")))?;
-        if strict
-            && val
+        let need_sig = strict || require_signature;
+        if need_sig {
+            if val
                 .get("signature_b64")
                 .and_then(Value::as_str)
                 .is_none_or(|s| s.trim().is_empty())
-        {
-            return Err(cap_err(
-                "strict verification failed: bundle.json is unsigned",
-                "sign the bundle with an Ed25519 private key before running `verify --strict`",
-            ));
+            {
+                return Err(cap_err(
+                    "strict verification failed: bundle.json is unsigned",
+                    "sign the bundle with an Ed25519 private key before running `verify --strict`",
+                ));
+            }
+            if pubkey.map(str::trim).filter(|s| !s.is_empty()).is_none() {
+                return Err(cap_err(
+                    "strict verification failed: trusted public key is required",
+                    "provide an out-of-band Ed25519 or minisign RW... public key via --signature-pubkey",
+                ));
+            }
         }
-        return verify_manifest_bundle(&val, pubkey, require_signature);
+        return verify_manifest_bundle(&val, pubkey, need_sig);
     }
 
-    let sums_path = bundle_dir.join("SHA256SUMS.txt");
-    if !sums_path.is_file() {
+    let Some(sums_path) = resolve_bundle_child_nofollow(&clean_bundle_dir, "SHA256SUMS.txt")?
+    else {
         if strict || require_signature {
             return Err(KmError::manifest(
                 "bundle directory missing SHA256SUMS.txt or bundle.json",
@@ -661,12 +768,10 @@ pub fn verify_bundle_directory(
             "verified_files": 0,
             "signature_verified": false,
         }));
-    }
+    };
 
-    let sums_bytes = std::fs::read(&sums_path)
-        .map_err(|e| KmError::manifest(format!("failed reading SHA256SUMS.txt: {e}")))?;
-    let sums_text = String::from_utf8(sums_bytes.clone())
-        .map_err(|_| KmError::manifest("SHA256SUMS.txt must be valid UTF-8"))?;
+    let sums_text = read_manifest_text_safe(&sums_path)?;
+    let sums_bytes = sums_text.as_bytes().to_vec();
 
     let mut verified_count = 0usize;
     for line in sums_text.lines().filter(|l| !l.trim().is_empty()) {
@@ -674,7 +779,8 @@ pub fn verify_bundle_directory(
             .split_once("  ")
             .ok_or_else(|| KmError::manifest(format!("malformed SHA256SUMS line: {line:?}")))?;
         let clean_rel = validate_bundle_rel_path(rel)?;
-        let target = bundle_dir.join(&clean_rel);
+        let target = resolve_bundle_child_nofollow(&clean_bundle_dir, &clean_rel)?
+            .ok_or_else(|| KmError::manifest(format!("missing bundle file: {clean_rel}")))?;
         let data = std::fs::read(&target)
             .map_err(|_| KmError::manifest(format!("missing bundle file: {clean_rel}")))?;
         let actual_hex = sha256_hex(&data);
@@ -686,23 +792,26 @@ pub fn verify_bundle_directory(
         verified_count += 1;
     }
 
-    let sig_candidates = [
-        bundle_dir.join("SHA256SUMS.txt.minisig"),
-        bundle_dir.join("SHA256SUMS.txt.sig"),
-    ];
-    let found_sig = sig_candidates.iter().find(|p| p.is_file());
+    let mut found_sig: Option<PathBuf> = None;
+    for sig_rel in ["SHA256SUMS.txt.minisig", "SHA256SUMS.txt.sig"] {
+        if let Some(sig_p) = resolve_bundle_child_nofollow(&clean_bundle_dir, sig_rel)? {
+            if found_sig.is_none() {
+                found_sig = Some(sig_p);
+            }
+        }
+    }
     let trusted_pk = pubkey.map(str::trim).filter(|s| !s.is_empty());
 
-    if require_signature && (found_sig.is_none() || trusted_pk.is_none()) {
+    if (strict || require_signature) && (found_sig.is_none() || trusted_pk.is_none()) {
+        if found_sig.is_none() {
+            return Err(cap_err(
+                "strict verification failed: SHA256SUMS.txt has no signature sidecar",
+                "sign the bundle or provide SHA256SUMS.txt.minisig/.sig before running `verify --strict`",
+            ));
+        }
         return Err(cap_err(
             "signature verification required: missing signature sidecar or trusted public key",
             "provide SHA256SUMS.txt.minisig/.sig and a trusted Ed25519/minisign public key",
-        ));
-    }
-    if strict && found_sig.is_none() {
-        return Err(cap_err(
-            "strict verification failed: SHA256SUMS.txt has no signature sidecar",
-            "sign the bundle or provide SHA256SUMS.txt.minisig/.sig before running `verify --strict`",
         ));
     }
 
@@ -713,8 +822,7 @@ pub fn verify_bundle_directory(
                 "sign SHA256SUMS.txt before running verification",
             )
         })?;
-        let sig_text = std::fs::read_to_string(sig_path)
-            .map_err(|e| KmError::manifest(format!("failed reading signature sidecar: {e}")))?;
+        let sig_text = read_manifest_text_safe(&sig_path)?;
         verify_bytes_ed25519(pk, &sums_bytes, &sig_text)?;
         true
     } else {

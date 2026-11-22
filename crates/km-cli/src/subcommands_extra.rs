@@ -244,8 +244,6 @@ pub struct AdoptArgs {
     pub require_output_signature: bool,
     #[arg(long)]
     pub signature_pubkey: Option<PathBuf>,
-    #[arg(long)]
-    pub signature_pubkey_keeper_record: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -638,8 +636,6 @@ pub struct VerifyArgs {
     pub require_output_signature: bool,
     #[arg(long)]
     pub signature_pubkey: Option<PathBuf>,
-    #[arg(long)]
-    pub signature_pubkey_keeper_record: Option<String>,
     #[arg(long = "json")]
     pub as_json: bool,
 }
@@ -1333,17 +1329,99 @@ fn load_validated_doc(path: &Path) -> Result<(String, Value, bool), KmError> {
     Ok((family, canon, sealed))
 }
 
+fn trim_trailing_slashes_cli(path: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        if bytes.len() > 1 && bytes.ends_with(b"/") {
+            let mut end = bytes.len();
+            while end > 1 && bytes[end - 1] == b'/' {
+                end -= 1;
+            }
+            return PathBuf::from(OsStr::from_bytes(&bytes[..end]));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let lossy = path.as_os_str().to_string_lossy();
+        if lossy.len() > 1 && (lossy.ends_with('/') || lossy.ends_with('\\')) {
+            let trimmed = lossy.trim_end_matches(['/', '\\']);
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
+fn read_pubkey_file_safe(pk_path: &Path) -> Result<String, KmError> {
+    let clean = trim_trailing_slashes_cli(pk_path);
+    let meta = std::fs::symlink_metadata(&clean).map_err(|e| {
+        KmError::manifest(format!(
+            "failed reading pubkey '{}': {e}",
+            pk_path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(KmError::manifest(format!(
+            "refusing symlinked public key path: {}",
+            pk_path.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(KmError::manifest(format!(
+            "public key path is not a regular file: {}",
+            pk_path.display()
+        )));
+    }
+    read_manifest_text_safe(&clean)
+}
+
+fn reject_symlinks_under_dir(dir: &Path) -> Result<(), KmError> {
+    let rd = std::fs::read_dir(dir).map_err(|e| {
+        KmError::manifest(format!("failed reading directory '{}': {e}", dir.display()))
+    })?;
+    for entry in rd {
+        let entry = entry.map_err(|e| {
+            KmError::manifest(format!("failed reading directory entry in '{}': {e}", dir.display()))
+        })?;
+        let p = entry.path();
+        let meta = std::fs::symlink_metadata(&p).map_err(|e| {
+            KmError::manifest(format!("failed inspecting '{}': {e}", p.display()))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(KmError::manifest(format!(
+                "refusing symlink inside directory: {}",
+                p.display()
+            )));
+        }
+        if meta.is_dir() {
+            reject_symlinks_under_dir(&p)?;
+        }
+    }
+    Ok(())
+}
+
 fn collect_manifests_in_dir(root: &Path) -> Vec<(String, Value)> {
     let mut out = Vec::new();
-    if root.is_file() {
-        if let Ok(v) = load_raw_value(root) {
+    let clean_root = trim_trailing_slashes_cli(root);
+    let Ok(root_meta) = std::fs::symlink_metadata(&clean_root) else {
+        return out;
+    };
+    if root_meta.file_type().is_symlink() {
+        return out;
+    }
+    if root_meta.is_file() {
+        if let Ok(v) = load_raw_value(&clean_root) {
             if v.get("schema").and_then(Value::as_str).is_some() {
-                out.push((root.to_string_lossy().into_owned(), v));
+                out.push((clean_root.to_string_lossy().into_owned(), v));
             }
         }
         return out;
     }
-    let Ok(rd) = std::fs::read_dir(root) else {
+    let Ok(rd) = std::fs::read_dir(&clean_root) else {
         return out;
     };
     let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|d| d.path())).collect();
@@ -1355,12 +1433,20 @@ fn collect_manifests_in_dir(root: &Path) -> Vec<(String, Value)> {
         if name.starts_with('.') || name.ends_with(".checkpoint.json") || name == "bundle.json" {
             continue;
         }
-        if p.is_dir() {
+        let Ok(p_meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if p_meta.file_type().is_symlink() {
+            continue;
+        }
+        if p_meta.is_dir() {
             out.extend(collect_manifests_in_dir(&p));
-        } else if matches!(
-            p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
-            Some("yaml" | "yml" | "json")
-        ) {
+        } else if p_meta.is_file()
+            && matches!(
+                p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+                Some("yaml" | "yml" | "json")
+            )
+        {
             if let Ok(v) = load_raw_value(&p) {
                 if v.get("schema").and_then(Value::as_str).is_some() {
                     out.push((p.to_string_lossy().into_owned(), v));
@@ -1970,29 +2056,47 @@ pub async fn cmd_pull(args: &PullArgs, provider: &str, kpr_cfg: &KprConnectConfi
 
 pub async fn cmd_adopt(args: &AdoptArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
     let pubkey_str = if let Some(ref pk_path) = args.signature_pubkey {
-        match std::fs::read_to_string(pk_path) {
+        match read_pubkey_file_safe(pk_path) {
             Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("error: failed reading pubkey '{}': {e}", pk_path.display());
-                return EXIT_GENERIC;
-            }
+            Err(e) => return emit_err(&e),
         }
     } else {
         None
     };
 
+    let clean_run_dir = trim_trailing_slashes_cli(&args.run_dir);
+    let run_meta = match std::fs::symlink_metadata(&clean_run_dir) {
+        Ok(m) => m,
+        Err(_) => {
+            return emit_err(&KmError::manifest(format!(
+                "bundle directory does not exist: {}",
+                args.run_dir.display()
+            )));
+        }
+    };
+    if run_meta.file_type().is_symlink() {
+        return emit_err(&KmError::manifest(format!(
+            "refusing symlinked bundle directory: {}",
+            args.run_dir.display()
+        )));
+    }
+
     if !args.skip_sha256 {
         if let Err(e) = verify_bundle_directory(
-            &args.run_dir,
+            &clean_run_dir,
             pubkey_str.as_deref(),
             !args.allow_unsigned_artifacts && args.require_output_signature,
             args.require_output_signature,
         ) {
             return emit_err(&e);
         }
+    } else if run_meta.is_dir() {
+        if let Err(e) = reject_symlinks_under_dir(&clean_run_dir) {
+            return emit_err(&e);
+        }
     }
 
-    let docs = collect_manifests_in_dir(&args.run_dir);
+    let docs = collect_manifests_in_dir(&clean_run_dir);
     let adopted_doc = docs
         .into_iter()
         .map(|(_, v)| v)
@@ -4149,32 +4253,37 @@ pub fn cmd_bundle(args: &BundleArgs) -> u8 {
 
 pub fn cmd_verify(args: &VerifyArgs) -> u8 {
     let pubkey_str = if let Some(ref pk_path) = args.signature_pubkey {
-        match std::fs::read_to_string(pk_path) {
+        match read_pubkey_file_safe(pk_path) {
             Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("error: failed reading pubkey '{}': {e}", pk_path.display());
-                return EXIT_GENERIC;
-            }
+            Err(e) => return emit_err(&e),
         }
     } else {
         None
     };
 
-    let res = if args.run_dir.is_file() {
-        load_raw_value(&args.run_dir).and_then(|v| {
+    let clean_run_dir = trim_trailing_slashes_cli(&args.run_dir);
+    let res = match std::fs::symlink_metadata(&clean_run_dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(KmError::manifest(format!(
+            "refusing symlinked manifest path: {}",
+            args.run_dir.display()
+        ))),
+        Ok(meta) if meta.is_file() => load_raw_value(&clean_run_dir).and_then(|v| {
             verify_manifest_bundle(
                 &v,
                 pubkey_str.as_deref(),
                 args.require_output_signature || args.strict,
             )
-        })
-    } else {
-        verify_bundle_directory(
-            &args.run_dir,
+        }),
+        Ok(_) => verify_bundle_directory(
+            &clean_run_dir,
             pubkey_str.as_deref(),
             args.strict,
             args.require_output_signature,
-        )
+        ),
+        Err(_) => Err(KmError::manifest(format!(
+            "bundle directory does not exist: {}",
+            args.run_dir.display()
+        ))),
     };
 
     match res {
