@@ -3,11 +3,16 @@ name: No Co-Author Tool Trailers
 on:
   pull_request:
   push:
+    branches: [main]
 
 # Least privilege: without this the job inherits the repo/org default GITHUB_TOKEN
 # scope, which on many orgs is still read-write-all. This job only reads git log.
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   no-tool-coauthor-trailers:
