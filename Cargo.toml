@@ -18,11 +18,12 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", tag = "v0.1.0-rc.27", default-features = false, features = ["workflow-approver", "nsf"] }
-keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", tag = "v0.1.0-rc.27", features = ["nsf"] }
-keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", tag = "v0.1.0-rc.27", features = ["nsf"] }
-keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", tag = "v0.1.0-rc.27" }
-keeper-tunnel = { git = "https://github.com/Keeper-Security/kpr.git", tag = "v0.1.0-rc.27" }
+# Pinned to Keeper-Security/kpr PR #507 (stacked on PR #499: v0.1.0-rc.27 + #495-#498 + #500-#506 + #485 webrtc_stub)
+keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f", default-features = false, features = ["workflow-approver", "nsf"] }
+keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f", features = ["nsf"] }
+keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f", features = ["nsf"] }
+keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f" }
+keeper-tunnel = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f" }
 
 km-schema = { path = "crates/km-schema" }
 km-core = { path = "crates/km-core" }
@@ -60,13 +61,3 @@ tempfile = "3"
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-
-# RS-01: Patch upstream kpr crates to local fix/dogfood-20261121-kpr-all branch
-# (v0.1.0-rc.27 + #495-#498 + KPR-01..07 + MSP-02). Drop this patch once merged
-# upstream and bump the git `rev` pins above.
-[patch."https://github.com/Keeper-Security/kpr.git"]
-keeper-sdk = { path = "../kpr/crates/keeper-sdk" }
-keeper-core = { path = "../kpr/crates/keeper-core" }
-keeper-api = { path = "../kpr/crates/keeper-api" }
-keeper-crypto = { path = "../kpr/crates/keeper-crypto" }
-keeper-tunnel = { path = "../kpr/crates/keeper-tunnel" }

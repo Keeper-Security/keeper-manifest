@@ -1363,6 +1363,7 @@ dependencies = [
 [[package]]
 name = "keeper-api"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1391,6 +1392,7 @@ dependencies = [
 [[package]]
 name = "keeper-auth"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1407,6 +1409,7 @@ dependencies = [
 [[package]]
 name = "keeper-config"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1421,6 +1424,7 @@ dependencies = [
 [[package]]
 name = "keeper-core"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1436,6 +1440,7 @@ dependencies = [
 [[package]]
 name = "keeper-crypto"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1459,6 +1464,7 @@ dependencies = [
 [[package]]
 name = "keeper-enterprise"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1472,6 +1478,7 @@ dependencies = [
 [[package]]
 name = "keeper-graph"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1487,6 +1494,7 @@ dependencies = [
 [[package]]
 name = "keeper-pam"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1500,6 +1508,7 @@ dependencies = [
 [[package]]
 name = "keeper-push"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1522,6 +1531,7 @@ dependencies = [
 [[package]]
 name = "keeper-sdk"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1558,6 +1568,7 @@ dependencies = [
 [[package]]
 name = "keeper-tunnel"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1572,6 +1583,7 @@ dependencies = [
 [[package]]
 name = "keeper-vault"
 version = "0.1.0-rc.27"
+source = "git+https://github.com/Keeper-Security/kpr.git?rev=456e57a5da71f6dac9dac2e9be2fe4347d9c327f#456e57a5da71f6dac9dac2e9be2fe4347d9c327f"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
