@@ -241,7 +241,10 @@ async fn read_marked_vault_rows(
     if folder_uid.is_none() {
         return Ok(Vec::new());
     }
-    let _ = keeper.vault().sync().await;
+    if let Err(err) = keeper.vault().sync().await {
+        // Tolerate sync error to allow offline discovery from local cache.
+        eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
+    }
     let records = keeper
         .vault()
         .records()
@@ -330,7 +333,10 @@ async fn write_marked_vault_row(
             Some("pass --folder-uid <FOLDER_UID>".into()),
         )
     })?;
-    let _ = keeper.vault().sync().await;
+    if let Err(err) = keeper.vault().sync().await {
+        // Tolerate sync error to allow offline discovery from local cache.
+        eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
+    }
     let sdk_rt = commander_vault_record_type("generalNote");
     let rec = keeper
         .vault()
@@ -1220,7 +1226,10 @@ async fn apply_enterprise(
                                     {
                                         tokio::time::sleep(std::time::Duration::from_millis(1200))
                                             .await;
-                                        let _ = keeper.enterprise().sync_data().await;
+                                        if let Err(err) = keeper.enterprise().sync_data().await {
+        // Tolerate sync error
+        eprintln!("warning: failed to sync enterprise data: {}", redact_str(&err.to_string()));
+    }
                                     }
                                     Err(e) => return Err(sdk_to_km_error(e)),
                                 }
@@ -1309,11 +1318,15 @@ async fn apply_enterprise(
                                 .clone()
                                 .unwrap_or_else(|| stable_uid(&format!("dry-team:{uid_ref}")))
                         } else if is_create {
-                            let _ = keeper
+                            if let Err(err) = keeper
                                 .enterprise()
                                 .teams_api()
                                 .approve_all_queued(re, rs, rv)
-                                .await;
+                                .await
+                            {
+                                // Tolerate queue approval failure.
+                                eprintln!("warning: failed to approve all queued teams: {}", redact_str(&err.to_string()));
+                            }
                             let tuid = match keeper
                                 .enterprise()
                                 .teams_api()
@@ -1349,11 +1362,15 @@ async fn apply_enterprise(
                             .await?;
                             tuid
                         } else {
-                            let _ = keeper
+                            if let Err(err) = keeper
                                 .enterprise()
                                 .teams_api()
                                 .approve_all_queued(re, rs, rv)
-                                .await;
+                                .await
+                            {
+                                // Tolerate queue approval failure.
+                                eprintln!("warning: failed to approve all queued teams: {}", redact_str(&err.to_string()));
+                            }
                             let kuid = change.keeper_uid.clone().unwrap_or_else(|| name.clone());
                             keeper
                                 .enterprise()
@@ -1824,11 +1841,13 @@ async fn apply_role_links(
     {
         let nid = resolve_node(non_empty_str(merged, "node_uid_ref").unwrap_or(""));
         if !desired_privs.is_empty() {
-            let _ = keeper
-                .enterprise()
-                .roles_api()
-                .add_managed_node(role_id_or_name, &nid, cascade)
-                .await;
+            ignore_already_exists(
+                keeper
+                    .enterprise()
+                    .roles_api()
+                    .add_managed_node(role_id_or_name, &nid, cascade)
+                    .await
+            )?;
         }
         vec![nid]
     } else {
@@ -1924,6 +1943,7 @@ async fn apply_role_links(
         )?;
     }
 
+    let mut removed_enfs: std::collections::HashSet<String> = std::collections::HashSet::new();
     if !is_create {
         if let Some(prev_enfs) = before.get("enforcements").and_then(Value::as_object) {
             let cur_enfs = after.get("enforcements").and_then(Value::as_object);
@@ -1934,11 +1954,13 @@ async fn apply_role_links(
                         || ce.get(ek).is_some_and(Value::is_null)
                 });
                 if removed {
-                    let _ = keeper
+                    keeper
                         .enterprise()
                         .roles_api()
                         .remove_enforcement(role_id_or_name, ek)
-                        .await;
+                        .await
+                        .map_err(sdk_to_km_error)?;
+                    removed_enfs.insert(ek.clone());
                 }
             }
         }
@@ -1946,11 +1968,14 @@ async fn apply_role_links(
     if let Some(enfs) = merged.get("enforcements").and_then(Value::as_object) {
         for (ek, ev) in enfs {
             if ev == &Value::Bool(false) || ev.is_null() {
-                let _ = keeper
-                    .enterprise()
-                    .roles_api()
-                    .remove_enforcement(role_id_or_name, ek)
-                    .await;
+                if !removed_enfs.contains(ek) {
+                    keeper
+                        .enterprise()
+                        .roles_api()
+                        .remove_enforcement(role_id_or_name, ek)
+                        .await
+                        .map_err(sdk_to_km_error)?;
+                }
             } else {
                 let val_opt = policy_value_to_enforcement_opt(Some(ev));
                 keeper
@@ -2375,7 +2400,7 @@ async fn apply_enterprise_api_keys(
                 if !dry_run {
                     if !is_create {
                         let prev = change.keeper_uid.as_deref().unwrap_or(&name);
-                        let _ = keeper.enterprise().api_keys().revoke(prev).await;
+                        keeper.enterprise().api_keys().revoke(prev).await.map_err(sdk_to_km_error)?;
                     }
                     if roles.len() == 1 && matches!(roles[0].integration_type_id, 1 | 2) {
                         let integ = if roles[0].integration_type_id == 2 {
@@ -2721,11 +2746,12 @@ async fn apply_policy(
                             continue;
                         };
                         if fval == &Value::Bool(false) || fval.is_null() {
-                            let _ = keeper
+                            keeper
                                 .enterprise()
                                 .roles_api()
                                 .remove_enforcement(&role_target, cmd_k)
-                                .await;
+                                .await
+                                .map_err(sdk_to_km_error)?;
                         } else {
                             let val_opt = policy_value_to_enforcement_opt(Some(fval));
                             keeper
@@ -2748,11 +2774,12 @@ async fn apply_policy(
                     {
                         for &(field_k, cmd_k) in spec.enforcements {
                             if change.before.contains_key(field_k) {
-                                let _ = keeper
+                                keeper
                                     .enterprise()
                                     .roles_api()
                                     .remove_enforcement(&role_target, cmd_k)
-                                    .await;
+                                    .await
+                                    .map_err(sdk_to_km_error)?;
                             }
                         }
                     }
@@ -3000,11 +3027,12 @@ async fn apply_scim_role_enforcements(
                     .map_err(sdk_to_km_error)?;
             }
             Value::Bool(false) | Value::Null => {
-                let _ = keeper
+                keeper
                     .enterprise()
                     .roles_api()
                     .remove_enforcement(role_id_or_name, cmd_k)
-                    .await;
+                    .await
+                    .map_err(sdk_to_km_error)?;
             }
             other => {
                 let val_opt = policy_value_to_enforcement_opt(Some(other));
@@ -3414,7 +3442,10 @@ async fn apply_scim(
     }
 
     if !dry_run {
-        let _ = keeper.enterprise().sync_data().await;
+        if let Err(err) = keeper.enterprise().sync_data().await {
+        // Tolerate sync error
+        eprintln!("warning: failed to sync enterprise data: {}", redact_str(&err.to_string()));
+    }
         if let Ok(nodes) = keeper.enterprise().nodes().list().await {
             for n in nodes {
                 live_node_by_name.insert(n.display_name.to_lowercase(), n.node_id);
@@ -3660,11 +3691,15 @@ async fn apply_scim(
                                 .clone()
                                 .unwrap_or_else(|| stable_uid(&format!("dry-scim-team:{uid_ref}")))
                         } else if !is_create {
-                            let _ = keeper
+                            if let Err(err) = keeper
                                 .enterprise()
                                 .teams_api()
                                 .approve_all_queued(re, rs, rv)
-                                .await;
+                                .await
+                            {
+                                // Tolerate queue approval failure.
+                                eprintln!("warning: failed to approve all queued teams: {}", redact_str(&err.to_string()));
+                            }
                             let target_kuid = change
                                 .keeper_uid
                                 .clone()
@@ -3697,11 +3732,15 @@ async fn apply_scim(
                         } else if let Some(existing_tuid) =
                             live_team_by_name.get(&name.to_lowercase()).cloned()
                         {
-                            let _ = keeper
+                            if let Err(err) = keeper
                                 .enterprise()
                                 .teams_api()
                                 .approve_all_queued(re, rs, rv)
-                                .await;
+                                .await
+                            {
+                                // Tolerate queue approval failure.
+                                eprintln!("warning: failed to approve all queued teams: {}", redact_str(&err.to_string()));
+                            }
                             keeper
                                 .enterprise()
                                 .teams_api()
@@ -3721,11 +3760,15 @@ async fn apply_scim(
                             .await?;
                             existing_tuid
                         } else {
-                            let _ = keeper
+                            if let Err(err) = keeper
                                 .enterprise()
                                 .teams_api()
                                 .approve_all_queued(re, rs, rv)
-                                .await;
+                                .await
+                            {
+                                // Tolerate queue approval failure.
+                                eprintln!("warning: failed to approve all queued teams: {}", redact_str(&err.to_string()));
+                            }
                             let tuid = keeper
                                 .enterprise()
                                 .teams_api()
@@ -4098,7 +4141,10 @@ async fn cleanup_mc_sidecar_markers(
     }
 
     for uid in uids_to_delete {
-        let _ = delete_marked_vault_row(keeper, &uid).await;
+        if let Err(err) = delete_marked_vault_row(keeper, &uid).await {
+            // Tolerate delete failure
+            eprintln!("warning: failed to delete marked vault row: {}", redact_str(&err.to_string()));
+        }
     }
 }
 
@@ -4344,7 +4390,7 @@ async fn apply_msp_environment(
                             "manager".to_string(),
                             Value::String(manifest_manager.clone()),
                         );
-                        let _ = write_marked_vault_row(
+                        write_marked_vault_row(
                             keeper,
                             folder_uid,
                             None,
@@ -4354,9 +4400,12 @@ async fn apply_msp_environment(
                             "msp_mc_ownership",
                             &marker_payload,
                         )
-                        .await;
+                        .await?;
                     }
-                    let _ = keeper.enterprise().sync_data().await;
+                    if let Err(err) = keeper.enterprise().sync_data().await {
+        // Tolerate sync error
+        eprintln!("warning: failed to sync enterprise data: {}", redact_str(&err.to_string()));
+    }
                     mc_id.to_string()
                 } else {
                     let mc_id = change
@@ -4430,7 +4479,7 @@ async fn apply_msp_environment(
                             "manager".to_string(),
                             Value::String(manifest_manager.clone()),
                         );
-                        let _ = write_marked_vault_row(
+                        write_marked_vault_row(
                             keeper,
                             folder_uid,
                             existing_sidecar.as_deref(),
@@ -4440,9 +4489,12 @@ async fn apply_msp_environment(
                             "msp_mc_ownership",
                             &marker_payload,
                         )
-                        .await;
+                        .await?;
                     }
-                    let _ = keeper.enterprise().sync_data().await;
+                    if let Err(err) = keeper.enterprise().sync_data().await {
+        // Tolerate sync error
+        eprintln!("warning: failed to sync enterprise data: {}", redact_str(&err.to_string()));
+    }
                     mc_id.to_string()
                 };
                 let mut outcome = make_outcome(&change, kuid, action, dry_run);
@@ -4464,7 +4516,10 @@ async fn apply_msp_environment(
                             .await
                             .map_err(sdk_to_km_error)?;
                         cleanup_mc_sidecar_markers(keeper, folder_uid, mc_id).await;
-                        let _ = keeper.enterprise().sync_data().await;
+                        if let Err(err) = keeper.enterprise().sync_data().await {
+        // Tolerate sync error
+        eprintln!("warning: failed to sync enterprise data: {}", redact_str(&err.to_string()));
+    }
                     }
                 }
                 outcomes.push(make_outcome(&change, kuid, "delete", dry_run));
@@ -4789,7 +4844,10 @@ async fn persist_bootstrap_stash_record(
         .map(ToOwned::to_owned);
 
     if resolved_existing.is_none() && clean_folder.is_some() {
-        let _ = parent_keeper.vault().sync().await;
+        if let Err(err) = parent_keeper.vault().sync().await {
+            // Tolerate sync error
+            eprintln!("warning: failed to sync parent keeper vault: {}", redact_str(&err.to_string()));
+        }
         let (by_email, by_ref) = read_bootstrap_stash_index(parent_keeper, clean_folder).await;
         resolved_existing = by_ref
             .get(uid_ref)
@@ -4885,7 +4943,10 @@ async fn delete_bootstrap_stash_records(
         to_delete.insert(uid.to_string());
     }
     if folder_uid.is_some() {
-        let _ = parent_keeper.vault().sync().await;
+        if let Err(err) = parent_keeper.vault().sync().await {
+            // Tolerate sync error
+            eprintln!("warning: failed to sync parent keeper vault: {}", redact_str(&err.to_string()));
+        }
         let (by_email, by_ref) = read_bootstrap_stash_index(parent_keeper, folder_uid).await;
         if !uid_ref.is_empty() {
             if let Some(u) = by_ref.get(uid_ref) {
@@ -4963,7 +5024,10 @@ async fn discover_msp_bootstrap(
     }
 
     let stash_lookup = if folder_uid.is_some() {
-        let _ = keeper.vault().sync().await;
+        if let Err(err) = keeper.vault().sync().await {
+        // Tolerate sync error to allow offline discovery from local cache.
+        eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
+    }
         read_bootstrap_stash_index(keeper, folder_uid).await.0
     } else {
         HashMap::new()
@@ -5225,7 +5289,10 @@ async fn apply_msp_bootstrap(
                     let (mc_keeper_opt, _mc_id) =
                         resolve_bootstrap_mc_keeper(keeper, doc, Some(&merged)).await?;
                     let mc_keeper = mc_keeper_opt.as_ref().unwrap_or(keeper);
-                    let _ = mc_keeper.enterprise().sync_data().await;
+                    if let Err(err) = mc_keeper.enterprise().sync_data().await {
+                        // Tolerate sync error
+                        eprintln!("warning: failed to sync mc_keeper enterprise data: {}", redact_str(&err.to_string()));
+                    }
 
                     let resolved_email = if !raw_email.is_empty() && raw_email.contains('@') {
                         Some(raw_email.clone())
@@ -6015,7 +6082,7 @@ async fn apply_integrations_events(
                                         "url_key".to_string(),
                                         Value::String(url_key.to_string()),
                                     );
-                                    let _ = write_marked_vault_row(
+                                    write_marked_vault_row(
                                         keeper,
                                         folder_uid,
                                         existing_sc_uid.as_deref(),
@@ -6025,7 +6092,7 @@ async fn apply_integrations_events(
                                         EVENTS_ROUTE_SIDECAR_RTYPE,
                                         &meta,
                                     )
-                                    .await;
+                                    .await?;
                                 }
                             }
                         }
@@ -6042,7 +6109,10 @@ async fn apply_integrations_events(
                                         .is_some_and(|u| u.eq_ignore_ascii_case(uref));
                                 if id_match || ref_match {
                                     if let Some(sc_uid) = non_empty_str(sc, "keeper_uid") {
-                                        let _ = delete_marked_vault_row(keeper, sc_uid).await;
+                                        if let Err(err) = delete_marked_vault_row(keeper, sc_uid).await {
+                                            // Tolerate delete failure
+                                            eprintln!("warning: failed to delete marked vault row: {}", redact_str(&err.to_string()));
+                                        }
                                     }
                                 }
                             }
@@ -6588,7 +6658,10 @@ async fn resolve_live_nhi_ksm_app(
     target: &str,
     explicit_ksm: bool,
 ) -> Result<Option<ApplicationDetail>, KmError> {
-    let _ = keeper.vault().sync().await;
+    if let Err(err) = keeper.vault().sync().await {
+        // Tolerate sync error to allow offline discovery from local cache.
+        eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
+    }
     match keeper.vault().applications().get(target).await {
         Ok(detail) => Ok(Some(detail)),
         Err(err)
@@ -6681,7 +6754,10 @@ async fn discover_nhi_agent(
     let sidecar_rows = if has_folder {
         read_marked_vault_rows(keeper, folder_uid, manifest_name, "nhi_agent").await?
     } else {
-        let _ = keeper.vault().sync().await;
+        if let Err(err) = keeper.vault().sync().await {
+        // Tolerate sync error to allow offline discovery from local cache.
+        eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
+    }
         Vec::new()
     };
 
@@ -6827,12 +6903,13 @@ async fn apply_nhi_agent(
                                 } else {
                                     existing.id.trim()
                                 };
-                                let _ = keeper
+                                keeper
                                     .vault()
                                     .applications()
                                     .clients()
                                     .remove(&app_uid, rm_id)
-                                    .await;
+                                    .await
+                                    .map_err(sdk_to_km_error)?;
                                 true
                             } else {
                                 resolved_short_id = existing.client_id_short.clone();
@@ -7019,7 +7096,10 @@ async fn apply_nhi_agent(
                                     .filter(|c| !c.is_empty() && !c.starts_with(NHI_CLIENT_PREFIX))
                             });
 
-                        let _ = keeper.vault().sync().await;
+                        if let Err(err) = keeper.vault().sync().await {
+        // Tolerate sync error to allow offline discovery from local cache.
+        eprintln!("warning: failed to sync vault before reading marked rows: {}", redact_str(&err.to_string()));
+    }
                         let mut removed_by_short = false;
                         if let Some(sid) = short_from_before {
                             match keeper

@@ -1031,10 +1031,13 @@ impl KprProvider {
                             .to_string();
                         if !dry_run {
                             if !rec_uid.is_empty() && !file_uid.is_empty() {
-                                let _ = self.keeper.vault().files().delete(&rec_uid, &file_uid).await;
+                                self.keeper.vault().files().delete(&rec_uid, &file_uid).await.map_err(sdk_to_km_error)?;
                             }
                             if !file_uid.is_empty() {
-                                let _ = self.keeper.vault().records().delete(&file_uid).await;
+                                if let Err(err) = self.keeper.vault().records().delete(&file_uid).await {
+        // Tolerate vault delete failure on orphaned attachment record.
+        eprintln!("warning: attachment record delete failed: {}", km_core::redact_str(&err.to_string()));
+    }
                                 deleted_attachment_uids.insert(file_uid.clone());
                             }
                             if let (Some(cp), Some(uref)) =
@@ -1299,12 +1302,12 @@ impl KprProvider {
                             == Some(dest_fld)
                             || existing_rec.folder_uids.iter().any(|u| u == dest_fld);
                         if !already_in_folder {
-                            let _ = self
-                                .keeper
+                            self.keeper
                                 .vault()
                                 .folders()
                                 .move_record(&keeper_uid, dest_fld)
-                                .await;
+                                .await
+                                .map_err(sdk_to_km_error)?;
                         }
                     }
 
@@ -2380,7 +2383,7 @@ impl KprProvider {
                             doc_apps_by_ref.get(leaf),
                             plan.allow_delete,
                         )
-                        .await;
+                        .await?;
                     } else {
                         reconcile_ksm_app_admins(
                             &self.keeper,
@@ -2390,7 +2393,7 @@ impl KprProvider {
                             None,
                             plan.allow_delete,
                         )
-                        .await;
+                        .await?;
                     }
                     if let Some(cp) = checkpoint.as_deref_mut() {
                         cp.record_applied(&ck_key);
@@ -2437,7 +2440,7 @@ impl KprProvider {
                             doc_app,
                             plan.allow_delete,
                         )
-                        .await;
+                        .await?;
                         if let Some(cp) = checkpoint.as_deref_mut() {
                             cp.record_applied(&ck_key);
                         }
@@ -2732,7 +2735,7 @@ impl KprProvider {
                                     doc_app,
                                     plan.allow_delete,
                                 )
-                                .await;
+                                .await?;
                             }
                         }
                     }
@@ -2780,7 +2783,10 @@ impl KprProvider {
     /// Summarize BreachWatch status across the Vault and (best-effort) enterprise report.
     /// Never includes plaintext passwords in returned JSON.
     pub async fn breach_watch_summary(&self) -> Result<Value, KmError> {
-        let _ = self.keeper.vault().sync().await;
+        if let Err(err) = self.keeper.vault().sync().await {
+            // Tolerate sync errors to allow breach watch summary caching to succeed offline.
+            eprintln!("warning: failed breach watch sync: {}", redact_str(&err.to_string()));
+        }
         let items = match self.keeper.breach_watch().list_status(StatusFilter::All).await {
             Ok(list) => list,
             Err(err)
@@ -3621,7 +3627,10 @@ impl KprProvider {
             .restore_batch(&refs)
             .await
             .map_err(sdk_to_km_error)?;
-        let _ = self.keeper.vault().sync().await;
+        if let Err(err) = self.keeper.vault().sync().await {
+            // Tolerate sync down failure to allow trash restore loop.
+            eprintln!("warning: failed trash restore sync: {}", redact_str(&err.to_string()));
+        }
         Ok(restored)
     }
 
@@ -3879,7 +3888,7 @@ impl KprProvider {
         let mut state_rx = notifications.subscribe_state();
         if !notifications.is_connected().await {
             if let Some(ref mut rx) = state_rx {
-                let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                if let Err(err) = tokio::time::timeout(Duration::from_secs(3), async {
                     loop {
                         if notifications.is_connected().await {
                             break;
@@ -3893,7 +3902,11 @@ impl KprProvider {
                         }
                     }
                 })
-                .await;
+                .await
+                {
+                    // Tolerate probe timeout.
+                    eprintln!("warning: push status probe timeout: {}", redact_str(&err.to_string()));
+                }
             }
         }
         drop(state_rx);
@@ -4714,12 +4727,16 @@ async fn reconcile_vault_attachments(
         };
 
         let action = if let Some(stale_same_name) = same_name {
-            let _ = keeper
+            keeper
                 .vault()
                 .files()
                 .delete(&item.record_kuid, &stale_same_name.uid)
-                .await;
-            let _ = keeper.vault().records().delete(&stale_same_name.uid).await;
+                .await
+                .map_err(sdk_to_km_error)?;
+            if let Err(err) = keeper.vault().records().delete(&stale_same_name.uid).await {
+                // Tolerate delete failure on orphaned attachment.
+                eprintln!("warning: failed to delete stale attachment {}: {}", stale_same_name.uid, redact_str(&err.to_string()));
+            }
             "update"
         } else {
             "create"
@@ -4757,7 +4774,10 @@ async fn reconcile_vault_attachments(
                     .delete(&rec_kuid, &f.uid)
                     .await
                     .map_err(sdk_to_km_error)?;
-                let _ = keeper.vault().records().delete(&f.uid).await;
+                if let Err(err) = keeper.vault().records().delete(&f.uid).await {
+                    // Tolerate delete failure on target attachment.
+                    eprintln!("warning: failed to delete matched attachment {}: {}", f.uid, redact_str(&err.to_string()));
+                }
                 let mut details = Map::new();
                 details.insert("dry_run".to_string(), Value::Bool(false));
                 details.insert("record_uid".to_string(), Value::String(rec_kuid.clone()));
@@ -4828,7 +4848,7 @@ async fn reconcile_ksm_app_admins(
     before: &Map<String, Value>,
     doc_app: Option<&Map<String, Value>>,
     allow_delete: bool,
-) {
+) -> Result<(), KmError> {
     let mut desired = BTreeSet::new();
     collect_ksm_admin_refs(after, &mut desired);
     if let Some(da) = doc_app {
@@ -4839,7 +4859,7 @@ async fn reconcile_ksm_app_admins(
     collect_ksm_admin_refs(before, &mut previous);
 
     if desired.is_empty() && previous.is_empty() {
-        return;
+        return Ok(());
     }
 
     // Resolve any non-email enterprise user references if needed.
@@ -4849,13 +4869,12 @@ async fn reconcile_ksm_app_admins(
         .any(|s| !s.contains('@'));
     let mut email_by_id: HashMap<String, String> = HashMap::new();
     if needs_ent_lookup {
-        if let Ok(users) = keeper.enterprise().users_api().list().await {
-            for u in users {
-                email_by_id.insert(
-                    u.enterprise_user_id.to_string(),
-                    u.username.trim().to_ascii_lowercase(),
-                );
-            }
+        let users = keeper.enterprise().users_api().list().await.map_err(sdk_to_km_error)?;
+        for u in users {
+            email_by_id.insert(
+                u.enterprise_user_id.to_string(),
+                u.username.trim().to_ascii_lowercase(),
+            );
         }
     }
     let resolve_email = |raw: &str| -> Option<String> {
@@ -4876,17 +4895,19 @@ async fn reconcile_ksm_app_admins(
         .collect();
 
     for email in &desired_emails {
-        let _ = keeper.vault().applications().grant(app_uid, email).await;
+        keeper.vault().applications().grant(app_uid, email).await.map_err(sdk_to_km_error)?;
     }
     if allow_delete || !previous_emails.is_empty() {
         for old_email in previous_emails.difference(&desired_emails) {
-            let _ = keeper
+            keeper
                 .vault()
                 .applications()
                 .revoke(app_uid, old_email)
-                .await;
+                .await
+                .map_err(sdk_to_km_error)?;
         }
     }
+    Ok(())
 }
 
 fn extract_marker_from_sdk_record(rec: &Record) -> Option<Map<String, Value>> {

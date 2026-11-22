@@ -2658,7 +2658,7 @@ async fn apply_integrations_identity(
                     .and_then(Value::as_str)
                     .unwrap_or(&change.title);
                 if change.kind == ChangeKind::Update {
-                    let _ = keeper.enterprise().api_keys().revoke(name).await;
+                    keeper.enterprise().api_keys().revoke(name).await.map_err(sdk_err)?;
                 }
                 let _ = keeper
                     .enterprise()
@@ -4468,7 +4468,7 @@ async fn apply_saas_rotation(
                     .filter(|s| !s.is_empty() && !s.contains(':'))
                 {
                     if clean_folder.is_some() {
-                        let _ = keeper.vault().records().delete(kuid).await;
+                        keeper.vault().records().delete(kuid).await.map_err(sdk_err)?;
                     }
                     outcomes.push(make_outcome(change, kuid, "delete", false, Some(extra)));
                 } else {
@@ -5633,7 +5633,7 @@ async fn apply_privileged_access_native(
                         "privileged_user",
                         Some(&now),
                     );
-                    let _ = keeper
+                    keeper
                         .vault()
                         .records()
                         .update(&kuid)
@@ -5644,7 +5644,8 @@ async fn apply_privileged_access_native(
                             Value::String(serialize_marker(&marker)),
                         )
                         .save()
-                        .await;
+                        .await
+                        .map_err(sdk_err)?;
                 }
                 outcomes.push(make_outcome(change, kuid, "update", false, None));
             }
@@ -5689,7 +5690,10 @@ async fn apply_privileged_access_native(
                     });
                 }
                 if let Some(ref ruid) = managed_rec_uid {
-                    let _ = keeper.vault().records().delete(ruid).await;
+                    if let Err(err) = keeper.vault().records().delete(ruid).await {
+                        // Tolerate delete failure on unlinked privileged access record.
+                        eprintln!("warning: artifact delete failed: {}", km_core::redact_str(&err.to_string()));
+                    }
                 }
                 outcomes.push(make_outcome(
                     change,
@@ -6530,7 +6534,10 @@ async fn apply_compliance_family(
         let artifact_uid = stable_uid(&format!("{family}:{}:{uid_ref}", plan.manifest_name));
 
         if change.kind == ChangeKind::Delete {
-            let _ = tokio::fs::remove_file(&file_path).await;
+            if let Err(err) = tokio::fs::remove_file(&file_path).await {
+                // Tolerate missing file when cleaning up policy artifacts.
+                eprintln!("warning: artifact file cleanup failed: {}", km_core::redact_str(&err.to_string()));
+            }
             remove_index_row(&mut controls, uid_ref);
             remove_index_row(&mut entries, uid_ref);
             remove_index_row(&mut frameworks, uid_ref);
@@ -7153,18 +7160,26 @@ async fn apply_ai_policy_native(
                 let mut resolved_uid = res_uid_opt
                     .or_else(|| cfg_uids.first().cloned())
                     .unwrap_or_else(|| fallback_id.to_string());
-                if folder_uid.is_some() {
-                    if let Ok(art_uid) = apply_single_artifact_change(
-                        keeper,
-                        folder_uid,
-                        &plan.manifest_name,
-                        change,
-                    )
-                    .await
-                    {
-                        if resolved_uid == fallback_id {
-                            resolved_uid = art_uid;
+                if let Some(fuid) = folder_uid {
+                    let mut art_ch = change.clone();
+                    if art_ch.kind == ChangeKind::Update {
+                        let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
+                        let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
+                        if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                            art_ch.keeper_uid = Some(rec.keeper_uid.clone());
+                        } else {
+                            art_ch.kind = ChangeKind::Create;
                         }
+                    }
+                    let art_uid = apply_single_artifact_change(
+                        keeper,
+                        Some(fuid),
+                        &plan.manifest_name,
+                        &art_ch,
+                    )
+                    .await?;
+                    if resolved_uid == fallback_id {
+                        resolved_uid = art_uid;
                     }
                 }
                 outcomes.push(make_outcome(
@@ -7188,7 +7203,7 @@ async fn apply_ai_policy_native(
                         .map_err(sdk_err)?;
                 }
                 for c_uid in &cfg_uids {
-                    let _ = keeper
+                    keeper
                         .pam()
                         .graph()
                         .set_config_allowed_settings_value(
@@ -7199,16 +7214,20 @@ async fn apply_ai_policy_native(
                                 ..Default::default()
                             },
                         )
-                        .await;
+                        .await
+                        .map_err(sdk_err)?;
                 }
-                if folder_uid.is_some() {
-                    let _ = apply_single_artifact_change(
-                        keeper,
-                        folder_uid,
-                        &plan.manifest_name,
-                        change,
-                    )
-                    .await;
+                if let Some(fuid) = folder_uid {
+                    let mut art_ch = change.clone();
+                    let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
+                    let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
+                    if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                        art_ch.keeper_uid = Some(rec.keeper_uid.clone());
+                        if let Err(err) = apply_single_artifact_change(keeper, Some(fuid), &plan.manifest_name, &art_ch).await {
+                            // Tolerate sidecar cleanup failure since actual target was disabled.
+                            eprintln!("warning: artifact delete failed: {}", km_core::redact_str(&err.to_string()));
+                        }
+                    }
                 }
                 outcomes.push(make_outcome(change, fallback_id, "delete", false, None));
             }
@@ -7398,19 +7417,21 @@ async fn apply_ai_token_native(
                     if let Some((old_app, old_cid)) =
                         change.keeper_uid.as_deref().and_then(|s| s.split_once(':'))
                     {
-                        let _ = keeper
+                        keeper
                             .vault()
                             .applications()
                             .clients()
                             .remove(old_app, old_cid)
-                            .await;
+                            .await
+                            .map_err(sdk_err)?;
                     } else {
-                        let _ = keeper
+                        keeper
                             .vault()
                             .applications()
                             .clients()
                             .remove(&app_ref, client_name)
-                            .await;
+                            .await
+                            .map_err(sdk_err)?;
                     }
                 }
 
@@ -7435,14 +7456,18 @@ async fn apply_ai_token_native(
                     .unwrap_or_else(|| added.name.clone());
                 let handle_uid = format!("{resolved_app_uid}:{short_id}");
 
-                if folder_uid.is_some() {
-                    let _ = apply_single_artifact_change(
-                        keeper,
-                        folder_uid,
-                        &plan.manifest_name,
-                        change,
-                    )
-                    .await;
+                if let Some(fuid) = folder_uid {
+                    let mut art_ch = change.clone();
+                    if art_ch.kind == ChangeKind::Update {
+                        let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
+                        let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
+                        if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                            art_ch.keeper_uid = Some(rec.keeper_uid.clone());
+                        } else {
+                            art_ch.kind = ChangeKind::Create;
+                        }
+                    }
+                    apply_single_artifact_change(keeper, Some(fuid), &plan.manifest_name, &art_ch).await?;
                 }
 
                 // Never emit the plaintext one-time KSM token in ApplyOutcome details (Rule 0).
@@ -7498,14 +7523,17 @@ async fn apply_ai_token_native(
                     .remove(&app_ref, &client_target)
                     .await
                     .map_err(sdk_err)?;
-                if folder_uid.is_some() {
-                    let _ = apply_single_artifact_change(
-                        keeper,
-                        folder_uid,
-                        &plan.manifest_name,
-                        change,
-                    )
-                    .await;
+                if let Some(fuid) = folder_uid {
+                    let mut art_ch = change.clone();
+                    let records = discover_scoped_artifact_records(keeper, Some(fuid), Some(&plan.manifest_name)).await?;
+                    let uref = art_ch.uid_ref.as_deref().unwrap_or(&art_ch.title);
+                    if let Some(rec) = records.iter().find(|r| r.resource_type == art_ch.resource_type && r.uid_ref == uref) {
+                        art_ch.keeper_uid = Some(rec.keeper_uid.clone());
+                        if let Err(err) = apply_single_artifact_change(keeper, Some(fuid), &plan.manifest_name, &art_ch).await {
+                            // Tolerate sidecar cleanup failure since actual AI token was deleted.
+                            eprintln!("warning: artifact delete failed: {}", km_core::redact_str(&err.to_string()));
+                        }
+                    }
                 }
                 outcomes.push(make_outcome(change, fallback_id, "delete", false, None));
             }

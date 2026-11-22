@@ -546,6 +546,70 @@ async fn apply_policy_artifact_change(
     }
 }
 
+async fn sync_pam_artifact_sidecar(
+    keeper: &Keeper,
+    fuid: &str,
+    records: &[Record],
+    manifest_name: &str,
+    ch: &Change,
+    resource_type_override: Option<&str>,
+    title_override: Option<String>,
+    after_override: Option<Map<String, Value>>,
+) -> Result<(), KmError> {
+    let rtype = resource_type_override.unwrap_or(&ch.resource_type);
+    let uref = ch.uid_ref.as_deref().unwrap_or(&ch.title);
+    let existing_sc_uid = records.iter().find_map(|rec| {
+        if !record_in_folder(rec, Some(fuid)) {
+            return None;
+        }
+        let m = extract_marker(rec)?;
+        if m.get("resource_type").and_then(Value::as_str) != Some(rtype) {
+            return None;
+        }
+        (non_empty_str(m.get("uid_ref")) == Some(uref)).then(|| rec.uid.clone())
+    });
+    match ch.kind {
+        ChangeKind::Create | ChangeKind::Update => {
+            let kind = if existing_sc_uid.is_some() {
+                ChangeKind::Update
+            } else {
+                ChangeKind::Create
+            };
+            let mut sc_ch = Change::new(
+                kind,
+                ch.uid_ref.clone(),
+                rtype,
+                title_override.unwrap_or_else(|| ch.title.clone()),
+            );
+            sc_ch.keeper_uid = existing_sc_uid;
+            sc_ch.after = after_override.unwrap_or_else(|| ch.after.clone());
+            apply_policy_artifact_change(keeper, fuid, manifest_name, &sc_ch, false).await?;
+        }
+        ChangeKind::Delete => {
+            if let Some(sc_uid) = existing_sc_uid {
+                let mut sc_ch = Change::new(
+                    ChangeKind::Delete,
+                    ch.uid_ref.clone(),
+                    rtype,
+                    ch.title.clone(),
+                );
+                sc_ch.keeper_uid = Some(sc_uid);
+                if let Err(err) =
+                    apply_policy_artifact_change(keeper, fuid, manifest_name, &sc_ch, false).await
+                {
+                    // Tolerate optional sidecar cleanup failure after primary PAM tunnel settings were cleared.
+                    eprintln!(
+                        "warning: failed to remove PAM policy sidecar '{}': {}",
+                        uref,
+                        redact_str(&err.to_string())
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
 async fn apply_policy_artifacts_plan(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -1210,50 +1274,44 @@ async fn unlink_pam_before_delete(
                 .and_then(Value::as_str)
                 .and_then(pam_resource_enum)
                 .unwrap_or(PamResourceType::Machine);
-            let _ = keeper
-                .pam()
-                .graph()
-                .unlink_user_from_resource(uid, &res_uid, parent_rt, &cfg_uid)
-                .await;
+            if let Err(err) = keeper.pam().graph().unlink_user_from_resource(uid, &res_uid, parent_rt, &cfg_uid).await {
+        // Tolerate pre-delete unlink failure.
+        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
+    }
         }
-        let _ = keeper
-            .pam()
-            .graph()
-            .unlink_user_from_config(uid, &cfg_uid)
-            .await;
+        if let Err(err) = keeper.pam().graph().unlink_user_from_config(uid, &cfg_uid).await {
+        // Tolerate pre-delete unlink failure.
+        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
+    }
     } else {
         if let Some(dir_uid) = resolve_uid_from_map(before, "domain_directory_uid_ref", uid_map)
             .or_else(|| resolve_uid_from_map(before, "pam_directory_uid_ref", uid_map))
         {
-            let _ = keeper
-                .pam()
-                .graph()
-                .unlink_resource_from_directory(uid, res_enum, &dir_uid, &cfg_uid)
-                .await;
+            if let Err(err) = keeper.pam().graph().unlink_resource_from_directory(uid, res_enum, &dir_uid, &cfg_uid).await {
+        // Tolerate pre-delete unlink failure.
+        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
+    }
         }
         if let Some(admin_uid) =
             resolve_uid_from_map(before, "administrative_credentials_uid_ref", uid_map)
                 .or_else(|| resolve_uid_from_map(before, "admin_credential_uid_ref", uid_map))
         {
-            let _ = keeper
-                .pam()
-                .graph()
-                .unlink_user_from_resource(&admin_uid, uid, res_enum, &cfg_uid)
-                .await;
+            if let Err(err) = keeper.pam().graph().unlink_user_from_resource(&admin_uid, uid, res_enum, &cfg_uid).await {
+        // Tolerate pre-delete unlink failure.
+        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
+    }
         }
         if let Some(launch_uid) = resolve_uid_from_map(before, "launch_credentials_uid_ref", uid_map)
         {
-            let _ = keeper
-                .pam()
-                .graph()
-                .unlink_user_from_resource(&launch_uid, uid, res_enum, &cfg_uid)
-                .await;
+            if let Err(err) = keeper.pam().graph().unlink_user_from_resource(&launch_uid, uid, res_enum, &cfg_uid).await {
+        // Tolerate pre-delete unlink failure.
+        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
+    }
         }
-        let _ = keeper
-            .pam()
-            .graph()
-            .unlink_resource_from_config(uid, res_enum, &cfg_uid)
-            .await;
+        if let Err(err) = keeper.pam().graph().unlink_resource_from_config(uid, res_enum, &cfg_uid).await {
+        // Tolerate pre-delete unlink failure.
+        eprintln!("warning: pre-delete unlink failed: {}", km_core::redact_str(&err.to_string()));
+    }
     }
 }
 
@@ -1493,17 +1551,7 @@ async fn reconcile_pam_links_and_settings(
             match build_keeper_ai_settings_from_map(am) {
                 Some(Some(ai_cfg)) => {
                     if let Some(c_uid) = cfg_uid.as_deref() {
-                        let _ = keeper
-                            .pam()
-                            .graph()
-                            .set_config_allowed_settings_value(
-                                c_uid,
-                                &PamAllowedSettings {
-                                    ai_enabled: Some(true),
-                                    ..Default::default()
-                                },
-                            )
-                            .await;
+                        keeper.pam().graph().set_config_allowed_settings_value(c_uid, &PamAllowedSettings { ai_enabled: Some(true), ..Default::default() }).await.map_err(sdk_err)?;
                     }
                     sb = sb.keeper_ai(ai_cfg);
                     staged = true;
@@ -1786,9 +1834,7 @@ async fn apply_pam_environment(
                         format!("km-gateway-marker:{uref}"),
                     );
                     m_ch.after = m_payload;
-                    let _ =
-                        apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false)
-                            .await;
+                    apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false).await?;
                 }
                 uid_map.insert(uref.to_string(), res.gateway_uid.clone());
                 outcomes.push(make_outcome(&ch, res.gateway_uid, "create", false));
@@ -1853,9 +1899,7 @@ async fn apply_pam_environment(
                     );
                     m_ch.keeper_uid = existing_marker_uid;
                     m_ch.after = m_payload;
-                    let _ =
-                        apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false)
-                            .await;
+                    apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &m_ch, false).await?;
                 }
                 outcomes.push(make_outcome(&ch, kuid, "update", false));
             }
@@ -2683,11 +2727,7 @@ async fn apply_pam_extended(
                     if let Some((old_c, old_r)) =
                         ch.keeper_uid.as_deref().and_then(|s| s.split_once(':'))
                     {
-                        let _ = keeper
-                            .pam()
-                            .discoveries()
-                            .rule_remove(old_c, Some(old_r), false)
-                            .await;
+                        keeper.pam().discoveries().rule_remove(old_c, Some(old_r), false).await.map_err(sdk_err)?;
                     }
                 }
                 let mut merged = ch.before.clone();
@@ -2703,17 +2743,20 @@ async fn apply_pam_extended(
                 let dag_key = format!("{c_uid}:{rule_id}");
                 if let Some(fuid) = folder_uid.filter(|s| !s.is_empty()) {
                     let mut art_ch = ch.clone();
-                    art_ch.kind = ChangeKind::Create;
                     merged.insert("dag_rule_key".to_string(), Value::String(dag_key.clone()));
                     art_ch.after = merged;
-                    let _ = apply_policy_artifact_change(
+                    let snap = sync_vault_snapshot(keeper, Some(fuid)).await?;
+                    sync_pam_artifact_sidecar(
                         keeper,
                         fuid,
+                        &snap.records,
                         &plan.manifest_name,
                         &art_ch,
-                        false,
+                        None,
+                        None,
+                        Some(art_ch.after.clone()),
                     )
-                    .await;
+                    .await?;
                 }
                 let act = if ch.kind == ChangeKind::Create {
                     "create"
@@ -2870,14 +2913,17 @@ async fn apply_pam_connection_profile(
                             .map_err(sdk_err)?;
                     }
                     if let Some(fuid) = folder_uid.filter(|s| !s.is_empty()) {
-                        let _ = apply_policy_artifact_change(
+                        sync_pam_artifact_sidecar(
                             keeper,
                             fuid,
+                            &snap.records,
                             &plan.manifest_name,
                             &ch,
-                            false,
+                            None,
+                            None,
+                            None,
                         )
-                        .await;
+                        .await?;
                     }
                     outcomes.push(make_outcome(&ch, rec_uid, act, false));
                 } else {
@@ -3050,9 +3096,17 @@ async fn apply_keeper_tunnel(
                 }
                 sb.apply().await.map_err(sdk_err)?;
                 if let Some(fuid) = folder_uid.filter(|s| !s.is_empty()) {
-                    let _ =
-                        apply_policy_artifact_change(keeper, fuid, &plan.manifest_name, &ch, false)
-                            .await;
+                    sync_pam_artifact_sidecar(
+                        keeper,
+                        fuid,
+                        &snap.records,
+                        &plan.manifest_name,
+                        &ch,
+                        None,
+                        None,
+                        None,
+                    )
+                    .await?;
                 }
                 let act = match ch.kind {
                     ChangeKind::Create => "create",
@@ -3107,12 +3161,13 @@ async fn apply_db_access_policy(
                         allow_keeper_db_proxy: Some(proxy_en),
                         ..Default::default()
                     };
-                    let _ = keeper
+                    keeper
                         .pam()
                         .settings(&db_uid)
                         .port_forward(pfs)
                         .apply()
-                        .await;
+                        .await
+                        .map_err(sdk_err)?;
                 }
             }
         }
@@ -3696,21 +3751,17 @@ async fn apply_rotation_policy(
                     .map_err(sdk_err)?;
 
                 if let Some(fuid) = folder_uid.filter(|s| !s.is_empty()) {
-                    let mut meta_ch = Change::new(
-                        ChangeKind::Create,
-                        Some(uref.to_string()),
-                        "rotation_policy_meta",
-                        format!("km-rotation-policy:{uref}"),
-                    );
-                    meta_ch.after = ch.after.clone();
-                    let _ = apply_policy_artifact_change(
+                    sync_pam_artifact_sidecar(
                         keeper,
                         fuid,
+                        &snap.records,
                         &plan.manifest_name,
-                        &meta_ch,
-                        false,
+                        &ch,
+                        Some("rotation_policy_meta"),
+                        Some(format!("km-rotation-policy:{uref}")),
+                        None,
                     )
-                    .await;
+                    .await?;
                 }
                 let act = if ch.kind == ChangeKind::Create {
                     "create"

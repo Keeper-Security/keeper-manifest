@@ -1718,11 +1718,12 @@ async fn apply_keeper_drive(
                                                     if local_len == Some(ef.size) {
                                                         already_uploaded = true;
                                                     } else {
-                                                        let _ = keeper
+                                                        keeper
                                                             .vault()
                                                             .files()
                                                             .delete(&record_uid, &ef.uid)
-                                                            .await;
+                                                            .await
+                                                            .map_err(sdk_to_km_error)?;
                                                     }
                                                 }
                                             }
@@ -2557,7 +2558,7 @@ async fn apply_mcp_secrets_binding(
                             (&old_agent_uid, &minted_agent_uid)
                         {
                             if old_uid != new_uid {
-                                let _ = keeper.mcp().agent_revoke(old_uid).await;
+                                keeper.mcp().agent_revoke(old_uid).await.map_err(sdk_to_km_error)?;
                             }
                         }
                     }
@@ -2580,7 +2581,7 @@ async fn apply_mcp_secrets_binding(
                         )
                         .await?;
                         if let Some(ref auid) = minted_agent_uid {
-                            let _ = keeper
+                            keeper
                                 .vault()
                                 .records()
                                 .update(&rec_uid)
@@ -2590,7 +2591,8 @@ async fn apply_mcp_secrets_binding(
                                     Value::String(auid.clone()),
                                 )
                                 .save()
-                                .await;
+                                .await
+                                .map_err(sdk_to_km_error)?;
                         }
                         rec_uid
                     } else {
@@ -2606,7 +2608,7 @@ async fn apply_mcp_secrets_binding(
                         for cf in &rec.custom_fields {
                             if cf.label == MCP_AGENT_UID_FIELD {
                                 if let Some(auid) = cf.first_value_str() {
-                                    let _ = keeper.mcp().agent_revoke(auid).await;
+                                    keeper.mcp().agent_revoke(auid).await.map_err(sdk_to_km_error)?;
                                 }
                             }
                         }
@@ -2617,7 +2619,7 @@ async fn apply_mcp_secrets_binding(
                             .await
                             .map_err(sdk_to_km_error)?;
                     } else {
-                        let _ = keeper.mcp().agent_revoke(&kuid).await;
+                        keeper.mcp().agent_revoke(&kuid).await.map_err(sdk_to_km_error)?;
                     }
                 }
                 outcomes.push(make_outcome(&change, kuid, "delete", dry_run));
