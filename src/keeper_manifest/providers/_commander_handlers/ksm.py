@@ -321,31 +321,11 @@ class KsmHandler:
         return state
 
     def _ksm_desired_indexes(self) -> dict[str, Any]:
-        """Index desired KSM rows so live readback can match by app/client name."""
-        source = self._get_manifest_source() or {}
-        if hasattr(source, "model_dump"):
-            source = source.model_dump(mode="python", exclude_none=True, by_alias=True)
-        if not isinstance(source, Mapping):
-            source = {}
+        from keeper_manifest.providers._commander_handlers._ksm_helpers import (
+            _build_ksm_desired_indexes,
+        )
 
-        apps_by_name: dict[str, str] = {}
-        desired_clients: dict[tuple[str, str], dict[str, Any]] = {}
-        for item in source.get("apps") or []:
-            if not isinstance(item, Mapping):
-                continue
-            uid_ref = str(item.get("uid_ref") or "").strip()
-            name = str(item.get("name") or "").strip()
-            if uid_ref and name:
-                apps_by_name[name.casefold()] = uid_ref
-        for item in source.get("clients") or []:
-            if not isinstance(item, Mapping):
-                continue
-            uid_ref = str(item.get("uid_ref") or "").strip()
-            app_uid_ref = str(item.get("app_uid_ref") or "").strip()
-            name = str(item.get("name") or item.get("client_name") or "").strip()
-            if uid_ref and app_uid_ref and name:
-                desired_clients[(app_uid_ref, name.casefold())] = dict(item)
-        return {"apps_by_name": apps_by_name, "clients": desired_clients}
+        return _build_ksm_desired_indexes(self._get_manifest_source())
 
     def _ksm_uid_ref_for_live_app(
         self,
@@ -355,22 +335,18 @@ class KsmHandler:
         marker: Mapping[str, Any],
         desired: Mapping[str, Any],
     ) -> str:
-        marker_uid_ref = str(marker.get("uid_ref") or "").strip()
-        marker_manifest = marker.get("manifest")
-        marker_type = marker.get("resource_type")
-        manifest_name = self._get_manifest_name()
-        if (
-            marker_uid_ref
-            and marker_type == _KSM_APP_RESOURCE_TYPE
-            and (not manifest_name or marker_manifest in (None, manifest_name))
-        ):
-            return marker_uid_ref
-        apps_by_name = desired.get("apps_by_name")
-        if isinstance(apps_by_name, Mapping) and app_name:
-            desired_uid_ref = apps_by_name.get(app_name.casefold())
-            if desired_uid_ref:
-                return str(desired_uid_ref)
-        return app_uid
+        from keeper_manifest.providers._commander_handlers._ksm_helpers import (
+            _resolve_ksm_uid_ref_for_live_app,
+        )
+
+        return _resolve_ksm_uid_ref_for_live_app(
+            app_uid=app_uid,
+            app_name=app_name,
+            marker=marker,
+            desired=desired,
+            manifest_name=self._get_manifest_name(),
+            app_resource_type=_KSM_APP_RESOURCE_TYPE,
+        )
 
     def ksm_app_detail(self, app_uid: str) -> dict[str, Any]:
         """Best-effort ``secrets-manager app get`` JSON readback.

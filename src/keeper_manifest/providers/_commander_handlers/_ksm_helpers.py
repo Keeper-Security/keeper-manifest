@@ -783,3 +783,57 @@ def _ksm_invoke_in_process_mutation(
             reason=f"{failure_prefix}: {type(exc).__name__}: {exc}",
             next_action=failure_next_action,
         ) from exc
+
+
+def _build_ksm_desired_indexes(source: Any) -> dict[str, Any]:
+    """Index desired KSM rows so live readback can match by app/client name."""
+    raw = source or {}
+    if hasattr(raw, "model_dump"):
+        raw = raw.model_dump(mode="python", exclude_none=True, by_alias=True)
+    if not isinstance(raw, Mapping):
+        raw = {}
+
+    apps_by_name: dict[str, str] = {}
+    desired_clients: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in raw.get("apps") or []:
+        if not isinstance(item, Mapping):
+            continue
+        uid_ref = str(item.get("uid_ref") or "").strip()
+        name = str(item.get("name") or "").strip()
+        if uid_ref and name:
+            apps_by_name[name.casefold()] = uid_ref
+    for item in raw.get("clients") or []:
+        if not isinstance(item, Mapping):
+            continue
+        uid_ref = str(item.get("uid_ref") or "").strip()
+        app_uid_ref = str(item.get("app_uid_ref") or "").strip()
+        name = str(item.get("name") or item.get("client_name") or "").strip()
+        if uid_ref and app_uid_ref and name:
+            desired_clients[(app_uid_ref, name.casefold())] = dict(item)
+    return {"apps_by_name": apps_by_name, "clients": desired_clients}
+
+
+def _resolve_ksm_uid_ref_for_live_app(
+    *,
+    app_uid: str,
+    app_name: str,
+    marker: Mapping[str, Any],
+    desired: Mapping[str, Any],
+    manifest_name: str | None,
+    app_resource_type: str,
+) -> str:
+    marker_uid_ref = str(marker.get("uid_ref") or "").strip()
+    marker_manifest = marker.get("manifest")
+    marker_type = marker.get("resource_type")
+    if (
+        marker_uid_ref
+        and marker_type == app_resource_type
+        and (not manifest_name or marker_manifest in (None, manifest_name))
+    ):
+        return marker_uid_ref
+    apps_by_name = desired.get("apps_by_name")
+    if isinstance(apps_by_name, Mapping) and app_name:
+        desired_uid_ref = apps_by_name.get(app_name.casefold())
+        if desired_uid_ref:
+            return str(desired_uid_ref)
+    return app_uid
