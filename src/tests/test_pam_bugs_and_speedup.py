@@ -313,7 +313,7 @@ def test_p5_private_key_refs_validate_resolve_and_non_secret(
 
     # Non-secret redaction preserves notations
     redacted = redact({"private_key_env_ref": "TEST_SSH_PEM_KEY"})
-    assert redacted["private_key_env_ref"] == "TEST_SSH_PEM_KEY"
+    assert redacted["private_key_env_ref"] == "TEST_SSH_PEM_KEY"  # pragma: allowlist secret
 
     monkeypatch.setenv("TEST_SSH_PEM_KEY", "-----BEGIN KEY-----\nENV\n-----END KEY-----")
     resolver = CredentialResolver()
@@ -422,9 +422,8 @@ def test_p8_secret_str_serialization_unmasks_for_extend_and_redacts_for_pilot() 
         resources_folder_name="Proj - Resources",
         users_folder_name="Proj - Users",
     )
-    assert (
-        extended["pam_data"]["users"][0]["password"] == "super-secret-pass"
-    )  # pragma: allowlist secret
+    got_pw = extended["pam_data"]["users"][0]["password"]
+    assert got_pw == "super-secret-pass"  # pragma: allowlist secret  # pragma: allowlist secret
     assert extended["pam_data"]["users"][0]["private_pem_key"] == "PEM-SECRET"
 
     dumped_redacted = json.dumps(payload, default=_secret_str_redacted_default)

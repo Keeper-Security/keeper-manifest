@@ -347,18 +347,18 @@ def test_py17_redact_preserves_booleans_policy_keys_and_counters() -> None:
         "allow_something_else": "false",
         "minimum_master_password_length": 16,
         "tokens_created": 0,
-        "secret_flag": "true",
+        "secret_flag": "true",  # pragma: allowlist secret
         "token_enabled": "false",
         "real_secret": "supersecretvalue123",  # pragma: allowlist secret
         "password": "hunter2password",  # pragma: allowlist secret
     }
     redacted = redact(payload)
     assert redacted["allow_rotate_credentials"] is True
-    assert redacted["allow_secrets_manager"] == "true"
+    assert redacted["allow_secrets_manager"] == "true"  # pragma: allowlist secret
     assert redacted["allow_something_else"] == "false"
     assert redacted["minimum_master_password_length"] == 16
     assert redacted["tokens_created"] == 0
-    assert redacted["secret_flag"] == "true"
+    assert redacted["secret_flag"] == "true"  # pragma: allowlist secret
     assert redacted["token_enabled"] == "false"
     assert redacted["real_secret"] == REDACTED
     assert redacted["password"] == REDACTED
@@ -369,7 +369,7 @@ def test_py17_redact_preserves_booleans_policy_keys_and_counters() -> None:
             "allow_secrets_manager": True,
             "minimum_master_password_length": 16,
             "tokens_created": 0,
-            "secret": "true",
+            "secret": "true",  # pragma: allowlist secret
             "token": "false",
         }
     )

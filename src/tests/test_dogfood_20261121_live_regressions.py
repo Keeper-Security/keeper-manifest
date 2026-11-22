@@ -308,7 +308,7 @@ def test_role_enforcement_string_bool_converges_to_zero_drift() -> None:
 
     before, after = _role_enforcement_delta(
         {
-            "allow_secrets_manager": "true",
+            "allow_secrets_manager": "true",  # pragma: allowlist secret
             "require_two_factor": "false",
         },  # pragma: allowlist secret
         {"allow_secrets_manager": True, "require_two_factor": False},
@@ -320,7 +320,7 @@ def test_role_enforcement_string_bool_converges_to_zero_drift() -> None:
         {"allow_secrets_manager": "false"},  # pragma: allowlist secret
         {"allow_secrets_manager": True},
     )
-    assert before2 == {"allow_secrets_manager": "false"}
+    assert before2 == {"allow_secrets_manager": "false"}  # pragma: allowlist secret
     assert after2 == {"allow_secrets_manager": True}
 
 
