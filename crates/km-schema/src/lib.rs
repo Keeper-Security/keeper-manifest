@@ -746,6 +746,19 @@ pub fn validate_manifest_document(doc: &Value) -> Result<String, KmError> {
         });
     }
 
+    if family == PAM_FAMILY {
+        if let Some(arr) = doc.get("projects").and_then(Value::as_array) {
+            if !arr.is_empty() {
+                return Err(KmError::Schema {
+                    reason: "manifest declares preview keys the current SDK does not implement: top-level projects[]".to_string(),
+                    next_action: Some(
+                        "remove top-level projects[] or move resources to top-level pam_configurations[] / machines[] / databases[] / users[]".to_string(),
+                    ),
+                });
+            }
+        }
+    }
+
     let mut check_doc = if family == PAM_FAMILY {
         strip_pam_model_only_extensions(doc)
     } else {
