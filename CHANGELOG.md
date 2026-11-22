@@ -5,6 +5,13 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.0...keeper-manifest-v0.4.1) (2026-11-22)
+
+
+### Bug Fixes
+
+* **dogfood:** PAM batch speedup, live MSP target_mc/enterprise/vault/sharing/KSM/TF fixes, and 62-schema parity ([#21](https://github.com/Keeper-Security/keeper-manifest/issues/21)) ([38ca92e](https://github.com/Keeper-Security/keeper-manifest/commit/38ca92eb52094a6a0591c973fe30f2ef5343c5fa))
+
 ## [0.4.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.3.0...keeper-manifest-v0.4.0) (2026-11-21)
 
 
