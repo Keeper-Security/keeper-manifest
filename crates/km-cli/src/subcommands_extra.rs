@@ -3401,19 +3401,38 @@ pub async fn cmd_report(
                 } else {
                     base_kpr
                 };
-                let recs: Vec<LiveRecord> = match eff_kpr.discover_vault_records().await {
-                    Ok(r) => r.into_iter().filter(|r| !is_internal_km_sidecar(r)).collect(),
-                    Err(e) => return emit_err(&e),
+                let needs_vault = report_name != "msp-license";
+                let needs_ksm = !matches!(
+                    report_name,
+                    "msp-license"
+                        | "role-report"
+                        | "external-roles"
+                        | "team-report"
+                        | "team-roles"
+                        | "admin-audit"
+                        | "action"
+                );
+                let recs: Vec<LiveRecord> = if needs_vault {
+                    match eff_kpr.discover_vault_records().await {
+                        Ok(r) => r.into_iter().filter(|r| !is_internal_km_sidecar(r)).collect(),
+                        Err(e) => return emit_err(&e),
+                    }
+                } else {
+                    Vec::new()
                 };
-                let ksm = if let Ok(empty_ksm) =
-                    KsmManifestV1::from_document(&json!({ "schema": KSM_FAMILY }))
-                {
-                    eff_kpr
-                        .discover_ksm_state(&empty_ksm, "report")
-                        .await
-                        .ok()
-                        .and_then(|m| serde_json::to_value(m).ok())
-                        .unwrap_or_else(|| json!({}))
+                let ksm = if needs_ksm {
+                    if let Ok(empty_ksm) =
+                        KsmManifestV1::from_document(&json!({ "schema": KSM_FAMILY }))
+                    {
+                        eff_kpr
+                            .discover_ksm_state(&empty_ksm, "report")
+                            .await
+                            .ok()
+                            .and_then(|m| serde_json::to_value(m).ok())
+                            .unwrap_or_else(|| json!({}))
+                    } else {
+                        json!({})
+                    }
                 } else {
                     json!({})
                 };
@@ -3476,28 +3495,49 @@ pub async fn cmd_report(
         }
     }
 
-    let stale = staleness_report(&live, opts.stale_days);
-    let rot = rotation_coverage_report(&live, &docs);
-    let nhi = nhi_audit(&live, &ksm_state, &docs);
+    let is_msp_only = report_name == "msp-license";
+    let (stale, rot, nhi) = if is_msp_only {
+        (json!({}), json!({}), json!({}))
+    } else {
+        (
+            staleness_report(&live, opts.stale_days),
+            rotation_coverage_report(&live, &docs),
+            nhi_audit(&live, &ksm_state, &docs),
+        )
+    };
     let managed_count = live.iter().filter(|r| r.marker.is_some()).count();
 
-    let mut base_summary = json!({
-        "report": report_name,
-        "provider": provider,
-        "generated_at": utc_timestamp(),
-        "total_records": live.len(),
-        "managed_records": managed_count,
-        "unmanaged_records": live.len().saturating_sub(managed_count),
-        "staleness": stale,
-        "rotation_coverage": rot,
-        "nhi_summary": nhi,
-        "filters": {
-            "nodes": opts.node,
-            "target_mc": opts.target_mc,
-            "days": opts.days,
-            "sanitize_uids": opts.sanitize_uids,
-        }
-    });
+    let mut base_summary = if is_msp_only {
+        json!({
+            "report": report_name,
+            "provider": provider,
+            "generated_at": utc_timestamp(),
+            "filters": {
+                "nodes": opts.node,
+                "target_mc": opts.target_mc,
+                "days": opts.days,
+                "sanitize_uids": opts.sanitize_uids,
+            }
+        })
+    } else {
+        json!({
+            "report": report_name,
+            "provider": provider,
+            "generated_at": utc_timestamp(),
+            "total_records": live.len(),
+            "managed_records": managed_count,
+            "unmanaged_records": live.len().saturating_sub(managed_count),
+            "staleness": stale,
+            "rotation_coverage": rot,
+            "nhi_summary": nhi,
+            "filters": {
+                "nodes": opts.node,
+                "target_mc": opts.target_mc,
+                "days": opts.days,
+                "sanitize_uids": opts.sanitize_uids,
+            }
+        })
+    };
     if let Some(smap) = base_summary.as_object_mut() {
         enrich_report_domain_section(
             report_name,

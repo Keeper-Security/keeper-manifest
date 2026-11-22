@@ -1572,7 +1572,11 @@ async fn cmd_plan(
             }
         }
         (_, "json") => {
-            let val = bundle.plan.to_json_value(explain);
+            let mut val = bundle.plan.to_json_value(explain);
+            if let Some(obj) = val.as_object_mut() {
+                obj.entry("schema".to_string())
+                    .or_insert_with(|| Value::String(bundle.family.clone()));
+            }
             println!(
                 "{}",
                 serde_json::to_string_pretty(&val).unwrap_or_default()
@@ -2129,6 +2133,7 @@ async fn cmd_apply(
             let mut refreshed_live = live_state.as_object().cloned().unwrap_or_default();
             let mut all_outcomes = Vec::new();
             let mut exec_err: Option<KmError> = None;
+            let mut applied_prior_context = false;
             for ctx_val in &ordered_ctxs {
                 let ctx_name = ctx_val
                     .get("name")
@@ -2142,6 +2147,10 @@ async fn cmd_apply(
                         break;
                     }
                 };
+                let has_depends_on = ctx_val
+                    .get("depends_on")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
                 let Some((_, planned_sub_plan)) = sub_plans.iter().find(|(n, _)| n == ctx_name) else {
                     continue;
                 };
@@ -2153,15 +2162,21 @@ async fn cmd_apply(
                 };
                 let mut eff_ctx_kpr = stored_kpr.clone();
                 let mut eff_sub_plan = planned_sub_plan.clone();
-                if deferred_mc_contexts.contains(ctx_name) {
-                    let _ = eff_ctx_kpr.keeper().enterprise().sync_data().await;
-                    if let Some(outer_mc) = ctx_val.get("target_mc").filter(|v| !v.is_null()) {
-                        if sub_doc.get("target_mc").is_none_or(Value::is_null) {
-                            match eff_ctx_kpr.with_target_mc(outer_mc).await {
-                                Ok(switched) => eff_ctx_kpr = switched,
-                                Err(e) => {
-                                    exec_err = Some(e);
-                                    break;
+                let is_deferred = deferred_mc_contexts.contains(ctx_name);
+                // RS-07: Re-discover and re-plan downstream envelope contexts (not only deferred
+                // MCs) right before applying so objects created by `depends_on` predecessors are
+                // seen as existing rather than re-created.
+                if is_deferred || has_depends_on || applied_prior_context {
+                    if is_deferred {
+                        let _ = eff_ctx_kpr.keeper().enterprise().sync_data().await;
+                        if let Some(outer_mc) = ctx_val.get("target_mc").filter(|v| !v.is_null()) {
+                            if sub_doc.get("target_mc").is_none_or(Value::is_null) {
+                                match eff_ctx_kpr.with_target_mc(outer_mc).await {
+                                    Ok(switched) => eff_ctx_kpr = switched,
+                                    Err(e) => {
+                                        exec_err = Some(e);
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2204,6 +2219,12 @@ async fn cmd_apply(
                     .await
                 {
                     Ok(mut sub_outs) => {
+                        if sub_outs
+                            .iter()
+                            .any(|o| matches!(o.action.as_str(), "create" | "update" | "delete"))
+                        {
+                            applied_prior_context = true;
+                        }
                         for o in &mut sub_outs {
                             o.details
                                 .insert("context".to_string(), Value::String(ctx_name.to_string()));

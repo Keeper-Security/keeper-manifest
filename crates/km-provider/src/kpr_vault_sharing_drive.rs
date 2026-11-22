@@ -280,9 +280,7 @@ impl SidecarState {
         title: &str,
         manifest_name: &str,
     ) -> Result<(), KmError> {
-        let Some(target_folder) = folder_uid.filter(|s| !s.trim().is_empty()) else {
-            return Ok(());
-        };
+        let target_folder = folder_uid.map(str::trim).filter(|s| !s.is_empty());
         let notes = serde_json::to_string(&json!({ "entries": self.entries }))
             .unwrap_or_else(|_| "{\"entries\":{}}".to_string());
         let marker = encode_marker(title, manifest_name, "km_sidecar_index", None);
@@ -309,18 +307,18 @@ impl SidecarState {
             }
         } else if !self.entries.is_empty() {
             let rtype = commander_vault_record_type("general");
-            keeper
+            let mut rb = keeper
                 .vault()
                 .records()
                 .create()
                 .title(title)
                 .record_type(&rtype)
-                .folder(target_folder)
                 .notes(&notes)
-                .set_custom_field_value("text", MARKER_FIELD_LABEL, marker_str)
-                .save()
-                .await
-                .map_err(sdk_to_km_error)?;
+                .set_custom_field_value("text", MARKER_FIELD_LABEL, marker_str);
+            if let Some(tf) = target_folder {
+                rb = rb.folder(tf);
+            }
+            rb.save().await.map_err(sdk_to_km_error)?;
         }
         Ok(())
     }
@@ -359,6 +357,22 @@ fn leaf_folder_name(path_or_name: &str) -> String {
         .filter(|s| !s.is_empty())
         .unwrap_or(path_or_name.trim())
         .to_string()
+}
+
+fn normalize_sharing_path(path_or_name: &str) -> String {
+    let trimmed = path_or_name.trim().trim_matches('/');
+    format!("/{}", trimmed.to_ascii_lowercase())
+}
+
+fn parent_sharing_path(path_or_name: &str) -> Option<String> {
+    let trimmed = path_or_name.trim().trim_matches('/');
+    let (parent, _) = trimmed.rsplit_once('/')?;
+    let parent = parent.trim().trim_matches('/');
+    if parent.is_empty() {
+        None
+    } else {
+        Some(format!("/{}", parent.to_ascii_lowercase()))
+    }
 }
 
 fn strip_sharing_ref(raw: &str) -> &str {
@@ -400,10 +414,18 @@ async fn discover_vault_sharing(
         rec_uid_by_ref.insert(uref, rec.uid.clone());
     }
 
+    let sf_list = keeper
+        .vault()
+        .shared_folders()
+        .list()
+        .await
+        .map_err(sdk_to_km_error)?;
+    let sf_uids: HashSet<&str> = sf_list.iter().map(|s| s.uid.as_str()).collect();
+
     let folder_paths = compute_folder_paths(&folders);
     let mut folder_ref_by_uid: HashMap<String, String> = HashMap::new();
     for f in &folders {
-        if f.shared {
+        if sf_uids.contains(f.uid.as_str()) {
             continue;
         }
         if let Some((uref, _)) = sidecar.get_marker(&format!("folder:{}", f.uid)) {
@@ -413,7 +435,7 @@ async fn discover_vault_sharing(
 
     let mut live_folders = Vec::new();
     for f in &folders {
-        if f.shared {
+        if sf_uids.contains(f.uid.as_str()) {
             continue;
         }
         let path = folder_paths
@@ -441,12 +463,6 @@ async fn discover_vault_sharing(
         live_folders.push(Value::Object(row));
     }
 
-    let sf_list = keeper
-        .vault()
-        .shared_folders()
-        .list()
-        .await
-        .map_err(sdk_to_km_error)?;
     let mut live_shared_folders = Vec::new();
     let mut live_share_folders = Vec::new();
     let mut sf_owner_emails = Map::new();
@@ -673,7 +689,11 @@ async fn apply_vault_sharing(
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
     let (records, folders, _) = keeper.vault().sync().await.map_err(sdk_to_km_error)?;
-    let sidecar_title = format!("{SHARING_SIDECAR_PREFIX}{}", plan.manifest_name);
+    let eff_manifest_name = doc
+        .as_object()
+        .and_then(|o| non_empty_str(o, "name"))
+        .unwrap_or(&plan.manifest_name);
+    let sidecar_title = format!("{SHARING_SIDECAR_PREFIX}{eff_manifest_name}");
     let mut sidecar = SidecarState::from_records(&records, folder_uid, &sidecar_title);
     let mut sidecar_dirty = false;
 
@@ -688,9 +708,14 @@ async fn apply_vault_sharing(
         }
     }
 
+    let folder_paths = compute_folder_paths(&folders);
+    let mut folder_uid_by_path: HashMap<String, String> = HashMap::new();
     let mut folder_uid_by_ref: HashMap<String, String> = HashMap::new();
     for f in &folders {
         folder_uid_by_ref.insert(f.uid.clone(), f.uid.clone());
+        if let Some(p) = folder_paths.get(&f.uid) {
+            folder_uid_by_path.insert(normalize_sharing_path(p), f.uid.clone());
+        }
         if let Some((uref, _)) = sidecar.get_marker(&format!("folder:{}", f.uid)) {
             folder_uid_by_ref.insert(uref.clone(), f.uid.clone());
             folder_uid_by_ref.insert(
@@ -709,12 +734,21 @@ async fn apply_vault_sharing(
     let mut sf_uid_by_ref: HashMap<String, String> = HashMap::new();
     for sf in &sf_list {
         sf_uid_by_ref.insert(sf.uid.clone(), sf.uid.clone());
+        folder_uid_by_path
+            .entry(normalize_sharing_path(&sf.name))
+            .or_insert_with(|| sf.uid.clone());
         if let Some((uref, _)) = sidecar.get_marker(&format!("sf:{}", sf.uid)) {
             sf_uid_by_ref.insert(uref.clone(), sf.uid.clone());
             sf_uid_by_ref.insert(
                 format!("keeper-vault-sharing:shared_folders:{uref}"),
                 sf.uid.clone(),
             );
+            folder_uid_by_ref
+                .entry(uref.clone())
+                .or_insert_with(|| sf.uid.clone());
+            folder_uid_by_ref
+                .entry(format!("keeper-vault-sharing:shared_folders:{uref}"))
+                .or_insert_with(|| sf.uid.clone());
         }
     }
 
@@ -733,7 +767,37 @@ async fn apply_vault_sharing(
     }
 
     let mut outcomes = Vec::new();
-    for change in ordered_plan_changes(plan) {
+    let mut ordered_changes = ordered_plan_changes(plan);
+    // RS-04: Ensure shared folders are created before folders nested beneath them,
+    // and shallower folder paths are created before deeper subfolders (reverse for delete).
+    ordered_changes.sort_by_key(|c| {
+        let is_delete = c.kind == ChangeKind::Delete;
+        let path_depth = c
+            .after
+            .get("path")
+            .or_else(|| c.before.get("path"))
+            .and_then(Value::as_str)
+            .map(|p| p.trim_matches('/').split('/').filter(|s| !s.is_empty()).count())
+            .unwrap_or(0);
+        if is_delete {
+            let phase = match c.resource_type.as_str() {
+                "sharing_record_share" | "sharing_share_folder" => 10usize,
+                "sharing_folder" => 20,
+                "sharing_shared_folder" => 30,
+                _ => 25,
+            };
+            (1usize, phase, usize::MAX - path_depth)
+        } else {
+            let phase = match c.resource_type.as_str() {
+                "sharing_shared_folder" => 10usize,
+                "sharing_folder" => 20,
+                "sharing_record_share" | "sharing_share_folder" => 30,
+                _ => 25,
+            };
+            (0usize, phase, path_depth)
+        }
+    });
+    for change in ordered_changes {
         let uid_ref = change.uid_ref.clone().unwrap_or_default();
         let full_desired = desired_by_uid.get(&uid_ref);
         match change.kind {
@@ -792,12 +856,19 @@ async fn apply_vault_sharing(
                     "sharing_folder" => {
                         let raw_path = lookup_str("path").unwrap_or_else(|| change.title.clone());
                         let name = leaf_folder_name(&raw_path);
-                        let parent_uid = lookup_str("parent_folder_uid_ref").and_then(|pref| {
-                            folder_uid_by_ref
-                                .get(&pref)
-                                .or_else(|| folder_uid_by_ref.get(strip_sharing_ref(&pref)))
-                                .cloned()
-                        });
+                        let parent_uid = lookup_str("parent_folder_uid_ref")
+                            .and_then(|pref| {
+                                folder_uid_by_ref
+                                    .get(&pref)
+                                    .or_else(|| folder_uid_by_ref.get(strip_sharing_ref(&pref)))
+                                    .or_else(|| sf_uid_by_ref.get(&pref))
+                                    .or_else(|| sf_uid_by_ref.get(strip_sharing_ref(&pref)))
+                                    .cloned()
+                            })
+                            .or_else(|| {
+                                parent_sharing_path(&raw_path)
+                                    .and_then(|pp| folder_uid_by_path.get(&pp).cloned())
+                            });
                         let color = lookup_str("color");
                         let kuid = if dry_run {
                             change
@@ -858,6 +929,7 @@ async fn apply_vault_sharing(
                             format!("keeper-vault-sharing:folders:{uid_ref}"),
                             kuid.clone(),
                         );
+                        folder_uid_by_path.insert(normalize_sharing_path(&raw_path), kuid.clone());
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
                     "sharing_shared_folder" => {
@@ -933,6 +1005,10 @@ async fn apply_vault_sharing(
                             format!("keeper-vault-sharing:shared_folders:{uid_ref}"),
                             kuid.clone(),
                         );
+                        folder_uid_by_path.insert(normalize_sharing_path(&raw_name), kuid.clone());
+                        folder_uid_by_path
+                            .entry(normalize_sharing_path(&clean_name))
+                            .or_insert_with(|| kuid.clone());
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
                     "sharing_record_share" => {

@@ -1362,8 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-api"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1391,8 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-auth"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1408,8 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-config"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1423,8 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-core"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1439,8 +1435,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-crypto"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1458,12 +1453,12 @@ dependencies = [
  "sha2",
  "thiserror 1.0.69",
  "totp-rs",
+ "zeroize",
 ]
 
 [[package]]
 name = "keeper-enterprise"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1476,8 +1471,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-graph"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1492,8 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-pam"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1505,19 +1498,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "keeper-pam-webrtc-rs"
-version = "2.2.4"
-dependencies = [
- "bytes",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "keeper-push"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1539,8 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-sdk"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1576,14 +1557,12 @@ dependencies = [
 
 [[package]]
 name = "keeper-tunnel"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
  "keeper-core",
- "keeper-pam-webrtc-rs",
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
@@ -1592,8 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "keeper-vault"
-version = "0.1.0-rc.22"
-source = "git+https://github.com/Keeper-Security/kpr.git?rev=e752740fe114822e7ea76de27ac96a74ec4cfe8c#e752740fe114822e7ea76de27ac96a74ec4cfe8c"
+version = "0.1.0-rc.27"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

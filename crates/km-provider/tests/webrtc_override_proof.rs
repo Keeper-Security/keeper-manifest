@@ -57,7 +57,8 @@ async fn start_port_forward_returns_explicit_webrtc_error() {
     match err {
         TunnelError::WebRtc(msg) => {
             assert!(
-                msg.contains("WebRTC runtime disabled"),
+                msg.contains("WebRTC runtime disabled")
+                    || msg.contains("WebRTC tunneling is disabled"),
                 "expected explicit stub error message, got: {msg}"
             );
         }

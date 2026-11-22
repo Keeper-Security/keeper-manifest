@@ -369,6 +369,121 @@ async fn delete_marked_vault_row(keeper: &Keeper, kuid: &str) -> Result<(), KmEr
 // 1. `keeper-enterprise.v1`
 // ============================================================================
 
+const ENTERPRISE_SIDECAR_PREFIX: &str = "__km_enterprise_sidecar__:";
+
+#[derive(Debug, Clone, Default)]
+struct EnterpriseSidecarIndex {
+    record_uid: Option<String>,
+    entries: BTreeMap<String, Map<String, Value>>,
+}
+
+impl EnterpriseSidecarIndex {
+    async fn load(keeper: &Keeper, title: &str) -> Self {
+        let Ok((records, _, _)) = keeper.vault().sync().await else {
+            return Self::default();
+        };
+        for rec in &records {
+            if rec.title != title {
+                continue;
+            }
+            let entries = rec
+                .notes
+                .as_deref()
+                .and_then(|n| serde_json::from_str::<Value>(n).ok())
+                .and_then(|v| v.get("entries").and_then(Value::as_object).cloned())
+                .map(|m| {
+                    m.into_iter()
+                        .filter_map(|(k, v)| v.as_object().cloned().map(|o| (k, o)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Self {
+                record_uid: Some(rec.uid.clone()),
+                entries,
+            };
+        }
+        Self::default()
+    }
+
+    fn put(&mut self, key: String, uid_ref: &str, manifest_name: &str, resource_type: &str) {
+        let marker = encode_marker(uid_ref, manifest_name, resource_type, None);
+        self.entries.insert(key, marker);
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
+
+    fn get_marker(&self, key: &str) -> Option<(String, Map<String, Value>)> {
+        let m = self.entries.get(key)?.clone();
+        let uid_ref = m
+            .get("uid_ref")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if uid_ref.is_empty() {
+            None
+        } else {
+            Some((uid_ref, m))
+        }
+    }
+
+    async fn persist(
+        &self,
+        keeper: &Keeper,
+        title: &str,
+        manifest_name: &str,
+    ) -> Result<(), KmError> {
+        let notes = serde_json::to_string(&json!({ "entries": self.entries }))
+            .unwrap_or_else(|_| "{\"entries\":{}}".to_string());
+        let marker = encode_marker(title, manifest_name, "km_sidecar_index", None);
+        let marker_str = Value::String(serialize_marker(&marker));
+        if let Some(ref ruid) = self.record_uid {
+            if self.entries.is_empty() {
+                keeper
+                    .vault()
+                    .records()
+                    .delete(ruid)
+                    .await
+                    .map_err(sdk_to_km_error)?;
+            } else {
+                keeper
+                    .vault()
+                    .records()
+                    .update(ruid)
+                    .title(title)
+                    .notes(&notes)
+                    .set_custom_field_value("text", MARKER_FIELD_LABEL, marker_str)
+                    .save()
+                    .await
+                    .map_err(sdk_to_km_error)?;
+            }
+        } else if !self.entries.is_empty() {
+            let rtype = commander_vault_record_type("general");
+            keeper
+                .vault()
+                .records()
+                .create()
+                .title(title)
+                .record_type(&rtype)
+                .notes(&notes)
+                .set_custom_field_value("text", MARKER_FIELD_LABEL, marker_str)
+                .save()
+                .await
+                .map_err(sdk_to_km_error)?;
+        }
+        Ok(())
+    }
+}
+
+fn enterprise_sidecar_title(root_node_id: i64, doc: &Value, manifest_name: &str) -> String {
+    let eff = doc
+        .as_object()
+        .and_then(|o| non_empty_str(o, "name"))
+        .unwrap_or(manifest_name);
+    format!("{ENTERPRISE_SIDECAR_PREFIX}{root_node_id}:{eff}")
+}
+
 async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) -> Result<Value, KmError> {
     keeper
         .enterprise()
@@ -379,6 +494,14 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
     let users = keeper.enterprise().users_api().list().await.map_err(sdk_to_km_error)?;
     let roles = keeper.enterprise().roles_api().list().await.map_err(sdk_to_km_error)?;
     let teams = keeper.enterprise().teams_api().list().await.map_err(sdk_to_km_error)?;
+
+    let root_node_id = nodes
+        .iter()
+        .find(|n| n.is_root || n.parent_id == 0)
+        .map(|n| n.node_id)
+        .unwrap_or(0);
+    let sidecar_title = enterprise_sidecar_title(root_node_id, doc, manifest_name);
+    let sidecar = EnterpriseSidecarIndex::load(keeper, &sidecar_title).await;
 
     // Build doc uid_ref lookup tables and per-block declared-property maps for clean reconciliation
     let doc_name_map = |block: &str, field: &str| -> HashMap<String, String> {
@@ -417,16 +540,43 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
     let doc_role_refs = doc_name_map("roles", "name");
     let doc_team_refs = doc_name_map("teams", "name");
 
+    let doc_node_rows = doc_row_by_key("nodes", "name");
     let doc_user_rows = doc_row_by_key("users", "email");
     let doc_role_rows = doc_row_by_key("roles", "name");
     let doc_team_rows = doc_row_by_key("teams", "name");
 
+    // Match explicit `external: true` root node declaration if present
+    let external_root_ref: Option<String> = doc
+        .get("nodes")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter().filter_map(Value::as_object).find_map(|o| {
+                let is_ext = o.get("external").and_then(Value::as_bool).unwrap_or(false);
+                let u = non_empty_str(o, "uid_ref")?;
+                let nm = non_empty_str(o, "name").unwrap_or("");
+                if is_ext
+                    && (nm.eq_ignore_ascii_case("root")
+                        || u.eq_ignore_ascii_case("node.root")
+                        || u.eq_ignore_ascii_case("root"))
+                {
+                    Some(u.to_string())
+                } else {
+                    None
+                }
+            })
+        });
+
     let mut node_ref_by_id: HashMap<i64, String> = HashMap::new();
     for n in &nodes {
-        let uref = doc_node_refs
-            .get(&n.display_name.to_lowercase())
-            .cloned()
-            .unwrap_or_else(|| n.node_id.to_string());
+        let uref = if (n.is_root || n.parent_id == 0) && external_root_ref.is_some() {
+            external_root_ref.clone().unwrap()
+        } else if let Some(u) = doc_node_refs.get(&n.display_name.to_lowercase()) {
+            u.clone()
+        } else if let Some((u, _)) = sidecar.get_marker(&format!("node:{}", n.node_id)) {
+            u
+        } else {
+            n.node_id.to_string()
+        };
         node_ref_by_id.insert(n.node_id, uref);
     }
 
@@ -435,6 +585,11 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         let uref = doc_user_refs
             .get(&u.username.to_lowercase())
             .cloned()
+            .or_else(|| {
+                sidecar
+                    .get_marker(&format!("user:{}", u.enterprise_user_id))
+                    .map(|(r, _)| r)
+            })
             .unwrap_or_else(|| u.username.clone());
         user_ref_by_email.insert(u.username.to_lowercase(), uref);
     }
@@ -444,6 +599,11 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         let tref = doc_team_refs
             .get(&t.name.to_lowercase())
             .cloned()
+            .or_else(|| {
+                sidecar
+                    .get_marker(&format!("team:{}", t.team_uid))
+                    .map(|(r, _)| r)
+            })
             .unwrap_or_else(|| t.team_uid.clone());
         team_ref_by_name.insert(t.name.to_lowercase(), tref.clone());
         team_ref_by_name.insert(t.team_uid.to_lowercase(), tref);
@@ -454,6 +614,11 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         let rref = doc_role_refs
             .get(&r.display_name.to_lowercase())
             .cloned()
+            .or_else(|| {
+                sidecar
+                    .get_marker(&format!("role:{}", r.role_id))
+                    .map(|(r, _)| r)
+            })
             .unwrap_or_else(|| r.role_id.to_string());
         role_ref_by_name.insert(r.display_name.to_lowercase(), rref.clone());
         role_ref_by_name.insert(r.role_id.to_string(), rref);
@@ -471,6 +636,9 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
             .get(&n.node_id)
             .cloned()
             .unwrap_or_else(|| n.node_id.to_string());
+        let doc_nrow = doc_node_rows
+            .get(&n.display_name.to_lowercase())
+            .or_else(|| doc_node_rows.get(&uref.to_lowercase()));
         let mut row = Map::new();
         row.insert("keeper_uid".to_string(), Value::String(n.node_id.to_string()));
         row.insert("uid_ref".to_string(), Value::String(uref));
@@ -482,12 +650,25 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         if n.is_root || n.parent_id == 0 {
             row.insert("is_root".to_string(), Value::Bool(true));
         } else if let Some(pref) = node_ref_by_id.get(&n.parent_id) {
-            row.insert(
-                "parent_uid_ref".to_string(),
-                Value::String(format!("keeper-enterprise:nodes:{pref}")),
-            );
+            // RS-02: Omit implicit root parent_uid_ref when the manifest's desired node omits it.
+            let desired_omits_parent = doc_nrow.is_some_and(|dn| {
+                dn.get("parent_uid_ref").is_none_or(Value::is_null)
+            });
+            let is_implicit_root_parent = n.parent_id == root_node_id && desired_omits_parent;
+            if !is_implicit_root_parent {
+                row.insert(
+                    "parent_uid_ref".to_string(),
+                    Value::String(format!("keeper-enterprise:nodes:{pref}")),
+                );
+            }
         }
-        if doc_node_refs.contains_key(&n.display_name.to_lowercase()) {
+        let sidecar_hit = sidecar.get_marker(&format!("node:{}", n.node_id));
+        if let Some((_, marker)) = sidecar_hit {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            row.insert("marker".to_string(), Value::Object(marker));
+        } else if doc_node_refs.contains_key(&n.display_name.to_lowercase())
+            && !(n.is_root || n.parent_id == 0)
+        {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
@@ -592,7 +773,10 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                 }
             }
         }
-        if doc_user_refs.contains_key(&u.username.to_lowercase()) {
+        if let Some((_, marker)) = sidecar.get_marker(&format!("user:{}", u.enterprise_user_id)) {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            row.insert("marker".to_string(), Value::Object(marker));
+        } else if doc_user_refs.contains_key(&u.username.to_lowercase()) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
@@ -756,13 +940,17 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                 }
             }
         }
-        if matches!(
+        let is_system_role = matches!(
             r.display_name.trim().to_ascii_lowercase().as_str(),
             "keeper administrator" | "all users"
-        ) {
+        );
+        if is_system_role {
             row.insert("is_system_role".to_string(), Value::Bool(true));
         }
-        if doc_role_refs.contains_key(&r.display_name.to_lowercase()) {
+        if let Some((_, marker)) = sidecar.get_marker(&format!("role:{}", r.role_id)) {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            row.insert("marker".to_string(), Value::Object(marker));
+        } else if doc_role_refs.contains_key(&r.display_name.to_lowercase()) && !is_system_role {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
@@ -839,7 +1027,10 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
                 );
             }
         }
-        if doc_team_refs.contains_key(&t.name.to_lowercase()) {
+        if let Some((_, marker)) = sidecar.get_marker(&format!("team:{}", t.team_uid)) {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+            row.insert("marker".to_string(), Value::Object(marker));
+        } else if doc_team_refs.contains_key(&t.name.to_lowercase()) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
@@ -869,6 +1060,32 @@ async fn apply_enterprise(
     plan: &Plan,
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
+    let eff_manifest_name = doc
+        .as_object()
+        .and_then(|o| non_empty_str(o, "name"))
+        .unwrap_or(&plan.manifest_name)
+        .to_string();
+    let (sidecar_title, mut sidecar) = if dry_run {
+        (String::new(), EnterpriseSidecarIndex::default())
+    } else {
+        let root_node_id = keeper
+            .enterprise()
+            .nodes()
+            .list()
+            .await
+            .ok()
+            .and_then(|ns| {
+                ns.into_iter()
+                    .find(|n| n.is_root || n.parent_id == 0)
+                    .map(|n| n.node_id)
+            })
+            .unwrap_or(0);
+        let st = enterprise_sidecar_title(root_node_id, doc, &eff_manifest_name);
+        let sc = EnterpriseSidecarIndex::load(keeper, &st).await;
+        (st, sc)
+    };
+    let mut sidecar_dirty = false;
+
     let mut node_id_by_ref: HashMap<String, String> = HashMap::new();
     let mut role_id_by_ref: HashMap<String, String> = HashMap::new();
     let mut team_uid_by_ref: HashMap<String, String> = HashMap::new();
@@ -913,7 +1130,57 @@ async fn apply_enterprise(
     }
 
     let mut outcomes = Vec::new();
-    for change in ordered_plan_changes(plan) {
+    let mut ordered_changes = ordered_plan_changes(plan);
+    // Compute parent depth among nodes being deleted so child nodes are deleted before parents.
+    let del_node_parent: HashMap<String, String> = ordered_changes
+        .iter()
+        .filter(|c| c.kind == ChangeKind::Delete && c.resource_type == "enterprise_node")
+        .filter_map(|c| {
+            let key = c.uid_ref.as_deref().map(strip_enterprise_ref)?.to_string();
+            let p = non_empty_str(&c.before, "parent_uid_ref")
+                .map(strip_enterprise_ref)?
+                .to_string();
+            Some((key, p))
+        })
+        .collect();
+    let del_node_depth = |uid_ref: Option<&str>| -> usize {
+        let Some(mut cur) = uid_ref.map(strip_enterprise_ref) else {
+            return 0;
+        };
+        let mut depth = 0usize;
+        while depth < 32 {
+            if let Some(parent) = del_node_parent.get(cur) {
+                depth += 1;
+                cur = parent.as_str();
+            } else {
+                break;
+            }
+        }
+        depth
+    };
+    // Ensure deletes execute after creates/updates and in reverse dependency order
+    // (enforcements/aliases -> users -> teams -> roles -> child nodes -> parent nodes).
+    ordered_changes.sort_by_key(|c| {
+        if c.kind != ChangeKind::Delete {
+            (0usize, 0usize, 0usize)
+        } else {
+            let phase = match c.resource_type.as_str() {
+                "enterprise_enforcement" | "enterprise_alias" => 10,
+                "enterprise_user" => 20,
+                "enterprise_team" => 30,
+                "enterprise_role" => 40,
+                "enterprise_node" => 50,
+                _ => 45,
+            };
+            let inv_depth = if c.resource_type == "enterprise_node" {
+                usize::MAX - del_node_depth(c.uid_ref.as_deref())
+            } else {
+                0
+            };
+            (1usize, phase, inv_depth)
+        }
+    });
+    for change in ordered_changes {
         match change.kind {
             ChangeKind::Skip => continue,
             ChangeKind::Noop => {
@@ -1029,6 +1296,15 @@ async fn apply_enterprise(
                             }
                             kuid
                         };
+                        if !dry_run {
+                            sidecar.put(
+                                format!("node:{kuid}"),
+                                &uid_ref,
+                                &eff_manifest_name,
+                                "enterprise_node",
+                            );
+                            sidecar_dirty = true;
+                        }
                         node_id_by_ref.insert(leaf, kuid.clone());
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
@@ -1183,6 +1459,15 @@ async fn apply_enterprise(
                             .await?;
                             kuid
                         };
+                        if !dry_run {
+                            sidecar.put(
+                                format!("user:{kuid}"),
+                                &uid_ref,
+                                &eff_manifest_name,
+                                "enterprise_user",
+                            );
+                            sidecar_dirty = true;
+                        }
                         user_email_by_ref.insert(leaf, email);
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
@@ -1288,6 +1573,15 @@ async fn apply_enterprise(
                             .await?;
                             kuid
                         };
+                        if !dry_run {
+                            sidecar.put(
+                                format!("role:{kuid}"),
+                                &uid_ref,
+                                &eff_manifest_name,
+                                "enterprise_role",
+                            );
+                            sidecar_dirty = true;
+                        }
                         role_id_by_ref.insert(leaf, kuid.clone());
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
@@ -1391,6 +1685,15 @@ async fn apply_enterprise(
                             .await?;
                             kuid
                         };
+                        if !dry_run {
+                            sidecar.put(
+                                format!("team:{kuid}"),
+                                &uid_ref,
+                                &eff_manifest_name,
+                                "enterprise_team",
+                            );
+                            sidecar_dirty = true;
+                        }
                         team_uid_by_ref.insert(leaf, kuid.clone());
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
@@ -1484,6 +1787,8 @@ async fn apply_enterprise(
                                 .delete(&kuid, false)
                                 .await
                                 .map_err(sdk_to_km_error)?;
+                            sidecar.remove(&format!("node:{kuid}"));
+                            sidecar_dirty = true;
                         }
                         "enterprise_user" => {
                             let email =
@@ -1496,6 +1801,10 @@ async fn apply_enterprise(
                                     .await
                                     .map_err(sdk_to_km_error)?;
                             }
+                            if !kuid.is_empty() {
+                                sidecar.remove(&format!("user:{kuid}"));
+                                sidecar_dirty = true;
+                            }
                         }
                         "enterprise_role" if !kuid.is_empty() => {
                             keeper
@@ -1504,6 +1813,8 @@ async fn apply_enterprise(
                                 .delete(&kuid)
                                 .await
                                 .map_err(sdk_to_km_error)?;
+                            sidecar.remove(&format!("role:{kuid}"));
+                            sidecar_dirty = true;
                         }
                         "enterprise_team" if !kuid.is_empty() => {
                             keeper
@@ -1512,6 +1823,8 @@ async fn apply_enterprise(
                                 .delete(&kuid)
                                 .await
                                 .map_err(sdk_to_km_error)?;
+                            sidecar.remove(&format!("team:{kuid}"));
+                            sidecar_dirty = true;
                         }
                         "enterprise_enforcement" => {
                             if let Some((r, k)) = kuid.split_once(':') {
@@ -1558,6 +1871,17 @@ async fn apply_enterprise(
                 }
                 outcomes.push(make_outcome(&change, kuid, "delete", dry_run));
             }
+        }
+    }
+    if sidecar_dirty && !dry_run && !sidecar_title.is_empty() {
+        if let Err(err) = sidecar
+            .persist(keeper, &sidecar_title, &eff_manifest_name)
+            .await
+        {
+            eprintln!(
+                "warning: failed to persist enterprise ownership sidecar: {}",
+                redact_str(&err.to_string())
+            );
         }
     }
     Ok(outcomes)

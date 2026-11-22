@@ -2030,6 +2030,7 @@ impl KprProvider {
                 )
             };
             let mut all_outcomes = Vec::new();
+            let mut applied_prior_live_context = false;
             for ctx_val in &ordered {
                 let ctx_name = ctx_val
                     .get("name")
@@ -2037,6 +2038,10 @@ impl KprProvider {
                     .unwrap_or("vault");
                 let sub_doc = ctx_val.get("manifest").unwrap_or(&Value::Null);
                 let sub_family = km_schema::validate_manifest_document(sub_doc)?;
+                let has_depends_on = ctx_val
+                    .get("depends_on")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
                 let sub_changes: Vec<Change> = plan
                     .changes
                     .iter()
@@ -2052,25 +2057,18 @@ impl KprProvider {
                     })
                     .cloned()
                     .collect();
-                if sub_changes.is_empty() {
-                    continue;
-                }
-                let sub_uids: HashSet<&str> = sub_changes
-                    .iter()
-                    .filter_map(|c| c.uid_ref.as_deref())
-                    .collect();
-                let sub_order: Vec<String> = plan
-                    .order
-                    .iter()
-                    .filter(|u| sub_uids.contains(u.as_str()))
-                    .cloned()
-                    .collect();
                 let sub_name = sub_changes
                     .iter()
                     .find_map(|c| c.manifest_name.clone())
+                    .or_else(|| {
+                        sub_doc
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    })
                     .unwrap_or_else(|| format!("{}-{ctx_name}", plan.manifest_name));
-                let mut sub_plan = Plan::new(sub_name, sub_changes, sub_order);
-                sub_plan.allow_delete = plan.allow_delete;
 
                 let mut ctx_provider = self.clone();
                 if let Some(fuid) = ctx_val
@@ -2087,6 +2085,45 @@ impl KprProvider {
                     }
                 }
 
+                // RS-07: Re-discover and re-plan downstream envelope contexts right before
+                // applying them so changes committed by `depends_on` predecessors are visible.
+                let sub_plan = if !dry_run && (has_depends_on || applied_prior_live_context) {
+                    let fresh_live = ctx_provider
+                        .discover_any_family(&sub_family, sub_doc, &sub_name, workdir)
+                        .await?;
+                    let mut replanned = km_core::compute_any_family_plan(
+                        &sub_family,
+                        sub_doc,
+                        &fresh_live,
+                        &sub_name,
+                        plan.allow_delete,
+                        true,
+                    )?;
+                    replanned.allow_delete = plan.allow_delete;
+                    replanned
+                } else {
+                    if sub_changes.is_empty() {
+                        continue;
+                    }
+                    let sub_uids: HashSet<&str> = sub_changes
+                        .iter()
+                        .filter_map(|c| c.uid_ref.as_deref())
+                        .collect();
+                    let sub_order: Vec<String> = plan
+                        .order
+                        .iter()
+                        .filter(|u| sub_uids.contains(u.as_str()))
+                        .cloned()
+                        .collect();
+                    let mut p = Plan::new(sub_name.clone(), sub_changes, sub_order);
+                    p.allow_delete = plan.allow_delete;
+                    p
+                };
+
+                if sub_plan.changes.is_empty() {
+                    continue;
+                }
+
                 let mut sub_outs = ctx_provider
                     .apply_single_family(
                         &sub_family,
@@ -2098,6 +2135,13 @@ impl KprProvider {
                         false,
                     )
                     .await?;
+                if !dry_run
+                    && sub_outs
+                        .iter()
+                        .any(|o| matches!(o.action.as_str(), "create" | "update" | "delete"))
+                {
+                    applied_prior_live_context = true;
+                }
                 for o in &mut sub_outs {
                     o.details
                         .entry("context".to_string())

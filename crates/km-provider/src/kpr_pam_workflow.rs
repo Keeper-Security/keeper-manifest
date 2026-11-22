@@ -869,6 +869,135 @@ fn config_env_from_wire(record_type: &str) -> &'static str {
     }
 }
 
+fn camel_to_snake(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let chars: Vec<char> = s.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                let prev = chars[i - 1];
+                let next_is_lower = chars.get(i + 1).is_some_and(|c| c.is_ascii_lowercase());
+                if prev.is_ascii_lowercase() || prev.is_ascii_digit() || (prev.is_ascii_uppercase() && next_is_lower) {
+                    out.push('_');
+                }
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else if ch == '-' {
+            out.push('_');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn normalize_live_setting_scalar(snake_key: &str, v: &Value) -> Value {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            if snake_key == "port" {
+                if let Ok(n) = t.parse::<u64>() {
+                    return json!(n);
+                }
+            }
+            if snake_key != "session_persistence" {
+                if t.eq_ignore_ascii_case("true") {
+                    return Value::Bool(true);
+                }
+                if t.eq_ignore_ascii_case("false") {
+                    return Value::Bool(false);
+                }
+            }
+            Value::String(s.clone())
+        }
+        Value::Object(m) => Value::Object(convert_live_settings_map(m, false)),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|x| normalize_live_setting_scalar(snake_key, x))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn convert_live_settings_map(src: &Map<String, Value>, is_rbi: bool) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (k, v) in src {
+        if v.is_null() {
+            continue;
+        }
+        let sk = if is_rbi && k == "autofillConfiguration" {
+            "autofill_targets".to_string()
+        } else {
+            camel_to_snake(k)
+        };
+        if k == "sftp" {
+            if let Some(sftp_obj) = v.as_object() {
+                let converted_sftp = convert_live_settings_map(sftp_obj, false);
+                for (ssk, ssv) in &converted_sftp {
+                    out.entry(ssk.clone()).or_insert_with(|| ssv.clone());
+                }
+                out.insert("sftp".to_string(), Value::Object(converted_sftp));
+                continue;
+            }
+        }
+        let norm_v = normalize_live_setting_scalar(&sk, v);
+        if is_rbi && sk == "ignore_initial_ssl_cert" {
+            out.entry("ignore_server_cert".to_string())
+                .or_insert_with(|| norm_v.clone());
+        }
+        out.insert(sk, norm_v);
+    }
+    out
+}
+
+/// Extract live `pamSettings` / `pamRemoteBrowserSettings` into manifest-schema `pam_settings`
+/// so `plan` detects drift on all `pam_settings.connection.*`, `port_forward`, and RBI settings (RS-06).
+pub(crate) fn extract_live_pam_settings(rec: &Record, rt: &str) -> Option<Value> {
+    let is_rbi = rt == "pamRemoteBrowser";
+    let field = if is_rbi {
+        rec.get_field("pamRemoteBrowserSettings")
+            .or_else(|| rec.get_field("pamSettings"))
+    } else if matches!(rt, "pamMachine" | "pamDatabase" | "pamDirectory") {
+        rec.get_field("pamSettings")
+    } else {
+        None
+    }?;
+    let raw_obj = field.value.first().and_then(Value::as_object)?;
+    let mut ps_out = Map::new();
+
+    if let Some(conn_obj) = raw_obj.get("connection").and_then(Value::as_object) {
+        let converted = convert_live_settings_map(conn_obj, is_rbi);
+        if !converted.is_empty() {
+            ps_out.insert("connection".to_string(), Value::Object(converted));
+        }
+    }
+    if let Some(pf_obj) = raw_obj
+        .get("portForward")
+        .or_else(|| raw_obj.get("port_forward"))
+        .and_then(Value::as_object)
+    {
+        let converted = convert_live_settings_map(pf_obj, false);
+        if !converted.is_empty() {
+            ps_out.insert("port_forward".to_string(), Value::Object(converted));
+        }
+    }
+    if let Some(allow_host) = raw_obj
+        .get("allowSupplyHost")
+        .or_else(|| raw_obj.get("allow_supply_host"))
+    {
+        ps_out.insert(
+            "allow_supply_host".to_string(),
+            normalize_live_setting_scalar("allow_supply_host", allow_host),
+        );
+    }
+    if ps_out.is_empty() {
+        None
+    } else {
+        Some(Value::Object(ps_out))
+    }
+}
+
 fn extract_pam_live_payload(rec: &Record, rt: &str) -> Map<String, Value> {
     let mut p = Map::new();
     p.insert("title".to_string(), Value::String(rec.title.clone()));
@@ -918,6 +1047,7 @@ fn extract_pam_live_payload(rec: &Record, rt: &str) -> Map<String, Value> {
                 });
             if let Some(db) = default_db {
                 p.insert("default_database".to_string(), Value::String(db.to_string()));
+                p.insert("database_name".to_string(), Value::String(db.to_string()));
             }
             if let Some(ssl) = rec
                 .labeled_field("checkbox", "useSSL")
@@ -994,6 +1124,9 @@ fn extract_pam_live_payload(rec: &Record, rt: &str) -> Map<String, Value> {
             }
         }
         _ => {}
+    }
+    if let Some(ps) = extract_live_pam_settings(rec, rt) {
+        p.insert("pam_settings".to_string(), ps);
     }
     p
 }
@@ -1155,6 +1288,29 @@ async fn discover_pam_environment(
             && (marker.is_some() || declared_login_titles.contains(&rec.title)))
         {
             let mut payload = extract_pam_live_payload(rec, rt_raw);
+            // Resolve UID-backed connection refs (e.g. RBI `http_credentials_uid`) back to
+            // manifest `uid_ref`s using `snap.ref_by_uid` for 0-drift convergence.
+            if let Some(conn) = payload
+                .get_mut("pam_settings")
+                .and_then(Value::as_object_mut)
+                .and_then(|ps| ps.get_mut("connection"))
+                .and_then(Value::as_object_mut)
+            {
+                for (wire_key, ref_key) in [
+                    ("http_credentials_uid", "autofill_credentials_uid_ref"),
+                    ("sftp_resource_uid", "sftp_resource_uid_ref"),
+                    ("sftp_user_uid", "sftp_user_credentials_uid_ref"),
+                ] {
+                    if let Some(uid_val) = conn.get(wire_key).and_then(Value::as_str) {
+                        let mapped = snap
+                            .ref_by_uid
+                            .get(uid_val)
+                            .cloned()
+                            .unwrap_or_else(|| uid_val.to_string());
+                        conn.insert(ref_key.to_string(), Value::String(mapped));
+                    }
+                }
+            }
             let want_jit = rt_raw != "login"
                 && doc_declares_resource_setting(doc, marker.as_ref(), &rec.title, "jit");
             let want_ai = rt_raw != "login"
@@ -3202,10 +3358,14 @@ fn build_pam_settings_json_for_create(
                     }
                 }
             }
-            // If `pamDatabase` declares top-level `default_database` without repeating it under
-            // `pam_settings.connection`, ensure `connection.database` is populated.
+            // If `pamDatabase` declares top-level `default_database` or `database_name` without
+            // repeating it under `pam_settings.connection`, ensure `connection.database` is populated.
             if rt == "pamDatabase" {
-                if let Some(db) = non_empty_str(after.get("default_database")) {
+                if let Some(db) = non_empty_str(
+                    after
+                        .get("default_database")
+                        .or_else(|| after.get("database_name")),
+                ) {
                     if let Some(cobj) = conn_json.as_object_mut() {
                         cobj.entry("database".to_string())
                             .or_insert_with(|| Value::String(db.to_string()));
@@ -3244,10 +3404,14 @@ fn build_pam_settings_json_for_create(
         );
     }
 
-    // Ensure `pamDatabase` top-level `default_database` is always propagated into `connection.database`,
+    // Ensure `pamDatabase` top-level `default_database` / `database_name` is always propagated into `connection.database`,
     // even when `pam_settings.connection` was omitted and fell back to defaults above.
     if rt == "pamDatabase" {
-        if let Some(db) = non_empty_str(after.get("default_database")) {
+        if let Some(db) = non_empty_str(
+            after
+                .get("default_database")
+                .or_else(|| after.get("database_name")),
+        ) {
             if let Some(cobj) = out.get_mut("connection").and_then(Value::as_object_mut) {
                 cobj.entry("database".to_string())
                     .or_insert_with(|| Value::String(db.to_string()));
@@ -4470,7 +4634,12 @@ async fn apply_pam_environment(
                 let pam_settings_opt = if matches!(rt, "pamMachine" | "pamDatabase")
                     && (merged_after.get("pam_settings").is_some()
                         || (rt == "pamDatabase"
-                            && non_empty_str(merged_after.get("default_database")).is_some()))
+                            && non_empty_str(
+                                merged_after
+                                    .get("default_database")
+                                    .or_else(|| merged_after.get("database_name")),
+                            )
+                            .is_some()))
                 {
                     build_pam_settings_json_for_create(rt, &merged_after, &uid_map_cl)?
                 } else {
@@ -8782,6 +8951,233 @@ mod tests {
             del_edges.len(),
             2,
             "must only delete edges touching del_res (ACL + LINK), never live_res/shared_usr/cfg edges"
+        );
+    }
+
+    #[test]
+    fn rs05_and_rs06_pam_database_name_and_connection_settings_drift_roundtrip() {
+        let uid_map = HashMap::new();
+        let make_rec = |uid: &str, title: &str, rt: &str, fields: Value| -> Record {
+            serde_json::from_value(json!({
+                "uid": uid,
+                "title": title,
+                "record_type": rt,
+                "fields": fields,
+                "custom_fields": [],
+                "version": 3,
+                "revision": 1,
+                "shared": false,
+                "owner": true,
+                "can_edit": true,
+                "can_share": true,
+            }))
+            .expect("deserialize test Record")
+        };
+
+        // RS-05: pamDatabase with `database_name` (not `default_database`) writes connection.database
+        // and reads back cleanly as both `database_name` and `default_database`.
+        let db_desired = json!({
+            "title": "Analytics DB",
+            "database_type": "postgresql",
+            "port": 5432,
+            "database_name": "df_analytics",
+        });
+        let db_ps = build_pam_settings_json_for_create(
+            "pamDatabase",
+            db_desired.as_object().unwrap(),
+            &uid_map,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(db_ps["connection"]["database"], json!("df_analytics"));
+
+        let db_rec = make_rec(
+            "rec_db_1",
+            "Analytics DB",
+            "pamDatabase",
+            json!([
+                { "field_type": "databaseType", "label": "", "value": ["postgresql"] },
+                { "field_type": "pamSettings", "label": "", "value": [db_ps] }
+            ]),
+        );
+        let db_live = extract_pam_live_payload(&db_rec, "pamDatabase");
+        assert_eq!(db_live.get("database_name"), Some(&json!("df_analytics")));
+        assert_eq!(db_live.get("default_database"), Some(&json!("df_analytics")));
+
+        // RS-06: SSH `sftp_root_directory` and RBI `session_persistence` extract into `pam_settings`
+        // so plan detects mutations instead of silently returning NOOP.
+        let ssh_desired = json!({
+            "title": "SSH Bastion",
+            "host": "10.0.0.10",
+            "port": 22,
+            "pam_settings": {
+                "connection": {
+                    "protocol": "ssh",
+                    "port": 22,
+                    "sftp": {
+                        "enable_sftp": true,
+                        "sftp_root_directory": "/srv/v1",
+                    }
+                }
+            }
+        });
+        let ssh_ps = build_pam_settings_json_for_create(
+            "pamMachine",
+            ssh_desired.as_object().unwrap(),
+            &uid_map,
+        )
+        .unwrap()
+        .unwrap();
+        let ssh_rec = make_rec(
+            "rec_ssh_1",
+            "SSH Bastion",
+            "pamMachine",
+            json!([{ "field_type": "pamSettings", "label": "", "value": [ssh_ps] }]),
+        );
+        let ssh_live = extract_pam_live_payload(&ssh_rec, "pamMachine");
+        let ssh_conn = &ssh_live["pam_settings"]["connection"];
+        assert_eq!(ssh_conn["protocol"], json!("ssh"));
+        assert_eq!(ssh_conn["port"], json!(22));
+        assert_eq!(ssh_conn["sftp_root_directory"], json!("/srv/v1"));
+        assert_eq!(ssh_conn["sftp"]["sftp_root_directory"], json!("/srv/v1"));
+
+        // Verify km-core planner: identical -> Noop; mutated sftp_root_directory -> Update!
+        let doc_v1 = json!({
+            "schema": "pam-environment.v1",
+            "name": "rs06-test",
+            "resources": [{
+                "uid_ref": "mach.ssh",
+                "type": "pamMachine",
+                "title": "SSH Bastion",
+                "host": "10.0.0.10",
+                "port": 22,
+                "pam_settings": {
+                    "connection": {
+                        "protocol": "ssh",
+                        "port": 22,
+                        "sftp": {
+                            "sftp_root_directory": "/srv/v1"
+                        }
+                    }
+                }
+            }]
+        });
+        let mut live_payload = ssh_live.clone();
+        live_payload.insert("host".into(), json!("10.0.0.10"));
+        live_payload.insert("port".into(), json!(22));
+        let live_state = json!([{
+            "keeper_uid": "rec_ssh_1",
+            "title": "SSH Bastion",
+            "resource_type": "pamMachine",
+            "payload": live_payload,
+            "marker": encode_marker("mach.ssh", "rs06-test", "pamMachine", None),
+        }]);
+        let p_noop = km_core::compute_any_family_plan(
+            "pam-environment.v1",
+            &doc_v1,
+            &live_state,
+            "rs06-test",
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(p_noop.noops().len(), 1, "expected 1 converged machine noop");
+        assert_eq!(p_noop.updates().len(), 0, "matching sftp_root_directory must be 0-drift");
+
+        let mut doc_v2 = doc_v1.clone();
+        doc_v2["resources"][0]["pam_settings"]["connection"]["sftp"]["sftp_root_directory"] =
+            json!("/srv/v2");
+        let p_upd = km_core::compute_any_family_plan(
+            "pam-environment.v1",
+            &doc_v2,
+            &live_state,
+            "rs06-test",
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            p_upd.updates().len(),
+            1,
+            "mutated sftp_root_directory must trigger Update"
+        );
+
+        // RBI `session_persistence` roundtrip & drift detection
+        let rbi_desired = json!({
+            "title": "Admin Console",
+            "url": "https://console.internal",
+            "pam_settings": {
+                "connection": {
+                    "session_persistence": "user",
+                    "allow_file_downloads": false
+                }
+            }
+        });
+        let rbi_val = build_rbi_settings_value(rbi_desired.as_object().unwrap(), &uid_map).unwrap();
+        let rbi_rec = make_rec(
+            "rec_rbi_1",
+            "Admin Console",
+            "pamRemoteBrowser",
+            json!([
+                { "field_type": "rbiUrl", "label": "", "value": ["https://console.internal"] },
+                { "field_type": "pamRemoteBrowserSettings", "label": "", "value": [rbi_val] }
+            ]),
+        );
+        let rbi_live = extract_pam_live_payload(&rbi_rec, "pamRemoteBrowser");
+        assert_eq!(
+            rbi_live["pam_settings"]["connection"]["session_persistence"],
+            json!("user")
+        );
+        let rbi_doc_v1 = json!({
+            "schema": "pam-environment.v1",
+            "name": "rs06-rbi",
+            "resources": [{
+                "uid_ref": "rbi.console",
+                "type": "pamRemoteBrowser",
+                "title": "Admin Console",
+                "url": "https://console.internal",
+                "pam_settings": {
+                    "connection": {
+                        "session_persistence": "user"
+                    }
+                }
+            }]
+        });
+        let rbi_live_state = json!([{
+            "keeper_uid": "rec_rbi_1",
+            "title": "Admin Console",
+            "resource_type": "pamRemoteBrowser",
+            "payload": rbi_live,
+            "marker": encode_marker("rbi.console", "rs06-rbi", "pamRemoteBrowser", None),
+        }]);
+        let rbi_noop = km_core::compute_any_family_plan(
+            "pam-environment.v1",
+            &rbi_doc_v1,
+            &rbi_live_state,
+            "rs06-rbi",
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(rbi_noop.noops().len(), 1, "expected 1 converged RBI noop");
+        assert_eq!(rbi_noop.updates().len(), 0);
+
+        let mut rbi_doc_v2 = rbi_doc_v1.clone();
+        rbi_doc_v2["resources"][0]["pam_settings"]["connection"]["session_persistence"] =
+            json!("none");
+        let rbi_upd = km_core::compute_any_family_plan(
+            "pam-environment.v1",
+            &rbi_doc_v2,
+            &rbi_live_state,
+            "rs06-rbi",
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            rbi_upd.updates().len(),
+            1,
+            "mutated RBI session_persistence must trigger Update"
         );
     }
 }

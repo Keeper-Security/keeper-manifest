@@ -927,6 +927,9 @@
         "disable_paste": {
           "type": "boolean"
         },
+        "ignore_server_cert": {
+          "type": "boolean"
+        },
         "sftp": {
           "$ref": "#/$defs/sftp_block"
         },
@@ -1065,21 +1068,21 @@
         "private_pem_key": {
           "type": "string"
         },
-        "private_key_env_ref": {
-          "type": "string",
-          "description": "Tier-2 env-var ref for a PEM private key resolved at apply time."
-        },
         "private_key_ksm_ref": {
           "type": "string",
-          "description": "Tier-2 KSM/Vault ref for a PEM private key resolved at apply time."
+          "description": "Tier-2 credential ref for the PEM private key field. Format: '<record_uid>', '<record_uid>:<field_type>', or '<record_uid>:<field_type>:<label>'."
         },
-        "private_pem_key_env_ref": {
+        "private_key_env_ref": {
           "type": "string",
-          "description": "Alias for private_key_env_ref."
+          "description": "Tier-2 env-var ref for the PEM private key field (e.g. 'SSH_PRIVATE_KEY' or 'env:SSH_PRIVATE_KEY')."
         },
         "private_pem_key_ksm_ref": {
           "type": "string",
           "description": "Alias for private_key_ksm_ref."
+        },
+        "private_pem_key_env_ref": {
+          "type": "string",
+          "description": "Alias for private_key_env_ref."
         },
         "shared_folder": {
           "type": "string",

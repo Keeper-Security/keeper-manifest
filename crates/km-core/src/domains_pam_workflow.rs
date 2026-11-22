@@ -1606,6 +1606,21 @@ fn pam_resource_settings_equivalent(live_ps: Option<&Value>, desired_ps: Option<
                     continue;
                 }
                 let got = live_sec.get(k);
+                // GraphSync-stored credential link refs are not persisted inside `pamSettings`
+                // record JSON; only compare when live discovery populated them.
+                if matches!(
+                    k.as_str(),
+                    "launch_credentials_uid_ref"
+                        | "launch_credentials"
+                        | "launch_credential_uid_ref"
+                        | "administrative_credentials_uid_ref"
+                        | "administrative_credentials"
+                        | "sftp_user_credentials_uid_ref"
+                        | "sftp_resource_uid_ref"
+                ) && got.filter(|v| !v.is_null()).is_none()
+                {
+                    continue;
+                }
                 if matches!(
                     k.as_str(),
                     "scrollback" | "rotate_on_termination" | "clear_launch_user" | "ai"
@@ -1635,6 +1650,31 @@ fn pam_resource_settings_equivalent(live_ps: Option<&Value>, desired_ps: Option<
                     }
                     if normalize_rotation_enabled(Some(g)) != normalize_rotation_enabled(Some(want))
                     {
+                        return false;
+                    }
+                    continue;
+                }
+                if k == "port" {
+                    if !pam_ports_equivalent(got, Some(want)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if k == "protocol" {
+                    let norm_p = |v: &Value| {
+                        v.as_str().map(|s| match s.trim().to_ascii_lowercase().as_str() {
+                            "postgres" | "postgresql" => "postgresql".to_string(),
+                            "sqlserver" | "sql-server" | "mssql" => "sql-server".to_string(),
+                            other => other.to_string(),
+                        })
+                    };
+                    if got.and_then(norm_p) != norm_p(want) {
+                        return false;
+                    }
+                    continue;
+                }
+                if let (Some(Value::Object(got_obj)), Value::Object(want_obj)) = (got, want) {
+                    if !dict_overlay_matches(got_obj, want_obj) {
                         return false;
                     }
                     continue;

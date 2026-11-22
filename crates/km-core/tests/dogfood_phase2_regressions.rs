@@ -363,7 +363,7 @@ fn msp_environment_optional_name_and_file_plan_normalisation() {
             {
                 "name": "acme-pam",
                 "plan": "enterprisePlus",
-                "seats": -1
+                "seats": 2147483647
             }
         ]
     });
@@ -371,6 +371,14 @@ fn msp_environment_optional_name_and_file_plan_normalisation() {
         validate_manifest_document(&msp_doc).unwrap(),
         "msp-environment.v1"
     );
+    // Parity with Python `test_msp_negative_seats_rejected`: MC-level seats < 0 is rejected
+    let bad_mc_seats = json!({
+        "schema": "msp-environment.v1",
+        "managed_companies": [
+            { "name": "bad-mc", "plan": "business", "seats": -1 }
+        ]
+    });
+    assert!(validate_manifest_document(&bad_mc_seats).is_err());
 
     let live_msp = json!({
         "managed_companies": [
