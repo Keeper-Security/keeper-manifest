@@ -24,16 +24,28 @@ import datetime as _dt
 import json
 from typing import Any
 
-MANAGER_NAME = "keeper-manifest"
+_CANONICAL_MANAGER_NAME = "keeper-manifest"
+MANAGER_NAME = _CANONICAL_MANAGER_NAME
 LEGACY_MANAGER_NAME = "keeper-pam-declarative"
 ACCEPTED_MANAGER_NAMES: frozenset[str] = frozenset({MANAGER_NAME, LEGACY_MANAGER_NAME})
 MARKER_VERSION = "1"
 MARKER_FIELD_LABEL = "keeper_declarative_manager"
 
 
-def is_accepted_manager(manager: Any) -> bool:
-    """Return True for current ('keeper-manifest') or legacy ('keeper-pam-declarative') manager IDs."""
-    return isinstance(manager, str) and manager in ACCEPTED_MANAGER_NAMES
+def is_accepted_manager(manager: Any, *, expected: str | None = None) -> bool:
+    """Return True for current ('keeper-manifest') or legacy ('keeper-pam-declarative') manager IDs.
+
+    When callers or tests override ``MANAGER_NAME`` (e.g. multi-writer isolation with
+    custom manager IDs like ``agent-1``), only that exact manager ID is accepted.
+    """
+    if not isinstance(manager, str) or not manager:
+        return False
+    active = expected if expected is not None else MANAGER_NAME
+    if manager == active:
+        return True
+    if active == _CANONICAL_MANAGER_NAME and manager == LEGACY_MANAGER_NAME:
+        return True
+    return False
 
 
 def encode_marker(

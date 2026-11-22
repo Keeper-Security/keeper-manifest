@@ -752,7 +752,7 @@ def _trust_missing_rotation_settings_readback(
     marker_d = marker or {}
     return (
         bool(uid_ref)
-        and is_accepted_manager(marker_d.get("manager"))
+        and is_accepted_manager(marker_d.get("manager"), expected=MANAGER_NAME)
         and marker_d.get("uid_ref") == uid_ref
         and marker_d.get("resource_type") in (None, "pamUser")
     )
@@ -1208,7 +1208,7 @@ def _classify_foreign_marker_conflict(
     marker: Mapping[str, Any],
 ) -> Change | None:
     manager = marker.get("manager")
-    if marker and manager and not is_accepted_manager(manager):
+    if marker and manager and not is_accepted_manager(manager, expected=MANAGER_NAME):
         return Change(
             kind=ChangeKind.CONFLICT,
             uid_ref=uid_ref or None,
@@ -1515,7 +1515,7 @@ def _classify_orphans(
         if live.keeper_uid in matched:
             continue
         marker = live.marker or {}
-        if marker.get("manager") not in ACCEPTED_MANAGER_NAMES:
+        if not is_accepted_manager(marker.get("manager"), expected=MANAGER_NAME):
             continue
         if manifest_name and (
             not isinstance(marker.get("manifest"), str)

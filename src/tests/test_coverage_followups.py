@@ -561,8 +561,12 @@ def test_apply_plan_refuses_rotation_settings(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_marker_constants_match_dor() -> None:
-    """Cross-check the constants against METADATA_OWNERSHIP.md (DOR).
-    Follows ``keeper-pam-declarative/METADATA_OWNERSHIP.md`` L8-46."""
-    assert MANAGER_NAME == "keeper-pam-declarative"
+    """Cross-check the constants against METADATA_OWNERSHIP.md (PY-13 canonical + legacy read compat)."""
+    from keeper_manifest.core.metadata import LEGACY_MANAGER_NAME, is_accepted_manager
+
+    assert MANAGER_NAME == "keeper-manifest"
+    assert LEGACY_MANAGER_NAME == "keeper-pam-declarative"
+    assert is_accepted_manager("keeper-manifest")
+    assert is_accepted_manager("keeper-pam-declarative")
     assert MARKER_VERSION == "1"
     assert MARKER_FIELD_LABEL == "keeper_declarative_manager"

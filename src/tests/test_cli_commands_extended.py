@@ -91,9 +91,12 @@ def test_apply_dry_run_mock_exits_ok_when_manifest_matches_live(
 
 def test_apply_dry_run_conflict_exit_code_four(
     minimal_manifest_path: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manifest = load_manifest(minimal_manifest_path)
+    manifest_copy = tmp_path / minimal_manifest_path.name
+    manifest_copy.write_text(minimal_manifest_path.read_text(encoding="utf-8"), encoding="utf-8")
+    manifest = load_manifest(manifest_copy)
     provider = MockProvider(manifest.name)
     provider.seed(
         [
@@ -120,7 +123,7 @@ def test_apply_dry_run_conflict_exit_code_four(
             "--provider",
             "mock",
             "apply",
-            str(minimal_manifest_path),
+            str(manifest_copy),
             "--dry-run",
             "--allow-plaintext-credentials",
         ]
@@ -132,7 +135,7 @@ def test_apply_dry_run_conflict_exit_code_four(
             "--provider",
             "mock",
             "apply",
-            str(minimal_manifest_path),
+            str(manifest_copy),
             "--auto-approve",
             "--allow-plaintext-credentials",
         ],
@@ -175,9 +178,12 @@ def test_plan_json_conflict_summary_matches_apply_dry_run_exit(
 
 def test_apply_clean_auto_approve_says_nothing_to_do(
     minimal_manifest_path: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manifest = load_manifest(minimal_manifest_path)
+    manifest_copy = tmp_path / minimal_manifest_path.name
+    manifest_copy.write_text(minimal_manifest_path.read_text(encoding="utf-8"), encoding="utf-8")
+    manifest = load_manifest(manifest_copy)
     provider = MockProvider(manifest.name)
     graph = build_graph(manifest)
     order = execution_order(graph)
@@ -191,7 +197,7 @@ def test_apply_clean_auto_approve_says_nothing_to_do(
             "--provider",
             "mock",
             "apply",
-            str(minimal_manifest_path),
+            str(manifest_copy),
             "--auto-approve",
             "--allow-plaintext-credentials",
         ]

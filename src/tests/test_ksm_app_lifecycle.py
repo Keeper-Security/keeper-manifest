@@ -67,6 +67,7 @@ def test_keeper_ksm_empty_plan_is_clean_for_mock_provider(tmp_path: Path) -> Non
         "delete": 0,
         "conflict": 0,
         "noop": 0,
+        "skip": 0,
     }
 
 

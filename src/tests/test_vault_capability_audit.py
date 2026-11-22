@@ -286,6 +286,7 @@ def test_pam_list_in_process_calls_query_enterprise(monkeypatch: pytest.MonkeyPa
 def test_km14_cli_plan_and_apply_refuse_static_unsupported_before_provider_construction(
     family: str,
     example_rel: str,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """KM-14: Static unsupported families refuse on commander/service BEFORE provider construction."""
@@ -293,8 +294,10 @@ def test_km14_cli_plan_and_apply_refuse_static_unsupported_before_provider_const
     from keeper_manifest.cli.main import EXIT_CAPABILITY
 
     repo_root = Path(__file__).resolve().parents[2]
-    manifest_path = repo_root / example_rel
-    assert manifest_path.is_file(), f"missing fixture {manifest_path}"
+    src_manifest = repo_root / example_rel
+    assert src_manifest.is_file(), f"missing fixture {src_manifest}"
+    manifest_path = tmp_path / src_manifest.name
+    manifest_path.write_text(src_manifest.read_text(encoding="utf-8"), encoding="utf-8")
 
     provider_calls: list[str] = []
 

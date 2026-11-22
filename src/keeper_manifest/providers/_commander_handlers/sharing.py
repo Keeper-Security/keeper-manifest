@@ -3084,7 +3084,9 @@ class SharingHandler:
                 uid_ref=uid_ref,
             )
         marker = matches[0].marker or {}
-        if marker.get("manager") is not None and marker.get("manager") not in ACCEPTED_MANAGER_NAMES or marker.get("version") not in (None, "1"):
+        if (
+            marker.get("manager") is not None and not is_accepted_manager(marker.get("manager"))
+        ) or marker.get("version") not in (None, "1"):
             raise CapabilityError(
                 reason="record reference ownership/version cannot be verified", uid_ref=uid_ref
             )

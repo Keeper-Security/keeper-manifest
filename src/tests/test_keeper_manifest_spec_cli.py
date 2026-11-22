@@ -99,6 +99,7 @@ def test_spec_plan_state_from_identical_exits_zero(tmp_path: Path) -> None:
         "delete": 0,
         "conflict": 0,
         "noop": 1,
+        "skip": 0,
     }
     assert payload["changes"][0]["kind"] == "noop"
 

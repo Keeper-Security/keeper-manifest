@@ -257,6 +257,7 @@ def test_cli_apply_creates_app_then_replan_noop(tmp_path: Path, monkeypatch) -> 
         "delete": 0,
         "conflict": 0,
         "noop": 4,
+        "skip": 0,
     }
 
 

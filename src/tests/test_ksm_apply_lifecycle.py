@@ -87,6 +87,7 @@ def test_ksm_app_create_plans_then_apply_mock_rc_zero(
         "delete": 0,
         "conflict": 0,
         "noop": 1,
+        "skip": 0,
     }
 
 

@@ -369,7 +369,9 @@ def test_cli_plan_automator_mock() -> None:
     )
 
 
-def test_cli_apply_automator_mock() -> None:
+def test_cli_apply_automator_mock(tmp_path: Path) -> None:
+    manifest_copy = tmp_path / EXAMPLE_PATH.name
+    manifest_copy.write_text(EXAMPLE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     result = subprocess.run(
         [
             sys.executable,
@@ -379,7 +381,7 @@ def test_cli_apply_automator_mock() -> None:
             "--provider",
             "mock",
             "--yes",
-            str(EXAMPLE_PATH),
+            str(manifest_copy),
         ],
         capture_output=True,
         text=True,
