@@ -2596,7 +2596,7 @@ pub fn parse_credential_ref(notation: &str) -> Result<CredentialRef, KmError> {
     if s.is_empty() {
         return Err(KmError::manifest("credential ref notation must not be empty"));
     }
-    if s.len() >= 4 && s[..4].eq_ignore_ascii_case("env:") {
+    if s.as_bytes().get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"env:")) {
         let var = s[4..].trim();
         if var.is_empty() {
             return Err(KmError::manifest(format!(

@@ -4766,6 +4766,168 @@ fn extract_field_scalar_str(val: &Value) -> Option<String> {
     }
 }
 
+fn has_explicit_empty_str(val: &Value) -> bool {
+    match val {
+        Value::String(s) => s.is_empty(),
+        Value::Array(arr) => arr.iter().any(has_explicit_empty_str),
+        _ => false,
+    }
+}
+
+fn is_valid_posix_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn posix_single_quote(val: &str) -> String {
+    format!("'{}'", val.replace('\'', "'\\''"))
+}
+
+fn describe_env_record(rec: &Value) -> String {
+    let uid_opt = rec.get("uid_ref").and_then(Value::as_str);
+    let title_opt = rec.get("title").and_then(Value::as_str);
+    match (uid_opt, title_opt) {
+        (Some(u), Some(t)) if !t.is_empty() => format!("uid_ref='{u}', title='{t}'"),
+        (Some(u), _) => format!("uid_ref='{u}'"),
+        (None, Some(t)) => format!("title='{t}'"),
+        (None, None) => "unnamed-record".to_string(),
+    }
+}
+
+fn normalize_env_identifier(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '.' | '-' | ':' => '_',
+            _ if c.is_ascii_alphabetic() => c.to_ascii_uppercase(),
+            _ => c,
+        })
+        .collect()
+}
+
+fn derive_record_env_key_with_meta(rec: &Value) -> Result<(String, String), KmError> {
+    let record_desc = describe_env_record(rec);
+    let key = if let Some(ev) = rec.get("env_var").filter(|v| !v.is_null()) {
+        let raw = ev.as_str().ok_or_else(|| {
+            KmError::manifest(format!(
+                "invalid non-string env_var on record ({record_desc})"
+            ))
+        })?;
+        raw.to_string()
+    } else if let Some(u) = rec.get("uid_ref").filter(|v| !v.is_null()) {
+        let raw = u.as_str().ok_or_else(|| {
+            KmError::manifest(format!(
+                "invalid non-string uid_ref on record ({record_desc})"
+            ))
+        })?;
+        normalize_env_identifier(raw)
+    } else if let Some(t) = rec.get("title").filter(|v| !v.is_null()) {
+        let raw = t.as_str().ok_or_else(|| {
+            KmError::manifest(format!(
+                "invalid non-string title on record ({record_desc})"
+            ))
+        })?;
+        normalize_env_identifier(raw)
+    } else {
+        "KEEPER_SECRET".to_string()
+    };
+
+    if !is_valid_posix_env_key(&key) {
+        return Err(KmError::manifest(format!(
+            "invalid environment variable name '{key}' for record ({record_desc}); must match ^[A-Za-z_][A-Za-z0-9_]*$"
+        )));
+    }
+    Ok((key, record_desc))
+}
+
+fn env_var_contains_nul(var_name: &str) -> bool {
+    if var_name.is_empty() || var_name.contains('\0') || var_name.contains('=') {
+        return false;
+    }
+    let Some(os_val) = std::env::var_os(var_name) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        os_val.as_bytes().contains(&0)
+    }
+    #[cfg(not(unix))]
+    {
+        os_val.to_string_lossy().contains('\0')
+    }
+}
+
+fn validate_record_no_embedded_nul(
+    node: &Value,
+    env_key: &str,
+    record_desc: &str,
+) -> Result<(), KmError> {
+    let nul_err = || {
+        KmError::manifest(format!(
+            "environment variable '{env_key}' for record ({record_desc}) contains an embedded NUL byte"
+        ))
+    };
+    match node {
+        Value::String(s) => {
+            if s.contains('\0') {
+                return Err(nul_err());
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                validate_record_no_embedded_nul(item, env_key, record_desc)?;
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map {
+                if k.contains('\0') {
+                    return Err(nul_err());
+                }
+                validate_record_no_embedded_nul(v, env_key, record_desc)?;
+                if matches!(
+                    k.as_str(),
+                    "password_env_ref" | "otp_env_ref" | "value_env_ref"
+                ) {
+                    if let Some(notation) = v.as_str() {
+                        let trimmed = notation.trim();
+                        let var_name = if trimmed
+                            .as_bytes()
+                            .get(..4)
+                            .is_some_and(|b| b.eq_ignore_ascii_case(b"env:"))
+                        {
+                            trimmed[4..].trim()
+                        } else {
+                            trimmed
+                        };
+                        if env_var_contains_nul(var_name) {
+                            return Err(nul_err());
+                        }
+                    }
+                } else if matches!(
+                    k.as_str(),
+                    "password_ksm_ref" | "otp_ksm_ref" | "value_ksm_ref"
+                ) {
+                    if let Some(notation) = v.as_str() {
+                        if let Ok(CredentialRef::Env(var_name)) = parse_credential_ref(notation) {
+                            if env_var_contains_nul(&var_name) {
+                                return Err(nul_err());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn extract_revealed_record_secret(
     rec: &Value,
     resolved_cache: &BTreeMap<(String, String, Option<String>), String>,
@@ -4836,6 +4998,27 @@ fn extract_revealed_record_secret(
         }
     }
 
+    // Explicit empty-string secret fallback (e.g. `password: ""` or `fields: [{value: [""]}]`)
+    if rec.get("password").is_some_and(has_explicit_empty_str) {
+        return Some(String::new());
+    }
+    if let Some(fields) = rec.get("fields").and_then(Value::as_array) {
+        if fields
+            .iter()
+            .any(|f| f.get("value").is_some_and(has_explicit_empty_str))
+        {
+            return Some(String::new());
+        }
+    }
+    if let Some(custom) = rec.get("custom").and_then(Value::as_array) {
+        if custom
+            .iter()
+            .any(|c| c.get("value").is_some_and(has_explicit_empty_str))
+        {
+            return Some(String::new());
+        }
+    }
+
     None
 }
 
@@ -4845,6 +5028,13 @@ async fn resolve_manifest_secrets_for_env(
     kpr_cfg: &KprConnectConfig,
     existing_kpr: Option<&KprProvider>,
 ) -> Result<BTreeMap<String, String>, KmError> {
+    if let Some(records) = doc.get("records").and_then(Value::as_array) {
+        for rec in records {
+            let (env_key, record_desc) = derive_record_env_key_with_meta(rec)?;
+            validate_record_no_embedded_nul(rec, &env_key, &record_desc)?;
+        }
+    }
+
     let mut triples = BTreeSet::new();
     collect_secret_lookup_triples(doc, &mut triples);
 
@@ -4915,23 +5105,15 @@ async fn resolve_manifest_secrets_for_env(
     let mut env_pairs: BTreeMap<String, String> = BTreeMap::new();
     if let Some(records) = resolved_doc.get("records").and_then(Value::as_array) {
         for rec in records {
-            let key_base = rec
-                .get("uid_ref")
-                .or_else(|| rec.get("title"))
-                .and_then(Value::as_str)
-                .unwrap_or("KEEPER_SECRET")
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() {
-                        c.to_ascii_uppercase()
-                    } else {
-                        '_'
-                    }
-                })
-                .collect::<String>();
-
+            let (key_base, record_desc) = derive_record_env_key_with_meta(rec)?;
+            validate_record_no_embedded_nul(rec, &key_base, &record_desc)?;
             let val_out = extract_revealed_record_secret(rec, &resolved_cache)
                 .unwrap_or_else(|| REDACTED_SENTINEL.to_string());
+            if val_out.contains('\0') {
+                return Err(KmError::manifest(format!(
+                    "environment variable '{key_base}' for record ({record_desc}) contains an embedded NUL byte"
+                )));
+            }
             env_pairs.insert(key_base, val_out);
         }
     }
@@ -4957,29 +5139,30 @@ pub async fn cmd_env(args: &EnvArgs, provider: &str, kpr_cfg: &KprConnectConfig)
         let mut pairs = BTreeMap::new();
         if let Some(records) = doc.get("records").and_then(Value::as_array) {
             for rec in records {
-                let key_base = rec
-                    .get("uid_ref")
-                    .or_else(|| rec.get("title"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("KEEPER_SECRET")
-                    .chars()
-                    .map(|c| {
-                        if c.is_ascii_alphanumeric() {
-                            c.to_ascii_uppercase()
-                        } else {
-                            '_'
-                        }
-                    })
-                    .collect::<String>();
+                let (key_base, record_desc) = match derive_record_env_key_with_meta(rec) {
+                    Ok(v) => v,
+                    Err(e) => return emit_err(&e),
+                };
+                if let Err(e) = validate_record_no_embedded_nul(rec, &key_base, &record_desc) {
+                    return emit_err(&e);
+                }
                 pairs.insert(key_base, REDACTED_SENTINEL.to_string());
             }
         }
         pairs
     };
 
+    for (k, v) in &env_pairs {
+        if k.contains('\0') || v.contains('\0') {
+            return emit_err(&KmError::manifest(format!(
+                "environment variable '{k}' contains an embedded NUL byte"
+            )));
+        }
+    }
+
     for (k, v) in env_pairs {
         if args.export_shell {
-            println!("export {k}={v}");
+            println!("export {k}={}", posix_single_quote(&v));
         } else {
             println!("{k}={v}");
         }
@@ -5001,6 +5184,20 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
     } else {
         None
     };
+
+    if let Some(ref doc) = validated_doc {
+        if let Some(records) = doc.get("records").and_then(Value::as_array) {
+            for rec in records {
+                let (env_key, record_desc) = match derive_record_env_key_with_meta(rec) {
+                    Ok(v) => v,
+                    Err(e) => return emit_err(&e),
+                };
+                if let Err(e) = validate_record_no_embedded_nul(rec, &env_key, &record_desc) {
+                    return emit_err(&e);
+                }
+            }
+        }
+    }
 
     if let Some(ref sink) = args.audit_sink {
         let hmac_key = std::env::var("KEEPER_MANIFEST_AUDIT_HMAC_KEY")
@@ -5076,19 +5273,22 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
                     }
                 }
                 Err(e) => {
-                    if !allow_passthrough {
+                    if !allow_passthrough || matches!(e, KmError::Manifest { .. }) {
                         return emit_err(&e);
                     }
                 }
             }
         }
     } else if let Some(ref doc) = validated_doc {
-        if let Ok(pairs) = resolve_manifest_secrets_for_env(doc, provider, kpr_cfg, None).await {
-            for (k, v) in pairs {
-                if v != REDACTED_SENTINEL {
-                    injected_env.insert(k, v);
+        match resolve_manifest_secrets_for_env(doc, provider, kpr_cfg, None).await {
+            Ok(pairs) => {
+                for (k, v) in pairs {
+                    if v != REDACTED_SENTINEL {
+                        injected_env.insert(k, v);
+                    }
                 }
             }
+            Err(e) => return emit_err(&e),
         }
     }
 
