@@ -21,7 +21,7 @@ def test_plan_format_json_routes_to_existing_json_renderer(minimal_manifest_path
     assert result.exit_code == EXIT_CHANGES, result.output
     payload = json.loads(result.output)
     assert payload["manifest_name"] == "acme-lab-minimal"
-    assert set(payload["summary"]) == {"create", "update", "delete", "conflict", "noop"}
+    assert set(payload["summary"]) == {"create", "update", "delete", "conflict", "noop", "skip"}
 
 
 def test_plan_format_table_routes_to_existing_table_renderer(minimal_manifest_path: Path) -> None:

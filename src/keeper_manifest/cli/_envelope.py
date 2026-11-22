@@ -26,6 +26,7 @@ def plan_summary(plan: Any) -> dict[str, int]:
         "delete": len(plan.deletes),
         "conflict": len(plan.conflicts),
         "noop": len(plan.noops),
+        "skip": len(getattr(plan, "skips", ())),
     }
 
 

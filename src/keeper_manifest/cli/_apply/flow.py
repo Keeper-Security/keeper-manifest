@@ -197,8 +197,37 @@ def run_apply_command_body(
             else:
                 journal.finish_run()
                 return None
+    except runtime.SchemaError as exc:
+        if getattr(options, "as_json", False):
+            click.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_kind": "schema_error",
+                        "error": str(exc),
+                        "exit_code": runtime.EXIT_SCHEMA,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            click.echo(f"validation failed: {exc}", err=True)
+        sys.exit(runtime.EXIT_SCHEMA)
     except (ApplyLockError, ValueError, OSError, runtime.CapabilityError) as exc:
-        click.echo(f"apply failed: {exc}", err=True)
+        if getattr(options, "as_json", False):
+            click.echo(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error_kind": "apply_error",
+                        "error": str(exc),
+                        "exit_code": runtime.EXIT_CAPABILITY,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            click.echo(f"apply failed: {exc}", err=True)
         sys.exit(runtime.EXIT_CAPABILITY)
     finally:
         ctx.obj.clear()
@@ -262,7 +291,8 @@ def _run_apply_body(
         _apply_spec(runtime, ctx, source_path, typed_early, options, state_from=state_from)
         return
 
-    runtime.warn_if_mock_provider_skips_discovery(ctx.obj.get("provider", "mock"))
+    if not getattr(options, "as_json", False):
+        runtime.warn_if_mock_provider_skips_discovery(ctx.obj.get("provider", "mock"))
     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, source_path)
 
     expected_plan = runtime._build_plan(ctx, policy_path, allow_delete=options.allow_delete)
@@ -292,19 +322,71 @@ def _run_apply_body(
         apply_plan_obj.to_plan() if isinstance(apply_plan_obj, PreparedPlan) else apply_plan_obj
     )
     bundle = ctx.obj["_plan_bundle"]
+    as_json = bool(getattr(options, "as_json", False))
+
+    def _emit_apply_json(
+        *,
+        ok: bool,
+        outcomes_list: list[Any],
+        clean: bool = False,
+        error: str | None = None,
+    ) -> None:
+        import json as _json
+
+        from keeper_manifest.cli._envelope import plan_summary
+        from keeper_manifest.core.redact import redact
+
+        payload: dict[str, Any] = {
+            "ok": ok,
+            "manifest_name": redact(plan_obj.manifest_name),
+            "dry_run": bool(options.dry_run),
+            "clean": clean,
+            "summary": plan_summary(plan_obj),
+            "outcomes": [
+                {
+                    "uid_ref": redact(o.uid_ref),
+                    "keeper_uid": redact(o.keeper_uid),
+                    "action": o.action,
+                    "accepted": getattr(o, "accepted", True),
+                    "observed": getattr(o, "observed", True),
+                    "verification_state": getattr(o, "verification_state", "verified"),
+                    "details": redact(getattr(o, "details", {}) or {}),
+                }
+                for o in outcomes_list
+            ],
+        }
+        if error is not None:
+            payload["error"] = redact(error)
+        click.echo(_json.dumps(payload, indent=2))
+
     if options.dry_run:
-        click.echo(ctx.obj["renderer"].render_plan(plan_obj))
-        _run_delivery_dry_run(runtime, ctx, bundle, plan_obj, manifest_path)
+        if as_json:
+            _emit_apply_json(ok=not plan_obj.conflicts, outcomes_list=[], clean=plan_obj.is_clean)
+        else:
+            click.echo(ctx.obj["renderer"].render_plan(plan_obj))
+            _run_delivery_dry_run(runtime, ctx, bundle, plan_obj, manifest_path)
         sys.exit(runtime._exit_from_plan(plan_obj))
-    click.echo(ctx.obj["renderer"].render_plan(plan_obj))
+    if not as_json:
+        click.echo(ctx.obj["renderer"].render_plan(plan_obj))
     if plan_obj.is_clean:
-        click.echo("nothing to do.")
+        if as_json:
+            _emit_apply_json(ok=True, outcomes_list=[], clean=True)
+        else:
+            click.echo("nothing to do.")
         sys.exit(runtime.EXIT_OK)
     if plan_obj.conflicts:
-        for conflict in plan_obj.conflicts:
-            if conflict.reason:
-                click.echo(f"conflict: {conflict.reason}", err=True)
-        click.echo(f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.", err=True)
+        if as_json:
+            _emit_apply_json(
+                ok=False,
+                outcomes_list=[],
+                clean=False,
+                error=f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.",
+            )
+        else:
+            for conflict in plan_obj.conflicts:
+                if conflict.reason:
+                    click.echo(f"conflict: {conflict.reason}", err=True)
+            click.echo(f"{len(plan_obj.conflicts)} conflict(s) must be resolved first.", err=True)
         sys.exit(runtime.EXIT_CONFLICT)
     if not options.auto_approve and not options.dry_run:
         if options.confirm is not None:
@@ -325,8 +407,14 @@ def _run_apply_body(
         )
         assert_outcomes_postconditions(outcomes, dry_run=options.dry_run)
     except runtime.CapabilityError as exc:
-        runtime._echo_capability_error("provider error", exc)
+        if as_json:
+            _emit_apply_json(ok=False, outcomes_list=[], clean=False, error=str(exc))
+        else:
+            runtime._echo_capability_error("provider error", exc)
         sys.exit(runtime.EXIT_CAPABILITY)
+    if as_json:
+        _emit_apply_json(ok=True, outcomes_list=outcomes, clean=False)
+        return
     click.echo(ctx.obj["renderer"].render_outcomes(outcomes))
     from keeper_manifest.core.uid_continuity import (
         apply_uid_continuity,

@@ -280,22 +280,48 @@ def run_team_roles_report(
     Uses Commander ``enterprise-info`` team list and role list (same source as
     ``keeper_commander.commands.enterprise`` enterprise-info selectors ``-t`` /
     ``-r``), joining ``role_teams`` edges exposed as team ``roles`` names plus
-    role ``managed_nodes_permissions`` JSON.
+    role ``managed_nodes_permissions`` JSON. Reuses a single in-process
+    enterprise query session when available so ``-t`` and ``-r`` do not pay two
+    cold Commander subprocess logins.
     """
-    team_rows = _team_rows(
-        _TEAM_ROLES_TEAM_COLUMNS,
-        node=node,
-        keeper_bin=keeper_bin,
-        config_file=config_file,
-        password=password,
-    )
-    role_rows = _role_rows(
-        _TEAM_ROLES_ROLE_COLUMNS,
-        node=node,
-        keeper_bin=keeper_bin,
-        config_file=config_file,
-        password=password,
-    )
+    import contextlib
+
+    session_cm: Any = contextlib.nullcontext()
+    if (
+        getattr(keeper_runner, "_ACTIVE_REPORT_SESSION", None) is not None
+        and keeper_runner._ACTIVE_REPORT_SESSION.get() is None
+        and getattr(keeper_runner.run_keeper_batch, "__module__", "")
+        == "keeper_manifest.cli._report.runner"
+    ):
+        try:
+            from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+            prov = CommanderCliProvider(
+                keeper_bin=keeper_bin,
+                config_file=config_file,
+                keeper_password=password,
+            )
+            if prov._can_attempt_in_process_login():
+                params = prov._get_keeper_params()
+                session_cm = keeper_runner.keeper_report_session(params)
+        except Exception:  # noqa: BLE001 - fall back to subprocess batch runner
+            session_cm = contextlib.nullcontext()
+
+    with session_cm:
+        team_rows = _team_rows(
+            _TEAM_ROLES_TEAM_COLUMNS,
+            node=node,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
+        role_rows = _role_rows(
+            _TEAM_ROLES_ROLE_COLUMNS,
+            node=node,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
     raw_bindings, shells = _binding_rows_from_team_role_lists(team_rows, role_rows)
     sanitized_bindings = prepare_report_rows(
         raw_bindings,

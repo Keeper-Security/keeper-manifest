@@ -334,7 +334,14 @@ def test_plan_emits_json_exit_codes(
     doc = json.loads(result.output)
     assert doc["manifest_name"] == "acme-lab-minimal"
     if scenario == "clean":
-        assert doc["summary"] == {"create": 0, "update": 0, "delete": 0, "conflict": 0, "noop": 3}
+        assert doc["summary"] == {
+            "create": 0,
+            "update": 0,
+            "delete": 0,
+            "conflict": 0,
+            "noop": 3,
+            "skip": 0,
+        }
     elif scenario == "changes":
         assert doc["summary"]["create"] >= 1
         assert doc["summary"]["conflict"] == 0
@@ -342,11 +349,13 @@ def test_plan_emits_json_exit_codes(
         assert doc["summary"]["conflict"] >= 1
 
 
-def test_apply_auto_approve(minimal_manifest_path: Path) -> None:
+def test_apply_auto_approve(minimal_manifest_path: Path, tmp_path: Path) -> None:
+    manifest_copy = tmp_path / minimal_manifest_path.name
+    manifest_copy.write_text(minimal_manifest_path.read_text(encoding="utf-8"), encoding="utf-8")
     result = _run(
         [
             "apply",
-            str(minimal_manifest_path),
+            str(manifest_copy),
             "--provider",
             "mock",
             "--auto-approve",

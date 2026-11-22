@@ -71,6 +71,7 @@ def _plan_to_dict(
             "delete": len(plan_obj.deletes),
             "conflict": len(plan_obj.conflicts),
             "noop": len(plan_obj.noops),
+            "skip": len(plan_obj.skips),
         },
         "warnings": plan_recreate_warnings(plan_obj),
         "order": plan_obj.order,

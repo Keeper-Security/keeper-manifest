@@ -65,6 +65,10 @@ class Plan:
         return [c for c in self.changes if c.kind is ChangeKind.NOOP]
 
     @property
+    def skips(self) -> list[Change]:
+        return [c for c in self.changes if c.kind is ChangeKind.SKIP]
+
+    @property
     def is_clean(self) -> bool:
         return not (self.creates or self.updates or self.deletes or self.conflicts)
 

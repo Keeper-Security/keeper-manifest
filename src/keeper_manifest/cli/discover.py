@@ -144,20 +144,32 @@ def build_discovered_manifest_dict(
     "--output",
     "-o",
     type=click.Path(path_type=Path),
-    required=True,
-    help="Write discovered skeleton manifest (YAML).",
+    default=None,
+    help="Write discovered skeleton manifest (YAML). Optional when --json is set.",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Emit discovered manifest JSON directly to stdout (does not require -o).",
 )
 @click.option("--name", default=None, help="Manifest name (defaults to JSON stem or 'discovered').")
 def discover_cmd(
     ctx: click.Context,
     provider: str | None,
     input_path: Path | None,
-    output: Path,
+    output: Path | None,
+    as_json: bool,
     name: str | None,
 ) -> None:
     """List unmanaged PAM resources (no Keeper Manifest marker) and emit a starter manifest."""
     obj = ctx.obj if ctx.obj is not None else {}
     effective = (provider or obj.get("provider") or "mock").strip()
+
+    if not as_json and output is None:
+        click.echo("discover: provide --output/-o PATH or --json", err=True)
+        sys.exit(_EXIT_GENERIC)
 
     if effective == "commander" and input_path is None:
         exc = CapabilityError(
@@ -169,7 +181,7 @@ def discover_cmd(
         )
         click.echo(f"capability error: {redact(str(exc))}", err=True)
         sys.exit(_EXIT_CAPABILITY)
-    if effective != "commander":
+    if effective != "commander" and not as_json:
         warn_if_mock_provider_skips_discovery(effective)
 
     if input_path is None:
@@ -214,6 +226,12 @@ def discover_cmd(
         click.echo(f"discover: {exc}", err=True)
         sys.exit(_EXIT_GENERIC)
 
+    if as_json:
+        click.echo(json.dumps(redact(manifest_dict), indent=2))
+        if output is not None:
+            output.write_text(rendered, encoding="utf-8")
+        return
+
     console = Console()
     table = Table(title="Discovered (unmanaged) resources")
     table.add_column("uid_ref")
@@ -225,5 +243,6 @@ def discover_cmd(
         table.add_row(uid_ref, rtype, title)
     console.print(table)
 
+    assert output is not None
     output.write_text(rendered, encoding="utf-8")
     click.echo(f"wrote {output}")

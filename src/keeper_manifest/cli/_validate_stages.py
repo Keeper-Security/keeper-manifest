@@ -104,10 +104,34 @@ def _exit_if_online_binding_stages_failed(*, stage4_failed: bool, stage5_failed:
         sys.exit(EXIT_CAPABILITY)
 
 
+def _emit_validate_error(
+    kind: str, message: str, exit_code: int, *, as_json: bool = False
+) -> None:
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "valid": False,
+                    "ok": False,
+                    "error_kind": kind,
+                    "error": message,
+                    "errors": [message],
+                    "exit_code": exit_code,
+                },
+                indent=2,
+            )
+        )
+    else:
+        click.echo(f"{kind}: {message}", err=True)
+    sys.exit(exit_code)
+
+
 def _prepare_validate_manifest_path(
     ctx: click.Context,
     manifest_path: Path | None,
     include_paths: tuple[Path, ...],
+    *,
+    as_json: bool = False,
 ) -> Path:
     try:
         manifest_path, _manifest_workdir, _temp_path = _cmd_validate_mod()._prepare_manifest_source(
@@ -116,17 +140,17 @@ def _prepare_validate_manifest_path(
             include_paths,
         )
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
-        sys.exit(EXIT_SCHEMA)
+        _emit_validate_error("validation failed", str(exc), EXIT_SCHEMA, as_json=as_json)
     except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
-        sys.exit(EXIT_GENERIC)
+        _emit_validate_error("manifest error", str(exc), EXIT_GENERIC, as_json=as_json)
     return manifest_path
 
 
 def _load_validated_family(
     ctx: click.Context,
     manifest_path: Path,
+    *,
+    as_json: bool = False,
 ) -> tuple[dict[str, Any], str]:
     try:
         document = ctx.obj.get("_merged_manifest_document")
@@ -134,20 +158,15 @@ def _load_validated_family(
             document = read_manifest_document(manifest_path)
         family = validate_manifest(document)
     except SchemaError as exc:
-        click.echo(f"validation failed: {exc}", err=True)
-        sys.exit(EXIT_SCHEMA)
+        _emit_validate_error("validation failed", str(exc), EXIT_SCHEMA, as_json=as_json)
     except RefError as exc:
-        click.echo(f"reference error: {exc}", err=True)
-        sys.exit(EXIT_REF)
+        _emit_validate_error("reference error", str(exc), EXIT_REF, as_json=as_json)
     except CapabilityError as exc:
-        click.echo(f"capability error: {redact(str(exc))}", err=True)
-        sys.exit(EXIT_CAPABILITY)
+        _emit_validate_error("capability error", redact(str(exc)), EXIT_CAPABILITY, as_json=as_json)
     except UnsupportedFamilyError as exc:
-        click.echo(f"capability error: {redact(str(exc))}", err=True)
-        sys.exit(EXIT_CAPABILITY)
+        _emit_validate_error("capability error", redact(str(exc)), EXIT_CAPABILITY, as_json=as_json)
     except ManifestError as exc:
-        click.echo(f"manifest error: {exc}", err=True)
-        sys.exit(EXIT_GENERIC)
+        _emit_validate_error("manifest error", str(exc), EXIT_GENERIC, as_json=as_json)
     return document, family
 
 

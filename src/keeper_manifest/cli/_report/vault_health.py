@@ -403,12 +403,19 @@ def _first_list_value(data: Mapping[str, Any], keys: Iterable[str]) -> list[Any]
 def _parse_shared_folder_list_with_status(
     raw: str,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...], str, bool]:
-    return _parse_commander_json_rows_with_status(
-        raw,
-        command=_SF_COMMAND,
-        dict_keys=("shared_folders", "folders", "items", "rows", "data", "records"),
-        missing_keys_label="shared_folders/items/rows",
-    )
+    stripped = (raw or "").strip()
+    if not stripped or stripped.casefold().startswith("no shared folder"):
+        return [], (), "", False
+    try:
+        return _parse_commander_json_rows_with_status(
+            raw,
+            command=_SF_COMMAND,
+            dict_keys=("shared_folders", "folders", "items", "rows", "data", "records"),
+            missing_keys_label="shared_folders/items/rows",
+        )
+    except CapabilityError as exc:
+        # Handle non-JSON Commander `list-sf` output gracefully as degraded/empty.
+        return [], (_SF_COMMAND,), exc.reason, False
 
 
 def _parse_shared_folder_list(raw: str) -> list[dict[str, Any]]:
@@ -524,7 +531,37 @@ def _coerce_positive_int(value: Any) -> int:
     return 0
 
 
+def _is_internal_marker_or_sidecar_record(row: Mapping[str, Any]) -> bool:
+    title = _string_or_empty(_first_value(row, _TITLE_KEYS)).strip()
+    title_cf = title.casefold()
+    if (
+        title_cf.startswith("km_sidecar_index")
+        or title_cf.startswith("keeper-manifest-sidecar")
+        or title_cf.startswith("[keeper-manifest]")
+        or title_cf.startswith("[keeper-pam-declarative]")
+        or "km_sidecar_index" in title_cf
+    ):
+        return True
+    notes = _string_or_empty(row.get("notes")).strip()
+    if notes and ("km_sidecar_index" in notes or "keeper_declarative_manager" in notes):
+        return True
+    for container_key in ("custom", "custom_fields"):
+        custom = row.get(container_key)
+        if isinstance(custom, Mapping) and "keeper_declarative_manager" in custom:
+            return True
+        if isinstance(custom, list):
+            for entry in custom:
+                if isinstance(entry, Mapping) and (
+                    entry.get("label") == "keeper_declarative_manager"
+                    or entry.get("name") == "keeper_declarative_manager"
+                ):
+                    return True
+    return False
+
+
 def _is_orphan_record(row: Mapping[str, Any]) -> bool:
+    if _is_internal_marker_or_sidecar_record(row):
+        return False
     if any(row.get(key) for key in ("folders", "shared_folders")):
         return False
     shared = row.get("shared")
