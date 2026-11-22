@@ -1011,7 +1011,7 @@ def test_km27_plan_to_dict_structured_recreate_warnings_round_trip_and_invalid_w
         manifest_path=mf,
         repo_dir=str(tmp_path),
     )
-    assert summary == {"create": 1, "update": 0, "delete": 1, "conflict": 0, "noop": 0}
+    assert summary == {"create": 1, "update": 0, "delete": 1, "conflict": 0, "noop": 0, "skip": 0}
     assert len(fp) == 64
 
     with patch(

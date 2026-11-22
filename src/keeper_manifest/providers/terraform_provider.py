@@ -32,9 +32,34 @@ class TerraformProvider(Provider):
         return []
 
     def plan(self, manifest: TerraformIntegrationManifestV1) -> Plan:
-        """Build a Terraform delivery plan for the manifest mappings."""
-        if not (self.workdir / ".terraform").exists():
-            plan = _create_plan(manifest)
+        """Build a Terraform delivery plan for the manifest mappings.
+
+        Renders desired HCL in memory and diffs it byte-for-byte against the
+        generated file on disk BEFORE running ``terraform plan`` so edits to
+        ``resource_mappings`` always emit CREATE/UPDATE rather than being masked
+        as a permanent NOOP in an initialized workspace.
+        """
+        desired_hcl = render_terraform_hcl(manifest)
+        target = self.workdir / GENERATED_TF
+        initialized = (self.workdir / ".terraform").exists()
+        file_missing = not target.is_file()
+        hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
+
+        if not initialized:
+            if file_missing:
+                plan = _create_plan(manifest)
+            elif hcl_changed:
+                plan = _mapping_plan(
+                    manifest,
+                    ChangeKind.UPDATE,
+                    reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
+                )
+            else:
+                plan = _mapping_plan(
+                    manifest,
+                    ChangeKind.NOOP,
+                    reason=f"generated HCL file {GENERATED_TF} matches desired mappings",
+                )
             plan._terraform_manifest = manifest
             return plan
 
@@ -65,6 +90,24 @@ class TerraformProvider(Provider):
                 next_action="inspect terraform stderr and workspace initialization",
                 resource_type=TERRAFORM_FAMILY,
             )
+
+        if file_missing:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.CREATE,
+                reason=f"generated HCL file {GENERATED_TF} is missing; will be created",
+            )
+            plan._terraform_manifest = manifest
+            return plan
+
+        if hcl_changed:
+            plan = _mapping_plan(
+                manifest,
+                ChangeKind.UPDATE,
+                reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
+            )
+            plan._terraform_manifest = manifest
+            return plan
 
         has_changes = _terraform_plan_has_changes(result.stdout)
         plan = _mapping_plan(

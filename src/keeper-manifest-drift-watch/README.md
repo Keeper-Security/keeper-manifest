@@ -11,7 +11,7 @@ Polls the live tenant on a schedule, compares to git-tracked manifests, and eith
 The daemon never applies changes itself - it surfaces drift so a human
 (or another approved automation) can decide.
 
-Canonical documentation: <https://docs.keeper.io/keeperpam/keeper-manifest/>.
+Canonical documentation: [Drift Watch](https://docs.keeper.io/keeperpam/keeper-manifest/command-reference/drift-watch) and [Keeper Manifest Documentation](https://docs.keeper.io/keeperpam/keeper-manifest/overview).
 
 ## Install
 

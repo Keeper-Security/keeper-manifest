@@ -621,14 +621,26 @@ class VaultHandler:
     def _observe_journal_row(self, change: Any, result: Any) -> Any:
         if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
             return self._observe_journal_shared_folder(change, result)
+        # Best-effort targeted vault sync before readback so fresh writes
+        # (especially record-update notes/fields) are visible to discovery.
+        try:
+            params = self._get_keeper_params()
+            api = keeper_api_module()
+            if hasattr(api, "sync_down") and hasattr(params, "record_cache"):
+                api.sync_down(params)
+        except Exception:  # noqa: BLE001
+            pass
         rows = self.discover_marker_records()
         session = _pilot_session(self)
         uid = result.keeper_uid or change.keeper_uid or ""
         matches = [r for r in rows if r.keeper_uid == uid]
         prior = getattr(self, "_journal_prior", None)
+        readback_diff: dict[str, Any] = {}
         if change.kind is ChangeKind.DELETE:
             owned = bool(prior and prior.keeper_uid == uid)
             desired = not matches
+            if not desired:
+                readback_diff["still_present"] = uid
         else:
             row = matches[0] if len(matches) == 1 else None
             owned = bool(
@@ -640,22 +652,140 @@ class VaultHandler:
             )
             from keeper_manifest.core.diff import _compute_diff_fields_for_resource
 
-            payload = dict(change.after or {})
-            desired = bool(
-                row
-                and row.title == payload.get("title", row.title)
-                and row.resource_type == payload.get("type", change.resource_type)
-                and not _compute_diff_fields_for_resource(
+            raw_after = dict(change.after or {})
+            # On partial UPDATE changes (e.g. login/generalNote notes update),
+            # change.after contains only mutated keys; merge onto live payload
+            # (or canonical manifest source) so unchanged fields do not cause
+            # spurious readback diffs against _compute_diff_fields_for_resource.
+            if change.kind is ChangeKind.UPDATE and row is not None:
+                payload = {**dict(row.payload or {}), **raw_after}
+            else:
+                payload = raw_after
+
+            def _norm_vault_readback(data: Mapping[str, Any]) -> dict[str, Any]:
+                out: dict[str, Any] = {}
+                for k, v in data.items():
+                    if k in {"uid_ref", "keeper_uid", "marker", "generate", "folder_uid", "type"}:
+                        continue
+                    if k == "password" and isinstance(v, Mapping) and v.get("generate"):
+                        continue
+                    if k == "port" and isinstance(v, int):
+                        out[k] = str(v)
+                    elif k == "host" and isinstance(v, Mapping):
+                        norm_host = dict(v)
+                        if "port" in norm_host and isinstance(norm_host["port"], int):
+                            norm_host["port"] = str(norm_host["port"])
+                        out[k] = norm_host
+                    elif k == "fields" and isinstance(v, list):
+                        norm_fields: list[Any] = []
+                        for f in v:
+                            if not isinstance(f, Mapping):
+                                norm_fields.append(f)
+                                continue
+                            fcopy = dict(f)
+                            if fcopy.get("type") == "password" and (
+                                fcopy.get("generate") is True
+                                or (
+                                    isinstance(fcopy.get("value"), list)
+                                    and len(fcopy["value"]) == 1
+                                    and isinstance(fcopy["value"][0], Mapping)
+                                    and fcopy["value"][0].get("generate")
+                                )
+                            ):
+                                continue
+                            if fcopy.get("type") == "host" and isinstance(fcopy.get("value"), list):
+                                new_vals = []
+                                for hv in fcopy["value"]:
+                                    if isinstance(hv, Mapping):
+                                        hc = dict(hv)
+                                        if "port" in hc and isinstance(hc["port"], int):
+                                            hc["port"] = str(hc["port"])
+                                        new_vals.append(hc)
+                                    else:
+                                        new_vals.append(hv)
+                                fcopy["value"] = new_vals
+                            norm_fields.append(fcopy)
+                        out[k] = norm_fields
+                    else:
+                        out[k] = v
+                return out
+
+            diff_fields: list[str] = []
+            if row is not None:
+                from dataclasses import replace as _dc_replace
+
+                norm_live = _dc_replace(row, payload=_norm_vault_readback(row.payload or {}))
+                norm_desired = _norm_vault_readback(payload)
+                diff_fields = _compute_diff_fields_for_resource(
                     resource_type=change.resource_type,
-                    live=row,
-                    payload=payload,
+                    live=norm_live,
+                    payload=norm_desired,
                     vault_login_diff=True,
                     uid_ref=change.uid_ref or "",
                 )
-            )
+                # For typed vault records like databaseCredentials where Commander
+                # materializes host/login/password inside typed fields[] vs top-level keys,
+                # verify every explicitly desired non-secret key is satisfied.
+                if diff_fields and change.resource_type not in {
+                    "login",
+                    "pamUser",
+                    "pamMachine",
+                    "pamDatabase",
+                    "pamDirectory",
+                    "pamRemoteBrowser",
+                }:
+                    live_flat = dict(norm_live.payload)
+                    for f in norm_live.payload.get("fields") or []:
+                        if (
+                            isinstance(f, Mapping)
+                            and f.get("type")
+                            and isinstance(f.get("value"), list)
+                            and f["value"]
+                        ):
+                            ftype = str(f["type"])
+                            fval = f["value"][0]
+                            live_flat.setdefault(ftype, fval)
+                            if ftype == "host" and isinstance(fval, Mapping):
+                                if fval.get("hostName"):
+                                    live_flat.setdefault("hostname", str(fval["hostName"]))
+                                if fval.get("port") is not None:
+                                    live_flat.setdefault("port", str(fval["port"]))
+                    remaining: list[str] = []
+                    for df in diff_fields:
+                        if df == "fields":
+                            continue
+                        des_v = norm_desired.get(df)
+                        if des_v is None or des_v == [] or des_v == {}:
+                            continue
+                        if df in {"password", "secret", "passphrase"}:
+                            continue
+                        live_v = live_flat.get(df)
+                        if str(live_v) != str(des_v):
+                            remaining.append(df)
+                    diff_fields = remaining
+
+            from keeper_manifest.core.record_type_aliases import RECORD_TYPE_ALIASES
+
+            title_ok = bool(row and row.title == payload.get("title", row.title))
+            live_rt = RECORD_TYPE_ALIASES.get(row.resource_type, row.resource_type) if row else ""
+            want_rt = str(payload.get("type", change.resource_type))
+            want_rt = RECORD_TYPE_ALIASES.get(want_rt, want_rt)
+            type_ok = bool(row and live_rt == want_rt)
+            desired = bool(row and title_ok and type_ok and not diff_fields)
+            if not desired or not owned:
+                readback_diff = {
+                    "owned": owned,
+                    "row_found": row is not None,
+                    "title_ok": title_ok,
+                    "type_ok": type_ok,
+                    "diff_fields": diff_fields,
+                }
         from dataclasses import replace
 
-        result = replace(result, keeper_uid=uid)
+        details = dict(result.details) if isinstance(result.details, Mapping) else {}
+        if readback_diff:
+            details["readback_diff"] = readback_diff
+        result = replace(result, keeper_uid=uid, details=details)
         return _pilot_observation(session, change, result, rows, owned=owned, desired=desired)
 
     def _journal_shared_folder_authority(self, *, absent_owned_uid: str = "") -> tuple[Any, Any]:
@@ -1659,7 +1789,21 @@ class VaultHandler:
             self._maybe_resolve_project_resources_folder(project_name)
 
         folder_uids: list[str] = []
-        for folder_uid in (self._get_folder_uid(), self._get_last_resolved_users_folder_uid()):
+        candidates: list[str | None] = [
+            self._get_folder_uid(),
+            self._get_last_resolved_users_folder_uid(),
+        ]
+        source = self._get_manifest_source()
+        if isinstance(source, Mapping):
+            shared_folders = source.get("shared_folders")
+            if isinstance(shared_folders, Mapping):
+                for section_key in ("resources", "users"):
+                    block = shared_folders.get(section_key)
+                    if isinstance(block, Mapping):
+                        kuid = block.get("keeper_uid") or block.get("folder_uid")
+                        if isinstance(kuid, str) and kuid.strip():
+                            candidates.append(kuid.strip())
+        for folder_uid in candidates:
             if folder_uid and folder_uid not in folder_uids:
                 folder_uids.append(folder_uid)
         if not folder_uids:
@@ -2221,6 +2365,161 @@ class VaultHandler:
                 next_action="inspect the Commander output above and retry",
             ) from exc
         return marker_written[0]
+
+    def write_markers_batch(
+        self,
+        items: list[tuple[str, dict[str, Any]]],
+        *,
+        chunk_size: int = 100,
+    ) -> dict[str, bool]:
+        """Persist ownership markers for multiple records in batched ``vault/records_update`` RPCs.
+
+        Cuts O(N) per-record ``sync_down`` + ``update_record`` calls down to
+        ``ceil(N / chunk_size)`` protobuf requests plus one initial and one final
+        ``sync_down``. Falls back to :meth:`write_marker` for 0–1 items or when
+        the Commander protobuf batch primitives are unavailable.
+        """
+        if not items:
+            return {}
+        if len(items) == 1:
+            uid, marker = items[0]
+            return {uid: self.write_marker(uid, marker)}
+
+        try:
+            commander_module("keepercommander")
+            api = keeper_api_module()
+            record_management = keeper_record_management_module()
+            vault = keeper_vault_module()
+            crypto = commander_module("keepercommander.crypto")
+            utils = commander_module("keepercommander.utils")
+            vault_extensions = commander_module("keepercommander.vault_extensions")
+            record_pb2 = commander_module("keepercommander.proto.record_pb2")
+        except CapabilityError as exc:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
+                reason=f"cannot write ownership markers: keepercommander unavailable: {exc.reason}",
+                next_action=_INSTALL_COMMANDER_NEXT_ACTION,
+            ) from exc
+
+        get_update_req = getattr(record_management, "get_records_update_request", None)
+        communicate_rest = getattr(api, "communicate_rest", None)
+        if not callable(get_update_req) or not callable(communicate_rest):
+            return {uid: self.write_marker(uid, marker) for uid, marker in items}
+
+        results: dict[str, bool] = {}
+        effective_chunk = max(1, int(chunk_size))
+
+        def write_batch_once() -> None:
+            params = self._get_keeper_params()
+            api.sync_down(params)
+            application_record_cls = getattr(vault, "ApplicationRecord", None)
+            attach_sec = getattr(record_management, "attach_security_data", None)
+            sync_cached = getattr(record_management, "_sync_cached_record", None)
+
+            pending_updates: list[tuple[str, Any, Any, bytes]] = []
+            for keeper_uid, marker in items:
+                payload = serialize_marker(marker)
+                record = vault.KeeperRecord.load(params, keeper_uid)
+                if application_record_cls is not None and isinstance(
+                    record, application_record_cls
+                ):
+                    logging.getLogger(__name__).warning(
+                        "ownership marker not persisted for ApplicationRecord %s "
+                        "(KSM v5 app - identity tracked by name, not marker)",
+                        keeper_uid,
+                    )
+                    results[keeper_uid] = False
+                    continue
+                if not isinstance(record, vault.TypedRecord):
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        reason=(
+                            f"cannot write ownership marker: record {keeper_uid} is not a TypedRecord"
+                        ),
+                        next_action="confirm the record type and retry",
+                    )
+
+                existing = None
+                for field in record.custom:
+                    if field_name_matches(field.label, MARKER_FIELD_LABEL):
+                        existing = field
+                        break
+                if existing is not None:
+                    existing.type = "text"
+                    existing.value = [payload]
+                else:
+                    new_field = vault.TypedField.new_field("text", payload, MARKER_FIELD_LABEL)
+                    record.custom.append(new_field)
+
+                ru = record_pb2.RecordUpdate()
+                ru.record_uid = utils.base64_url_decode(record.record_uid)
+                ru.client_modified_time = utils.current_milli_time()
+                ru.revision = record.revision
+                if callable(attach_sec):
+                    ru = attach_sec(params, record, ru)
+                data = vault_extensions.extract_typed_record_data(record)
+                json_data = api.get_record_data_json_bytes(data)
+                ru.data = crypto.encrypt_aes_v2(json_data, record.record_key)
+                if getattr(params, "enterprise_ec_key", None):
+                    audit_data = vault_extensions.extract_audit_data(record)
+                    if audit_data:
+                        ru.audit.version = 0
+                        ru.audit.data = crypto.encrypt_ec(
+                            json.dumps(audit_data).encode("utf-8"), params.enterprise_ec_key
+                        )
+                pending_updates.append((keeper_uid, record, ru, json_data))
+
+            for offset in range(0, len(pending_updates), effective_chunk):
+                chunk = pending_updates[offset : offset + effective_chunk]
+                rq = get_update_req(params)
+                for _uid, _rec, ru, _json_data in chunk:
+                    rq.records.append(ru)
+                rs = communicate_rest(
+                    params, rq, "vault/records_update", rs_type=record_pb2.RecordsModifyResponse
+                )
+                status_by_uid = {
+                    utils.base64_url_encode(entry.record_uid): entry
+                    for entry in getattr(rs, "records", [])
+                }
+                for keeper_uid, record, ru, json_data in chunk:
+                    rs_status = status_by_uid.get(keeper_uid)
+                    if rs_status is not None and rs_status.status != record_pb2.RS_SUCCESS:
+                        raise CapabilityError.from_command(
+                            family="keeper-vault.v1",
+                            reason=(
+                                f"batched ownership marker update failed for {keeper_uid}: "
+                                f"{getattr(rs_status, 'message', '') or rs_status.status}"
+                            ),
+                            next_action="inspect the Commander output above and retry",
+                        )
+                    record.revision = getattr(rs, "revision", record.revision)
+                    if callable(sync_cached):
+                        sync_cached(
+                            params,
+                            keeper_uid,
+                            record.revision,
+                            ru.client_modified_time,
+                            ru.data,
+                            json_data,
+                        )
+                    results[keeper_uid] = True
+
+            if pending_updates:
+                api.sync_down(params)
+
+        try:
+            self._with_keeper_session_refresh(write_batch_once)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                exc=exc,
+                reason=f"cannot write batched ownership markers: {type(exc).__name__}: {exc}",
+                next_action="inspect the Commander output above and retry",
+            ) from exc
+        return results
 
 
 __all__ = ["VaultHandler"]

@@ -11,6 +11,8 @@ injected as callables so class- or instance-level monkeypatches on
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -90,50 +92,16 @@ def _ensure_enterprise_snapshot_for_role_enforcement(
     resource_type: str = "enterprise_role",
 ) -> None:
     """Hydrate ``params.enterprise`` before Commander role-enforcement writes."""
+    from keeper_manifest.providers._commander.enterprise import (
+        _ensure_enterprise_snapshot_for_role_enforcement_impl,
+    )
 
-    if not hasattr(params, "enterprise"):
-        return
-    if isinstance(getattr(params, "enterprise", None), dict):
-        return
-    try:
-        _api_role_enforcement_qe = keeper_api_module()
-    except CapabilityError as exc:
-        raise CapabilityError.from_command(
-            family="keeper-enterprise.v1",
-            command="enterprise-role",
-            exc=exc,
-            reason=f"role enforcement apply requires keepercommander API: {exc}",
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    try:
-        _api_role_enforcement_qe.query_enterprise(params)
-    except Exception as exc:
-        raise CapabilityError.from_command(
-            family="keeper-enterprise.v1",
-            command="enterprise-role",
-            exc=exc,
-            reason=(
-                "role enforcement apply requires Commander enterprise snapshot: "
-                f"query_enterprise failed: {type(exc).__name__}: {exc}"
-            ),
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action=("ensure the Commander login is an enterprise administrator and retry"),
-        ) from exc
-    if not isinstance(getattr(params, "enterprise", None), dict):
-        raise CapabilityError.from_command(
-            family="keeper-enterprise.v1",
-            command="enterprise-role",
-            reason=(
-                "role enforcement apply requires Commander enterprise snapshot "
-                "(params.enterprise unset after api.query_enterprise)"
-            ),
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action=("ensure the Commander login is an enterprise administrator and retry"),
-        )
+    _ensure_enterprise_snapshot_for_role_enforcement_impl(
+        params,
+        api_getter=keeper_api_module,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+    )
 
 
 GetKeeperParams = Callable[[], Any]
@@ -722,20 +690,41 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         is_team_create = change.kind is ChangeKind.CREATE
 
         team_exec_kwargs = (
-            _team_create_execute_kwargs(team_name, payload_after)
+            _team_create_execute_kwargs(
+                team_name,
+                payload_after,
+                manifest=ctx.manifest,
+                node_map=ctx.node_uid_to_name,
+            )
             if is_team_create
             else _team_update_execute_kwargs(change, team_name, payload_after)
         )
 
+        captured_stderr = ""
+        used_params_holder: list[Any] = []
+
         def _run_team_op() -> Any:
+            nonlocal captured_stderr
+            import contextlib
+            import io
+
             _params = ctx.active_params()
+            used_params_holder[:] = [_params]
             _cmd = enterprise_team_command_cls()
-            return self._execute_enterprise_checked(
-                _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
-            )
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                res = self._execute_enterprise_checked(
+                    _params, lambda: _cmd.execute(_params, **team_exec_kwargs)
+                )
+            captured_stderr = err_buf.getvalue()
+            if is_team_create:
+                api_mod = keeper_api_module()
+                if hasattr(api_mod, "query_enterprise"):
+                    api_mod.query_enterprise(_params)
+            return res
 
         try:
-            self._with_keeper_session_refresh(_run_team_op)
+            create_result = self._with_keeper_session_refresh(_run_team_op)
         except CapabilityError:
             raise
         except Exception as exc:
@@ -749,10 +738,26 @@ class EnterpriseHandler(EnterpriseMutationMixin):
                 next_action="verify Commander enterprise admin permissions, then retry",
             ) from exc
 
+        resolved_team_uid = str(change.keeper_uid or "").strip()
+        if is_team_create:
+            from keeper_manifest.providers._commander.enterprise import _verify_created_team_uid
+
+            resolved_team_uid = _verify_created_team_uid(
+                change=change,
+                team_name=team_name,
+                rt=rt,
+                create_result=create_result,
+                params_after=used_params_holder[0] if used_params_holder else None,
+                captured_stderr=captured_stderr,
+            )
+            if resolved_team_uid and change.uid_ref:
+                ctx.created_team_uids[str(change.uid_ref)] = resolved_team_uid
+
         return outcome(
             change,
             "create" if is_team_create else "update",
             {"team_name": team_name},
+            keeper_uid=resolved_team_uid,
         )
 
     def _apply_enterprise_user_create(
@@ -1057,12 +1062,13 @@ class EnterpriseHandler(EnterpriseMutationMixin):
                 resource_type=rt,
             )
             _cmd = enterprise_role_command_cls()
-            return _cmd.execute(
-                _params,
-                role=[_enf_role_name],
-                enforcements=_enf_flags_copy,
-                force=True,
-            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                return _cmd.execute(
+                    _params,
+                    role=[_enf_role_name],
+                    enforcements=_enf_flags_copy,
+                    force=True,
+                )
 
         try:
             self._with_keeper_session_refresh(_run_role_enf)
@@ -1182,9 +1188,20 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         if change.kind is ChangeKind.DELETE:
             return self._apply_enterprise_delete(change, ctx)
         rt = change.resource_type
-        node_name = str(payload_after.get("name") or change.uid_ref or "")
-        if change.uid_ref and node_name:
-            ctx.node_uid_to_name[_strip_node_ref(str(change.uid_ref))] = node_name
+        node_key = _strip_node_ref(str(change.uid_ref)) if change.uid_ref else ""
+        explicit_name = str(payload_after.get("name") or "").strip()
+        if explicit_name:
+            node_name = explicit_name
+            if node_key:
+                ctx.node_uid_to_name[node_key] = explicit_name
+        else:
+            existing_name = ctx.node_uid_to_name.get(node_key, "") if node_key else ""
+            node_name = (
+                existing_name
+                or str((change.before or {}).get("name") or "").strip()
+                or str(change.title or "").strip()
+                or str(change.uid_ref or "")
+            )
         is_external_node = (
             bool(payload_after.get("external")) or (change.uid_ref or "") in ctx.external_node_uids
         )
@@ -1562,7 +1579,24 @@ class EnterpriseHandler(EnterpriseMutationMixin):
 
                 self._with_keeper_session_refresh(reconcile_team)
 
+        if not dry_run:
+            self._sync_enterprise_ownership_sidecar(plan, ctx, outcomes)
+
         return outcomes
+
+    def _sync_enterprise_ownership_sidecar(
+        self,
+        plan: Plan,
+        ctx: _EnterpriseApplyCtx,
+        outcomes: list[ApplyOutcome],
+    ) -> None:
+        from keeper_manifest.providers._commander.enterprise import (
+            _sync_enterprise_ownership_sidecar_index,
+        )
+
+        _sync_enterprise_ownership_sidecar_index(
+            plan, ctx, outcomes, strip_node_ref=_strip_node_ref
+        )
 
     def discover_governance_transfer(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
         """Commander readback for governance_transfer not yet available."""
@@ -1725,12 +1759,13 @@ class EnterpriseHandler(EnterpriseMutationMixin):
             params = self._get_keeper_params()
             _ensure_enterprise_snapshot_for_role_enforcement(params)
             command = enterprise_role_command_cls()
-            return command.execute(
-                params,
-                role=[role_identifier],
-                enforcements=list(enforcement_flags),
-                force=True,
-            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                return command.execute(
+                    params,
+                    role=[role_identifier],
+                    enforcements=list(enforcement_flags),
+                    force=True,
+                )
 
         try:
             self._with_keeper_session_refresh(run_once)
@@ -1897,54 +1932,11 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         return outcomes
 
     def discover_device_approval(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
-        """Return live pending device-approval state for the enterprise.
+        """Return live pending device-approval state for the enterprise."""
+        from keeper_manifest.providers._commander.enterprise import _discover_device_approval_state
 
-        Reads ``params.enterprise['devices_request_for_admin_approval']``
-        (populated after :func:`api.query_enterprise`) and merges pending
-        Commander 18.1.9 Notification Center ``device_approval`` items (KA-7597)
-        when available.
-        """
         try:
-            params = self._get_keeper_params()
-            _api = keeper_api_module()
-
-            _api.query_enterprise(params)
-            enterprise = getattr(params, "enterprise", {}) or {}
-            pending: list[dict[str, Any]] = (
-                enterprise.get("devices_request_for_admin_approval") or []
-            )
-            users: list[dict[str, Any]] = enterprise.get("users") or []
-            uid_by_id: dict[int, str] = {
-                int(u.get("enterprise_user_id") or 0): str(
-                    u.get("username") or u.get("email") or ""
-                )
-                for u in users
-                if u.get("enterprise_user_id")
-            }
-            live: dict[str, Any] = {}
-            for row in pending:
-                enterprise_user_id = int(row.get("enterprise_user_id") or 0)
-                email = uid_by_id.get(enterprise_user_id, "")
-                if email:
-                    live[f"pending.{email}"] = {"approved": False, "email": email}
-            try:
-                from keeper_manifest.providers._commander_mixins.device_approval import (
-                    discover_notification_center_approvals,
-                )
-
-                for nc_row in discover_notification_center_approvals(
-                    params, notification_type="device_approval"
-                ):
-                    nc_uid = str(nc_row.get("uid") or "").strip()
-                    if nc_uid:
-                        live[f"notification.{nc_uid}"] = {
-                            "approved": False,
-                            "notification_uid": nc_uid,
-                            "summary": nc_row.get("summary", ""),
-                        }
-            except Exception:  # noqa: BLE001
-                pass
-            return live
+            return _discover_device_approval_state(self._get_keeper_params(), keeper_api_module())
         except Exception as exc:  # noqa: BLE001
             raise CapabilityError.from_command(
                 family="msp-target-admin-bootstrap.v1",

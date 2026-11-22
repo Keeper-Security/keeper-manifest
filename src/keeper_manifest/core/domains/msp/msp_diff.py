@@ -21,7 +21,7 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _extract_live_marker,
     _owned_by_current_manifest,
 )
-from keeper_manifest.core.metadata import MANAGER_NAME
+from keeper_manifest.core.metadata import is_accepted_manager
 from keeper_manifest.core.msp_models import MspManifestV1
 
 _MANAGED_COMPANY_RESOURCE = "managed_company"
@@ -179,7 +179,7 @@ def compute_msp_diff(
         live_manager = _live_manager(live)
         raw_marker = live_markers_by_key.get(key)
         if isinstance(raw_marker, Mapping) and raw_marker:
-            if "version" in raw_marker or raw_marker.get("manager") == MANAGER_NAME:
+            if "version" in raw_marker or is_accepted_manager(raw_marker.get("manager")):
                 owned = _owned_by_current_manifest(
                     raw_marker,
                     uid_ref=live["name"],

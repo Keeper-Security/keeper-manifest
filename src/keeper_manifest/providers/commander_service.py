@@ -21,11 +21,11 @@ from keeper_manifest.core.interfaces import (
     VerifiedOutcome,
 )
 from keeper_manifest.core.metadata import (
-    MANAGER_NAME,
     MARKER_FIELD_LABEL,
     MARKER_VERSION,
     decode_marker,
     encode_marker,
+    is_accepted_manager,
     serialize_marker,
 )
 from keeper_manifest.core.planner import Plan, PreparedPlan
@@ -407,7 +407,7 @@ class CommanderServiceProvider(Provider):
                 if previous.resource_type != change.resource_type:
                     raise _service_error("record type differs from the planned type")
                 marker = previous.marker or {}
-                if marker.get("manager") and marker["manager"] != MANAGER_NAME:
+                if marker.get("manager") and not is_accepted_manager(marker["manager"]):
                     raise _service_error("ownership manager is foreign; re-plan before applying")
                 if marker.get("version") not in (None, MARKER_VERSION):
                     raise _service_error(

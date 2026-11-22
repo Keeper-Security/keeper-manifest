@@ -261,7 +261,9 @@ def test_cli_plan_device_approval_mock():
     )
 
 
-def test_cli_apply_device_approval_mock():
+def test_cli_apply_device_approval_mock(tmp_path: Path):
+    manifest_copy = tmp_path / EXAMPLE_PATH.name
+    manifest_copy.write_text(EXAMPLE_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     result = subprocess.run(
         [
             sys.executable,
@@ -271,7 +273,7 @@ def test_cli_apply_device_approval_mock():
             "--provider",
             "mock",
             "--yes",
-            str(EXAMPLE_PATH),
+            str(manifest_copy),
         ],
         capture_output=True,
         text=True,

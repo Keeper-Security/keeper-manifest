@@ -134,15 +134,22 @@ def test_upstream_gap_mock_plan_does_not_crash(family: str, example: str) -> Non
 
 
 @pytest.mark.parametrize("family,example", _UPSTREAM_GAP_EXAMPLES)
-def test_upstream_gap_mock_apply_does_not_crash(family: str, example: str) -> None:
+def test_upstream_gap_mock_apply_does_not_crash(
+    family: str,
+    example: str,
+    tmp_path: Path,
+) -> None:
     """Mock apply for upstream-gap families must succeed (exit 0).
 
     MockProvider simulates apply for all families including upstream-gap ones,
     so apply should complete without error.
     """
+    src = _example_path(example)
+    manifest_copy = tmp_path / src.name
+    manifest_copy.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
     result = _run(
         ["--provider", "mock", "apply", "--yes"],
-        _example_path(example),
+        manifest_copy,
     )
     assert result.exit_code == 0, (
         f"{family}: unexpected apply exit code {result.exit_code}.\nOutput:\n{result.output[:800]}"

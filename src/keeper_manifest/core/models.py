@@ -235,6 +235,7 @@ class ConnectionBase(_Model):
     recording_include_keys: bool | None = None
     disable_copy: bool | None = None
     disable_paste: bool | None = None
+    ignore_server_cert: bool | None = None
     drive_redirection_path: Literal["none", "user", "resource"] | None = None
     sftp: SftpBlock | None = None
 
@@ -305,6 +306,8 @@ class SharedFolderPermission(_Model):
 
 class SharedFolderBlock(_Model):
     uid_ref: str | None = None
+    keeper_uid: str | None = None
+    subfolder_path: str | None = None
     name: str | None = None
     manage_users: bool | None = None
     manage_records: bool | None = None
@@ -474,6 +477,12 @@ class PamUser(_Model):
     password: SecretStr | None = None
     generate: bool | None = None
     private_pem_key: SecretStr | None = None
+    private_key_ksm_ref: str | None = None
+    private_key_env_ref: str | None = None
+    private_pem_key_ksm_ref: str | None = None
+    private_pem_key_env_ref: str | None = None
+    shared_folder: str | None = None
+    subfolder_path: str | None = None
     distinguished_name: str | None = None
     connect_database: str | None = None
     managed: bool | None = None
@@ -495,6 +504,8 @@ class LoginRecord(_Model):
     password: SecretStr | None = None
     generate: bool | None = None
     otp: str | None = None
+    shared_folder: str | None = None
+    subfolder_path: str | None = None
 
 
 User = Annotated[PamUser | LoginRecord, Field(discriminator="type")]
@@ -510,6 +521,7 @@ class _ResourceBase(_Model):
     notes: str | None = None
     pam_configuration_uid_ref: str | None = None
     shared_folder: SharedFolderSection | None = None
+    subfolder_path: str | None = None
     otp: str | None = None
     attachments: list[str] | None = None
     aal_binding: AalBinding | None = None
@@ -615,6 +627,7 @@ class PamRemoteBrowser(_Model):
     otp: str | None = None
     pam_configuration_uid_ref: str | None = None
     shared_folder: SharedFolderSection | None = None
+    subfolder_path: str | None = None
     attachments: list[str] | None = None
     pam_settings: RbiPamSettings | None = None
 

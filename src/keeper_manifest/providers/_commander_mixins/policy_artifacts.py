@@ -9,7 +9,7 @@ from typing import Any
 
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION
+from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.outcome_helpers import outcome
 
 ARTIFACT_FAMILIES = frozenset(
@@ -61,7 +61,7 @@ def scope(source: Mapping[str, Any]) -> tuple[str, str, str]:
 
 def owned(marker: Mapping[str, Any], identity: tuple[str, str, str]) -> bool:
     return (
-        marker.get("manager") == MANAGER_NAME
+        is_accepted_manager(marker.get("manager"))
         and marker.get("version") == MARKER_VERSION
         and (marker.get("family"), marker.get("manifest"), marker.get("target_mc", "")) == identity
     )

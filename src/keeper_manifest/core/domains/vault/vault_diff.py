@@ -53,6 +53,7 @@ from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import (
     MANAGER_NAME,
     MARKER_VERSION,
+    is_accepted_manager,
 )
 from keeper_manifest.core.vault_models import VaultManifestV1, normalize_vault_record_type
 
@@ -213,7 +214,7 @@ def _compute_record_types_changes(
         marker = _record_type_marker(live) or {}
         keeper_uid = _record_type_live_uid(live)
         matched.add(key)
-        if marker.get("manager") != MANAGER_NAME:
+        if not is_accepted_manager(marker.get("manager")):
             changes.append(
                 Change(
                     kind=ChangeKind.SKIP,
@@ -256,7 +257,7 @@ def _compute_record_types_changes(
         keeper_uid = _record_type_live_uid(live)
         title = _record_type_title(live)
         before = _record_type_payload(live)
-        if marker.get("manager") != MANAGER_NAME:
+        if not is_accepted_manager(marker.get("manager")):
             changes.append(
                 Change(
                     kind=ChangeKind.SKIP,
@@ -405,7 +406,7 @@ def _attachment_desired_marker(payload: dict[str, Any], manifest_name: str) -> d
 
 
 def _attachment_is_managed(marker: dict[str, Any] | None, uid_ref: str | None) -> bool:
-    if not marker or marker.get("manager") != MANAGER_NAME:
+    if not marker or not is_accepted_manager(marker.get("manager")):
         return False
     _check_marker_supported(marker, uid_ref=uid_ref, resource_type=_ATTACHMENT_RESOURCE_TYPE)
     return True
@@ -729,7 +730,7 @@ def _compute_keeper_fill_changes(
                 manifest_name=manifest_name,
             )
         ]
-    if manager != MANAGER_NAME:
+    if not is_accepted_manager(manager):
         return [
             _keeper_fill_change(
                 kind=ChangeKind.CONFLICT,

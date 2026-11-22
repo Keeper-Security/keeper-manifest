@@ -71,8 +71,9 @@ def test_plan_sharing_example_mock_creates_all_blocks() -> None:
     }
 
 
-def test_apply_sharing_example_mock_yes_succeeds() -> None:
-    result = _run(["apply", str(EXAMPLE), "--provider", "mock", "--yes"])
+def test_apply_sharing_example_mock_yes_succeeds(tmp_path: Path) -> None:
+    path = _copy_example(tmp_path)
+    result = _run(["apply", str(path), "--provider", "mock", "--yes"])
 
     assert result.exit_code == 0, result.output
     assert "create" in result.output.lower()
@@ -98,6 +99,7 @@ def test_apply_then_plan_sharing_mock_is_clean(
         "delete": 0,
         "conflict": 0,
         "noop": 0,
+        "skip": 0,
     }
     assert plan["changes"] == []
 

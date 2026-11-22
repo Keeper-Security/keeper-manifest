@@ -122,6 +122,8 @@ VERB_DESCRIPTORS: dict[str, dict[str, Any]] = {
             "state_from",
             "context_overrides",
             "ack_sealed",
+            "reconcile_journal",
+            "as_json",
         ],
         idempotent=False,
         session=True,

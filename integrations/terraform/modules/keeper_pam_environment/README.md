@@ -37,15 +37,24 @@ Or use a secrets manager integration (Vault, AWS Secrets Manager, KSM) to inject
 | `keeper_manifest_command` | string | `"plan"` | Keeper Manifest command: `validate\|plan\|apply` |
 | `auto_approve` | bool | `false` | Pass `--auto-approve` to `keeper-manifest apply` |
 | `allow_delete` | bool | `false` | Pass `--allow-delete` to `keeper-manifest apply` |
-| `provider_name` | string | `"commander"` | Keeper Manifest provider: `commander\|mock` |
+| `provider_name` | string | `"commander"` | Keeper Manifest provider: `commander\|kpr\|service\|mock` |
+| `python_executable` | string | `"python3"` | Python interpreter used to run the stdlib-only bridge script |
+| `keeper_manifest_bin` | string | `"keeper-manifest"` | Path or command name of the `keeper-manifest` CLI binary |
+| `config_path` | string | `""` | Optional Commander config path (`--config`) |
+| `folder_uid` | string | `""` | Optional target Vault folder UID (`--folder-uid`) |
+| `target_mc` | string | `""` | Optional MSP Managed Company name or ID (`--target-mc`) |
+| `extra_args` | string | `""` | Extra shell-quoted CLI arguments forwarded to `keeper-manifest` |
+| `fail_on_conflict` | bool | `true` | Fail on exit code `4` (set `false` to inspect `has_conflicts`) |
+| `destroy_behavior` | string | `"none"` | Destroy behavior: `"none"` or `"apply_destroy_manifest"` |
+| `destroy_manifest_path` | string | `""` | Companion manifest applied on destroy when `destroy_behavior = "apply_destroy_manifest"` |
 
 ## Outputs
 
 | Name | Description |
 |------|-------------|
-| `plan_summary` | Keeper Manifest plan summary map (`create/update/delete/conflict/noop/exit_code`) |
+| `plan_summary` | Keeper Manifest plan summary map (`create/update/delete/conflict/noop/skip/exit_code/plan_digest`) |
 | `has_changes` | `true` when plan exit code is 2 (changes present) |
-| `has_conflicts` | `true` when plan exit code is 4 (conflicts present) |
+| `has_conflicts` | `true` when plan exit code is 4 (reachable when `fail_on_conflict = false`) |
 
 ## Bridge script (`scripts/keeper_manifest_tf_bridge.py`)
 

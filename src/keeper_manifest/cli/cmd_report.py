@@ -43,6 +43,7 @@ Available reports:
   role-report                 Per-role enforcement, members, and scoped nodes (enterprise-info + enterprise-role).
   personal-shared-candidates  Personal-vault records exhibiting shared-secret behaviour (promotion candidates).
   nhi-audit                   Unified NHI inventory, tier compliance, and license optimization (PAM + KSM + AI/MCP + SCIM).
+  msp-license                 MSP managed-company seat allocation and license summary (msp-info).
 """
 
 _DEFAULT_SANITIZE_UIDS_HELP = (
@@ -749,6 +750,54 @@ def report_nhi_audit(
         click.echo(text)
         sys.exit(EXIT_OK)
 
+    _emit_report_json(payload)
+
+
+@report_cli.command("msp-license")
+@_json_compat_option("Emit JSON envelope (default; kept for parity)")
+@_common_report_options("Fingerprint mc_enterprise_id values instead of printing raw IDs")
+@click.pass_context
+def report_msp_license(
+    ctx: click.Context,
+    quiet: bool,
+    sanitize_uids: bool,
+    keeper_bin: str | None,
+) -> None:
+    """MSP managed-company seat allocation and license summary."""
+    from keeper_manifest.cli._report.msp_license import run_msp_license_report
+
+    provider_mode = (ctx.obj or {}).get("provider")
+    provider_inst: Any = None
+    if provider_mode == "mock":
+        provider_inst = (ctx.obj or {}).get("_msp_report_provider_instance")
+        if provider_inst is None:
+            from keeper_manifest.providers.mock import MockProvider
+
+            provider_inst = MockProvider()
+    elif provider_mode == "commander":
+        try:
+            provider_inst = CommanderCliProvider(
+                keeper_bin=keeper_bin,
+                config_file=os.environ.get("KEEPER_CONFIG"),
+                keeper_password=os.environ.get("KEEPER_PASSWORD"),
+            )
+            if not provider_inst._can_attempt_in_process_login():
+                provider_inst = None
+        except Exception:  # noqa: BLE001
+            provider_inst = None
+
+    try:
+        payload = run_msp_license_report(
+            provider=provider_inst,
+            quiet=quiet,
+            sanitize_uids=sanitize_uids,
+            keeper_bin=keeper_bin,
+            config_file=os.environ.get("KEEPER_CONFIG"),
+            password=os.environ.get("KEEPER_PASSWORD"),
+        )
+    except CapabilityError as exc:
+        _emit_report_error(exc)
+        sys.exit(EXIT_CAPABILITY)
     _emit_report_json(payload)
 
 

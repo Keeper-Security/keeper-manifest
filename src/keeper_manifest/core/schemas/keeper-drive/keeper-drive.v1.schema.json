@@ -20,6 +20,16 @@
       "type": "string",
       "const": "keeper-drive.v1"
     },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "manager": {
+      "type": "string"
+    },
     "folders": {
       "type": "array",
       "default": [],

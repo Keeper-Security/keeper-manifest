@@ -118,12 +118,19 @@ def _make_runner_with_shared_provider(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("family", WIRED_FAMILIES)
-def test_round_trip_plan_apply_replan(family: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_round_trip_plan_apply_replan(
+    family: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """plan (changes>0) → apply (exit 0) → re-plan (NOOP or documented stub)."""
     rel_path = FAMILY_EXAMPLES[family]
-    manifest_path = _REPO_ROOT / rel_path
-    if not manifest_path.exists():
+    src_manifest_path = _REPO_ROOT / rel_path
+    if not src_manifest_path.exists():
         pytest.skip(f"no example manifest for {family}: {rel_path}")
+    # PY-02: copy example into tmp_path so apply journal/lock sidecars never leak into examples/.
+    manifest_path = tmp_path / src_manifest_path.name
+    manifest_path.write_text(src_manifest_path.read_text(encoding="utf-8"), encoding="utf-8")
 
     runner, _ = _make_runner_with_shared_provider(monkeypatch)
     base_args = ["--provider", "mock"]

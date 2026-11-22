@@ -64,6 +64,7 @@ _SILENT_FAIL_MARKERS = (
 _IN_PROCESS_VAULT_COMMANDS = {
     "mkdir",
     "mv",
+    "record-update",
     "rmdir",
     "rm",
     "share-folder",
@@ -467,6 +468,10 @@ def _make_vault_command_instance(command_name: str) -> Any:
         from keepercommander.commands.record import RecordRemoveCommand
 
         return RecordRemoveCommand()
+    if command_name == "record-update":
+        from keepercommander.commands.record_edit import RecordUpdateCommand
+
+        return RecordUpdateCommand()
     if command_name == "share-folder":
         from keepercommander.commands.register import ShareFolderCommand
 

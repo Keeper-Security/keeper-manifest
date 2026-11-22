@@ -11,7 +11,12 @@ from typing import Any, Protocol
 from keeper_manifest.core.errors import CollisionError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
 from keeper_manifest.core.interfaces import LiveRecord
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_FIELD_LABEL, MARKER_VERSION
+from keeper_manifest.core.metadata import (
+    MANAGER_NAME,
+    MARKER_FIELD_LABEL,
+    MARKER_VERSION,
+    is_accepted_manager,
+)
 from keeper_manifest.core.models import Manifest
 from keeper_manifest.core.normalize import normalize_rbi_repeatable_connection_list
 
@@ -109,7 +114,7 @@ _RBI_WRITE_ONLY_CONNECTION_KEYS = frozenset(
     {"allow_file_uploads", "allow_file_downloads", "session_persistence"}
 )
 _PAM_WRITE_ONLY_CONNECTION_KEYS = frozenset(
-    {"scrollback", "rotate_on_termination", "clear_launch_user", "ai"}
+    {"scrollback", "rotate_on_termination", "clear_launch_user", "ai", "ignore_server_cert"}
 )
 _PAM_WRITE_ONLY_TOP_LEVEL_FIELDS = frozenset({"ssl_verification", "workflow_settings"})
 # ``workflow_settings`` is applied via ``pam workflow create|update`` but Commander
@@ -161,6 +166,7 @@ def compute_diff(
     manifest_name: str | None = None,
     allow_delete: bool = False,
     adopt: bool = False,
+    pre_marker_uid_refs: frozenset[str] | set[str] | None = None,
 ) -> list[Change]:
     """Classify desired (manifest) vs observed (live) state.
 
@@ -184,6 +190,7 @@ def compute_diff(
         live_records,
         manifest_name=manifest_name,
         adopt=adopt,
+        pre_marker_uid_refs=pre_marker_uid_refs,
     )
 
     # Emit a NOOP warning row for every desired pamUser that carries rotation_scripts
@@ -256,6 +263,7 @@ def _classify_desired_records(
     manifest_name: str,
     adopt: bool,
     vault_login_diff: bool = False,
+    pre_marker_uid_refs: frozenset[str] | set[str] | None = None,
 ) -> tuple[list[Change], set[str]]:
     """Match the whole desired set before classifying, with one live UID per row.
 
@@ -301,6 +309,9 @@ def _classify_desired_records(
                 conflicts[index] = reason
             protected.add(keeper_uid)
 
+    uid_ref_to_keeper_uid = {
+        ref: rec.keeper_uid for ref, rec in by_uid_ref.items() if ref and rec.keeper_uid
+    }
     changes: list[Change] = []
     for index, (uid_ref, resource_type, title, payload) in enumerate(desired):
         live = matches[index]
@@ -324,6 +335,8 @@ def _classify_desired_records(
                 adopt=adopt,
                 vault_login_diff=vault_login_diff,
                 manifest_name=manifest_name,
+                pre_marker_uid_refs=pre_marker_uid_refs,
+                uid_ref_to_keeper_uid=uid_ref_to_keeper_uid,
             )
         changes.append(change)
         if live is not None:
@@ -421,8 +434,39 @@ def _pam_write_only_connection_key_equivalent(key: str, got: Any, want: Any) -> 
     return _pam_rotation_enabled_or_plain_equivalent(got, want)
 
 
+def _port_values_equal(left: Any, right: Any) -> bool:
+    """Compare port values where Vault stores numeric strings ('22') and YAML uses ints (22)."""
+    if left == right:
+        return True
+    if left is None or right is None or isinstance(left, bool) or isinstance(right, bool):
+        return False
+    left_s = str(left).strip()
+    right_s = str(right).strip()
+    return left_s.isdigit() and right_s.isdigit() and int(left_s) == int(right_s)
+
+
+def _uid_ref_value_matches(
+    live_val: Any,
+    want: Any,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None,
+) -> bool:
+    if live_val == want:
+        return True
+    if (
+        uid_ref_to_keeper_uid
+        and isinstance(want, str)
+        and isinstance(live_val, str)
+        and uid_ref_to_keeper_uid.get(want) == live_val
+    ):
+        return True
+    return False
+
+
 def _pam_connection_section_equivalent(
-    live_sec: Mapping[str, Any], desired_sec: Mapping[str, Any]
+    live_sec: Mapping[str, Any],
+    desired_sec: Mapping[str, Any],
+    *,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
 ) -> bool:
     for k, want in desired_sec.items():
         if want is None:
@@ -435,6 +479,10 @@ def _pam_connection_section_equivalent(
             if not equiv:
                 return False
             continue
+        if k == "port" and _port_values_equal(got, want):
+            continue
+        if k.endswith("_uid_ref") and _uid_ref_value_matches(got, want, uid_ref_to_keeper_uid):
+            continue
         if got != want:
             return False
     return True
@@ -446,6 +494,7 @@ def _pam_resource_section_equivalent(
     desired_ps: Mapping[str, Any],
     *,
     skip_absent_sections: bool,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
 ) -> bool:
     desired_sec = desired_ps.get(section)
     if not isinstance(desired_sec, dict):
@@ -456,7 +505,9 @@ def _pam_resource_section_equivalent(
     live_sec = live_sec if isinstance(live_sec, dict) else {}
     if section != "connection":
         return _dict_overlay_matches(live_sec, desired_sec)
-    return _pam_connection_section_equivalent(live_sec, desired_sec)
+    return _pam_connection_section_equivalent(
+        live_sec, desired_sec, uid_ref_to_keeper_uid=uid_ref_to_keeper_uid
+    )
 
 
 def _pam_resource_scalar_keys_equivalent(
@@ -470,7 +521,12 @@ def _pam_resource_scalar_keys_equivalent(
     return True
 
 
-def _pam_resource_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
+def _pam_resource_settings_equivalent(
+    live_ps: Any,
+    desired_ps: Any,
+    *,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
+) -> bool:
     """``pam_settings`` for ``pamMachine`` / ``pamDatabase`` / ``pamDirectory`` - overlay match.
 
     Commander and TunnelDAG can add tri-states and extra keys under ``options`` / ``connection``;
@@ -495,12 +551,18 @@ def _pam_resource_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
             live_ps,
             desired_ps,
             skip_absent_sections=skip_absent_sections,
+            uid_ref_to_keeper_uid=uid_ref_to_keeper_uid,
         ):
             return False
     return _pam_resource_scalar_keys_equivalent(live_ps, desired_ps)
 
 
-def _pam_remote_browser_settings_equivalent(live_ps: Any, desired_ps: Any) -> bool:
+def _pam_remote_browser_settings_equivalent(
+    live_ps: Any,
+    desired_ps: Any,
+    *,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
+) -> bool:
     """True when every ``pam_settings`` option/connection key set on *desired* matches *live*."""
     # Commander get --format json omits pam_settings; it is applied through the PAM Configuration.
     if live_ps is None:
@@ -561,6 +623,10 @@ def _pam_remote_browser_settings_equivalent(live_ps: Any, desired_ps: Any) -> bo
                     live_val
                 ) != _normalize_rbi_clipboard_buffer_size(want):
                     return False
+            elif k.endswith("_uid_ref") and _uid_ref_value_matches(
+                live_val, want, uid_ref_to_keeper_uid
+            ):
+                continue
             elif live_val != want:
                 return False
     return True
@@ -685,7 +751,7 @@ def _trust_missing_rotation_settings_readback(
     marker_d = marker or {}
     return (
         bool(uid_ref)
-        and marker_d.get("manager") == MANAGER_NAME
+        and is_accepted_manager(marker_d.get("manager"), expected=MANAGER_NAME)
         and marker_d.get("uid_ref") == uid_ref
         and marker_d.get("resource_type") in (None, "pamUser")
     )
@@ -790,7 +856,12 @@ def _field_diff_pam_configuration(live: dict[str, Any], desired: dict[str, Any])
     return sorted(changed)
 
 
-def _field_diff_pam_remote_browser(live: dict[str, Any], desired: dict[str, Any]) -> list[str]:
+def _field_diff_pam_remote_browser(
+    live: dict[str, Any],
+    desired: dict[str, Any],
+    *,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
+) -> list[str]:
     """Like :func:`_field_diff` but treats ``pam_settings`` as a partial overlay for RBI."""
     keys: set[str] = set(live) | set(desired)
     changed: list[str] = []
@@ -800,7 +871,11 @@ def _field_diff_pam_remote_browser(live: dict[str, Any], desired: dict[str, Any]
         if key not in desired:
             continue
         if key == "pam_settings":
-            if not _pam_remote_browser_settings_equivalent(live.get(key), desired.get(key)):
+            if not _pam_remote_browser_settings_equivalent(
+                live.get(key),
+                desired.get(key),
+                uid_ref_to_keeper_uid=uid_ref_to_keeper_uid,
+            ):
                 changed.append(key)
         elif key in _PAM_WRITE_ONLY_TOP_LEVEL_FIELDS and live.get(key) is None:
             continue
@@ -809,7 +884,12 @@ def _field_diff_pam_remote_browser(live: dict[str, Any], desired: dict[str, Any]
     return sorted(changed)
 
 
-def _field_diff_pam_settings_resource(live: dict[str, Any], desired: dict[str, Any]) -> list[str]:
+def _field_diff_pam_settings_resource(
+    live: dict[str, Any],
+    desired: dict[str, Any],
+    *,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
+) -> list[str]:
     """Field diff for PAM resource records whose ``pam_settings`` allows live-side extras."""
     keys: set[str] = set(live) | set(desired)
     changed: list[str] = []
@@ -819,7 +899,14 @@ def _field_diff_pam_settings_resource(live: dict[str, Any], desired: dict[str, A
         if key not in desired:
             continue
         if key == "pam_settings":
-            if not _pam_resource_settings_equivalent(live.get(key), desired.get(key)):
+            if not _pam_resource_settings_equivalent(
+                live.get(key),
+                desired.get(key),
+                uid_ref_to_keeper_uid=uid_ref_to_keeper_uid,
+            ):
+                changed.append(key)
+        elif key == "port":
+            if not _port_values_equal(live.get(key), desired.get(key)):
                 changed.append(key)
         elif key in _PAM_WRITE_ONLY_TOP_LEVEL_FIELDS and live.get(key) is None:
             continue
@@ -1120,7 +1207,7 @@ def _classify_foreign_marker_conflict(
     marker: Mapping[str, Any],
 ) -> Change | None:
     manager = marker.get("manager")
-    if marker and manager and manager != MANAGER_NAME:
+    if marker and manager and not is_accepted_manager(manager, expected=MANAGER_NAME):
         return Change(
             kind=ChangeKind.CONFLICT,
             uid_ref=uid_ref or None,
@@ -1159,10 +1246,22 @@ def _classify_adoption_or_title_conflict(
     by_title: dict[tuple[str, str], list[LiveRecord]],
     adopt: bool,
     marker: Mapping[str, Any],
+    pre_marker_uid_refs: frozenset[str] | set[str] | None = None,
 ) -> Change | None:
     if not marker and any(
         candidate is live for candidate in by_title.get((resource_type, title), [])
     ):
+        if pre_marker_uid_refs and uid_ref and uid_ref in pre_marker_uid_refs:
+            return Change(
+                kind=ChangeKind.UPDATE,
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                title=title,
+                keeper_uid=live.keeper_uid,
+                before=live.payload,
+                after=payload,
+                reason="retry: attach missing ownership marker from incomplete apply",
+            )
         if not adopt:
             return Change(
                 kind=ChangeKind.CONFLICT,
@@ -1201,14 +1300,22 @@ class PamRemoteBrowserDiffStrategy:
     def compute_fields(
         self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
     ) -> list[str]:
-        return _field_diff_pam_remote_browser(live, desired)
+        return _field_diff_pam_remote_browser(
+            live,
+            desired,
+            uid_ref_to_keeper_uid=kwargs.get("uid_ref_to_keeper_uid"),
+        )
 
 
 class PamSettingsResourceDiffStrategy:
     def compute_fields(
         self, live: dict[str, Any], desired: dict[str, Any], **kwargs: Any
     ) -> list[str]:
-        return _field_diff_pam_settings_resource(live, desired)
+        return _field_diff_pam_settings_resource(
+            live,
+            desired,
+            uid_ref_to_keeper_uid=kwargs.get("uid_ref_to_keeper_uid"),
+        )
 
 
 class PamUserDiffStrategy:
@@ -1251,13 +1358,22 @@ def _compute_diff_fields_for_resource(
     payload: dict[str, Any],
     vault_login_diff: bool,
     uid_ref: str,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
 ) -> list[str]:
-    if resource_type == "login":
+    if resource_type == "login" or (
+        vault_login_diff and resource_type not in _RESOURCE_DIFF_STRATEGIES
+    ):
         strategy: DiffStrategy = LoginDiffStrategy(vault_login_diff=vault_login_diff)
     else:
         strategy_cls = _RESOURCE_DIFF_STRATEGIES.get(resource_type, DefaultDiffStrategy)
         strategy = strategy_cls()
-    return strategy.compute_fields(live.payload, payload, marker=live.marker, uid_ref=uid_ref)
+    return strategy.compute_fields(
+        live.payload,
+        payload,
+        marker=live.marker,
+        uid_ref=uid_ref,
+        uid_ref_to_keeper_uid=uid_ref_to_keeper_uid,
+    )
 
 
 def _normalize_vault_login_custom_before_after(
@@ -1280,6 +1396,8 @@ def _classify_desired(
     adopt: bool,
     vault_login_diff: bool = False,
     manifest_name: str | None = None,
+    pre_marker_uid_refs: frozenset[str] | set[str] | None = None,
+    uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
 ) -> Change:
     """Classify ONE desired resource against its best live match.
 
@@ -1334,6 +1452,7 @@ def _classify_desired(
         by_title=by_title,
         adopt=adopt,
         marker=marker,
+        pre_marker_uid_refs=pre_marker_uid_refs,
     )
     if adoption is not None:
         return adoption
@@ -1344,6 +1463,7 @@ def _classify_desired(
         payload=payload,
         vault_login_diff=vault_login_diff,
         uid_ref=uid_ref,
+        uid_ref_to_keeper_uid=uid_ref_to_keeper_uid,
     )
     if not diff_fields:
         return Change(
@@ -1396,7 +1516,7 @@ def _classify_orphans(
         if live.keeper_uid in matched:
             continue
         marker = live.marker or {}
-        if marker.get("manager") not in {MANAGER_NAME, "keeper-manifest"}:
+        if not is_accepted_manager(marker.get("manager"), expected=MANAGER_NAME):
             continue
         if manifest_name and (
             not isinstance(marker.get("manifest"), str)
@@ -1501,6 +1621,16 @@ _DIFF_IGNORED_FIELDS = frozenset(
         # ``generate: true`` is create-time credential intent. Providers write
         # the generated secret, but Commander does not read the flag back.
         "generate",
+        # Tier-2 credential ref notations are resolved only at apply time and
+        # are never echoed back by Commander `get`.
+        "password_ksm_ref",
+        "password_env_ref",
+        "otp_ksm_ref",
+        "otp_env_ref",
+        "private_key_ksm_ref",
+        "private_key_env_ref",
+        "private_pem_key_ksm_ref",
+        "private_pem_key_env_ref",
         # ``labels`` is a record-add toggle; Commander does not return the
         # create intent through ``get`` after the record exists.
         "labels",
@@ -1510,6 +1640,7 @@ _DIFF_IGNORED_FIELDS = frozenset(
         "pam_configuration",
         "pam_configuration_uid_ref",
         "shared_folder",
+        "subfolder_path",
         "users",
         "gateway",
         "gateway_uid_ref",
@@ -1530,7 +1661,10 @@ def _field_diff(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
         # avoids churn on fields the caller doesn't manage.
         if key not in after:
             continue
-        if before.get(key) != after.get(key):
+        if key == "port":
+            if not _port_values_equal(before.get(key), after.get(key)):
+                changed.append(key)
+        elif before.get(key) != after.get(key):
             changed.append(key)
     return sorted(changed)
 

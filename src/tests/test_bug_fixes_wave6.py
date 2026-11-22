@@ -17,8 +17,10 @@ _DEVICE_APPROVAL_EXAMPLE = (
 # BUG-16: mock provider warning
 
 
-def test_mock_provider_apply_emits_warning() -> None:
+def test_mock_provider_apply_emits_warning(tmp_path: Path) -> None:
     """Applying with --provider mock must print a loud warning to stderr."""
+    manifest_copy = tmp_path / _AUTOMATOR_EXAMPLE.name
+    manifest_copy.write_text(_AUTOMATOR_EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
     result = subprocess.run(
         [
             sys.executable,
@@ -28,7 +30,7 @@ def test_mock_provider_apply_emits_warning() -> None:
             "--provider",
             "mock",
             "--yes",
-            str(_AUTOMATOR_EXAMPLE),
+            str(manifest_copy),
         ],
         capture_output=True,
         text=True,

@@ -11,7 +11,7 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION
+from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander.email_config import apply_email_config_changes
@@ -429,7 +429,7 @@ def _email_marker(record: Any) -> dict[str, Any]:
                 return (
                     value
                     if isinstance(value, dict)
-                    and value.get("manager") == MANAGER_NAME
+                    and is_accepted_manager(value.get("manager"))
                     and value.get("version") == MARKER_VERSION
                     else {}
                 )

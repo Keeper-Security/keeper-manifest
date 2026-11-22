@@ -369,6 +369,12 @@ def _manifest_source_is_gateway_ha(source: Any) -> bool:
     return manifest_source_schema(source) == "gateway-ha.v1"
 
 
+class _KeeperSessionExpiredError(RuntimeError):
+    """Refreshable Keeper session-expiry sentinel caught by ``_with_keeper_session_refresh``."""
+
+    result_code = _SESSION_EXPIRED_CODE
+
+
 # ── COMMANDER SESSION HELPERS ─────────────────────────────────────────────────
 def _is_retryable_keeper_session_error(exc: BaseException) -> bool:
     """True when *exc* or its ``__cause__`` chain signals a refreshable session."""
@@ -648,43 +654,89 @@ def _argv_value(argv: list[str], flag: str) -> str | None:
     return argv[index + 1]
 
 
-def _durable_context_for_provider(provider: Any, provider_name: str = "commander") -> Any:
+def _durable_context_for_provider(
+    provider: Any,
+    provider_name: str = "commander",
+    *,
+    mc_params: Any = None,
+    target_mc: str | int | None = None,
+) -> Any:
     """Only an authenticated account UID establishes durable account admission."""
     import base64
+    import inspect
 
     from keeper_manifest.core.apply_state import DurableContextIdentity
 
     own = getattr(provider, "_durable_context_identity", None)
-    if callable(own):
+    if callable(own) and mc_params is None:
         return own()
+    if callable(own) and mc_params is not None:
+        try:
+            inspect.signature(own).bind(mc_params=mc_params)
+        except TypeError:
+            pass
+        else:
+            return own(mc_params=mc_params)
     runtime_fn = getattr(provider, "_context_identity_for_params", None)
-    params = None
-    getter = getattr(provider, "_get_keeper_params", None)
-    if callable(getter) and provider_name == "commander":
-        params = getter()
+    params = mc_params
+    if params is None:
+        getter = getattr(provider, "_get_keeper_params", None)
+        if callable(getter) and provider_name == "commander":
+            params = getter()
     runtime = None
     if callable(runtime_fn):
-        import inspect
-
-        try:
-            inspect.signature(runtime_fn).bind(params)
-        except TypeError:
-            runtime = runtime_fn()
-        else:
-            runtime = runtime_fn(params)
+        if target_mc is not None:
+            try:
+                inspect.signature(runtime_fn).bind(params, target_mc=str(target_mc))
+            except TypeError:
+                pass
+            else:
+                runtime = runtime_fn(params, target_mc=str(target_mc))
+        if runtime is None:
+            try:
+                inspect.signature(runtime_fn).bind(params)
+            except TypeError:
+                runtime = runtime_fn()
+            else:
+                runtime = runtime_fn(params)
     account = getattr(params, "account_uid", None) or getattr(params, "account_uid_bytes", None)
     if isinstance(account, bytes):
         account = base64.urlsafe_b64encode(account).decode().rstrip("=")
-    server = str(getattr(getattr(params, "rest_context", None), "server_base", "") or "")
+    server = str(
+        getattr(getattr(params, "rest_context", None), "server_base", "")
+        or getattr(params, "server", "")
+        or ""
+    )
+    mc_enterprise_id = ""
+    if mc_params is not None:
+        enterprise = getattr(mc_params, "enterprise", None)
+        if isinstance(enterprise, Mapping):
+            raw_eid = enterprise.get("enterprise_id") or enterprise.get("mc_enterprise_id")
+            if raw_eid is not None:
+                mc_enterprise_id = str(raw_eid)
+        if not mc_enterprise_id:
+            raw_eid = getattr(mc_params, "enterprise_id", None)
+            if raw_eid is not None:
+                mc_enterprise_id = str(raw_eid)
+    tenant_id = str(getattr(runtime, "tenant_id", "") or mc_enterprise_id or "")
+    resolved_target_mc = str(
+        getattr(runtime, "target_mc", "")
+        or mc_enterprise_id
+        or (str(target_mc) if target_mc is not None else "")
+        or ""
+    )
+    scope_seed = server
+    if mc_params is not None and (mc_enterprise_id or resolved_target_mc):
+        scope_seed = f"{server}|mc:{mc_enterprise_id or resolved_target_mc}"
     return DurableContextIdentity(
         provider=provider_name,
         principal=str(account or ""),
-        tenant_id=str(getattr(runtime, "tenant_id", "") or ""),
-        target_mc=str(getattr(runtime, "target_mc", "") or ""),
+        tenant_id=tenant_id,
+        target_mc=resolved_target_mc,
         folder_uid=str(
             getattr(runtime, "folder_uid", None) or getattr(provider, "_folder_uid", "") or ""
         ),
-        provider_scope=hashlib.sha256(server.encode()).hexdigest() if server else "",
+        provider_scope=hashlib.sha256(scope_seed.encode()).hexdigest() if scope_seed else "",
         account_binding_verified=bool(account and server),
     )
 
@@ -814,6 +866,7 @@ def _pilot_row(owner: Any, change: Any, outcomes: list, *, dry_run: bool, observ
                 before(change)
             operation = session.begin(change)
         count = len(outcomes)
+        completed = False
         try:
             if bootstrap is not None and bootstrap[0] == change.uid_ref and callable(before):
                 before(change)
@@ -829,13 +882,38 @@ def _pilot_row(owner: Any, change: Any, outcomes: list, *, dry_run: bool, observ
             )
             evidence = observer(change, result)
             if not evidence.ownership_matches or not evidence.desired_state_matches:
+                diff_detail = (
+                    evidence.outcome.details.get("readback_diff")
+                    if isinstance(getattr(evidence.outcome, "details", None), dict)
+                    else None
+                )
+                mismatch_parts: list[str] = []
+                if not evidence.ownership_matches:
+                    mismatch_parts.append("ownership_matches=False")
+                if not evidence.desired_state_matches:
+                    mismatch_parts.append("desired_state_matches=False")
+                if diff_detail:
+                    mismatch_parts.append(f"diff={diff_detail}")
+                detail_suffix = f" ({', '.join(mismatch_parts)})" if mismatch_parts else ""
                 raise CapabilityError(
-                    reason="row readback does not prove complete owned desired state; manual reconciliation required"
+                    reason=(
+                        "row readback does not prove complete owned desired state; "
+                        f"manual reconciliation required{detail_suffix}"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    context={"readback_diff": diff_detail} if diff_detail else {},
+                    next_action=(
+                        "run `keeper-manifest state reconcile <manifest>` or "
+                        "`keeper-manifest apply --reconcile-journal <manifest>` after inspecting live state"
+                    ),
                 )
             session.complete(operation, evidence.outcome, evidence)
+            completed = True
             outcomes[-1] = evidence.outcome
         except BaseException:
-            session.journal.record_uncertain(operation, reason="interrupted logical row")
+            if not completed:
+                session.journal.record_uncertain(operation, reason="interrupted logical row")
             raise
 
     return boundary()
@@ -885,6 +963,10 @@ def _pilot_project_batch(
                 _identity_resolver=session._identity_resolver,
                 _runtime_resolver=session._runtime_resolver,
             )
+            from keeper_manifest.providers._commander_cli_helpers import (
+                _secret_str_redacted_default,
+            )
+
             consumed = {
                 "kind": change.kind.value,
                 "target_uid": change.keeper_uid,
@@ -893,7 +975,12 @@ def _pilot_project_batch(
                 "manifest": owner._get_manifest_source(),
             }
             digest = hashlib.sha256(
-                json.dumps(consumed, sort_keys=True, separators=(",", ":")).encode()
+                json.dumps(
+                    consumed,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    default=_secret_str_redacted_default,
+                ).encode()
             ).hexdigest()
             operation = session.journal.begin_operation(
                 session.context, namespace, change, ordinal=session._ordinal, intent_digest=digest
@@ -914,31 +1001,55 @@ def _pilot_project_batch(
                 if len(matched) != 1:
                     raise CapabilityError(reason="project row lacks a complete returned outcome")
                 result = matched[0]
+                details = result.details if isinstance(result.details, dict) else {}
+                details_uid = str(details.get("keeper_uid") or "")
                 uid = result.keeper_uid or change.keeper_uid or ""
-                # A title-selected UID in details is not a returned creation UID.
-                if change.kind is ChangeKind.CREATE and not result.keeper_uid:
+                if (
+                    not uid
+                    and details_uid
+                    and (details.get("marker_written") or details.get("reused_existing"))
+                ):
+                    uid = details_uid
+                # A bare title-selected UID without marker/reuse proof is not a creation UID.
+                if change.kind is ChangeKind.CREATE and not uid:
                     uid = ""
                 result = replace(result, keeper_uid=uid)
                 session.journal.record_returned(operation, keeper_uid=uid)
                 returned.append((child, change, operation, result))
-            for child, change, operation, result in returned:
-                if not result.keeper_uid:
-                    raise CapabilityError(
-                        reason="project create has no returned stable UID; manual reconciliation required"
-                    )
-                evidence = owner._observe_project_row(change, result, session=child)
-                if not evidence.ownership_matches or not evidence.desired_state_matches:
-                    raise CapabilityError(
-                        reason="project row requires fresh complete owned desired-state verification"
-                    )
-                child.complete(operation, evidence.outcome, evidence)
-                for index in range(start, len(outcomes)):
-                    if (
-                        outcomes[index].uid_ref == change.uid_ref
-                        and outcomes[index].action == change.kind.value
-                    ):
-                        outcomes[index] = evidence.outcome
-                        break
+            prefetched = False
+            if len(returned) > 1 and all(
+                ch.kind is not ChangeKind.DELETE for _, ch, _, _ in returned
+            ):
+                try:
+                    from keeper_manifest.providers._commander_handlers import pam_core as _pc_mod
+
+                    _pc_mod.keeper_api_module().sync_down(owner._get_keeper_params())
+                    owner._batch_observed_rows = owner._discover()
+                    prefetched = True
+                except Exception:
+                    owner._batch_observed_rows = None
+            try:
+                for child, change, operation, result in returned:
+                    if not result.keeper_uid:
+                        raise CapabilityError(
+                            reason="project create has no returned stable UID; manual reconciliation required"
+                        )
+                    evidence = owner._observe_project_row(change, result, session=child)
+                    if not evidence.ownership_matches or not evidence.desired_state_matches:
+                        raise CapabilityError(
+                            reason="project row requires fresh complete owned desired-state verification"
+                        )
+                    child.complete(operation, evidence.outcome, evidence)
+                    for index in range(start, len(outcomes)):
+                        if (
+                            outcomes[index].uid_ref == change.uid_ref
+                            and outcomes[index].action == change.kind.value
+                        ):
+                            outcomes[index] = evidence.outcome
+                            break
+            finally:
+                if prefetched:
+                    owner._batch_observed_rows = None
         except BaseException:
             for _child, _change, operation in operations:
                 session.journal.record_uncertain(operation, reason="interrupted project operation")
@@ -947,10 +1058,10 @@ def _pilot_project_batch(
     return boundary()
 
 
-def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation: Any) -> Any:
+def _bundle_target_mc(bundle: Any) -> Any:
     from keeper_manifest.core.capabilities import DISPATCH_ATTR_TO_FAMILY
 
-    target = next(
+    return next(
         (
             getattr(getattr(bundle, key, None), "target_mc", None)
             for key in DISPATCH_ATTR_TO_FAMILY
@@ -958,18 +1069,75 @@ def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation:
         ),
         None,
     )
+
+
+def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation: Any) -> Any:
+    import inspect
+
+    target = _bundle_target_mc(bundle)
     switch = getattr(provider, "_with_mc_context", None)
     if provider_name == "commander" and target is not None:
         if not callable(switch):
             raise CapabilityError(reason="provider cannot establish the requested MC context")
+        try:
+            inspect.signature(operation).bind(None)
+        except TypeError:
+            return switch(target, lambda _mc_params=None: operation())
         return switch(target, operation)
-    return operation()
+    try:
+        inspect.signature(operation).bind(None)
+    except TypeError:
+        return operation()
+    return operation(None)
 
 
-def _durable_context_for_bundle(provider: Any, bundle: Any, provider_name: str) -> Any:
+def _is_local_terraform_bundle(provider: Any, bundle: Any) -> bool:
+    from keeper_manifest.providers.terraform_provider import TerraformProvider
+
+    if isinstance(provider, TerraformProvider):
+        return True
+    if getattr(bundle, "terraform", None) is not None:
+        from keeper_manifest.core.capabilities import DISPATCH_ATTR_TO_FAMILY
+
+        non_tf = [
+            key
+            for key in DISPATCH_ATTR_TO_FAMILY
+            if key != "terraform" and getattr(bundle, key, None) is not None
+        ]
+        if not non_tf:
+            return True
+    return False
+
+
+def _durable_context_for_bundle(
+    provider: Any,
+    bundle: Any,
+    provider_name: str,
+    *,
+    workdir: Any = None,
+) -> Any:
+    if _is_local_terraform_bundle(provider, bundle):
+        from pathlib import Path
+
+        from keeper_manifest.core.apply_state import DurableContextIdentity
+
+        effective_workdir = workdir or getattr(provider, "workdir", None) or Path.cwd()
+        resolved = str(Path(effective_workdir).expanduser().resolve())
+        return DurableContextIdentity(
+            provider="terraform",
+            principal="local-workspace",
+            provider_scope=hashlib.sha256(resolved.encode("utf-8")).hexdigest(),
+            account_binding_verified=True,
+        )
+    target = _bundle_target_mc(bundle)
     return _with_resolved_mc(
         provider,
         bundle,
         provider_name,
-        lambda: _durable_context_for_provider(provider, provider_name),
+        lambda mc_params=None: _durable_context_for_provider(
+            provider,
+            provider_name,
+            mc_params=mc_params,
+            target_mc=target,
+        ),
     )

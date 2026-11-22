@@ -99,7 +99,7 @@ class _KsmMixin:
         # monkeypatching (e.g. ``provider._ksm_app_rows = ...``) and partial
         # test stand-ins (providers lacking some cross-mixin attrs) working
         # exactly as they did when this code lived on the mixin.
-        return bind_provider_overrides(
+        handler = bind_provider_overrides(
             KsmHandler(
                 run_cmd=lambda args: self._run_cmd(args),
                 get_keeper_params=lambda: self._get_keeper_params(),
@@ -130,6 +130,8 @@ class _KsmMixin:
             self,
             _KsmMixin,
         )
+        handler._in_mc_scope = bool(getattr(self, "_ksm_native_mc_active", False))
+        return handler
 
     # -- discover ----------------------------------------------------------
 
@@ -162,6 +164,8 @@ class _KsmMixin:
         keys = (
             "_get_keeper_params",
             "_keeper_params",
+            "_last_in_process_params",
+            "_vault_synced",
             "_ksm_app_rows_cache",
             "_run_cmd",
             "_ksm_native_mc_active",
@@ -170,6 +174,8 @@ class _KsmMixin:
         self.__dict__["_ksm_native_mc_active"] = True
         self.__dict__["_get_keeper_params"] = lambda: params
         self.__dict__["_keeper_params"] = params
+        self.__dict__["_last_in_process_params"] = params
+        self.__dict__["_vault_synced"] = False
         self.__dict__["_ksm_app_rows_cache"] = None
         self.__dict__["_run_cmd"] = lambda args: self._run_ksm_mc_command(args, params)
         try:

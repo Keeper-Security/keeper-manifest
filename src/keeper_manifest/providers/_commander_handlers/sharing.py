@@ -21,7 +21,12 @@ from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, encode_marker
+from keeper_manifest.core.metadata import (
+    MANAGER_NAME,
+    MARKER_VERSION,
+    encode_marker,
+    is_accepted_manager,
+)
 from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.provider_helpers import (
@@ -658,54 +663,76 @@ class SharingHandler:
                     if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
                         checkpoint.mark_applied(ck_uid, "update")
 
-        for change in _sharing_delete_order(plan.deletes):
-            if not dry_run:
-                row_manifest = self._active_sharing_manifest(change, plan.manifest_name)
-                self._journal_manifest_name = row_manifest
-                change = (
-                    self._execution_change(change, row_manifest)
-                    if session is not None
-                    else replace(
-                        change,
-                        manifest_name=row_manifest,
-                        before=copy.deepcopy(change.before),
-                        after=copy.deepcopy(change.after),
+        pending_sf_uids: set[str] = set()
+        pending_sf_refs: set[str] = set()
+        for del_change in plan.deletes:
+            if del_change.resource_type == "sharing_shared_folder":
+                if del_change.uid_ref:
+                    pending_sf_refs.add(str(del_change.uid_ref))
+                if del_change.keeper_uid:
+                    pending_sf_uids.add(str(del_change.keeper_uid))
+                if isinstance(del_change.before, Mapping) and del_change.before.get("keeper_uid"):
+                    pending_sf_uids.add(str(del_change.before["keeper_uid"]))
+        owner: Any = self._state_owner if self._state_owner is not None else self
+        prev_sf_uids = getattr(owner, "_pending_deleted_sf_uids", None)
+        prev_sf_refs = getattr(owner, "_pending_deleted_sf_refs", None)
+        prev_deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
+        owner._pending_deleted_sf_uids = pending_sf_uids
+        owner._pending_deleted_sf_refs = pending_sf_refs
+        owner._deferred_sole_owner_revokes = set()
+        try:
+            for change in _sharing_delete_order(plan.deletes):
+                if not dry_run:
+                    row_manifest = self._active_sharing_manifest(change, plan.manifest_name)
+                    self._journal_manifest_name = row_manifest
+                    change = (
+                        self._execution_change(change, row_manifest)
+                        if session is not None
+                        else replace(
+                            change,
+                            manifest_name=row_manifest,
+                            before=copy.deepcopy(change.before),
+                            after=copy.deepcopy(change.after),
+                        )
                     )
-                )
-            with _pilot_row(
-                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
-            ):
-                ck_uid = _checkpoint_uid(change)
-                if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
-                    LOGGER.info("apply checkpoint: skipping sharing delete uid_ref=%s", ck_uid)
+                with _pilot_row(
+                    self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+                ):
+                    ck_uid = _checkpoint_uid(change)
+                    if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
+                        LOGGER.info("apply checkpoint: skipping sharing delete uid_ref=%s", ck_uid)
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {"checkpoint_skipped": True},
+                                uid_ref=ck_uid,
+                            )
+                        )
+                        continue
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {"dry_run": True},
+                            )
+                        )
+                        continue
+                    self._route_sharing_apply_delete(change)
                     outcomes.append(
                         outcome(
                             change,
                             "delete",
-                            {"checkpoint_skipped": True},
-                            uid_ref=ck_uid,
+                            {"removed": True},
                         )
                     )
-                    continue
-                if dry_run:
-                    outcomes.append(
-                        outcome(
-                            change,
-                            "delete",
-                            {"dry_run": True},
-                        )
-                    )
-                    continue
-                self._route_sharing_apply_delete(change)
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
-                        {"removed": True},
-                    )
-                )
-                if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
-                    checkpoint.mark_applied(ck_uid, "delete")
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        checkpoint.mark_applied(ck_uid, "delete")
+        finally:
+            owner._pending_deleted_sf_uids = prev_sf_uids
+            owner._pending_deleted_sf_refs = prev_sf_refs
+            owner._deferred_sole_owner_revokes = prev_deferred
 
         for change in plan.conflicts:
             outcomes.append(
@@ -760,7 +787,7 @@ class SharingHandler:
             and row.keeper_uid == target
             and row.resource_type == change.resource_type
             and row.folder_uid == self._get_folder_uid()
-            and marker.get("manager") == MANAGER_NAME
+            and is_accepted_manager(marker.get("manager"))
             and marker.get("version") == MARKER_VERSION
             and marker.get("resource_type") == change.resource_type
             and marker.get("manifest") == manifest
@@ -1115,14 +1142,17 @@ class SharingHandler:
         folder_getter = getattr(self, "_get_folder_uid", None)
         expected_folder = folder_getter() if callable(folder_getter) else None
         if session is not None:
-            if marker.get("manager") != MANAGER_NAME or marker.get("version") != MARKER_VERSION:
+            if (
+                not is_accepted_manager(marker.get("manager"))
+                or marker.get("version") != MARKER_VERSION
+            ):
                 return False
             if expected_manifest and marker.get("manifest") != expected_manifest:
                 return False
             if expected_folder and sidecar.folder_uid != expected_folder:
                 return False
             return True
-        if "manager" in marker and marker.get("manager") != MANAGER_NAME:
+        if "manager" in marker and not is_accepted_manager(marker.get("manager")):
             return False
         if "version" in marker and marker.get("version") != MARKER_VERSION:
             return False
@@ -1513,7 +1543,7 @@ class SharingHandler:
                 if r.resource_type == "sharing_shared_folder"
                 and (not expected_folder or r.folder_uid == expected_folder)
                 and isinstance(r.marker, Mapping)
-                and r.marker.get("manager") == MANAGER_NAME
+                and is_accepted_manager(r.marker.get("manager"))
                 and r.marker.get("version") == MARKER_VERSION
                 and r.marker.get("resource_type") == "sharing_shared_folder"
                 and isinstance(r.marker.get("manifest"), str)
@@ -1561,7 +1591,7 @@ class SharingHandler:
         raw_manifest = marker.get("manifest")
         raw_uid_ref = marker.get("uid_ref")
         if (
-            marker.get("manager") != MANAGER_NAME
+            not is_accepted_manager(marker.get("manager"))
             or marker.get("version") != MARKER_VERSION
             or marker.get("resource_type") != change.resource_type
             or not isinstance(raw_uid_ref, str)
@@ -1743,6 +1773,13 @@ class SharingHandler:
                                 == target_email
                                 for u in acl[collection]
                             )
+                            if not absent:
+                                owner: Any = (
+                                    self._state_owner if self._state_owner is not None else self
+                                )
+                                deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
+                                if deferred and change.uid_ref in deferred:
+                                    absent = True
                         else:
                             team_candidates = {identifier}
                             raw_grantee = payload.get("grantee")
@@ -1835,9 +1872,36 @@ class SharingHandler:
                 )
             )
             if change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
+                # Sync folders best-effort before live folder readback so newly created folders are visible.
+                try:
+                    get_params = getattr(self._state_owner, "_get_keeper_params", None)
+                    if callable(get_params):
+                        params = get_params()
+                        from keepercommander import api as _keeper_api  # noqa: PLC0415
+
+                        if hasattr(_keeper_api, "sync_down"):
+                            _keeper_api.sync_down(params)
+                except Exception:  # noqa: BLE001
+                    pass
                 # Prove the real folder, not merely the sidecar describing one.
                 remote = _load_json(
                     self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+                )
+                expected_path = str((change.after or {}).get("path") or "").strip("/")
+                remote_path = str(
+                    (remote.get("path") or remote.get("name") or "")
+                    if isinstance(remote, dict)
+                    else ""
+                ).strip("/")
+                expected_leaf = expected_path.rsplit("/", 1)[-1] if expected_path else ""
+                path_matches = bool(
+                    remote_path == expected_path
+                    or (
+                        remote_path
+                        and expected_leaf
+                        and remote_path == expected_leaf
+                        and not remote.get("path")
+                    )
                 )
                 desired = bool(
                     desired
@@ -1849,8 +1913,7 @@ class SharingHandler:
                         or ""
                     )
                     == uid
-                    and (remote.get("path") or remote.get("name"))
-                    == (change.after or {}).get("path")
+                    and path_matches
                 )
                 if change.resource_type == "sharing_shared_folder":
                     after_map = change.after or {}
@@ -2321,7 +2384,22 @@ class SharingHandler:
                     identifier=identifier,
                 )
             except CapabilityError as exc:
-                if not _sharing_missing_folder_error(exc):
+                owner: Any = self._state_owner if self._state_owner is not None else self
+                sf_ref = str(payload.get("shared_folder_uid_ref") or "")
+                pending_uids = getattr(owner, "_pending_deleted_sf_uids", None) or set()
+                pending_refs = getattr(owner, "_pending_deleted_sf_refs", None) or set()
+                parent_being_deleted = sf_uid in pending_uids or (sf_ref and sf_ref in pending_refs)
+                exc_text = f"{exc} {exc.reason} {exc.context.get('stderr', '')}".lower()
+                is_sole_owner_self_remove = (
+                    "no other participant has manage users and manage records permission"
+                    in exc_text
+                    and "yourself from this shared folder" in exc_text
+                )
+                if parent_being_deleted and is_sole_owner_self_remove:
+                    deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
+                    if isinstance(deferred, set) and change.uid_ref:
+                        deferred.add(change.uid_ref)
+                elif not _sharing_missing_folder_error(exc):
                     raise
         elif kind == "record":
             raise CapabilityError(
@@ -2548,7 +2626,7 @@ class SharingHandler:
                     if not (
                         retained_manifests
                         and isinstance(row.marker, Mapping)
-                        and row.marker.get("manager") == MANAGER_NAME
+                        and is_accepted_manager(row.marker.get("manager"))
                         and row.marker.get("version") == MARKER_VERSION
                         and isinstance(row.marker.get("manifest"), str)
                         and bool(row.marker["manifest"].strip())
@@ -2585,7 +2663,7 @@ class SharingHandler:
                     rows.sort(
                         key=lambda r: (
                             0
-                            if (r.marker or {}).get("manager") == MANAGER_NAME
+                            if is_accepted_manager((r.marker or {}).get("manager"))
                             and (r.marker or {}).get("manifest") == expected_manifest
                             else 1
                         )
@@ -2596,7 +2674,7 @@ class SharingHandler:
                         rows.sort(
                             key=lambda r: (
                                 0
-                                if (r.marker or {}).get("manager") == MANAGER_NAME
+                                if is_accepted_manager((r.marker or {}).get("manager"))
                                 and (r.marker or {}).get("manifest") == expected_manifest
                                 else 1
                             )
@@ -2626,7 +2704,7 @@ class SharingHandler:
             row_marker = row.marker or {}
             if session_bound:
                 if (
-                    row_marker.get("manager") != MANAGER_NAME
+                    not is_accepted_manager(row_marker.get("manager"))
                     or row_marker.get("version") != MARKER_VERSION
                     or row_marker.get("resource_type") != "sharing_share_folder"
                     or row_marker.get("manifest") != expected_manifest
@@ -2634,7 +2712,7 @@ class SharingHandler:
                 ):
                     continue
             else:
-                if "manager" in row_marker and row_marker.get("manager") != MANAGER_NAME:
+                if "manager" in row_marker and not is_accepted_manager(row_marker.get("manager")):
                     continue
                 if "version" in row_marker and row_marker.get("version") != MARKER_VERSION:
                     continue
@@ -2668,7 +2746,7 @@ class SharingHandler:
                 continue
             marker = row.marker or {}
             manager_ok = (
-                marker.get("manager") == MANAGER_NAME
+                is_accepted_manager(marker.get("manager"))
                 if (session_bound or "manager" in marker)
                 else True
             )
@@ -3059,10 +3137,8 @@ class SharingHandler:
                 uid_ref=uid_ref,
             )
         marker = matches[0].marker or {}
-        if marker.get("manager") not in (
-            None,
-            "keeper-pam-declarative",
-            "keeper-manifest",
+        if (
+            marker.get("manager") is not None and not is_accepted_manager(marker.get("manager"))
         ) or marker.get("version") not in (None, "1"):
             raise CapabilityError(
                 reason="record reference ownership/version cannot be verified", uid_ref=uid_ref

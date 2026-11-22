@@ -165,6 +165,7 @@ _NON_SECRET_KEYS = frozenset(
         "password_policy",
         "password_complexity",
         "master_password_minimum_length",
+        "minimum_master_password_length",
         "master_password_minimum_digits",
         "master_password_minimum_upper",
         "master_password_minimum_lower",
@@ -173,6 +174,9 @@ _NON_SECRET_KEYS = frozenset(
         "master_password_restrict_days_before_reuse",
         "master_password_expired_as_of",
         "allow_alternate_passwords",
+        "allow_rotate_credentials",
+        "allow_secrets_manager",
+        "tokens_created",
         "mask_passwords_while_editing",
         "require_security_key_pin",
         "secret_path",
@@ -199,24 +203,32 @@ _NON_SECRET_KEYS = frozenset(
         "password_env_ref",
         "otp_ksm_ref",
         "otp_env_ref",
+        "private_key_ksm_ref",
+        "private_key_env_ref",
+        "private_pem_key_ksm_ref",
+        "private_pem_key_env_ref",
         "value_ksm_ref",
         "value_env_ref",
         "ksm_config_path",
     }
 )
 
+_NON_SECRET_KEY_PREFIXES: tuple[str, ...] = (
+    "allow_",
+    "minimum_",
+)
+
+_NON_SECRET_LITERALS: frozenset[str] = frozenset({"true", "false", "yes", "no", "none", "null"})
+
 REDACTED = "***redacted***"
 _INLINE_REDACTED = "***"
 _ARGV_REDACTED = "<redacted>"
 # Minimum value length to trigger redaction for the *generic* token/secret
-# key pattern (pattern 2 in _PATTERNS).  Kept at 4 rather than 0 so that
-# boolean strings ("true", "yes", "none") appearing under a generic "secret:"
-# or "token:" key are not masked - those are flag values, not credentials.
-# Real tokens shorter than 4 characters don't exist in practice, and the
-# higher-specificity pattern (pattern 1) has NO length guard so password:,
-# api_key:, access_token: etc. are always fully redacted regardless of value
-# length.
-MIN_SECRET_LENGTH = 4
+# key pattern (pattern 2 in _PATTERNS).  Set to 5 (> len("true")==4) and
+# paired with explicit boolean/null literal exemption so JSON booleans and
+# boolean/null string literals ("true", "false", "yes", "no", "none", "null")
+# are never over-redacted as credentials.
+MIN_SECRET_LENGTH = 5
 
 _Replacement: TypeAlias = str | Callable[[re.Match[str]], str]
 
@@ -321,12 +333,34 @@ def _redact_env_assignment(match: re.Match[str]) -> str:
     return f"{match.group(1)}{_INLINE_REDACTED}"
 
 
-def _redact_secret_assignment(match: re.Match[str]) -> str:
+def _extract_assignment_key(prefix: str) -> str:
+    head = re.split(r"(?:=>|[:=])", prefix, maxsplit=1)[0]
+    return head.strip().strip("\"'")
+
+
+def _redact_specific_assignment(match: re.Match[str]) -> str:
+    key = _extract_assignment_key(match.group(1))
     value = match.group(2)
+    if key and not _is_secret(key):
+        return match.group(0)
+    if _INLINE_REDACTED in value:
+        return match.group(0)
+    if value.lower() in _NON_SECRET_LITERALS:
+        return match.group(0)
+    return f"{match.group(1)}{_INLINE_REDACTED}{match.group(3)}"
+
+
+def _redact_secret_assignment(match: re.Match[str]) -> str:
+    key = _extract_assignment_key(match.group(1))
+    value = match.group(2)
+    if key and not _is_secret(key):
+        return match.group(0)
     # Skip already-redacted values to prevent cascade double-redaction when
     # an earlier specific pattern (e.g. otpauth secret → JB***XP) has already
     # applied a partial mask that a later generic pattern would collapse to ***.
     if _INLINE_REDACTED in value:
+        return match.group(0)
+    if value.lower() in _NON_SECRET_LITERALS:
         return match.group(0)
     if len(value) < MIN_SECRET_LENGTH:
         return match.group(0)
@@ -401,7 +435,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
             r"(?:slack[_-]?)?webhook(?:[_-]?url)?)"
             r"[\"']?\s*(?:=>|[:=])\s*[\"']?)([^,\"'\s)}\];&]+)([\"']?)"
         ),
-        lambda m: f"{m.group(1)}{_INLINE_REDACTED}{m.group(3)}",
+        _redact_specific_assignment,
     ),
     (
         re.compile(
@@ -443,6 +477,8 @@ def _is_secret(key: str) -> bool:
     if lower in _NON_SECRET_KEYS:
         return False
     if compact in _NON_SECRET_KEYS_COMPACT:
+        return False
+    if any(lower.startswith(prefix) for prefix in _NON_SECRET_KEY_PREFIXES):
         return False
     return any(token in lower for token in _SECRET_TOKENS) or any(
         token in compact for token in _SECRET_TOKENS_COMPACT
@@ -753,11 +789,11 @@ def redact_command_output(
             secret_values.add(item)
             _try_extract_json_or_b64_secrets(item, secret_values)
     for secret in sorted(secret_values, key=len, reverse=True):
-        if len(secret) < MIN_SECRET_LENGTH or secret in {
-            _ARGV_REDACTED,
-            REDACTED,
-            _INLINE_REDACTED,
-        }:
+        if (
+            len(secret) < MIN_SECRET_LENGTH
+            or secret.lower() in _NON_SECRET_LITERALS
+            or secret in {_ARGV_REDACTED, REDACTED, _INLINE_REDACTED}
+        ):
             continue
         text = text.replace(secret, _ARGV_REDACTED)
     return _redact_string(text)
@@ -798,11 +834,14 @@ def scrub_diagnostic_context(
 def _redact_secret_value(value: Any) -> Any:
     if value in (None, "", "<redacted>", REDACTED):
         return value
-    # Bool values under secret-matching field names are intent flags, not
-    # credential material. Numeric values are not bypassed here: YAML parses
-    # unquoted OTP/PIN/card/account values as ints, so they must be redacted
-    # unless the key is explicitly allow-listed as non-secret.
+    # Bool values (and boolean/null string literals) under secret-matching field
+    # names are intent flags, not credential material. Numeric values are not
+    # bypassed here: YAML parses unquoted OTP/PIN/card/account values as ints,
+    # so they must be redacted unless the key is explicitly allow-listed as
+    # non-secret (e.g. allow_*, minimum_*, tokens_created).
     if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in _NON_SECRET_LITERALS:
         return value
     return REDACTED
 

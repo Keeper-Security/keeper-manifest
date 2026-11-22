@@ -91,6 +91,23 @@ def _exit_from_plan(*args: Any, **kwargs: Any) -> Any:
         "a sealed seed manifest. The file should be deleted or encrypted after apply."
     ),
 )
+@click.option(
+    "--reconcile-journal",
+    "reconcile_journal",
+    is_flag=True,
+    default=False,
+    help=(
+        "Reconcile and clear stale/unresolved operations in the local apply journal "
+        "before planning and applying."
+    ),
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Emit machine-readable apply summary and outcomes JSON to stdout.",
+)
 @click.pass_context
 def apply(
     ctx: click.Context,
@@ -104,6 +121,8 @@ def apply(
     state_from: Path | None,
     context_overrides: tuple[str, ...],
     ack_sealed: bool,
+    reconcile_journal: bool,
+    as_json: bool,
 ) -> None:
     """Apply a manifest through the shared CLI/library implementation."""
     ctx.ensure_object(dict)
@@ -138,17 +157,56 @@ def apply(
         ack_sealed=ack_sealed,
         folder_uid=ctx.obj.get("folder_uid"),
         context_overrides=ctx.obj.get("_apply_envelope_context_overrides"),
+        reconcile_journal=reconcile_journal,
+        as_json=as_json,
     )
     from keeper_manifest.cli._apply.flow import run_apply_command_body
 
-    run_apply_command_body(
-        _ApplyRuntime(),
-        ctx,
-        manifest_path,
-        options,
-        state_from=state_from,
-        manifest_workdir=manifest_workdir,
-    )
+    try:
+        run_apply_command_body(
+            _ApplyRuntime(),
+            ctx,
+            manifest_path,
+            options,
+            state_from=state_from,
+            manifest_workdir=manifest_workdir,
+        )
+    except SchemaError as exc:
+        if as_json:
+            import json as _json
+
+            click.echo(
+                _json.dumps(
+                    {
+                        "ok": False,
+                        "error_kind": "schema_error",
+                        "error": str(exc),
+                        "exit_code": EXIT_SCHEMA,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            click.echo(f"validation failed: {exc}", err=True)
+        sys.exit(EXIT_SCHEMA)
+    except ManifestError as exc:
+        if as_json:
+            import json as _json
+
+            click.echo(
+                _json.dumps(
+                    {
+                        "ok": False,
+                        "error_kind": "manifest_error",
+                        "error": str(exc),
+                        "exit_code": EXIT_GENERIC,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            click.echo(f"manifest error: {exc}", err=True)
+        sys.exit(EXIT_GENERIC)
 
 
 class _ApplyRuntime:

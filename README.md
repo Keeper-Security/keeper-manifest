@@ -1,12 +1,12 @@
-![Keeper Manifest](https://raw.githubusercontent.com/Keeper-Security/keeper-manifest/main/docs/assets/keeper-manifest-banner.png)
+![Keeper Manifest](https://762006384-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2F-MJXOXEifAmpyvNVL1to%2Fuploads%2FbgcXiplubBk3XVAkuM9Q%2Fkeeper-manifest-banner.png?alt=media&token=3ac47b3f-1356-45c8-95b7-0b53e63725ec)
 
 ### About Keeper Manifest
 
-Keeper Manifest is a declarative validate / plan / apply control plane for Keeper tenants, driven by reviewable YAML manifests and backed by Keeper Commander; it is not a Terraform replacement.
+Keeper Manifest is a declarative, zero-knowledge `validate` / `plan` / `diff` / `apply` control plane for the full Keeper platform, backed by Keeper Commander. Use reviewable YAML manifests to manage **Enterprise Password Manager & Vault** (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, BreachWatch, and Audit/SIEM), **Keeper Secrets Manager (KSM)**, **KeeperPAM**, **Endpoint Privilege Management (KEPM)**, and **MSP** tenants, with Vault-backed ownership markers (`no marker, no edit`), live drift detection, and a read-only / propose-only MCP server. It complements Keeper's official Terraform Providers (`Keeper-Security/keeper` and `Keeper-Security/secretsmanager`) rather than replacing Terraform ([Terraform & OpenTofu](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/terraform-and-opentofu)).
 
 ### Installation
 
-Install the published packages from PyPI with `pip`, or use `uv tool` for an isolated CLI:
+Install from PyPI with `pip`, or use `uv tool` for an isolated CLI:
 
 ```bash
 pip install keeper-manifest
@@ -26,52 +26,52 @@ keeper-manifest doctor
 
 ### Running from source
 
-From a clone of this repository:
-
 ```bash
+git clone https://github.com/Keeper-Security/keeper-manifest.git
 cd keeper-manifest
 uv sync --all-packages --extra dev
 ```
 
-Use this path for contributor work and local validation.
-
 ### Getting started
 
-Run the mock-provider loop against the PAM administrator example:
+Run the offline mock-provider loop without touching a live Keeper tenant:
 
 ```bash
+# Password Manager / Vault example:
+keeper-manifest --provider mock validate examples/use-cases/vault-records-admin/acme-vault-records.yaml
+keeper-manifest --provider mock plan     examples/use-cases/vault-records-admin/acme-vault-records.yaml --json
+keeper-manifest --provider mock apply    examples/use-cases/vault-records-admin/acme-vault-records.yaml --dry-run
+
+# KeeperPAM example:
 keeper-manifest --provider mock validate examples/use-cases/pam-administrator/acme-pam-baseline.yaml
-keeper-manifest --provider mock plan    examples/use-cases/pam-administrator/acme-pam-baseline.yaml --json
-keeper-manifest --provider mock apply   examples/use-cases/pam-administrator/acme-pam-baseline.yaml --dry-run
 keeper-manifest doctor
 ```
 
-This validates the manifest, previews changes, exercises a dry-run apply, and checks the local environment without touching a live Keeper tenant.
+Switch `--provider mock` to `--provider commander` to reconcile against a live Keeper tenant.
 
 ### Documentation
 
-- [Quick Start](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/start/QUICK_START.md)
-- [Capability Status](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/capabilities/CAPABILITY_STATUS.md)
-- [Credential Handling](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/security/credential-handling.md)
-- [Modes](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/start/MODES.md)
-- [CLI Reference](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/CLI_REFERENCE.md)
-- [Examples](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/reference/EXAMPLES.md)
-- [Contributing](https://github.com/Keeper-Security/keeper-manifest/blob/main/CONTRIBUTING.md)
-- [Security](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md)
+- [Keeper Manifest Documentation Home](https://docs.keeper.io/keeperpam/keeper-manifest/overview)
+- [Installation & Setup](https://docs.keeper.io/keeperpam/keeper-manifest/installation-and-setup)
+- [Quick Start](https://docs.keeper.io/keeperpam/keeper-manifest/quick-start)
+- [Core Concepts & Provider Modes](https://docs.keeper.io/keeperpam/keeper-manifest/core-concepts)
+- [Manifest Families & Maturity](https://docs.keeper.io/keeperpam/keeper-manifest/manifest-families)
+- [Command Reference](https://docs.keeper.io/keeperpam/keeper-manifest/command-reference)
+- [Terraform & OpenTofu (Terraform Providers vs. Keeper Manifest)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/terraform-and-opentofu)
+- [AI Assistant (MCP Server)](https://docs.keeper.io/keeperpam/keeper-manifest/ci-cd-integration/ai-assistant)
+- [Credential Handling & Security](https://docs.keeper.io/keeperpam/keeper-manifest/security/credential-handling)
+- [All Keeper Documentation](https://docs.keeper.io/)
 
-Full product documentation is at <https://docs.keeper.io/keeperpam/keeper-manifest/>.
-
-Community OSS support: [Support](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md).
-Project governance: [Maintainers](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md).
-
-### Security
-
-Credentials never live in manifests. See [SECURITY.md](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md) and [credential handling](https://github.com/Keeper-Security/keeper-manifest/blob/main/docs/security/credential-handling.md) for reporting guidance and supported credential-reference patterns.
-
-### License
-
-Keeper Manifest is licensed under the [MIT License](https://github.com/Keeper-Security/keeper-manifest/blob/main/LICENSE).
+Community & governance: [Contributing](https://github.com/Keeper-Security/keeper-manifest/blob/main/CONTRIBUTING.md) · [Security](https://github.com/Keeper-Security/keeper-manifest/blob/main/SECURITY.md) · [Support](https://github.com/Keeper-Security/keeper-manifest/blob/main/SUPPORT.md) · [Maintainers](https://github.com/Keeper-Security/keeper-manifest/blob/main/MAINTAINERS.md) · [MIT License](https://github.com/Keeper-Security/keeper-manifest/blob/main/LICENSE)
 
 ### About Keeper Security
 
-Keeper Security is the creator of KeeperPAM - the zero-trust and zero-knowledge privileged access management ("PAM") platform for securing and managing access to your critical infrastructure.
+Keeper Security delivers a zero-trust, zero-knowledge cybersecurity platform protecting passwords, passkeys, secrets, privileged access, and endpoints across Enterprise Password Manager, Keeper Secrets Manager, KeeperPAM, and Endpoint Privilege Management.
+
+- [Keeper Security Homepage](https://www.keepersecurity.com/)
+- [Enterprise Password Manager](https://www.keepersecurity.com/enterprise.html)
+- [Keeper Secrets Manager](https://www.keepersecurity.com/secrets-manager.html)
+- [Privileged Access Management (KeeperPAM)](https://www.keepersecurity.com/privileged-access-management/)
+- [Endpoint Privilege Management](https://www.keepersecurity.com/endpoint-privilege-management/)
+- [Encryption and Security Model](https://docs.keeper.io/enterprise-guide/keeper-encryption-model)
+- [Downloads](https://www.keepersecurity.com/download.html?t=d)

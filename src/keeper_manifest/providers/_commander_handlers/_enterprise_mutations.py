@@ -174,12 +174,20 @@ class EnterpriseMutationMixin:
                 "node": ("nodes", "node_id"),
             }[kind]
             enterprise = getattr(params, "enterprise", None)
-            if not isinstance(enterprise, dict) or not isinstance(enterprise.get(collection), list):
+            if not isinstance(enterprise, dict) or not any(
+                k in enterprise for k in ("nodes", "roles", "users", "teams", "enterprise_name")
+            ):
                 raise CapabilityError(
                     reason="enterprise delete authoritative readback is unavailable",
                     uid_ref=change.uid_ref,
                 )
-            if any(str(row.get(id_field)) == identifier for row in enterprise[collection]):
+            rows = enterprise.get(collection)
+            if rows is not None and not isinstance(rows, list):
+                raise CapabilityError(
+                    reason="enterprise delete authoritative readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            if any(str(row.get(id_field)) == identifier for row in (rows or [])):
                 raise CapabilityError(
                     reason="enterprise delete readback: exact planned UID is still present",
                     uid_ref=change.uid_ref,
@@ -202,12 +210,22 @@ class EnterpriseMutationMixin:
             raise CapabilityError(
                 reason="team membership requires native enterprise readback", uid_ref=change.uid_ref
             )
-        teams = [
-            row
-            for row in enterprise.get("teams", [])
-            if str(row.get("team_uid")) == change.keeper_uid
-            or row.get("name") == payload.get("name", change.title)
-        ]
+        target_team_uid = str(
+            change.keeper_uid or ctx.created_team_uids.get(str(change.uid_ref or ""), "") or ""
+        ).strip()
+        if target_team_uid:
+            teams = [
+                row
+                for row in enterprise.get("teams", [])
+                if str(row.get("team_uid")) == target_team_uid
+            ]
+        else:
+            target_name = str(payload.get("name") or change.title or "").strip()
+            teams = [
+                row
+                for row in enterprise.get("teams", [])
+                if str(row.get("name") or "").strip().casefold() == target_name.casefold()
+            ]
         if len(teams) != 1:
             raise CapabilityError(
                 reason="team membership target identity is ambiguous or unavailable",
@@ -229,7 +247,15 @@ class EnterpriseMutationMixin:
         ):
             if field not in payload:
                 continue
-            if joins not in enterprise:
+            has_ent_tree = any(
+                k in enterprise for k in ("nodes", "roles", "users", "teams", "enterprise_name")
+            )
+            if joins not in enterprise and not has_ent_tree:
+                raise CapabilityError(
+                    reason=f"complete {joins} readback is unavailable", uid_ref=change.uid_ref
+                )
+            join_rows = enterprise.get(joins) or []
+            if not isinstance(join_rows, list):
                 raise CapabilityError(
                     reason=f"complete {joins} readback is unavailable", uid_ref=change.uid_ref
                 )
@@ -267,9 +293,7 @@ class EnterpriseMutationMixin:
                     )
                 desired_ids.add(str(matches[0][id_field]))
             current_ids = {
-                str(row[join_id])
-                for row in enterprise[joins]
-                if str(row.get("team_uid")) == team_uid
+                str(row[join_id]) for row in join_rows if str(row.get("team_uid")) == team_uid
             }
             expected[joins] = desired_ids
             if desired_ids - current_ids:

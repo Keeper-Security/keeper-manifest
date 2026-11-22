@@ -74,6 +74,7 @@ def test_help_lists_current_lazy_registered_subcommands() -> None:
         "snapshot",
         "spiffe-verify",
         "staleness-report",
+        "state",
         "validate",
         "verify",
     }
@@ -133,6 +134,7 @@ def test_plan_json_exit_codes_and_summary_keys_for_changed_and_clean_mock(
         "delete": 0,
         "conflict": 0,
         "noop": 0,
+        "skip": 0,
     }
     assert changed_payload["order"] == ["rec.login"]
     assert changed_payload["changes"][0]["kind"] == "create"
@@ -149,6 +151,7 @@ def test_plan_json_exit_codes_and_summary_keys_for_changed_and_clean_mock(
         "delete": 0,
         "conflict": 0,
         "noop": 1,
+        "skip": 0,
     }
     assert clean_payload["changes"][0]["kind"] == "noop"
     assert clean_payload["changes"][0]["keeper_uid"] == "49f50c24f3a95e46ac0374"

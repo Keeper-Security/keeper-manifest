@@ -5,29 +5,30 @@
 
 ## What this gives you
 
-Use Terraform/OpenTofu for cloud infrastructure primitives and selectively use Keeper Manifest for Keeper tenant semantics (`pam-environment.v1`, `keeper-vault.v1`, `keeper-ksm.v1`, MSP families, ...) with clear writer ownership markers. `keeper-terraform.v1` documents directional mappings (`tf_source`, `keeper_manifest_source`, declared **bidirectional** comparisons) while still delegating execution to Terraform's **`plan`/`apply`**.
+Use Terraform/OpenTofu for cloud infrastructure primitives (and, where teams standardize on HCL, `Keeper-Security/secretsmanager` or `Keeper-Security/keeper`), and use Keeper Manifest for full-platform Keeper tenant governance, starting with **Enterprise Password Manager** (`keeper-enterprise.v1`, `keeper-policy.v1`, `keeper-vault.v1`, `keeper-vault-sharing.v1`) and extending to `keeper-ksm.v1`, `pam-environment.v1`, `keeper-epm.v1`, and `msp-environment.v1` with clear ownership markers. See [Keeper Terraform Providers vs. Keeper Manifest](../about/TERRAFORM_INTEROP.md) for the full architectural comparison.
+
+`keeper-terraform.v1` documents directional mappings (`tf_source`, `keeper_manifest_source`, or `bidirectional`) while delegating execution to Terraform's **`plan`/`apply`**.
 
 Flows are **intent out** toward Terraform artifacts (generated HCL) without Keeper Manifest rewriting Terraform state.
 
 ## When you'd reach for it
 
-Reach for pairing when infra facts (VPC IDs, DNS names, autoscaling identifiers) originate in Terraform but governance over Keeper-hosted records belongs in Keeper Manifest manifests under Git review.
+Reach for pairing when infra facts (VPC IDs, DNS names, autoscaling identifiers) originate in Terraform but governance over Keeper-hosted Password Manager vaults, shared folders, role enforcements, KSM apps, and PAM resources belongs in Keeper Manifest YAML under Git review.
 
 Treat overlapping ownership - the same Keeper record UID manipulated from both stores - as an operational defect; converge on exactly one authoritative writer before applies.
 
 ## Shape
 
-Declarative boundaries (conceptual excerpt):
+Declarative boundaries (validated against `keeper-terraform.v1.schema.json`):
 
 ```yaml
 schema: keeper-terraform.v1
-version: "1"
-name: acme-mapping
-manager: keeper-manifest
-
 resource_mappings:
   - keeper_manifest_family: keeper-vault.v1
     tf_resource_type: secretsmanager_login
+    direction: keeper_manifest_source
+  - keeper_manifest_family: keeper-enterprise.v1
+    tf_resource_type: keeper_role
     direction: keeper_manifest_source
   - keeper_manifest_family: pam-environment.v1
     tf_resource_type: secretsmanager_pam_machine
@@ -37,10 +38,10 @@ resource_mappings:
 Operational hand-off:
 
 ```bash
-terraform -chdir=integrations/terraform/acme output -json > /tmp/acme.tfoutputs.json
+terraform -chdir=integrations/terraform/examples/acme-lab output -json > /tmp/acme.tfoutputs.json
 # Values feed YAML via your templating; then:
-keeper-manifest validate manifests/acme-pam.yaml
-keeper-manifest --provider commander plan manifests/acme-pam.yaml --json
+keeper-manifest validate integrations/terraform/examples/acme-lab/manifest.yaml
+keeper-manifest --provider commander plan integrations/terraform/examples/acme-lab/manifest.yaml --json
 ```
 
 ## What's supported today
@@ -62,9 +63,9 @@ Declarative `apply(commander)` does **not** exist for `keeper-terraform.v1`; Ter
 ## Try it
 
 ```bash
-keeper-manifest validate integrations/terraform/examples/acme-keeper-mapping.yaml  # illustrative path - adjust to repo fixtures
-terraform -chdir=integrations/terraform/acme plan
- keeper-manifest --provider mock plan manifests/acme-shared-intent.yaml --json | jq '.summary'
+keeper-manifest validate examples/terraform/acme-terraform.yaml
+terraform -chdir=integrations/terraform/examples/acme-lab plan
+keeper-manifest --provider mock plan integrations/terraform/examples/acme-lab/manifest.yaml --json | jq '.summary'
 ```
 
 ## Where to go next

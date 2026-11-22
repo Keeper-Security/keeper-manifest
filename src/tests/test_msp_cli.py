@@ -169,7 +169,7 @@ def test_plan_json_envelope_shape_remains_family_agnostic(tmp_path: Path) -> Non
         "order",
         "changes",
     }
-    assert set(payload["summary"]) == {"create", "update", "delete", "conflict", "noop"}
+    assert set(payload["summary"]) == {"create", "update", "delete", "conflict", "noop", "skip"}
     assert set(payload["changes"][0]) == {
         "kind",
         "uid_ref",

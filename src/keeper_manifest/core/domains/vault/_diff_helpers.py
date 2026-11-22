@@ -8,10 +8,10 @@ from typing import Any
 from keeper_manifest.core.diff_helpers import _marker_value
 from keeper_manifest.core.errors import OwnershipError
 from keeper_manifest.core.metadata import (
-    MANAGER_NAME,
     MARKER_FIELD_LABEL,
     MARKER_VERSION,
     encode_marker,
+    is_accepted_manager,
 )
 
 _DEFAULT_WRAPPER_KEYS: frozenset[str] = frozenset(
@@ -73,7 +73,7 @@ def _check_marker_supported(
     require_manager: bool = True,
 ) -> None:
     """Raise :class:`OwnershipError` when *marker* uses an unsupported marker version."""
-    if require_manager and marker.get("manager") != MANAGER_NAME:
+    if require_manager and not is_accepted_manager(marker.get("manager")):
         return
     if marker.get("version") not in (None, MARKER_VERSION):
         raise OwnershipError(
@@ -96,7 +96,7 @@ def _managed_by_manifest(
     if not marker:
         return False
     _check_marker_supported(marker, uid_ref=uid_ref, resource_type=resource_type)
-    if marker.get("manager") != MANAGER_NAME:
+    if not is_accepted_manager(marker.get("manager")):
         return False
     marker_manifest = marker.get("manifest")
     if not manifest_name:
@@ -118,7 +118,7 @@ def _owned_by_current_manifest(
     """Return ``True`` only when *marker* proves ownership by this manager and *manifest_name*."""
     if not isinstance(marker, Mapping) or not marker:
         return False
-    if marker.get("manager") != MANAGER_NAME:
+    if not is_accepted_manager(marker.get("manager")):
         return False
     _check_marker_supported(marker, uid_ref=uid_ref, resource_type=resource_type)
     marker_manifest = marker.get("manifest")

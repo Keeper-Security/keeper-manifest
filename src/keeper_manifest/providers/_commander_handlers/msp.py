@@ -133,9 +133,13 @@ class MspHandler:
         with _MSP_CONTEXT_LOCK:
             msp_params = self._get_keeper_params()
 
-            # Resolve desired mc to mc_id
+            # Resolve desired mc to mc_id (and canonical name) before switching,
+            # because SwitchToMcCommand mutates params.enterprise to the MC tree
+            # which no longer carries the parent's `managed_companies` list.
             mc_str = str(mc)
-            resolved_mc_id = None
+            mc_norm = mc_str.strip().casefold()
+            resolved_mc_id: str | None = None
+            resolved_mc_name: str | None = None
             if hasattr(msp_params, "enterprise") and isinstance(msp_params.enterprise, dict):
                 managed_companies = msp_params.enterprise.get("managed_companies") or []
                 for comp in managed_companies:
@@ -143,20 +147,27 @@ class MspHandler:
                     comp_name = comp.get("name")
                     if comp_id is not None and (
                         str(comp_id) == mc_str
-                        or (comp_name and str(comp_name).casefold() == mc_str.casefold())
+                        or (comp_name and str(comp_name).strip().casefold() == mc_norm)
                     ):
                         resolved_mc_id = str(comp_id)
+                        if comp_name:
+                            resolved_mc_name = str(comp_name).strip().casefold()
                         break
 
             active_mc_id = getattr(_msp_mod, "current_mc_id", None)
             active_mc_id_str = str(active_mc_id) if active_mc_id is not None else None
 
             in_mc_context = getattr(_MSP_THREAD_LOCAL, "in_mc_context", False)
+            active_mc_aliases: set[str] = set(
+                getattr(_MSP_THREAD_LOCAL, "active_mc_aliases", None) or ()
+            )
 
             already_switched = False
             if active_mc_id_str is not None:
-                if active_mc_id_str == mc_str or (
-                    resolved_mc_id is not None and active_mc_id_str == resolved_mc_id
+                if (
+                    active_mc_id_str == mc_str
+                    or (resolved_mc_id is not None and active_mc_id_str == resolved_mc_id)
+                    or (in_mc_context and mc_norm in active_mc_aliases)
                 ):
                     already_switched = True
 
@@ -251,27 +262,87 @@ class MspHandler:
                         ),
                         exc=exc,
                     ) from exc
+            saved_server = getattr(msp_params, "server", None) or (
+                msp_params.config.get("server")
+                if isinstance(getattr(msp_params, "config", None), dict)
+                else None
+            )
+            if (
+                hasattr(msp_params, "server")
+                and not getattr(msp_params, "server", None)
+                and saved_server
+            ):
+                try:
+                    msp_params.server = saved_server
+                except (AttributeError, TypeError):
+                    pass
             result: Any = None
             original_exc: Exception | None = None
             try:
                 _MSP_THREAD_LOCAL.in_mc_context = True
-                try:
-                    SwitchToMcCommand().execute(msp_params, mc=str(mc))
-                except CapabilityError:
-                    raise
-                except Exception as exc:
-                    raise CapabilityError.from_command(
-                        family="msp-environment.v1",
-                        command="SwitchToMcCommand",
-                        reason=(
-                            f"Managed company switch failed for {mc!r}: {type(exc).__name__}: {exc}"
-                        ),
-                        next_action=(
-                            "verify the managed-company name/id is visible in `msp-info` and "
-                            "the MSP admin has permissions to switch into it"
-                        ),
-                        exc=exc,
-                    ) from exc
+                switch_attempts = 0
+                while True:
+                    try:
+                        if hasattr(msp_params, "server") and not getattr(
+                            msp_params, "server", None
+                        ):
+                            msp_params.server = saved_server or "keepersecurity.com"
+                        SwitchToMcCommand().execute(msp_params, mc=str(mc))
+                        break
+                    except CapabilityError:
+                        raise
+                    except Exception as exc:
+                        exc_text = f"{type(exc).__name__}: {exc}".lower()
+                        is_throttle_or_session = (
+                            "throttl" in exc_text
+                            or "rate limit" in exc_text
+                            or "too many requests" in exc_text
+                            or "session_token_expired" in exc_text
+                            or (
+                                isinstance(exc, TypeError)
+                                and "nonetype" in exc_text
+                                and (
+                                    getattr(msp_params, "server", None) is None or "str" in exc_text
+                                )
+                            )
+                        )
+                        if is_throttle_or_session and switch_attempts < 1:
+                            switch_attempts += 1
+                            LOGGER.warning(
+                                "SwitchToMcCommand for %r hit %s; restoring server/session and retrying once",
+                                mc,
+                                type(exc).__name__,
+                            )
+                            self._invalidate_keeper_params()
+                            msp_params = self._get_keeper_params()
+                            if hasattr(msp_params, "server") and not getattr(
+                                msp_params, "server", None
+                            ):
+                                try:
+                                    msp_params.server = saved_server or "keepersecurity.com"
+                                except (AttributeError, TypeError):
+                                    pass
+                            if hasattr(msp_params, "enterprise") and (
+                                msp_params.enterprise is None
+                                or _is_enterprise_session_invalidated(msp_params)
+                            ):
+                                from keepercommander import api as _api_mc_retry
+
+                                _api_mc_retry.query_enterprise(msp_params)
+                                _record_enterprise_session_queried(msp_params)
+                            continue
+                        raise CapabilityError.from_command(
+                            family="msp-environment.v1",
+                            command="SwitchToMcCommand",
+                            reason=(
+                                f"Managed company switch failed for {mc!r}: {type(exc).__name__}: {exc}"
+                            ),
+                            next_action=(
+                                "verify the managed-company name/id is visible in `msp-info` and "
+                                "the MSP admin has permissions to switch into it"
+                            ),
+                            exc=exc,
+                        ) from exc
                 active_mc_id = getattr(_msp_mod, "current_mc_id", None)
                 if active_mc_id is None:
                     raise CapabilityError.from_command(
@@ -286,6 +357,12 @@ class MspHandler:
                             "the MSP admin has permissions to switch into it"
                         ),
                     )
+                aliases = {mc_norm, str(active_mc_id).strip().casefold()}
+                if resolved_mc_id:
+                    aliases.add(resolved_mc_id.strip().casefold())
+                if resolved_mc_name:
+                    aliases.add(resolved_mc_name)
+                _MSP_THREAD_LOCAL.active_mc_aliases = aliases
                 mc_params_dict = getattr(_msp_mod, "mc_params_dict", None) or {}
                 mc_params = mc_params_dict.get(active_mc_id)
                 if mc_params is None:
@@ -307,6 +384,7 @@ class MspHandler:
                 raise
             finally:
                 _MSP_THREAD_LOCAL.in_mc_context = False
+                _MSP_THREAD_LOCAL.active_mc_aliases = set()
                 # A failed switch may leave the healthy parent session untouched.
                 try:
                     if getattr(_msp_mod, "current_mc_id", None) is not None:

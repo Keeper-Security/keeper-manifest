@@ -207,7 +207,7 @@ def test_full_import_happy_path_with_synthetic_commander_mock(
         "BBB222ccc333ddd444e",
         "CCC333ddd444eee555f",
     ]
-    assert {marker["manager"] for _keeper_uid, marker in written} == {"keeper-pam-declarative"}
+    assert {marker["manager"] for _keeper_uid, marker in written} == {"keeper-manifest"}
 
 
 def test_tampered_audit_log_fails_with_clear_error(tmp_path: Path) -> None:
