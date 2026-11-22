@@ -1618,6 +1618,7 @@ class CommanderCliProvider(
         folder_uid: str | None = None,
         config_file: str | None = None,
         manifest_source: dict[str, Any] | None = None,
+        manifest_name: str | None = None,
         keeper_password: str | None = None,
         apply_manifest_path: str | None = None,
         service_mode: bool | None = None,
@@ -1636,7 +1637,12 @@ class CommanderCliProvider(
         self._password = keeper_password or os.environ.get("KEEPER_PASSWORD")
         self._manifest_source = manifest_source or {}
         self._apply_manifest_path = apply_manifest_path
-        self._manifest_name = self._manifest_name_from_source()
+        explicit_manifest_name = (
+            manifest_name.strip()
+            if isinstance(manifest_name, str) and manifest_name.strip()
+            else None
+        )
+        self._manifest_name = explicit_manifest_name or self._manifest_name_from_source()
         # In-process Commander session - lazily established the first time a
         # subcommand can't run reliably via subprocess (e.g. `pam project
         # import` / `extend` hit persistent-login re-auth prompts in batch

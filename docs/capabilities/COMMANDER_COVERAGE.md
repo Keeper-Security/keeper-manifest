@@ -355,7 +355,7 @@ Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:
 |---|---|---|
 | GitHub Actions - plan/validate/apply | `.github/actions/keeper-manifest/` | Composite action; see `docs/integrations/GITHUB_ACTIONS.md` |
 | GitHub Actions - scheduled drift issues | `.github/actions/keeper-manifest-drift/` | Wraps `keeper-manifest plan --json`; opens/updates issues |
-| Terraform module | `terraform/modules/keeper_pam_environment/` | External data + `null_resource` local-exec; `integrations/terraform/README.md` |
+| Terraform module | `integrations/terraform/modules/keeper_pam_environment/` | External data + `null_resource` local-exec (with isolated destroy hook); `integrations/terraform/README.md` |
 | `keeper-terraform.v1` provider | `keeper_manifest.providers.terraform_provider.TerraformProvider` | Non-Commander delivery; renders generated HCL and delegates to `terraform plan/apply` |
 | `keeper-k8s-eso.v1` provider | `keeper_manifest.providers.k8s_eso_provider.K8sEsoProvider` | Non-Commander delivery; renders ESO YAML and delegates to `kubectl apply` |
 | MCP server | `python -m keeper-manifest-mcp-server.server`, CLI `keeper-manifest-mcp` | Optional extra `[mcp]`; `docs/mcp/MCP_SERVER.md` |

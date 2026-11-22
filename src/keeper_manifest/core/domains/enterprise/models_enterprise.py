@@ -191,6 +191,13 @@ class EnterpriseManifestV1(_EnterpriseModel):
         default=ENTERPRISE_FAMILY,
         alias="schema",
     )
+    name: NonEmptyString | None = Field(
+        default=None,
+        description=(
+            "Optional logical manifest name used to scope enterprise ownership "
+            "sidecars (defaults to the manifest filename stem when omitted)."
+        ),
+    )
     target_mc: str | int | None = Field(
         default=None,
         description=(

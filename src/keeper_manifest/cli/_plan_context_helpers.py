@@ -602,6 +602,7 @@ _PLAN_MANIFEST_NAME_RESOLVERS: list[tuple[str, Callable[[Any, Path], str]]] = [
     ("mcp_allowlist", lambda m, _p: m.name),
     ("admin_bootstrap", lambda _m, _p: MSP_TARGET_ADMIN_BOOTSTRAP_FAMILY),
     ("manifest_spec_m", _manifest_name_manifest_spec),
+    ("enterprise", lambda m, p: m.name or p.stem),
     ("enterprise_api_key", _manifest_name_from_stem),
 ]
 
@@ -881,9 +882,22 @@ def _discover_plan_msp_state(
 
 
 def _discover_plan_enterprise_state(
-    ctx: click.Context, provider: Any, slots: _PlanManifestSlots
+    ctx: click.Context,
+    provider: Any,
+    slots: _PlanManifestSlots,
+    *,
+    manifest_name: str | None = None,
 ) -> dict[str, Any] | None:
     assert slots.enterprise is not None
+    if (
+        manifest_name
+        and hasattr(provider, "_manifest_name")
+        and not getattr(provider, "_manifest_name", None)
+    ):
+        try:
+            provider._manifest_name = manifest_name
+        except Exception:  # noqa: BLE001 - read-only custom test provider stub
+            pass
     try:
         discover_ent = provider.discover_enterprise
     except AttributeError:
@@ -1096,9 +1110,11 @@ def _live_discover_enterprise(
     provider: Any,
     slots: _PlanManifestSlots,
     state: _PlanLiveState,
-    _manifest_name: str,
+    manifest_name: str,
 ) -> None:
-    state.live_enterprise = _discover_plan_enterprise_state(ctx, provider, slots)
+    state.live_enterprise = _discover_plan_enterprise_state(
+        ctx, provider, slots, manifest_name=manifest_name
+    )
 
 
 def _live_discover_enterprise_api_keys(

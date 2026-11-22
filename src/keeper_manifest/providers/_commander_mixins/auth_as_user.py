@@ -333,22 +333,70 @@ def authenticate_as_bootstrapped_user(
                 ),
             ) from exc
 
-    # Step 6 - sync_down.
+    # Step 6 - sync_down (with one post-password-reset session refresh retry, PY-07).
+    def _is_session_refresh_error(err: BaseException) -> bool:
+        msg = f"{type(err).__name__}: {err}".casefold()
+        return (
+            "session_token" in msg
+            or "session needs to be refreshed" in msg
+            or "session_token_expired" in msg
+            or "session expired" in msg
+        )
+
     try:
         _run_sync_down(user_params)
     except CapabilityError:
         raise
     except Exception as exc:  # noqa: BLE001
-        raise CapabilityError(
-            reason=(
-                f"login as {email} succeeded but sync_down failed: {type(exc).__name__}: {exc}"
-            ),
-            resource_type=_RESOURCE_TYPE,
-            next_action=(
-                "rerun apply, or troubleshoot the Commander transport (network, "
-                "tenant region, session-token freshness)"
-            ),
-        ) from exc
+        if _is_session_refresh_error(exc):
+            LOGGER.info(
+                "auth_as_user: sync_down hit stale post-reset session for %s; "
+                "re-authenticating with rotated permanent password",
+                email,
+            )
+            try:
+                refreshed_params = _create_user_keeper_params(
+                    msp_params=msp_params,
+                    email=email,
+                    one_time_password=new_password,
+                    target_mc=target_mc,
+                )
+                if _login_flow_accepts_admin:
+                    _run_login_flow(
+                        refreshed_params,
+                        new_password_if_reset_required=new_password,
+                        admin_params=pre_approval_params,
+                        target_email=email,
+                    )
+                else:
+                    _run_login_flow(refreshed_params, new_password_if_reset_required=new_password)
+                _run_sync_down(refreshed_params)
+                user_params = refreshed_params
+            except CapabilityError:
+                raise
+            except Exception as retry_exc:  # noqa: BLE001
+                raise CapabilityError(
+                    reason=(
+                        f"login as {email} succeeded but sync_down failed even after "
+                        f"session refresh: {type(retry_exc).__name__}: {retry_exc}"
+                    ),
+                    resource_type=_RESOURCE_TYPE,
+                    next_action=(
+                        "rerun apply, or troubleshoot the Commander transport (network, "
+                        "tenant region, session-token freshness)"
+                    ),
+                ) from retry_exc
+        else:
+            raise CapabilityError(
+                reason=(
+                    f"login as {email} succeeded but sync_down failed: {type(exc).__name__}: {exc}"
+                ),
+                resource_type=_RESOURCE_TYPE,
+                next_action=(
+                    "rerun apply, or troubleshoot the Commander transport (network, "
+                    "tenant region, session-token freshness)"
+                ),
+            ) from exc
 
     LOGGER.info("auth_as_user: %s authenticated and synced; password rotated", email)
     return user_params, new_password

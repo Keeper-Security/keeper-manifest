@@ -135,7 +135,23 @@ class _KsmMixin:
 
     # -- discover ----------------------------------------------------------
 
+    def _ksm_parent_params_snapshot(self) -> Any:
+        parent = getattr(self, "_keeper_params", None) or getattr(
+            self, "_last_in_process_params", None
+        )
+        if parent is not None:
+            return parent
+        try:
+            msp_mod = importlib.import_module("keepercommander.commands.msp")
+            return getattr(msp_mod, "msp_params", None)
+        except Exception:  # noqa: BLE001
+            return None
+
     def discover_ksm_state(self) -> dict[str, list[dict[str, Any]]]:
+        from keeper_manifest.providers._commander_handlers.ksm import (
+            assert_isolated_mc_ksm_session,
+        )
+
         source = getattr(self, "_manifest_source", {}) or {}
         target = (
             source.get("target_mc")
@@ -143,12 +159,14 @@ class _KsmMixin:
             else getattr(source, "target_mc", None)
         )
         if target is not None:
-            return self._with_mc_context(
-                target,
-                lambda params: self._ksm_call_in_target_session(
+
+            def _scoped_discover(params: Any) -> dict[str, list[dict[str, Any]]]:
+                assert_isolated_mc_ksm_session(target, self._ksm_parent_params_snapshot(), params)
+                return self._ksm_call_in_target_session(
                     params, lambda: self._ksm_handler().discover_ksm_state()
-                ),
-            )
+                )
+
+            return self._with_mc_context(target, _scoped_discover)
         return self._ksm_handler().discover_ksm_state()
 
     def _ksm_call_in_target_session(self, params: Any, callback: Any) -> Any:
@@ -294,16 +312,24 @@ class _KsmMixin:
             )
         target_mc = getattr(manifest, "target_mc", None)
         if manifest is not None and target_mc is not None and not dry_run:
+            from keeper_manifest.providers._commander_handlers.ksm import (
+                assert_isolated_mc_ksm_session,
+            )
+
             scoped_manifest = manifest.model_copy(update={"target_mc": None})
-            return self._with_mc_context(
-                target_mc,
-                lambda params: self._ksm_call_in_target_session(
+
+            def _scoped_apply(params: Any) -> list[ApplyOutcome]:
+                assert_isolated_mc_ksm_session(
+                    target_mc, self._ksm_parent_params_snapshot(), params
+                )
+                return self._ksm_call_in_target_session(
                     params,
                     lambda: self._ksm_handler().apply_ksm_plan(
                         plan, dry_run=False, manifest=scoped_manifest
                     ),
-                ),
-            )
+                )
+
+            return self._with_mc_context(target_mc, _scoped_apply)
 
         return self._ksm_handler().apply_ksm_plan(plan, dry_run=dry_run, manifest=manifest)
 

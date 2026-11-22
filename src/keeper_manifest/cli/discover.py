@@ -172,49 +172,85 @@ def discover_cmd(
         sys.exit(_EXIT_GENERIC)
 
     if effective == "commander" and input_path is None:
-        exc = CapabilityError(
-            reason="keeper-manifest discover does not query Commander directly; use an exported PAM JSON file",
-            next_action=(
-                "run: keeper pam project export --project-uid <UID> --output project.json; "
-                "then keeper-manifest discover --input project.json -o manifest.yaml"
-            ),
-        )
-        click.echo(f"capability error: {redact(str(exc))}", err=True)
-        sys.exit(_EXIT_CAPABILITY)
-    if effective != "commander" and not as_json:
-        warn_if_mock_provider_skips_discovery(effective)
+        from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
+        from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
-    if input_path is None:
-        click.echo("discover: --input is required for mock provider", err=True)
-        sys.exit(_EXIT_GENERIC)
+        try:
+            prov = CommanderCliProvider(folder_uid=obj.get("folder_uid"))
+            live_records = prov.discover()
+        except CapabilityError as exc:
+            click.echo(
+                f"capability error: {redact(str(exc))} "
+                "(or export offline: keeper pam project export --project-uid <UID> --output project.json; "
+                "then keeper-manifest discover --input project.json -o manifest.yaml)",
+                err=True,
+            )
+            sys.exit(_EXIT_CAPABILITY)
+        except Exception as exc:  # noqa: BLE001
+            click.echo(f"discover: live Commander query failed: {redact(str(exc))}", err=True)
+            sys.exit(_EXIT_CAPABILITY)
 
-    try:
-        max_bytes = positive_int_env(
-            "KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
-            _DEFAULT_MAX_DISCOVER_INPUT_BYTES,
-        )
-        max_depth = positive_int_env(
-            "KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
-            _DEFAULT_MAX_DISCOVER_JSON_DEPTH,
-        )
-        data = read_json_file_limited(
-            input_path,
-            max_bytes=max_bytes,
-            max_depth=max_depth,
-            label="discover input JSON",
-            byte_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
-            depth_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
-        )
-    except (OSError, json.JSONDecodeError, ResourceLimitError) as exc:
-        click.echo(f"discover: failed to read JSON: {exc}", err=True)
-        sys.exit(_EXIT_GENERIC)
+        live_resources: list[dict[str, Any]] = []
+        live_users: list[dict[str, Any]] = []
+        for rec in live_records:
+            row: dict[str, Any] = {
+                "uid": rec.keeper_uid,
+                "title": rec.title,
+                "type": rec.resource_type,
+                **dict(rec.payload or {}),
+            }
+            if rec.marker:
+                cf = dict(row.get("custom_fields") or {})
+                cf[MARKER_FIELD_LABEL] = json.dumps(rec.marker, sort_keys=True)
+                row["custom_fields"] = cf
+            if rec.resource_type == "pamUser":
+                live_users.append(row)
+            else:
+                live_resources.append(row)
+        data = {
+            "project": name or "discovered",
+            "resources": live_resources,
+            "users": live_users,
+        }
+    else:
+        if effective != "commander" and not as_json:
+            warn_if_mock_provider_skips_discovery(effective)
+
+        if input_path is None:
+            click.echo("discover: --input is required for mock provider", err=True)
+            sys.exit(_EXIT_GENERIC)
+
+        try:
+            max_bytes = positive_int_env(
+                "KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
+                _DEFAULT_MAX_DISCOVER_INPUT_BYTES,
+            )
+            max_depth = positive_int_env(
+                "KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
+                _DEFAULT_MAX_DISCOVER_JSON_DEPTH,
+            )
+            data = read_json_file_limited(
+                input_path,
+                max_bytes=max_bytes,
+                max_depth=max_depth,
+                label="discover input JSON",
+                byte_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_INPUT_BYTES",
+                depth_limit_name="KEEPER_MANIFEST_DISCOVER_MAX_JSON_DEPTH",
+            )
+        except (OSError, json.JSONDecodeError, ResourceLimitError) as exc:
+            click.echo(f"discover: failed to read JSON: {exc}", err=True)
+            sys.exit(_EXIT_GENERIC)
 
     if not isinstance(data, dict):
         click.echo("discover: JSON root must be an object", err=True)
         sys.exit(_EXIT_GENERIC)
 
-    manifest_name = (
-        name or data.get("project") or data.get("name") or input_path.stem or "discovered"
+    manifest_name = str(
+        name
+        or data.get("project")
+        or data.get("name")
+        or (input_path.stem if input_path is not None else "discovered")
+        or "discovered"
     )
 
     try:

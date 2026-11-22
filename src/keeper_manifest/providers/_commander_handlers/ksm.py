@@ -60,11 +60,14 @@ from keeper_manifest.providers._commander_handlers._ksm_helpers import (
     _ksm_client_merge_key,
     _ksm_detail_rows,
     _ksm_merge_client_rows,
+    _ksm_read_app_marker,
+    _ksm_resolve_gateway_bound_app_name,
     _ksm_secret_uid_from_share,
     _ksm_seed_app_uid_map_from_plan,
     _ksm_share_type_from_share,
     _ksm_string_list,
     _ksm_unlock_ip_for_client,
+    assert_isolated_mc_ksm_session,
 )
 from keeper_manifest.providers.commander_cli import (
     _KSM_APP_RESOURCE_TYPE,
@@ -178,11 +181,19 @@ class KsmHandler:
             else getattr(fallback, "target_mc", None)
         )
 
+    def _parent_params_or_none(self) -> Any:
+        try:
+            return self._get_keeper_params()
+        except Exception:  # noqa: BLE001
+            return None
+
     def _run_in_mc_if_needed(self, target_mc: str | int | None, fn: Callable[[], Any]) -> Any:
         if target_mc is None or self._in_mc_scope:
             return fn()
+        parent_params = self._parent_params_or_none()
 
         def _scoped(mc_params: Any) -> Any:
+            assert_isolated_mc_ksm_session(target_mc, parent_params, mc_params)
             prev_get, prev_in_mc, prev_cache = (
                 self._get_keeper_params,
                 self._in_mc_scope,
@@ -1207,6 +1218,8 @@ class KsmHandler:
     ) -> str:
         # MC-scope create: run inside _with_mc_context so the app lands in the MC tenant.
         # Skip MSP-parent duplicate check: ksm_app_rows() lists MSP-parent apps, not MC apps.
+        parent_params = self._parent_params_or_none()
+
         def _mc_create(
             mc_params: Any,
             ksm_command: Any = ksm_command,
@@ -1214,6 +1227,7 @@ class KsmHandler:
             change: Change = change,
             name: str = name,
         ) -> str:
+            assert_isolated_mc_ksm_session(target_mc, parent_params, mc_params)
             return self._ksm_run_add_new_v5_app(
                 mc_params,
                 name,
@@ -1469,7 +1483,13 @@ class KsmHandler:
         target_mc = source.get("target_mc") if isinstance(source, Mapping) else None
         try:
             if target_mc is not None:
-                app_uid = self._with_mc_context(target_mc, create_with_params)
+                parent_params = self._parent_params_or_none()
+
+                def _mc_create_with_guard(mc_params: Any) -> str:
+                    assert_isolated_mc_ksm_session(target_mc, parent_params, mc_params)
+                    return create_with_params(mc_params)
+
+                app_uid = self._with_mc_context(target_mc, _mc_create_with_guard)
             else:
                 app_uid = self._with_keeper_session_refresh(
                     lambda: create_with_params(self._get_keeper_params())
@@ -1915,24 +1935,19 @@ class KsmHandler:
 
     def ksm_app_marker(self, app_uid: str) -> dict[str, Any] | None:
         """Best-effort read of the SDK ownership marker from a KSM app record or sidecar."""
-        try:
-            raw = self._run_cmd(["get", app_uid, "--format", "json"])
-            item = _load_json(raw, command="get <ksm_app_uid> --format json")
-        except CapabilityError:
-            item = None
-        if isinstance(item, dict):
-            marker = decode_marker(_extract_marker_field(item))
-            if isinstance(marker, dict):
-                return marker
-        sidecar_markers = self._load_ksm_sidecar_markers()
-        sidecar_marker = sidecar_markers.get(app_uid)
-        return dict(sidecar_marker) if isinstance(sidecar_marker, dict) else None
+        return _ksm_read_app_marker(
+            app_uid,
+            run_cmd=self._run_cmd,
+            load_json=_load_json,
+            extract_marker_field=_extract_marker_field,
+            decode_marker_fn=decode_marker,
+            load_sidecar_markers=self._load_ksm_sidecar_markers,
+        )
 
     def ksm_app_share_rows(self, app_uid: str, *, app_uid_ref: str) -> list[dict[str, Any]]:
         """Best-effort KSM app-share readback for editable-permission updates."""
         try:
-            utils = keeper_utils_module()
-            ksm_command = _ksm_command()
+            utils, ksm_command = keeper_utils_module(), _ksm_command()
         except CapabilityError:
             return []
         if not hasattr(ksm_command, "get_app_info"):
@@ -1943,9 +1958,8 @@ class KsmHandler:
                 _ksm_extract_share_rows_from_app_infos,
             )
 
-            params = self._get_keeper_params()
             return _ksm_extract_share_rows_from_app_infos(
-                ksm_command.get_app_info(params, app_uid),
+                ksm_command.get_app_info(self._get_keeper_params(), app_uid),
                 app_uid=app_uid,
                 app_uid_ref=app_uid_ref,
                 utils=utils,
@@ -1959,10 +1973,6 @@ class KsmHandler:
 
     def gateway_bound_app_name(self, row: dict[str, str]) -> tuple[str | None, str | None]:
         """Resolve the KSM app title for a gateway row, or explain why not."""
-        from keeper_manifest.providers._commander_handlers._ksm_helpers import (
-            _ksm_resolve_gateway_bound_app_name,
-        )
-
         return _ksm_resolve_gateway_bound_app_name(row, app_rows_fn=self._app_rows)
 
 
@@ -1982,4 +1992,5 @@ __all__ = [
     "_ksm_share_type_from_share",
     "_ksm_string_list",
     "_ksm_unlock_ip_for_client",
+    "assert_isolated_mc_ksm_session",
 ]

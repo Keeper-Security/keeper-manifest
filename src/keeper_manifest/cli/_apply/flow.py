@@ -400,6 +400,7 @@ def _run_apply_body(
             click.confirm("Proceed?", abort=True)
     provider_obj = bundle.provider
     stdout_guard = contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext()
+    outcomes: list[Any] = []
     try:
         with stdout_guard:
             outcomes = runtime._dispatch_apply_plan(
@@ -413,8 +414,9 @@ def _run_apply_body(
             )
         assert_outcomes_postconditions(outcomes, dry_run=options.dry_run)
     except runtime.CapabilityError as exc:
+        failed_outcomes = outcomes or list(getattr(exc, "outcomes", ()) or ())
         if as_json:
-            _emit_apply_json(ok=False, outcomes_list=[], clean=False, error=str(exc))
+            _emit_apply_json(ok=False, outcomes_list=failed_outcomes, clean=False, error=str(exc))
         else:
             runtime._echo_capability_error("provider error", exc)
         sys.exit(runtime.EXIT_CAPABILITY)

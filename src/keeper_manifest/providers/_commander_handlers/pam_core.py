@@ -880,8 +880,17 @@ class PamCoreHandler:
             else getattr(source, "target_mc", None)
         )
         if target_mc is not None:
+            from keeper_manifest.providers._commander_handlers.ksm import (
+                assert_isolated_mc_ksm_session,
+            )
+
+            try:
+                parent_params = self._get_keeper_params()
+            except Exception:  # noqa: BLE001
+                parent_params = None
 
             def _scoped(mc_params: Any) -> dict[str, list[dict[str, Any]]]:
+                assert_isolated_mc_ksm_session(target_mc, parent_params, mc_params)
                 prev_get = self._get_keeper_params
                 self._get_keeper_params = lambda: mc_params
                 try:
@@ -1013,6 +1022,7 @@ class PamCoreHandler:
                 _apply_enterprise_ownership_markers,
                 _enterprise_aliases_from_params,
                 _enterprise_role_enforcements_from_params,
+                _enterprise_role_managed_nodes_and_privileges_from_params,
             )
 
             params = mc_params if mc_params is not None else self._get_keeper_params()
@@ -1063,7 +1073,38 @@ class PamCoreHandler:
                             )
                 if enf_rows:
                     provisional["enforcements"] = enf_rows
+            role_admin_attrs = _enterprise_role_managed_nodes_and_privileges_from_params(params)
+            if role_admin_attrs:
+                for role in provisional.get("roles") or []:
+                    if not isinstance(role, dict):
+                        continue
+                    k_uid = str(role.get("keeper_uid") or "")
+                    u_ref = str(role.get("uid_ref") or "")
+                    matched_admin = role_admin_attrs.get(k_uid) or role_admin_attrs.get(u_ref)
+                    if matched_admin:
+                        if "managed_node_uid_refs" in matched_admin:
+                            role["managed_node_uid_refs"] = list(
+                                matched_admin["managed_node_uid_refs"]
+                            )
+                        if "cascade_node_management" in matched_admin:
+                            role["cascade_node_management"] = bool(
+                                matched_admin["cascade_node_management"]
+                            )
+                        if "privileges" in matched_admin:
+                            role["privileges"] = list(matched_admin["privileges"])
             manifest_name = str(self._get_manifest_name() or "keeper-enterprise")
+            # PY-11: Cold CLI `plan --allow-delete` only queries enterprise state and
+            # leaves `params.record_cache` empty, so `_load_enterprise_ownership_index`
+            # cannot see its own vault sidecar (`km_sidecar_index::enterprise::...`).
+            # Hydrate `record_cache` once on live authenticated sessions before reading
+            # ownership markers.
+            if not getattr(params, "record_cache", None) and getattr(params, "session_token", None):
+                try:
+                    import keepercommander.api as _kc_api  # type: ignore[import-not-found]
+
+                    _kc_api.sync_down(params)
+                except Exception:  # noqa: BLE001 - best-effort sidecar cache hydration
+                    pass
             _apply_enterprise_ownership_markers(provisional, params, manifest_name)
             return provisional
         except Exception:  # noqa: BLE001 - best-effort alias readback

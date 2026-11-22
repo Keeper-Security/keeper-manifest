@@ -219,7 +219,14 @@ def run_role_report(
     password: str | None = None,
 ) -> dict[str, Any]:
     """List roles (``enterprise-info -r``) and enrich in batches via ``enterprise-role --format json``."""
-    with _obs.phase_span("role_report"):
+    with (
+        _obs.phase_span("role_report"),
+        keeper_runner.open_in_process_report_session(
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        ),
+    ):
         catalog_keys, catalog_count = _enforcement_catalog_keys()
         list_raw = keeper_runner.run_keeper_batch(
             _role_list_argv(node=node),
@@ -227,6 +234,7 @@ def run_role_report(
             config_file=config_file,
             password=password,
         )
+        list_raw = keeper_runner.extract_json_array_stdout(list_raw)
         list_rows = parse_report_json_array(
             list_raw,
             command="enterprise-info -r -v --format json",

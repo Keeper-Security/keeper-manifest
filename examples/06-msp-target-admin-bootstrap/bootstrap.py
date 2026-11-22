@@ -87,10 +87,17 @@ def _parse_args() -> argparse.Namespace:
 
 def _load_session(config_path: Path) -> Any:
     config = json.loads(config_path.expanduser().read_text(encoding="utf-8"))
+    server = str(config.get("server") or "").strip() or "keepersecurity.com"
     params = KeeperParams(
-        config_filename=str(config_path.expanduser()), config=config, server=config.get("server")
+        config_filename=str(config_path.expanduser()),
+        config=config,
+        server=server,
     )
     load_config_properties(params)
+    if not getattr(params, "server", None):
+        loaded_cfg = getattr(params, "config", None)
+        loaded_server = loaded_cfg.get("server") if isinstance(loaded_cfg, dict) else None
+        params.server = str(loaded_server or "").strip() or server
     api.login(params)
     api.sync_down(params)
     api.query_enterprise(params, force=True)
@@ -239,6 +246,12 @@ def _rotate_expired_password_if_needed(
 
         def on_password(self, step: Any) -> None:
             raise RuntimeError("password rejected during target-admin expired-password reset")
+
+        def on_sso_redirect(self, step: Any) -> None:
+            raise RuntimeError("SSO redirect not supported during target-admin bootstrap")
+
+        def on_sso_data_key(self, step: Any) -> None:
+            raise RuntimeError("SSO data-key flow not supported during target-admin bootstrap")
 
     flow = loginv3.LoginV3Flow(login_ui=_BootstrapLoginUi())
     flow.login(user_params, new_password_if_reset_required=permanent_password)

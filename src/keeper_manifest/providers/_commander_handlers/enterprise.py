@@ -1024,161 +1024,6 @@ class EnterpriseHandler(EnterpriseMutationMixin):
             rt=rt,
         )
 
-    def _apply_enterprise_role_enforcements_inline(
-        self,
-        change: Change,
-        ctx: _EnterpriseApplyCtx,
-        payload_after: dict[str, Any],
-        *,
-        role_name: str,
-        enterprise_role_command_cls: Any,
-        rt: str,
-    ) -> None:
-        desired_enf: dict[str, Any] = payload_after.get("enforcements") or {}
-        before_enf: dict[str, Any] = (change.before or {}).get("enforcements") or {}
-        if not desired_enf and not before_enf:
-            return
-        enforcement_flags = _build_enforcement_flags(desired_enf, before_enf)
-        if not enforcement_flags:
-            return
-        # Use ctx.active_params() to stay inside the MC context
-        # (same as _run_role_op above).  apply_role_enforcements
-        # uses get_keeper_params() which is the MSP base and
-        # cannot see MC-local roles; inline the call instead.
-        enf_role_name = role_name
-        enf_flags_copy = list(enforcement_flags)
-
-        def _run_role_enf(
-            _enf_flags_copy: Any = enf_flags_copy,
-            _enf_role_name: Any = enf_role_name,
-            change: Any = change,
-            enterprise_role_command_cls: Any = enterprise_role_command_cls,
-            rt: Any = rt,
-        ) -> Any:
-            _params = ctx.active_params()
-            _ensure_enterprise_snapshot_for_role_enforcement(
-                _params,
-                uid_ref=change.uid_ref or "",
-                resource_type=rt,
-            )
-            _cmd = enterprise_role_command_cls()
-            with contextlib.redirect_stdout(io.StringIO()):
-                return _cmd.execute(
-                    _params,
-                    role=[_enf_role_name],
-                    enforcements=_enf_flags_copy,
-                    force=True,
-                )
-
-        try:
-            self._with_keeper_session_refresh(_run_role_enf)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            raise CapabilityError.from_command(
-                family=rt,
-                command="enterprise-role --enforcement",
-                exc=exc,
-                reason=f"role enforcement update failed: {type(exc).__name__}: {exc}",
-                uid_ref=change.uid_ref or "",
-                next_action="verify Commander session has enforcement-edit permissions",
-            ) from exc
-
-    def _apply_enterprise_role_change(
-        self,
-        change: Change,
-        ctx: _EnterpriseApplyCtx,
-        payload_after: dict[str, Any],
-    ) -> ApplyOutcome:
-        if change.kind is ChangeKind.DELETE:
-            return self._apply_enterprise_delete(change, ctx)
-        rt = change.resource_type
-        is_external_role = (
-            bool(payload_after.get("external")) or (change.uid_ref or "") in ctx.external_role_uids
-        )
-        if is_external_role:
-            # Option 3 (Phase D-post): external rows are tenant-pre-existing - apply
-            # never calls EnterpriseRoleCommand for them, even if a CREATE row sneaks in.
-            return outcome(
-                change,
-                "adopt",
-                {"dry_run": ctx.dry_run, "external": True, "resource_type": rt},
-            )
-        role_name = str(payload_after.get("name") or change.title or change.uid_ref or "")
-        node_ref = _resolve_node_ref_to_display_name(
-            ctx.manifest,
-            str(payload_after.get("node_uid_ref") or ""),
-            node_map=ctx.node_uid_to_name,
-        )
-        if ctx.dry_run:
-            return outcome(
-                change,
-                "create" if change.kind is ChangeKind.CREATE else "update",
-                {"dry_run": True, "role_name": role_name},
-            )
-        try:
-            enterprise_role_command_cls = enterprise_role_command_class()
-        except CapabilityError as exc:
-            raise CapabilityError.from_command(
-                family="keeper-enterprise.v1",
-                command="enterprise-role",
-                exc=exc,
-                reason=("keeper-enterprise.v1 role apply requires Commander EnterpriseRoleCommand"),
-                uid_ref=change.uid_ref or "",
-                resource_type=rt,
-                next_action=(
-                    "upgrade keepercommander to a version that provides "
-                    "keepercommander.commands.enterprise.EnterpriseRoleCommand"
-                ),
-            ) from exc
-        self._ensure_keepercommander_version_for_apply()
-        is_role_create = change.kind is ChangeKind.CREATE
-        role_kwargs = _build_enterprise_role_command_kwargs(
-            change,
-            payload_after,
-            role_name=role_name,
-            node_ref=node_ref,
-        )
-
-        def _run_role_op(
-            _role_kwargs: Any = role_kwargs,
-            enterprise_role_command_cls: Any = enterprise_role_command_cls,
-        ) -> Any:
-            _params = ctx.active_params()
-            _cmd = enterprise_role_command_cls()
-            return self._execute_enterprise_checked(
-                _params, lambda: _cmd.execute(_params, **_role_kwargs)
-            )
-
-        try:
-            self._with_keeper_session_refresh(_run_role_op)
-        except CapabilityError:
-            raise
-        except Exception as exc:
-            op = "create" if is_role_create else "update"
-            raise CapabilityError.from_command(
-                family=rt,
-                command="enterprise-role",
-                exc=exc,
-                reason=f"Enterprise role {op} failed: {type(exc).__name__}: {exc}",
-                uid_ref=change.uid_ref or "",
-                next_action="verify Commander enterprise admin permissions, then retry",
-            ) from exc
-
-        self._apply_enterprise_role_enforcements_inline(
-            change,
-            ctx,
-            payload_after,
-            role_name=role_name,
-            enterprise_role_command_cls=enterprise_role_command_cls,
-            rt=rt,
-        )
-        return outcome(
-            change,
-            "create" if is_role_create else "update",
-            {"role_name": role_name},
-        )
-
     def _apply_enterprise_node_change(
         self,
         change: Change,
@@ -1549,7 +1394,48 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         )
         handlers = self._enterprise_apply_handlers(ctx)
         outcomes: list[ApplyOutcome] = []
-        for change in plan.ordered():
+        _delete_rank = {
+            "enterprise_alias": 0,
+            "enterprise_enforcement": 1,
+            "enterprise_team": 2,
+            "enterprise_role": 3,
+            "enterprise_user": 4,
+            "enterprise_node": 5,
+        }
+        ordered_changes = list(plan.ordered())
+        non_deletes = [c for c in ordered_changes if c.kind is not ChangeKind.DELETE]
+        deletes = [c for c in ordered_changes if c.kind is ChangeKind.DELETE]
+        if len(deletes) > 1:
+            # Compute node depth so child nodes delete before parent nodes,
+            # and all dependent objects (teams/roles/users) delete before nodes.
+            node_depth: dict[str, int] = {}
+            try:
+                ent_snapshot = getattr(active_params(), "enterprise", None)
+                if isinstance(ent_snapshot, dict):
+                    parent_by_id = {
+                        str(n.get("node_id")): str(n.get("parent_id") or "")
+                        for n in (ent_snapshot.get("nodes") or [])
+                        if isinstance(n, dict) and n.get("node_id") is not None
+                    }
+                    for nid in parent_by_id:
+                        depth = 0
+                        cur = parent_by_id.get(nid, "")
+                        seen: set[str] = {nid}
+                        while cur and cur not in seen:
+                            seen.add(cur)
+                            depth += 1
+                            cur = parent_by_id.get(cur, "")
+                        node_depth[nid] = depth
+            except Exception:  # noqa: BLE001
+                node_depth = {}
+            deletes.sort(
+                key=lambda c: (
+                    _delete_rank.get(c.resource_type, 3),
+                    -node_depth.get(str(c.keeper_uid or ""), 0),
+                    c.uid_ref or c.title,
+                )
+            )
+        for change in non_deletes + deletes:
             if change.kind is ChangeKind.CONFLICT:
                 outcomes.append(reason_conflict_outcome(change))
                 continue
