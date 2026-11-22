@@ -664,54 +664,76 @@ class SharingHandler:
                     if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
                         checkpoint.mark_applied(ck_uid, "update")
 
-        for change in _sharing_delete_order(plan.deletes):
-            if not dry_run:
-                row_manifest = self._active_sharing_manifest(change, plan.manifest_name)
-                self._journal_manifest_name = row_manifest
-                change = (
-                    self._execution_change(change, row_manifest)
-                    if session is not None
-                    else replace(
-                        change,
-                        manifest_name=row_manifest,
-                        before=copy.deepcopy(change.before),
-                        after=copy.deepcopy(change.after),
+        pending_sf_uids: set[str] = set()
+        pending_sf_refs: set[str] = set()
+        for del_change in plan.deletes:
+            if del_change.resource_type == "sharing_shared_folder":
+                if del_change.uid_ref:
+                    pending_sf_refs.add(str(del_change.uid_ref))
+                if del_change.keeper_uid:
+                    pending_sf_uids.add(str(del_change.keeper_uid))
+                if isinstance(del_change.before, Mapping) and del_change.before.get("keeper_uid"):
+                    pending_sf_uids.add(str(del_change.before["keeper_uid"]))
+        owner = self._state_owner if self._state_owner is not None else self
+        prev_sf_uids = getattr(owner, "_pending_deleted_sf_uids", None)
+        prev_sf_refs = getattr(owner, "_pending_deleted_sf_refs", None)
+        prev_deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
+        owner._pending_deleted_sf_uids = pending_sf_uids
+        owner._pending_deleted_sf_refs = pending_sf_refs
+        owner._deferred_sole_owner_revokes = set()
+        try:
+            for change in _sharing_delete_order(plan.deletes):
+                if not dry_run:
+                    row_manifest = self._active_sharing_manifest(change, plan.manifest_name)
+                    self._journal_manifest_name = row_manifest
+                    change = (
+                        self._execution_change(change, row_manifest)
+                        if session is not None
+                        else replace(
+                            change,
+                            manifest_name=row_manifest,
+                            before=copy.deepcopy(change.before),
+                            after=copy.deepcopy(change.after),
+                        )
                     )
-                )
-            with _pilot_row(
-                self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
-            ):
-                ck_uid = _checkpoint_uid(change)
-                if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
-                    LOGGER.info("apply checkpoint: skipping sharing delete uid_ref=%s", ck_uid)
+                with _pilot_row(
+                    self, change, outcomes, dry_run=dry_run, observer=self._observe_journal_row
+                ):
+                    ck_uid = _checkpoint_uid(change)
+                    if checkpoint and not dry_run and ck_uid and checkpoint.is_applied(ck_uid):
+                        LOGGER.info("apply checkpoint: skipping sharing delete uid_ref=%s", ck_uid)
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {"checkpoint_skipped": True},
+                                uid_ref=ck_uid,
+                            )
+                        )
+                        continue
+                    if dry_run:
+                        outcomes.append(
+                            outcome(
+                                change,
+                                "delete",
+                                {"dry_run": True},
+                            )
+                        )
+                        continue
+                    self._route_sharing_apply_delete(change)
                     outcomes.append(
                         outcome(
                             change,
                             "delete",
-                            {"checkpoint_skipped": True},
-                            uid_ref=ck_uid,
+                            {"removed": True},
                         )
                     )
-                    continue
-                if dry_run:
-                    outcomes.append(
-                        outcome(
-                            change,
-                            "delete",
-                            {"dry_run": True},
-                        )
-                    )
-                    continue
-                self._route_sharing_apply_delete(change)
-                outcomes.append(
-                    outcome(
-                        change,
-                        "delete",
-                        {"removed": True},
-                    )
-                )
-                if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
-                    checkpoint.mark_applied(ck_uid, "delete")
+                    if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
+                        checkpoint.mark_applied(ck_uid, "delete")
+        finally:
+            owner._pending_deleted_sf_uids = prev_sf_uids
+            owner._pending_deleted_sf_refs = prev_sf_refs
+            owner._deferred_sole_owner_revokes = prev_deferred
 
         for change in plan.conflicts:
             outcomes.append(
@@ -1749,6 +1771,13 @@ class SharingHandler:
                                 == target_email
                                 for u in acl[collection]
                             )
+                            if not absent:
+                                owner = (
+                                    self._state_owner if self._state_owner is not None else self
+                                )
+                                deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
+                                if deferred and change.uid_ref in deferred:
+                                    absent = True
                         else:
                             team_candidates = {identifier}
                             raw_grantee = payload.get("grantee")
@@ -2346,7 +2375,23 @@ class SharingHandler:
                     identifier=identifier,
                 )
             except CapabilityError as exc:
-                if not _sharing_missing_folder_error(exc):
+                owner = self._state_owner if self._state_owner is not None else self
+                sf_ref = str(payload.get("shared_folder_uid_ref") or "")
+                pending_uids = getattr(owner, "_pending_deleted_sf_uids", None) or set()
+                pending_refs = getattr(owner, "_pending_deleted_sf_refs", None) or set()
+                parent_being_deleted = sf_uid in pending_uids or (sf_ref and sf_ref in pending_refs)
+                exc_text = (
+                    f"{exc} {exc.reason} {exc.context.get('stderr', '')}".lower()
+                )
+                is_sole_owner_self_remove = (
+                    "no other participant has manage users and manage records permission" in exc_text
+                    and "yourself from this shared folder" in exc_text
+                )
+                if parent_being_deleted and is_sole_owner_self_remove:
+                    deferred = getattr(owner, "_deferred_sole_owner_revokes", None)
+                    if isinstance(deferred, set) and change.uid_ref:
+                        deferred.add(change.uid_ref)
+                elif not _sharing_missing_folder_error(exc):
                     raise
         elif kind == "record":
             raise CapabilityError(

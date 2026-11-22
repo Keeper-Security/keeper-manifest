@@ -11,6 +11,8 @@ injected as callables so class- or instance-level monkeypatches on
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -1060,12 +1062,13 @@ class EnterpriseHandler(EnterpriseMutationMixin):
                 resource_type=rt,
             )
             _cmd = enterprise_role_command_cls()
-            return _cmd.execute(
-                _params,
-                role=[_enf_role_name],
-                enforcements=_enf_flags_copy,
-                force=True,
-            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                return _cmd.execute(
+                    _params,
+                    role=[_enf_role_name],
+                    enforcements=_enf_flags_copy,
+                    force=True,
+                )
 
         try:
             self._with_keeper_session_refresh(_run_role_enf)
@@ -1756,12 +1759,13 @@ class EnterpriseHandler(EnterpriseMutationMixin):
             params = self._get_keeper_params()
             _ensure_enterprise_snapshot_for_role_enforcement(params)
             command = enterprise_role_command_cls()
-            return command.execute(
-                params,
-                role=[role_identifier],
-                enforcements=list(enforcement_flags),
-                force=True,
-            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                return command.execute(
+                    params,
+                    role=[role_identifier],
+                    enforcements=list(enforcement_flags),
+                    force=True,
+                )
 
         try:
             self._with_keeper_session_refresh(run_once)

@@ -42,14 +42,26 @@ class TerraformProvider(Provider):
         desired_hcl = render_terraform_hcl(manifest)
         target = self.workdir / GENERATED_TF
         initialized = (self.workdir / ".terraform").exists()
-
-        if not initialized:
-            plan = _create_plan(manifest)
-            plan._terraform_manifest = manifest
-            return plan
-
         file_missing = not target.is_file()
         hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
+
+        if not initialized:
+            if file_missing:
+                plan = _create_plan(manifest)
+            elif hcl_changed:
+                plan = _mapping_plan(
+                    manifest,
+                    ChangeKind.UPDATE,
+                    reason=f"generated HCL file {GENERATED_TF} differs from desired mappings",
+                )
+            else:
+                plan = _mapping_plan(
+                    manifest,
+                    ChangeKind.NOOP,
+                    reason=f"generated HCL file {GENERATED_TF} matches desired mappings",
+                )
+            plan._terraform_manifest = manifest
+            return plan
 
         try:
             result = subprocess.run(

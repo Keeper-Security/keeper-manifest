@@ -16,7 +16,7 @@
     "notes": "validate + plan + apply + import live-proven 2026-05-14. Typed models, drift-normalising diff (file_plan slug -> MSP_FILE_PLANS; plan-tier auto-bundles tolerated; mc_enterprise_id excluded - R2 patches), Commander apply via MSPAddCommand/MSPUpdateCommand/MSPRemoveCommand, and import via adopt_managed_companies on the KSM mixin are wired and exercised against the lab tenant. 5xnoop clean replan (INDEX row 08) is the canonical idempotency proof."
   },
   "type": "object",
-  "required": ["schema", "name", "managed_companies"],
+  "required": ["schema", "managed_companies"],
   "additionalProperties": false,
   "properties": {
     "schema": {
@@ -53,7 +53,7 @@
         },
         "seats": {
           "type": "integer",
-          "minimum": 0
+          "minimum": -1
         }
       }
     },
@@ -83,7 +83,7 @@
           "minimum": 0
         },
         "file_plan": {
-          "type": ["string", "null"]
+          "type": ["string", "integer", "null"]
         },
         "addons": {
           "type": "array",

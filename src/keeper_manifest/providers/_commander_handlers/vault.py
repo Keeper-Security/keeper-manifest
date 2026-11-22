@@ -752,8 +752,13 @@ class VaultHandler:
                             remaining.append(df)
                     diff_fields = remaining
 
+            from keeper_manifest.core.record_type_aliases import RECORD_TYPE_ALIASES
+
             title_ok = bool(row and row.title == payload.get("title", row.title))
-            type_ok = bool(row and row.resource_type == payload.get("type", change.resource_type))
+            live_rt = RECORD_TYPE_ALIASES.get(row.resource_type, row.resource_type) if row else ""
+            want_rt = str(payload.get("type", change.resource_type))
+            want_rt = RECORD_TYPE_ALIASES.get(want_rt, want_rt)
+            type_ok = bool(row and live_rt == want_rt)
             desired = bool(row and title_ok and type_ok and not diff_fields)
             if not desired or not owned:
                 readback_diff = {

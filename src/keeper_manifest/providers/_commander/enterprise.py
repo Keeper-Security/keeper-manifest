@@ -54,12 +54,24 @@ def _enterprise_manifest_from_commander_rows(
             "keeper_uid": str(row.get("node_id") or row.get("id") or uid_ref),
             "name": name,
         }
-        if parent_name:
-            parent_uid = _enterprise_unique_lookup(node_uid_by_name, parent_name)
-            if parent_uid:
-                out["parent_uid_ref"] = _enterprise_ref("nodes", parent_uid)
+        parent_uid: str | None = None
+        if row.get("parent_id") is not None:
+            cand = _enterprise_uid_ref("node", row.get("parent_id"))
+            if cand in node_uid_refs:
+                parent_uid = cand
+        if not parent_uid and parent_name:
+            parent_uid = node_uid_by_path.get(parent_name.casefold())
+            if not parent_uid:
+                parent_uid = _enterprise_unique_lookup(node_uid_by_name, parent_name)
+            if not parent_uid:
+                parts = _enterprise_path_parts(parent_name)
+                if parts:
+                    parent_uid = _enterprise_unique_lookup(node_uid_by_name, parts[-1])
+        if parent_uid:
+            out["parent_uid_ref"] = _enterprise_ref("nodes", parent_uid)
+            if parent_name:
                 node_uid_by_path[f"{parent_name}\\{name}".casefold()] = uid_ref
-        else:
+        elif not parent_name:
             node_uid_by_path[name.casefold()] = uid_ref
         out_nodes.append(out)
 

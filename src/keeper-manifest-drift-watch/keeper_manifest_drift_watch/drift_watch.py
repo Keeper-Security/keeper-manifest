@@ -305,7 +305,8 @@ def _validate_plan_envelope(
         raise ValueError("plan order must be a list of non-empty strings")
 
     raw_summary = data.get("summary")
-    if not isinstance(raw_summary, dict) or set(raw_summary.keys()) != _SUMMARY_KEYS:
+    allowed_summary_sets = (_SUMMARY_KEYS, _SUMMARY_KEYS | {"skip"})
+    if not isinstance(raw_summary, dict) or set(raw_summary.keys()) not in allowed_summary_sets:
         raise ValueError("plan summary must contain exact keys create/update/delete/conflict/noop")
 
     summary: dict[str, int] = {}

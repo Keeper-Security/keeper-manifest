@@ -46,6 +46,16 @@
       "type": "string",
       "const": "keeper-vault.v1"
     },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string"
+    },
+    "manager": {
+      "type": "string"
+    },
     "records": {
       "type": "array",
       "items": {

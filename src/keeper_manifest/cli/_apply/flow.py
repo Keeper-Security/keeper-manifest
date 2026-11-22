@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import sys
 from pathlib import Path
@@ -398,16 +399,18 @@ def _run_apply_body(
         else:
             click.confirm("Proceed?", abort=True)
     provider_obj = bundle.provider
+    stdout_guard = contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext()
     try:
-        outcomes = runtime._dispatch_apply_plan(
-            bundle,
-            provider_obj,
-            apply_plan_obj,
-            provider_name=str(ctx.obj.get("provider", "mock")),
-            manifest_path=manifest_path,
-            dry_run=options.dry_run,
-            manifest_workdir=source_workdir,
-        )
+        with stdout_guard:
+            outcomes = runtime._dispatch_apply_plan(
+                bundle,
+                provider_obj,
+                apply_plan_obj,
+                provider_name=str(ctx.obj.get("provider", "mock")),
+                manifest_path=manifest_path,
+                dry_run=options.dry_run,
+                manifest_workdir=source_workdir,
+            )
         assert_outcomes_postconditions(outcomes, dry_run=options.dry_run)
     except runtime.CapabilityError as exc:
         if as_json:

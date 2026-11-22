@@ -478,12 +478,14 @@ def _resolve_via_ksm(uid_ref: str) -> dict[str, str] | None:
         child_env.pop(scrub_key, None)
 
     worker_sys_path: list[str] = []
-    pp_env = os.environ.get("PYTHONPATH", "")
-    if pp_env:
-        worker_sys_path.extend(p for p in pp_env.split(os.pathsep) if p)
     for p in sys.path:
         if p and p not in worker_sys_path:
             worker_sys_path.append(p)
+    pp_env = os.environ.get("PYTHONPATH", "")
+    if pp_env:
+        for p in pp_env.split(os.pathsep):
+            if p and p not in worker_sys_path:
+                worker_sys_path.append(p)
 
     stdin_payload = json.dumps(
         {

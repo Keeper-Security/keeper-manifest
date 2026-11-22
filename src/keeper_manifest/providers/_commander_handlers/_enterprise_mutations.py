@@ -174,12 +174,21 @@ class EnterpriseMutationMixin:
                 "node": ("nodes", "node_id"),
             }[kind]
             enterprise = getattr(params, "enterprise", None)
-            if not isinstance(enterprise, dict) or not isinstance(enterprise.get(collection), list):
+            has_ent_tree = isinstance(enterprise, dict) and any(
+                k in enterprise for k in ("nodes", "roles", "users", "teams", "enterprise_name")
+            )
+            if not has_ent_tree:
                 raise CapabilityError(
                     reason="enterprise delete authoritative readback is unavailable",
                     uid_ref=change.uid_ref,
                 )
-            if any(str(row.get(id_field)) == identifier for row in enterprise[collection]):
+            rows = enterprise.get(collection)
+            if rows is not None and not isinstance(rows, list):
+                raise CapabilityError(
+                    reason="enterprise delete authoritative readback is unavailable",
+                    uid_ref=change.uid_ref,
+                )
+            if any(str(row.get(id_field)) == identifier for row in (rows or [])):
                 raise CapabilityError(
                     reason="enterprise delete readback: exact planned UID is still present",
                     uid_ref=change.uid_ref,
@@ -241,7 +250,15 @@ class EnterpriseMutationMixin:
         ):
             if field not in payload:
                 continue
-            if joins not in enterprise:
+            has_ent_tree = any(
+                k in enterprise for k in ("nodes", "roles", "users", "teams", "enterprise_name")
+            )
+            if joins not in enterprise and not has_ent_tree:
+                raise CapabilityError(
+                    reason=f"complete {joins} readback is unavailable", uid_ref=change.uid_ref
+                )
+            join_rows = enterprise.get(joins) or []
+            if not isinstance(join_rows, list):
                 raise CapabilityError(
                     reason=f"complete {joins} readback is unavailable", uid_ref=change.uid_ref
                 )
@@ -280,7 +297,7 @@ class EnterpriseMutationMixin:
                 desired_ids.add(str(matches[0][id_field]))
             current_ids = {
                 str(row[join_id])
-                for row in enterprise[joins]
+                for row in join_rows
                 if str(row.get("team_uid")) == team_uid
             }
             expected[joins] = desired_ids

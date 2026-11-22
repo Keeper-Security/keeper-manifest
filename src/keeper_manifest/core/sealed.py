@@ -235,24 +235,37 @@ def _walk_dict(node: dict[str, Any], path: str, findings: list[CredentialFinding
     if "key" in node and "value" in node:
         key = str(node.get("key") or "")
         compact = re.sub(r"[^a-z0-9]", "", key.lower())
-        if any(
-            token in compact
-            for token in (
-                "apikey",
-                "accesskey",
-                "accesstoken",
-                "clientsecret",
-                "privatekey",
-                "password",
-                "passphrase",
-                "secret",
-                "token",
-                "credential",
-                "webhook",
-                "totp",
-                "onetimecode",
+        val = node["value"]
+        key_lower = key.strip().lower()
+        is_policy_scalar = isinstance(val, bool) or (
+            isinstance(val, (int, float))
+            and (
+                path.startswith("enforcements")
+                or key_lower.startswith(("allow_", "minimum_", "maximum_", "require_", "restrict_"))
             )
-        ) and not _is_empty(node["value"]):
+        )
+        if (
+            not is_policy_scalar
+            and any(
+                token in compact
+                for token in (
+                    "apikey",
+                    "accesskey",
+                    "accesstoken",
+                    "clientsecret",
+                    "privatekey",
+                    "password",
+                    "passphrase",
+                    "secret",
+                    "token",
+                    "credential",
+                    "webhook",
+                    "totp",
+                    "onetimecode",
+                )
+            )
+            and not _is_empty(val)
+        ):
             findings.append(
                 CredentialFinding(
                     path=f"{path}.value",

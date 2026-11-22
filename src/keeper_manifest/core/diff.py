@@ -1361,7 +1361,9 @@ def _compute_diff_fields_for_resource(
     uid_ref: str,
     uid_ref_to_keeper_uid: Mapping[str, str] | None = None,
 ) -> list[str]:
-    if resource_type == "login":
+    if resource_type == "login" or (
+        vault_login_diff and resource_type not in _RESOURCE_DIFF_STRATEGIES
+    ):
         strategy: DiffStrategy = LoginDiffStrategy(vault_login_diff=vault_login_diff)
     else:
         strategy_cls = _RESOURCE_DIFF_STRATEGIES.get(resource_type, DefaultDiffStrategy)

@@ -64,6 +64,7 @@ def compute_enterprise_diff(
     matched_live_keys: set[str] = set()
 
     changes: list[Change] = []
+    matched_pairs: list[tuple[_EnterpriseObject, _EnterpriseObject]] = []
     for key, desired_obj in desired.items():
         if key in duplicate_live:
             continue
@@ -128,15 +129,18 @@ def compute_enterprise_diff(
                 live_obj = candidates[0]
             if live_obj is not None:
                 matched_live_keys.add(live_obj.uid_ref)
-                if desired_obj.block == "nodes":
-                    node_ref_remap[f"keeper-enterprise:nodes:{live_obj.uid_ref}"] = (
-                        f"keeper-enterprise:nodes:{desired_obj.uid_ref}"
-                    )
 
         if live_obj is None:
             changes.append(_change_for_desired_without_live(desired_obj, manifest_name))
             continue
 
+        if desired_obj.block in {"nodes", "users", "roles", "teams"}:
+            node_ref_remap[f"keeper-enterprise:{desired_obj.block}:{live_obj.uid_ref}"] = (
+                f"keeper-enterprise:{desired_obj.block}:{desired_obj.uid_ref}"
+            )
+        matched_pairs.append((desired_obj, live_obj))
+
+    for desired_obj, live_obj in matched_pairs:
         changes.append(
             _change_for_desired_with_live(
                 desired_obj,
@@ -706,14 +710,24 @@ def _apply_node_ref_remap(
     desired_payload: Mapping[str, Any] | None = None,
     live_root_refs: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Return a copy of *payload* with ``node_uid_ref`` and ``parent_uid_ref`` normalised."""
+    """Return a copy of *payload* with enterprise ref fields normalised to manifest uid_refs."""
     updated: dict[str, Any] | None = None
-    for ref_key in ("node_uid_ref", "parent_uid_ref"):
+    for ref_key in ("node_uid_ref", "parent_uid_ref", "role_uid_ref", "user_uid_ref"):
         val = payload.get(ref_key)
         if isinstance(val, str) and val in remap:
             if updated is None:
                 updated = dict(payload)
             updated[ref_key] = remap[val]
+    for list_key in ("role_uid_refs", "team_uid_refs", "user_uid_refs", "managed_node_uid_refs"):
+        val_list = payload.get(list_key)
+        if isinstance(val_list, list) and val_list:
+            mapped = [
+                remap.get(item, item) if isinstance(item, str) else item for item in val_list
+            ]
+            if mapped != val_list:
+                if updated is None:
+                    updated = dict(payload)
+                updated[list_key] = sorted(mapped) if all(isinstance(x, str) for x in mapped) else mapped
     # When a desired node omits parent_uid_ref (implicit root parent), normalise
     # a live parent_uid_ref pointing at the enterprise root node to None so
     # top-level nodes do not perpetually drift.
@@ -726,12 +740,21 @@ def _apply_node_ref_remap(
     return updated if updated is not None else payload
 
 
-# Boolean fields on enterprise roles that Commander always materialises as
+# Boolean fields on enterprise roles and teams that Commander always materialises as
 # ``False`` even when not configured. Manifest omission results in ``None``
 # (excluded by exclude_none in model_dump). Without special-casing, the
 # comparison ``live=False`` vs ``desired=None`` drives a perpetual UPDATE.
 # Both ``False`` and ``None/absent`` mean "use default" for these fields.
-_ENTERPRISE_DEFAULT_FALSE_FIELDS = frozenset({"manage_nodes", "visible_below", "new_user_inherit"})
+_ENTERPRISE_DEFAULT_FALSE_FIELDS = frozenset(
+    {
+        "manage_nodes",
+        "visible_below",
+        "new_user_inherit",
+        "restrict_view",
+        "restrict_edit",
+        "restrict_share",
+    }
+)
 
 
 def _field_delta(
@@ -805,11 +828,21 @@ def _bool_enforcement_values_match(live_val: Any, desired_val: Any) -> bool:
 
 
 def _is_bool_enforcement_default(value: Any) -> bool:
-    return value is None or isinstance(value, bool)
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "false")
+    return False
 
 
 def _normalise_bool_enforcement(value: Any) -> bool:
-    return bool(value) if value is not None else False
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() == "true"
+    return bool(value)
 
 
 def _is_empty(v: Any) -> bool:
