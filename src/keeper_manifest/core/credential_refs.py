@@ -89,7 +89,7 @@ _REF_TARGET: dict[str, str] = {
     "password_env_ref": "password",  # nosec B105
     "otp_ksm_ref": "otp",
     "otp_env_ref": "otp",
-    "private_key_ksm_ref": "private_pem_key",
+    "private_key_ksm_ref": "private_pem_key",  # pragma: allowlist secret
     "private_key_env_ref": "private_pem_key",
     "private_pem_key_ksm_ref": "private_pem_key",
     "private_pem_key_env_ref": "private_pem_key",

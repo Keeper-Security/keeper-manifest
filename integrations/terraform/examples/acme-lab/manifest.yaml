@@ -66,7 +66,7 @@ resources:
         type: pamUser
         title: "lab-linux-1-root"
         login: root
-        password_env_ref: ACME_LAB_LINUX1_ROOT_PASSWORD
+        password_env_ref: ACME_LAB_LINUX1_ROOT_PASSWORD  # pragma: allowlist secret
         rotation_settings:
           rotation: general
           enabled: "on"

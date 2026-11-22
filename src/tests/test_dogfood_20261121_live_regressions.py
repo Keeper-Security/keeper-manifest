@@ -72,7 +72,7 @@ def test_diff_database_credentials_vault_login_diff_converges() -> None:
             "title": "Reverify DB",
             "type": "databaseCredentials",
             "login": "db_admin",
-            "password": "GeneratedSecretValue99!",
+            "password": "GeneratedSecretValue99!",  # pragma: allowlist secret
             "fileRef": [],
         },
         marker={"uid_ref": "db.reverify", "resource_type": "databaseCredentials"},
@@ -307,14 +307,17 @@ def test_role_enforcement_string_bool_converges_to_zero_drift() -> None:
     from keeper_manifest.core.domains.enterprise.enterprise_diff import _role_enforcement_delta
 
     before, after = _role_enforcement_delta(
-        {"allow_secrets_manager": "true", "require_two_factor": "false"},
+        {
+            "allow_secrets_manager": "true",
+            "require_two_factor": "false",
+        },  # pragma: allowlist secret
         {"allow_secrets_manager": True, "require_two_factor": False},
     )
     assert before == {}
     assert after == {}
 
     before2, after2 = _role_enforcement_delta(
-        {"allow_secrets_manager": "false"},
+        {"allow_secrets_manager": "false"},  # pragma: allowlist secret
         {"allow_secrets_manager": True},
     )
     assert before2 == {"allow_secrets_manager": "false"}

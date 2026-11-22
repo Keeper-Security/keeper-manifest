@@ -295,14 +295,14 @@ def test_p5_private_key_refs_validate_resolve_and_non_secret(
                 "type": "pamUser",
                 "title": "ssh-env-user",
                 "login": "ubuntu",
-                "private_key_env_ref": "TEST_SSH_PEM_KEY",
+                "private_key_env_ref": "TEST_SSH_PEM_KEY",  # pragma: allowlist secret
             },
             {
                 "uid_ref": "usr.ksm",
                 "type": "pamUser",
                 "title": "ssh-ksm-user",
                 "login": "ec2-user",
-                "private_key_ksm_ref": "AbCdEf1234567890123456:privateKey",
+                "private_key_ksm_ref": "AbCdEf1234567890123456:privateKey",  # pragma: allowlist secret
             },
         ],
     }
@@ -422,7 +422,9 @@ def test_p8_secret_str_serialization_unmasks_for_extend_and_redacts_for_pilot() 
         resources_folder_name="Proj - Resources",
         users_folder_name="Proj - Users",
     )
-    assert extended["pam_data"]["users"][0]["password"] == "super-secret-pass"
+    assert (
+        extended["pam_data"]["users"][0]["password"] == "super-secret-pass"
+    )  # pragma: allowlist secret
     assert extended["pam_data"]["users"][0]["private_pem_key"] == "PEM-SECRET"
 
     dumped_redacted = json.dumps(payload, default=_secret_str_redacted_default)
@@ -1509,7 +1511,7 @@ def test_live_dogfood_regressions_port_type_db_field_and_rbi_uid_ref() -> None:
     assert (
         _field_drift(
             {"password": SecretStr("pw123"), "saas_plugins": [], "rotation_scripts": []},
-            {"password": "pw123"},
+            {"password": "pw123"},  # pragma: allowlist secret
         )
         == {}
     )

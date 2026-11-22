@@ -288,7 +288,7 @@ def test_py07_non_interactive_login_ui_approves_device_and_resumes(
 
     auth_as_user._run_login_flow(
         user_params,
-        new_password_if_reset_required="SuperStrong!123",
+        new_password_if_reset_required="SuperStrong!123",  # pragma: allowlist secret
         admin_params=admin_params,
         target_email="mc-admin@augenblik.eu",
     )
@@ -335,7 +335,7 @@ def test_py07_on_device_approval_raises_when_no_admin_params(
     with pytest.raises(RuntimeError, match="device_needs_approval"):
         auth_as_user._run_login_flow(
             SimpleNamespace(user="u@example.com"),
-            new_password_if_reset_required="StrongPass!123",
+            new_password_if_reset_required="StrongPass!123",  # pragma: allowlist secret
         )
 
 
@@ -343,14 +343,14 @@ def test_py17_redact_preserves_booleans_policy_keys_and_counters() -> None:
     """PY-17 / MSP-04: Never over-redact booleans, 'true'/'false', or policy/counter keys."""
     payload = {
         "allow_rotate_credentials": True,
-        "allow_secrets_manager": "true",
+        "allow_secrets_manager": "true",  # pragma: allowlist secret
         "allow_something_else": "false",
         "minimum_master_password_length": 16,
         "tokens_created": 0,
         "secret_flag": "true",
         "token_enabled": "false",
-        "real_secret": "supersecretvalue123",
-        "password": "hunter2password",
+        "real_secret": "supersecretvalue123",  # pragma: allowlist secret
+        "password": "hunter2password",  # pragma: allowlist secret
     }
     redacted = redact(payload)
     assert redacted["allow_rotate_credentials"] is True
