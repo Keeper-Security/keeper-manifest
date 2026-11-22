@@ -19,11 +19,11 @@ license = "MIT"
 
 [workspace.dependencies]
 # Pinned to Keeper-Security/kpr PR #507 (stacked on PR #499: v0.1.0-rc.27 + #495-#498 + #500-#506 + #485 webrtc_stub)
-keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f", default-features = false, features = ["workflow-approver", "nsf"] }
-keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f", features = ["nsf"] }
-keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f", features = ["nsf"] }
-keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f" }
-keeper-tunnel = { git = "https://github.com/Keeper-Security/kpr.git", rev = "456e57a5da71f6dac9dac2e9be2fe4347d9c327f" }
+keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", rev = "b9595d702193f1247a34587a718cf899f7ad6c59", default-features = false, features = ["workflow-approver", "nsf"] }
+keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", rev = "b9595d702193f1247a34587a718cf899f7ad6c59", features = ["nsf"] }
+keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", rev = "b9595d702193f1247a34587a718cf899f7ad6c59", features = ["nsf"] }
+keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "b9595d702193f1247a34587a718cf899f7ad6c59" }
+keeper-tunnel = { git = "https://github.com/Keeper-Security/kpr.git", rev = "b9595d702193f1247a34587a718cf899f7ad6c59" }
 
 km-schema = { path = "crates/km-schema" }
 km-core = { path = "crates/km-core" }
