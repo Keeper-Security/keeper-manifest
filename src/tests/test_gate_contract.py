@@ -217,7 +217,7 @@ def test_release_pr_sync_sets_minor_window_from_bumped_version(tmp_path, version
     script = sync["run"].split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     subprocess.run([sys.executable, "-c", script], cwd=tmp_path, check=True)
     v = Version(version)
-    expected = SpecifierSet(f">={version},<{v.major}.{v.minor + 1}.0")
+    expected = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")
     for filename in manifests:
         project = tomllib.loads((tmp_path / filename).read_text())["project"]
         deps = (
@@ -229,6 +229,7 @@ def test_release_pr_sync_sets_minor_window_from_bumped_version(tmp_path, version
             Requirement(dep) for dep in deps if Requirement(dep).name.startswith("keeper-manifest")
         )
         assert sibling.specifier == expected
+        assert f"{v.major}.{v.minor}.0" in sibling.specifier
         assert version in sibling.specifier
         assert f"{v.major}.{v.minor + 1}.0" not in sibling.specifier
 
