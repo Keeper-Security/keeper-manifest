@@ -91,6 +91,16 @@ def _exit_from_plan(*args: Any, **kwargs: Any) -> Any:
         "a sealed seed manifest. The file should be deleted or encrypted after apply."
     ),
 )
+@click.option(
+    "--reconcile-journal",
+    "reconcile_journal",
+    is_flag=True,
+    default=False,
+    help=(
+        "Reconcile and clear stale/unresolved operations in the local apply journal "
+        "before planning and applying."
+    ),
+)
 @click.pass_context
 def apply(
     ctx: click.Context,
@@ -104,6 +114,7 @@ def apply(
     state_from: Path | None,
     context_overrides: tuple[str, ...],
     ack_sealed: bool,
+    reconcile_journal: bool,
 ) -> None:
     """Apply a manifest through the shared CLI/library implementation."""
     ctx.ensure_object(dict)
@@ -138,6 +149,7 @@ def apply(
         ack_sealed=ack_sealed,
         folder_uid=ctx.obj.get("folder_uid"),
         context_overrides=ctx.obj.get("_apply_envelope_context_overrides"),
+        reconcile_journal=reconcile_journal,
     )
     from keeper_manifest.cli._apply.flow import run_apply_command_body
 

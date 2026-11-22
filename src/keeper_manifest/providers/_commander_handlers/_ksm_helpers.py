@@ -448,3 +448,336 @@ def _ksm_build_client_edit_argv(
             next_action="set name, unlock_ip, or allowed_ips on the client change",
         )
     return argv
+
+
+def _ksm_sidecar_title(manifest_name: str | None) -> str:
+    name = str(manifest_name or "keeper-ksm").strip() or "keeper-ksm"
+    return f"km_sidecar_index::ksm::{name}"
+
+
+def _ksm_load_sidecar_markers(params: Any, manifest_name: str | None) -> dict[str, dict[str, Any]]:
+    import json
+
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(record_cache, Mapping):
+        return {}
+    title = _ksm_sidecar_title(manifest_name)
+    for rec in record_cache.values():
+        if not isinstance(rec, Mapping):
+            continue
+        raw = rec.get("data_unencrypted")
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        except Exception:  # noqa: BLE001
+            continue
+        if not isinstance(data, Mapping) or data.get("title") != title:
+            continue
+        notes = data.get("notes")
+        if isinstance(notes, str) and notes.strip():
+            try:
+                parsed = json.loads(notes)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(parsed, Mapping) and isinstance(parsed.get("apps"), Mapping):
+                return {
+                    str(k): dict(v)
+                    for k, v in parsed["apps"].items()
+                    if isinstance(v, Mapping)
+                }
+    return {}
+
+
+def _ksm_save_sidecar_markers(
+    params: Any,
+    manifest_name: str | None,
+    markers: Mapping[str, Mapping[str, Any]],
+    *,
+    commander_api: Any = None,
+) -> bool:
+    import json
+
+    title = _ksm_sidecar_title(manifest_name)
+    payload = json.dumps(
+        {
+            "kind": "km_sidecar_index",
+            "family": "keeper-ksm.v1",
+            "manifest": str(manifest_name or "keeper-ksm"),
+            "apps": {str(k): dict(v) for k, v in markers.items()},
+        },
+        sort_keys=True,
+    )
+    try:
+        from keepercommander import record_management, vault  # type: ignore[import-not-found]
+    except Exception:  # noqa: BLE001
+        return False
+
+    record_cache = getattr(params, "record_cache", None)
+    existing_uid: str | None = None
+    if isinstance(record_cache, Mapping):
+        for uid, rec in record_cache.items():
+            if not isinstance(rec, Mapping):
+                continue
+            raw = rec.get("data_unencrypted")
+            if not raw:
+                continue
+            try:
+                data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(data, Mapping) and data.get("title") == title:
+                existing_uid = str(uid)
+                break
+
+    try:
+        if existing_uid and hasattr(vault, "KeeperRecord") and hasattr(record_management, "update_record"):
+            rec_obj = vault.KeeperRecord.load(params, existing_uid)
+            if rec_obj is not None:
+                rec_obj.notes = payload
+                record_management.update_record(params, rec_obj)
+                if commander_api is not None and hasattr(commander_api, "sync_down"):
+                    commander_api.sync_down(params)
+                return True
+        if hasattr(vault, "TypedRecord") and hasattr(record_management, "add_record_to_folder"):
+            note_rec = vault.TypedRecord()
+            note_rec.type_name = "general"
+            note_rec.title = title
+            note_rec.notes = payload
+            record_management.add_record_to_folder(params, note_rec)
+            if commander_api is not None and hasattr(commander_api, "sync_down"):
+                commander_api.sync_down(params)
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _ksm_app_create_details(
+    after: Any, *, marker_written: bool, marker_storage: str
+) -> dict[str, Any]:
+    details: dict[str, Any] = {
+        "dry_run": False,
+        "marker_written": bool(marker_written),
+        "marker_storage": marker_storage,
+    }
+    if not isinstance(after, Mapping):
+        return details
+    unapplied: list[str] = []
+    warnings: list[str] = []
+    if after.get("scopes"):
+        unapplied.append("scopes")
+        warnings.append(
+            "Commander KSM app API does not persist app-level 'scopes'; "
+            "declared scopes were recorded as declarative-only metadata"
+        )
+    if after.get("allowed_ips"):
+        unapplied.append("allowed_ips")
+        warnings.append(
+            "Commander KSM app API does not persist app-level 'allowed_ips'; "
+            "configure IP locking at the client level instead"
+        )
+    if unapplied:
+        details["unapplied_fields"] = unapplied
+        details["warnings"] = warnings
+    return details
+
+
+def _ksm_extract_share_rows_from_app_infos(
+    app_infos: Any,
+    *,
+    app_uid: str,
+    app_uid_ref: str,
+    utils: Any,
+    vault_record_ref_for_uid: Any,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for app_info in app_infos or []:
+        for share in getattr(app_info, "shares", None) or []:
+            share_type = getattr(share, "shareType", None)
+            if str(share_type) not in {"0", "SHARE_TYPE_RECORD"}:
+                continue
+            secret_uid_raw = getattr(share, "secretUid", None)
+            if isinstance(secret_uid_raw, bytes):
+                secret_uid = str(utils.base64_url_encode(secret_uid_raw))
+            else:
+                secret_uid = str(secret_uid_raw or "")
+            if not secret_uid:
+                continue
+            rows.append(
+                {
+                    "record_uid_ref": vault_record_ref_for_uid(secret_uid),
+                    "app_uid_ref": f"keeper-ksm:apps:{app_uid_ref}",
+                    "editable": bool(getattr(share, "editable", False)),
+                    "keeper_uid": f"{app_uid}|{secret_uid}",
+                }
+            )
+    return rows
+
+
+def _ksm_resolve_gateway_bound_app_name(
+    row: dict[str, str],
+    *,
+    app_rows_fn: Any,
+) -> tuple[str | None, str | None]:
+    app_title = row.get("app_title") or ""
+    if app_title:
+        return app_title, None
+    app_uid = row.get("app_uid") or ""
+    next_action = (
+        "next_action=confirm the gateway's bound KSM application in the Keeper UI "
+        "(PAM Gateway details / Secrets Manager Applications) and update the manifest "
+        "or tenant to match"
+    )
+    if not app_uid:
+        return (
+            None,
+            "CLI output exposed neither a KSM app name nor a KSM app UID for this gateway; "
+            f"`secrets-manager app list --format json` is application-only and cannot link "
+            f"an unlabelled gateway to an app. {next_action}",
+        )
+    try:
+        app_rows = app_rows_fn()
+    except (CapabilityError, OSError) as exc:
+        return (
+            None,
+            "CLI output exposed only KSM app UID "
+            f"'{app_uid}', and `secrets-manager app list --format json` could not be read: "
+            f"{exc}. {next_action}",
+        )
+    app_by_uid = {item["app_uid"]: item for item in app_rows if item.get("app_uid")}
+    resolved = app_by_uid.get(app_uid)
+    if resolved and resolved.get("app_title"):
+        return resolved["app_title"], None
+    return (
+        None,
+        "CLI output exposed only KSM app UID "
+        f"'{app_uid}', and `secrets-manager app list --format json` did not resolve it "
+        f"to a visible application name. {next_action}",
+    )
+
+
+def _ksm_parse_app_rows(data: Any) -> list[dict[str, str]]:
+    if isinstance(data, dict):
+        items = data.get("applications") or []
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+    rows: list[dict[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        rows.append(
+            {
+                "app_title": str(
+                    item.get("app_name")
+                    or item.get("title")
+                    or item.get("name")
+                    or item.get("application_name")
+                    or ""
+                ),
+                "app_uid": str(
+                    item.get("app_uid") or item.get("uid") or item.get("application_uid") or ""
+                ),
+            }
+        )
+    return rows
+
+
+def _ksm_run_remove_clients(
+    params: Any,
+    ksm_command: Any,
+    commander_api: Any,
+    app_uid: str,
+    client_identifiers: list[str],
+    *,
+    force: bool,
+) -> None:
+    remove_all = any(item in {"*", "all"} for item in client_identifiers)
+    if remove_all:
+        if not hasattr(ksm_command, "remove_all_clients"):
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_all_clients",
+                reason="Commander KSMCommand has no remove_all_clients API",
+                next_action=(
+                    "need KSMCommand.remove_all_clients(params, app_name_or_uid, force); "
+                    "manual fallback: keeper secrets-manager client remove --app "
+                    "<app_uid> --client all --force"
+                ),
+            )
+        ksm_command.remove_all_clients(params, app_uid, force)
+    else:
+        if not hasattr(ksm_command, "remove_client"):
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command="KSMCommand.remove_client",
+                reason="Commander KSMCommand has no remove_client API",
+                next_action=(
+                    "need KSMCommand.remove_client(params, app_name_or_uid, "
+                    "client_names_and_hashes, force); manual fallback: keeper "
+                    "secrets-manager client remove --app <app_uid> --client "
+                    "<name_or_id> --force"
+                ),
+            )
+        ksm_command.remove_client(params, app_uid, client_identifiers, force=force)
+    if hasattr(commander_api, "sync_down"):
+        commander_api.sync_down(params)
+
+
+def _ksm_invoke_in_process_mutation(
+    *,
+    command: str,
+    method_name: str,
+    missing_next_action: str,
+    unavailable_next_action: str,
+    failure_prefix: str,
+    failure_next_action: str,
+    api_getter: Any,
+    ksm_cmd_getter: Any,
+    params_getter: Any,
+    session_refresh: Any,
+    call_fn: Any,
+    sync_before: bool = False,
+) -> Any:
+    try:
+        commander_api = api_getter()
+        ksm_command = ksm_cmd_getter()
+    except CapabilityError as exc:
+        raise CapabilityError.from_command(
+            family="keeper-ksm.v1",
+            command=command,
+            exc=exc,
+            reason=f"Commander KSMCommand is unavailable: {exc}",
+            next_action=unavailable_next_action,
+        ) from exc
+
+    def run_once() -> Any:
+        params = params_getter()
+        if not hasattr(ksm_command, method_name):
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                command=command,
+                reason=f"Commander KSMCommand has no {method_name} API",
+                next_action=missing_next_action,
+            )
+        if sync_before and hasattr(commander_api, "sync_down"):
+            commander_api.sync_down(params)
+        res = call_fn(ksm_command, params)
+        if hasattr(commander_api, "sync_down"):
+            commander_api.sync_down(params)
+        return res
+
+    try:
+        return session_refresh(run_once)
+    except CapabilityError:
+        raise
+    except Exception as exc:
+        raise CapabilityError.from_command(
+            family="keeper-ksm.v1",
+            command=command,
+            exc=exc,
+            reason=f"{failure_prefix}: {type(exc).__name__}: {exc}",
+            next_action=failure_next_action,
+        ) from exc

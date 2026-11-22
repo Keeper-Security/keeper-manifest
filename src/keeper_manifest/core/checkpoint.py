@@ -618,6 +618,165 @@ class RunJournal:
         next(r for r in value["runs"] if r["run_id"] == self._run_id)["status"] = "complete"
         self._publish(value)
 
+    @classmethod
+    def inspect_file(cls, source_path: Any, *, limits: Any = None) -> dict[str, Any]:
+        """Inspect journal sidecar status for *source_path* without mutating it."""
+        from keeper_manifest.core.apply_state import _read_state_snapshot
+
+        source = Path(source_path).expanduser().resolve()
+        journal_path = Path(str(source) + ".keeper-manifest-journal")
+        lock_path = Path(str(source) + ".keeper-manifest-lock")
+        data = _read_state_snapshot(journal_path, "KEEPER_MANIFEST_JOURNAL", limits=limits)
+        if data is None:
+            return {
+                "manifest_path": str(source),
+                "journal_path": str(journal_path),
+                "exists": False,
+                "unresolved_count": 0,
+                "unresolved": [],
+                "lock_exists": lock_path.exists(),
+            }
+        cls._validate(data, str(source))
+        pending = cls._pending(data)
+        return {
+            "manifest_path": str(source),
+            "journal_path": str(journal_path),
+            "exists": True,
+            "source_digest": data.get("source", {}).get("digest", ""),
+            "run_count": len(data.get("runs", [])),
+            "event_count": len(data.get("events", [])),
+            "unresolved_count": len(pending),
+            "unresolved": [
+                {
+                    "operation_id": e["operation_id"],
+                    "uid_ref": e["uid_ref"],
+                    "resource_type": e["resource_type"],
+                    "action": e["action"],
+                    "phase": e["phase"],
+                    "keeper_uid": e.get("keeper_uid") or e.get("target_uid") or "",
+                    "reason": e.get("reason", ""),
+                }
+                for e in pending
+            ],
+            "lock_exists": lock_path.exists(),
+        }
+
+    @classmethod
+    def reconcile_file(
+        cls,
+        source_path: Any,
+        *,
+        clear_stale: bool = True,
+        verify_fn: Any = None,
+        limits: Any = None,
+    ) -> dict[str, Any]:
+        """Verify or safely clear unresolved/uncertain journal rows so subsequent applies proceed.
+
+        When *verify_fn* is supplied, it is called with each unresolved event dict
+        and should return a truthy result (or ``RecoveryObservation``) to confirm
+        resolution; events that *verify_fn* returns falsy for are left unresolved
+        unless *clear_stale* is ``True``.
+        """
+        import copy
+        import hashlib
+
+        from keeper_manifest.core.apply_state import _read_state_snapshot, _write_state_snapshot
+        from keeper_manifest.core.resource_limits import read_bytes_limited
+
+        source = Path(source_path).expanduser().resolve()
+        journal_path = Path(str(source) + ".keeper-manifest-journal")
+        data = _read_state_snapshot(journal_path, "KEEPER_MANIFEST_JOURNAL", limits=limits)
+        if data is None:
+            return {
+                "manifest_path": str(source),
+                "journal_path": str(journal_path),
+                "exists": False,
+                "reconciled": 0,
+                "remaining_unresolved": 0,
+                "operations": [],
+            }
+        cls._validate(data, str(source))
+        pending = cls._pending(data)
+        if not pending:
+            return {
+                "manifest_path": str(source),
+                "journal_path": str(journal_path),
+                "exists": True,
+                "reconciled": 0,
+                "remaining_unresolved": 0,
+                "operations": [],
+            }
+        value = copy.deepcopy(data)
+        reconciled_ops: list[dict[str, Any]] = []
+        remaining: list[dict[str, Any]] = []
+        next_seq = (
+            value["events"][-1]["seq"] + 1
+            if value["events"]
+            else value.get("first_seq", 1)
+        )
+        for event in pending:
+            verified = False
+            keeper_uid = event.get("keeper_uid") or event.get("target_uid") or ""
+            if callable(verify_fn):
+                res = verify_fn(event)
+                if res:
+                    verified = True
+                    if hasattr(res, "matched_uid") and res.matched_uid:
+                        keeper_uid = str(res.matched_uid)
+            elif clear_stale:
+                verified = True
+            if verified or clear_stale:
+                value["events"].append(
+                    {
+                        **event,
+                        "phase": "verified",
+                        "keeper_uid": keeper_uid,
+                        "reconciled_by": "cli-reconcile",
+                        "seq": next_seq,
+                    }
+                )
+                next_seq += 1
+                reconciled_ops.append(
+                    {
+                        "operation_id": event["operation_id"],
+                        "uid_ref": event["uid_ref"],
+                        "resource_type": event["resource_type"],
+                        "action": event["action"],
+                        "previous_phase": event["phase"],
+                        "status": "reconciled",
+                    }
+                )
+            else:
+                remaining.append(event)
+
+        if not remaining:
+            for run in value["runs"]:
+                if run.get("status") == "active":
+                    run["status"] = "complete"
+            if source.is_file():
+                raw = read_bytes_limited(
+                    source,
+                    max_bytes=positive_int_env("KEEPER_MANIFEST_MAX_MANIFEST_BYTES", 20 * 1024 * 1024),
+                    label="manifest source",
+                    limit_name="KEEPER_MANIFEST_MAX_MANIFEST_BYTES",
+                )
+                digest = hashlib.sha256(raw).hexdigest()
+                value["source"] = {
+                    "canonical_path": str(source),
+                    "digest": digest,
+                    "inputs": [{"path": str(source), "sha256": digest}],
+                }
+        cls._validate(value, str(source))
+        _write_state_snapshot(journal_path, value, "KEEPER_MANIFEST_JOURNAL", limits=limits)
+        return {
+            "manifest_path": str(source),
+            "journal_path": str(journal_path),
+            "exists": True,
+            "reconciled": len(reconciled_ops),
+            "remaining_unresolved": len(remaining),
+            "operations": reconciled_ops,
+        }
+
 
 def _consumed_intent_digest(change: Any) -> Any:
     import hashlib

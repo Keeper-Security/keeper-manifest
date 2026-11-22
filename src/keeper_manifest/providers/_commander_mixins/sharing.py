@@ -34,7 +34,7 @@ from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION
+from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_handlers.sharing import (
     SharingHandler,
@@ -297,14 +297,14 @@ class _SharingMixin:
         expected_manifest = explicit_manifest or "vault-sharing"
         expected_folder = getattr(self, "_folder_uid", None)
         if session is not None:
-            if marker.get("manager") != MANAGER_NAME or marker.get("version") != MARKER_VERSION:
+            if not is_accepted_manager(marker.get("manager")) or marker.get("version") != MARKER_VERSION:
                 return False
             if expected_manifest and marker.get("manifest") != expected_manifest:
                 return False
             if expected_folder and sidecar.folder_uid != expected_folder:
                 return False
             return True
-        if "manager" in marker and marker.get("manager") != MANAGER_NAME:
+        if "manager" in marker and not is_accepted_manager(marker.get("manager")):
             return False
         if "version" in marker and marker.get("version") != MARKER_VERSION:
             return False

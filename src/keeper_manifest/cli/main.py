@@ -33,6 +33,8 @@ class ApplyOptions:
     state_from: Path | None = None
     include_paths: tuple[Path, ...] = ()
     ksm_creds_record_uid: str | None = None
+    reconcile_journal: bool = False
+    as_json: bool = False
 
 
 # Exit 2 is intentionally overloaded: validate=schema invalid, plan/diff=changes present.

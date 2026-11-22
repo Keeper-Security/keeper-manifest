@@ -14,7 +14,7 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _marker_value,
     _owned_by_current_manifest,
 )
-from keeper_manifest.core.metadata import MANAGER_NAME
+from keeper_manifest.core.metadata import MANAGER_NAME, is_accepted_manager
 
 _BLOCK_ORDER = ("nodes", "users", "roles", "teams", "enforcements", "aliases")
 _RESOURCE_BY_BLOCK = {
@@ -452,7 +452,7 @@ def _change_for_desired_with_live(
 ) -> Change:
     live_manager = live_obj.manager
     if live_manager is not None:
-        if live_manager != MANAGER_NAME:
+        if not is_accepted_manager(live_manager):
             return Change(
                 kind=ChangeKind.CONFLICT,
                 uid_ref=desired_obj.uid_ref,

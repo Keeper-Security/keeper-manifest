@@ -11,7 +11,13 @@ from typing import Any, Protocol
 from keeper_manifest.core.errors import CollisionError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
 from keeper_manifest.core.interfaces import LiveRecord
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_FIELD_LABEL, MARKER_VERSION
+from keeper_manifest.core.metadata import (
+    ACCEPTED_MANAGER_NAMES,
+    MANAGER_NAME,
+    MARKER_FIELD_LABEL,
+    MARKER_VERSION,
+    is_accepted_manager,
+)
 from keeper_manifest.core.models import Manifest
 from keeper_manifest.core.normalize import normalize_rbi_repeatable_connection_list
 
@@ -746,7 +752,7 @@ def _trust_missing_rotation_settings_readback(
     marker_d = marker or {}
     return (
         bool(uid_ref)
-        and marker_d.get("manager") == MANAGER_NAME
+        and is_accepted_manager(marker_d.get("manager"))
         and marker_d.get("uid_ref") == uid_ref
         and marker_d.get("resource_type") in (None, "pamUser")
     )
@@ -1202,7 +1208,7 @@ def _classify_foreign_marker_conflict(
     marker: Mapping[str, Any],
 ) -> Change | None:
     manager = marker.get("manager")
-    if marker and manager and manager != MANAGER_NAME:
+    if marker and manager and not is_accepted_manager(manager):
         return Change(
             kind=ChangeKind.CONFLICT,
             uid_ref=uid_ref or None,
@@ -1509,7 +1515,7 @@ def _classify_orphans(
         if live.keeper_uid in matched:
             continue
         marker = live.marker or {}
-        if marker.get("manager") not in {MANAGER_NAME, "keeper-manifest"}:
+        if marker.get("manager") not in ACCEPTED_MANAGER_NAMES:
             continue
         if manifest_name and (
             not isinstance(marker.get("manifest"), str)

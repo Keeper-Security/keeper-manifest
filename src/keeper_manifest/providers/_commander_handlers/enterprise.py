@@ -90,50 +90,16 @@ def _ensure_enterprise_snapshot_for_role_enforcement(
     resource_type: str = "enterprise_role",
 ) -> None:
     """Hydrate ``params.enterprise`` before Commander role-enforcement writes."""
+    from keeper_manifest.providers._commander.enterprise import (
+        _ensure_enterprise_snapshot_for_role_enforcement_impl,
+    )
 
-    if not hasattr(params, "enterprise"):
-        return
-    if isinstance(getattr(params, "enterprise", None), dict):
-        return
-    try:
-        _api_role_enforcement_qe = keeper_api_module()
-    except CapabilityError as exc:
-        raise CapabilityError.from_command(
-            family="keeper-enterprise.v1",
-            command="enterprise-role",
-            exc=exc,
-            reason=f"role enforcement apply requires keepercommander API: {exc}",
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action="pip install 'keepercommander>=18.0.0,<19'",
-        ) from exc
-    try:
-        _api_role_enforcement_qe.query_enterprise(params)
-    except Exception as exc:
-        raise CapabilityError.from_command(
-            family="keeper-enterprise.v1",
-            command="enterprise-role",
-            exc=exc,
-            reason=(
-                "role enforcement apply requires Commander enterprise snapshot: "
-                f"query_enterprise failed: {type(exc).__name__}: {exc}"
-            ),
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action=("ensure the Commander login is an enterprise administrator and retry"),
-        ) from exc
-    if not isinstance(getattr(params, "enterprise", None), dict):
-        raise CapabilityError.from_command(
-            family="keeper-enterprise.v1",
-            command="enterprise-role",
-            reason=(
-                "role enforcement apply requires Commander enterprise snapshot "
-                "(params.enterprise unset after api.query_enterprise)"
-            ),
-            uid_ref=uid_ref,
-            resource_type=resource_type,
-            next_action=("ensure the Commander login is an enterprise administrator and retry"),
-        )
+    _ensure_enterprise_snapshot_for_role_enforcement_impl(
+        params,
+        api_getter=keeper_api_module,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+    )
 
 
 GetKeeperParams = Callable[[], Any]
@@ -772,43 +738,16 @@ class EnterpriseHandler(EnterpriseMutationMixin):
 
         resolved_team_uid = str(change.keeper_uid or "").strip()
         if is_team_create:
-            if isinstance(create_result, str) and create_result.strip():
-                resolved_team_uid = create_result.strip()
-            params_after = used_params_holder[0] if used_params_holder else None
-            ent_after = getattr(params_after, "enterprise", None) if params_after is not None else None
-            if isinstance(ent_after, Mapping) and isinstance(ent_after.get("teams"), list):
-                matched_teams = [
-                    row
-                    for row in ent_after["teams"]
-                    if isinstance(row, Mapping)
-                    and (
-                        (resolved_team_uid and str(row.get("team_uid")) == resolved_team_uid)
-                        or str(row.get("name") or "").strip().casefold() == team_name.casefold()
-                    )
-                ]
-                if not matched_teams:
-                    err_hint = captured_stderr.strip() or "Commander returned without creating the team"
-                    raise CapabilityError.from_command(
-                        family=rt,
-                        command="enterprise-team",
-                        reason=(
-                            f"Enterprise team create for {team_name!r} did not materialize in "
-                            f"enterprise teams: {err_hint}"
-                        ),
-                        uid_ref=change.uid_ref or "",
-                        next_action="inspect Commander stderr/node name and retry",
-                    )
-                resolved_team_uid = str(matched_teams[0].get("team_uid") or resolved_team_uid)
-            elif captured_stderr.strip() and any(
-                tok in captured_stderr.lower() for tok in ("error", "failed", "cannot", "not found")
-            ):
-                raise CapabilityError.from_command(
-                    family=rt,
-                    command="enterprise-team",
-                    reason=f"Enterprise team create failed for {team_name!r}: {captured_stderr.strip()}",
-                    uid_ref=change.uid_ref or "",
-                    next_action="inspect Commander stderr and retry",
-                )
+            from keeper_manifest.providers._commander.enterprise import _verify_created_team_uid
+
+            resolved_team_uid = _verify_created_team_uid(
+                change=change,
+                team_name=team_name,
+                rt=rt,
+                create_result=create_result,
+                params_after=used_params_holder[0] if used_params_holder else None,
+                captured_stderr=captured_stderr,
+            )
             if resolved_team_uid and change.uid_ref:
                 ctx.created_team_uids[str(change.uid_ref)] = resolved_team_uid
 
@@ -1648,107 +1587,13 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         ctx: _EnterpriseApplyCtx,
         outcomes: list[ApplyOutcome],
     ) -> None:
-        """Persist managed enterprise node/role/team/user ownership in admin-vault sidecar."""
-        from keeper_manifest.core.metadata import encode_marker
         from keeper_manifest.providers._commander.enterprise import (
-            _load_enterprise_ownership_index,
-            _save_enterprise_ownership_index,
+            _sync_enterprise_ownership_sidecar_index,
         )
 
-        mutated = [
-            c
-            for c in plan.ordered()
-            if c.kind in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE)
-            and c.resource_type in ("enterprise_node", "enterprise_role", "enterprise_team", "enterprise_user")
-            and not ((c.after or {}).get("external") or (c.uid_ref or "") in (ctx.external_node_uids | ctx.external_role_uids))
-        ]
-        if not mutated:
-            return
-        try:
-            params = ctx.active_params()
-        except Exception:  # noqa: BLE001
-            return
-        manifest_name = plan.manifest_name or "keeper-enterprise"
-        managed = _load_enterprise_ownership_index(params, manifest_name)
-        enterprise = getattr(params, "enterprise", None)
-        if not isinstance(enterprise, Mapping):
-            enterprise = {}
-
-        rt_to_block = {
-            "enterprise_node": ("nodes", "node_id"),
-            "enterprise_role": ("roles", "role_id"),
-            "enterprise_team": ("teams", "team_uid"),
-            "enterprise_user": ("users", "enterprise_user_id"),
-        }
-        outcome_uids = {o.uid_ref: o.keeper_uid for o in outcomes if o.uid_ref and o.keeper_uid}
-
-        for change in mutated:
-            block, id_field = rt_to_block[change.resource_type]
-            block_map = managed.setdefault(block, {})
-            if change.kind is ChangeKind.DELETE:
-                target_id = str(change.keeper_uid or "").strip()
-                target_name = str(
-                    (change.before or {}).get("name")
-                    or (change.before or {}).get("email")
-                    or change.title
-                    or ""
-                ).strip().casefold()
-                for k in list(block_map):
-                    entry = block_map[k]
-                    if (
-                        (target_id and (k == target_id or str(entry.get("keeper_uid") or "") == target_id))
-                        or (
-                            target_name
-                            and str(entry.get("name") or entry.get("email") or "").strip().casefold()
-                            == target_name
-                        )
-                    ):
-                        block_map.pop(k, None)
-                continue
-
-            display_name = str(
-                (change.after or {}).get("name")
-                or (change.after or {}).get("email")
-                or ctx.node_uid_to_name.get(_strip_node_ref(str(change.uid_ref or "")), "")
-                or (change.before or {}).get("name")
-                or change.title
-                or ""
-            ).strip()
-            kuid = str(
-                change.keeper_uid
-                or outcome_uids.get(change.uid_ref or "", "")
-                or ctx.created_team_uids.get(str(change.uid_ref or ""), "")
-                or ""
-            ).strip()
-            if not kuid and display_name:
-                for row in enterprise.get(block) or []:
-                    if not isinstance(row, Mapping):
-                        continue
-                    row_label = str(
-                        row.get("username")
-                        if block == "users"
-                        else (row.get("data") or {}).get("displayname") or row.get("name") or ""
-                    ).strip()
-                    if row_label.casefold() == display_name.casefold() and row.get(id_field) is not None:
-                        kuid = str(row[id_field])
-                        break
-            entry_key = kuid or str(change.uid_ref or display_name)
-            if not entry_key:
-                continue
-            marker = encode_marker(
-                uid_ref=str(change.uid_ref or entry_key),
-                manifest=manifest_name,
-                resource_type=change.resource_type,
-                last_applied_at="",
-            )
-            block_map[entry_key] = {
-                "uid_ref": str(change.uid_ref or entry_key),
-                "keeper_uid": kuid,
-                "name": display_name,
-                "marker": marker,
-            }
-
-        _save_enterprise_ownership_index(params, manifest_name, managed)
+        _sync_enterprise_ownership_sidecar_index(
+            plan, ctx, outcomes, strip_node_ref=_strip_node_ref
+        )
 
     def discover_governance_transfer(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
         """Commander readback for governance_transfer not yet available."""
@@ -2083,54 +1928,11 @@ class EnterpriseHandler(EnterpriseMutationMixin):
         return outcomes
 
     def discover_device_approval(self, manifest_source: Any) -> dict[str, Any]:  # noqa: ARG002
-        """Return live pending device-approval state for the enterprise.
+        """Return live pending device-approval state for the enterprise."""
+        from keeper_manifest.providers._commander.enterprise import _discover_device_approval_state
 
-        Reads ``params.enterprise['devices_request_for_admin_approval']``
-        (populated after :func:`api.query_enterprise`) and merges pending
-        Commander 18.1.9 Notification Center ``device_approval`` items (KA-7597)
-        when available.
-        """
         try:
-            params = self._get_keeper_params()
-            _api = keeper_api_module()
-
-            _api.query_enterprise(params)
-            enterprise = getattr(params, "enterprise", {}) or {}
-            pending: list[dict[str, Any]] = (
-                enterprise.get("devices_request_for_admin_approval") or []
-            )
-            users: list[dict[str, Any]] = enterprise.get("users") or []
-            uid_by_id: dict[int, str] = {
-                int(u.get("enterprise_user_id") or 0): str(
-                    u.get("username") or u.get("email") or ""
-                )
-                for u in users
-                if u.get("enterprise_user_id")
-            }
-            live: dict[str, Any] = {}
-            for row in pending:
-                enterprise_user_id = int(row.get("enterprise_user_id") or 0)
-                email = uid_by_id.get(enterprise_user_id, "")
-                if email:
-                    live[f"pending.{email}"] = {"approved": False, "email": email}
-            try:
-                from keeper_manifest.providers._commander_mixins.device_approval import (
-                    discover_notification_center_approvals,
-                )
-
-                for nc_row in discover_notification_center_approvals(
-                    params, notification_type="device_approval"
-                ):
-                    nc_uid = str(nc_row.get("uid") or "").strip()
-                    if nc_uid:
-                        live[f"notification.{nc_uid}"] = {
-                            "approved": False,
-                            "notification_uid": nc_uid,
-                            "summary": nc_row.get("summary", ""),
-                        }
-            except Exception:  # noqa: BLE001
-                pass
-            return live
+            return _discover_device_approval_state(self._get_keeper_params(), keeper_api_module())
         except Exception as exc:  # noqa: BLE001
             raise CapabilityError.from_command(
                 family="msp-target-admin-bootstrap.v1",

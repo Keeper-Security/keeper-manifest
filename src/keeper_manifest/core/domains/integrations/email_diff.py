@@ -8,7 +8,7 @@ from typing import Any
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.diff_helpers import _field_delta, _normalise_value
 from keeper_manifest.core.domains.integrations.models_email import OutboundEmailManifestV1
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION
+from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
 
 _DELETE_SKIP_REASON = "unmanaged email config; pass allow_delete=True to remove"
 
@@ -157,7 +157,7 @@ def _owned_email_payload(
     marker_manifest = marker.get("manifest") if isinstance(marker, Mapping) else None
     return (
         isinstance(marker, Mapping)
-        and marker.get("manager") == MANAGER_NAME
+        and is_accepted_manager(marker.get("manager"))
         and marker.get("version") == MARKER_VERSION
         and isinstance(marker_manifest, str)
         and bool(marker_manifest.strip())

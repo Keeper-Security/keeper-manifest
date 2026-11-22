@@ -21,7 +21,13 @@ from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
-from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, encode_marker
+from keeper_manifest.core.metadata import (
+    ACCEPTED_MANAGER_NAMES,
+    MANAGER_NAME,
+    MARKER_VERSION,
+    encode_marker,
+    is_accepted_manager,
+)
 from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.provider_helpers import (
@@ -760,7 +766,7 @@ class SharingHandler:
             and row.keeper_uid == target
             and row.resource_type == change.resource_type
             and row.folder_uid == self._get_folder_uid()
-            and marker.get("manager") == MANAGER_NAME
+            and is_accepted_manager(marker.get("manager"))
             and marker.get("version") == MARKER_VERSION
             and marker.get("resource_type") == change.resource_type
             and marker.get("manifest") == manifest
@@ -1115,14 +1121,14 @@ class SharingHandler:
         folder_getter = getattr(self, "_get_folder_uid", None)
         expected_folder = folder_getter() if callable(folder_getter) else None
         if session is not None:
-            if marker.get("manager") != MANAGER_NAME or marker.get("version") != MARKER_VERSION:
+            if not is_accepted_manager(marker.get("manager")) or marker.get("version") != MARKER_VERSION:
                 return False
             if expected_manifest and marker.get("manifest") != expected_manifest:
                 return False
             if expected_folder and sidecar.folder_uid != expected_folder:
                 return False
             return True
-        if "manager" in marker and marker.get("manager") != MANAGER_NAME:
+        if "manager" in marker and not is_accepted_manager(marker.get("manager")):
             return False
         if "version" in marker and marker.get("version") != MARKER_VERSION:
             return False
@@ -1513,7 +1519,7 @@ class SharingHandler:
                 if r.resource_type == "sharing_shared_folder"
                 and (not expected_folder or r.folder_uid == expected_folder)
                 and isinstance(r.marker, Mapping)
-                and r.marker.get("manager") == MANAGER_NAME
+                and is_accepted_manager(r.marker.get("manager"))
                 and r.marker.get("version") == MARKER_VERSION
                 and r.marker.get("resource_type") == "sharing_shared_folder"
                 and isinstance(r.marker.get("manifest"), str)
@@ -1561,7 +1567,7 @@ class SharingHandler:
         raw_manifest = marker.get("manifest")
         raw_uid_ref = marker.get("uid_ref")
         if (
-            marker.get("manager") != MANAGER_NAME
+            not is_accepted_manager(marker.get("manager"))
             or marker.get("version") != MARKER_VERSION
             or marker.get("resource_type") != change.resource_type
             or not isinstance(raw_uid_ref, str)
@@ -1835,9 +1841,29 @@ class SharingHandler:
                 )
             )
             if change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
+                # Sync folders best-effort before live folder readback so newly created folders are visible.
+                try:
+                    params = self._get_keeper_params()
+                    api_mod = keeper_api_module()
+                    if hasattr(api_mod, "sync_down"):
+                        api_mod.sync_down(params)
+                except Exception:  # noqa: BLE001
+                    pass
                 # Prove the real folder, not merely the sidecar describing one.
                 remote = _load_json(
                     self._run_cmd(["get", uid, "--format", "json"]), command="get --format json"
+                )
+                expected_path = str((change.after or {}).get("path") or "").strip("/")
+                remote_path = str(
+                    (remote.get("path") or remote.get("name") or "")
+                    if isinstance(remote, dict)
+                    else ""
+                ).strip("/")
+                remote_leaf = remote_path.rsplit("/", 1)[-1] if remote_path else ""
+                expected_leaf = expected_path.rsplit("/", 1)[-1] if expected_path else ""
+                path_matches = bool(
+                    remote_path == expected_path
+                    or (remote_path and expected_leaf and remote_path == expected_leaf and not remote.get("path"))
                 )
                 desired = bool(
                     desired
@@ -1849,8 +1875,7 @@ class SharingHandler:
                         or ""
                     )
                     == uid
-                    and (remote.get("path") or remote.get("name"))
-                    == (change.after or {}).get("path")
+                    and path_matches
                 )
                 if change.resource_type == "sharing_shared_folder":
                     after_map = change.after or {}
@@ -2548,7 +2573,7 @@ class SharingHandler:
                     if not (
                         retained_manifests
                         and isinstance(row.marker, Mapping)
-                        and row.marker.get("manager") == MANAGER_NAME
+                        and is_accepted_manager(row.marker.get("manager"))
                         and row.marker.get("version") == MARKER_VERSION
                         and isinstance(row.marker.get("manifest"), str)
                         and bool(row.marker["manifest"].strip())
@@ -2585,7 +2610,7 @@ class SharingHandler:
                     rows.sort(
                         key=lambda r: (
                             0
-                            if (r.marker or {}).get("manager") == MANAGER_NAME
+                            if is_accepted_manager((r.marker or {}).get("manager"))
                             and (r.marker or {}).get("manifest") == expected_manifest
                             else 1
                         )
@@ -2596,7 +2621,7 @@ class SharingHandler:
                         rows.sort(
                             key=lambda r: (
                                 0
-                                if (r.marker or {}).get("manager") == MANAGER_NAME
+                                if is_accepted_manager((r.marker or {}).get("manager"))
                                 and (r.marker or {}).get("manifest") == expected_manifest
                                 else 1
                             )
@@ -2626,7 +2651,7 @@ class SharingHandler:
             row_marker = row.marker or {}
             if session_bound:
                 if (
-                    row_marker.get("manager") != MANAGER_NAME
+                    not is_accepted_manager(row_marker.get("manager"))
                     or row_marker.get("version") != MARKER_VERSION
                     or row_marker.get("resource_type") != "sharing_share_folder"
                     or row_marker.get("manifest") != expected_manifest
@@ -2634,7 +2659,7 @@ class SharingHandler:
                 ):
                     continue
             else:
-                if "manager" in row_marker and row_marker.get("manager") != MANAGER_NAME:
+                if "manager" in row_marker and not is_accepted_manager(row_marker.get("manager")):
                     continue
                 if "version" in row_marker and row_marker.get("version") != MARKER_VERSION:
                     continue
@@ -2668,7 +2693,7 @@ class SharingHandler:
                 continue
             marker = row.marker or {}
             manager_ok = (
-                marker.get("manager") == MANAGER_NAME
+                is_accepted_manager(marker.get("manager"))
                 if (session_bound or "manager" in marker)
                 else True
             )
@@ -3059,11 +3084,7 @@ class SharingHandler:
                 uid_ref=uid_ref,
             )
         marker = matches[0].marker or {}
-        if marker.get("manager") not in (
-            None,
-            "keeper-pam-declarative",
-            "keeper-manifest",
-        ) or marker.get("version") not in (None, "1"):
+        if marker.get("manager") is not None and marker.get("manager") not in ACCEPTED_MANAGER_NAMES or marker.get("version") not in (None, "1"):
             raise CapabilityError(
                 reason="record reference ownership/version cannot be verified", uid_ref=uid_ref
             )

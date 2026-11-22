@@ -77,6 +77,7 @@ class MockProvider(MockEnterpriseMspMixin, MockDiscoveryMixin, MockFamilyApplyMi
         """
         from keeper_manifest.core.metadata import (  # noqa: PLC0415
             MANAGER_NAME,
+            is_accepted_manager,
             MARKER_FIELD_LABEL,
             serialize_marker,
             utc_timestamp,
@@ -85,7 +86,7 @@ class MockProvider(MockEnterpriseMspMixin, MockDiscoveryMixin, MockFamilyApplyMi
         updated: dict[str, LiveRecord] = {}
         for key, live in self._records.items():
             marker = dict(live.marker or {})
-            if marker.get("manager") != MANAGER_NAME:
+            if not is_accepted_manager(marker.get("manager")):
                 updated[key] = live
                 continue
             merged_marker = {

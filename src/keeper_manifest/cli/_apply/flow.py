@@ -143,6 +143,13 @@ def run_apply_command_body(
             tempfile.TemporaryDirectory(prefix=".km-apply-") as directory,
         ):
             raw, document, locks, inputs, digest = _capture_apply_source(runtime, paths)
+            if getattr(options, "reconcile_journal", False):
+                reconciled = RunJournal.reconcile_file(canonical, clear_stale=True)
+                if reconciled.get("reconciled"):
+                    click.echo(
+                        f"reconciled {reconciled['reconciled']} unresolved journal operation(s).",
+                        err=True,
+                    )
             journal = RunJournal.open(canonical, digest, source_inputs=inputs)
             if journal.unresolved and not (
                 document.get("schema") == "gateway-ha.v1" and ctx.obj.get("provider") == "commander"

@@ -14,7 +14,7 @@ from rich.table import Table
 from keeper_manifest.cli._provider_warnings import warn_if_mock_provider_skips_discovery
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.manifest import dump_manifest, load_manifest_string
-from keeper_manifest.core.metadata import MANAGER_NAME, decode_marker
+from keeper_manifest.core.metadata import MANAGER_NAME, decode_marker, is_accepted_manager
 from keeper_manifest.core.normalize import canonicalize, from_pam_import_json
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
@@ -33,7 +33,7 @@ _DEFAULT_MAX_DISCOVER_JSON_DEPTH = 64
 def _is_keeper_manifest_managed_row(row: dict[str, Any]) -> bool:
     raw = _extract_marker_field(row)
     marker = decode_marker(raw if isinstance(raw, str) else None)
-    return bool(marker) and bool(marker) and marker.get("manager") == MANAGER_NAME  # type: ignore[union-attr]
+    return bool(marker) and is_accepted_manager(marker.get("manager"))  # type: ignore[union-attr]
 
 
 def _strip_custom_fields(obj: Any) -> Any:

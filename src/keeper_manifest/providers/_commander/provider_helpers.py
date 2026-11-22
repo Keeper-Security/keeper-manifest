@@ -866,6 +866,7 @@ def _pilot_row(owner: Any, change: Any, outcomes: list, *, dry_run: bool, observ
                 before(change)
             operation = session.begin(change)
         count = len(outcomes)
+        completed = False
         try:
             if bootstrap is not None and bootstrap[0] == change.uid_ref and callable(before):
                 before(change)
@@ -881,13 +882,38 @@ def _pilot_row(owner: Any, change: Any, outcomes: list, *, dry_run: bool, observ
             )
             evidence = observer(change, result)
             if not evidence.ownership_matches or not evidence.desired_state_matches:
+                diff_detail = (
+                    evidence.outcome.details.get("readback_diff")
+                    if isinstance(getattr(evidence.outcome, "details", None), dict)
+                    else None
+                )
+                mismatch_parts: list[str] = []
+                if not evidence.ownership_matches:
+                    mismatch_parts.append("ownership_matches=False")
+                if not evidence.desired_state_matches:
+                    mismatch_parts.append("desired_state_matches=False")
+                if diff_detail:
+                    mismatch_parts.append(f"diff={diff_detail}")
+                detail_suffix = f" ({', '.join(mismatch_parts)})" if mismatch_parts else ""
                 raise CapabilityError(
-                    reason="row readback does not prove complete owned desired state; manual reconciliation required"
+                    reason=(
+                        "row readback does not prove complete owned desired state; "
+                        f"manual reconciliation required{detail_suffix}"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    context={"readback_diff": diff_detail} if diff_detail else None,
+                    next_action=(
+                        "run `keeper-manifest state reconcile <manifest>` or "
+                        "`keeper-manifest apply --reconcile-journal <manifest>` after inspecting live state"
+                    ),
                 )
             session.complete(operation, evidence.outcome, evidence)
+            completed = True
             outcomes[-1] = evidence.outcome
         except BaseException:
-            session.journal.record_uncertain(operation, reason="interrupted logical row")
+            if not completed:
+                session.journal.record_uncertain(operation, reason="interrupted logical row")
             raise
 
     return boundary()

@@ -24,9 +24,16 @@ import datetime as _dt
 import json
 from typing import Any
 
-MANAGER_NAME = "keeper-pam-declarative"
+MANAGER_NAME = "keeper-manifest"
+LEGACY_MANAGER_NAME = "keeper-pam-declarative"
+ACCEPTED_MANAGER_NAMES: frozenset[str] = frozenset({MANAGER_NAME, LEGACY_MANAGER_NAME})
 MARKER_VERSION = "1"
 MARKER_FIELD_LABEL = "keeper_declarative_manager"
+
+
+def is_accepted_manager(manager: Any) -> bool:
+    """Return True for current ('keeper-manifest') or legacy ('keeper-pam-declarative') manager IDs."""
+    return isinstance(manager, str) and manager in ACCEPTED_MANAGER_NAMES
 
 
 def encode_marker(
@@ -70,7 +77,7 @@ def decode_marker(raw: str | dict[str, Any] | None) -> dict[str, Any] | None:
             return None
     if not isinstance(data, dict):
         return None
-    if data.get("manager") != MANAGER_NAME:
+    if not is_accepted_manager(data.get("manager")):
         return data  # still return so diff can flag as foreign-managed
     return data
 
@@ -92,11 +99,14 @@ _utc_now = utc_timestamp
 
 
 __all__ = [
+    "ACCEPTED_MANAGER_NAMES",
+    "LEGACY_MANAGER_NAME",
     "MANAGER_NAME",
     "MARKER_FIELD_LABEL",
     "MARKER_VERSION",
     "decode_marker",
     "encode_marker",
+    "is_accepted_manager",
     "serialize_marker",
     "utc_timestamp",
 ]

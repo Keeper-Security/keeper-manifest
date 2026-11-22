@@ -621,14 +621,26 @@ class VaultHandler:
     def _observe_journal_row(self, change: Any, result: Any) -> Any:
         if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
             return self._observe_journal_shared_folder(change, result)
+        # Best-effort targeted vault sync before readback so fresh writes
+        # (especially record-update notes/fields) are visible to discovery.
+        try:
+            params = self._get_keeper_params()
+            api = keeper_api_module()
+            if hasattr(api, "sync_down") and hasattr(params, "record_cache"):
+                api.sync_down(params)
+        except Exception:  # noqa: BLE001
+            pass
         rows = self.discover_marker_records()
         session = _pilot_session(self)
         uid = result.keeper_uid or change.keeper_uid or ""
         matches = [r for r in rows if r.keeper_uid == uid]
         prior = getattr(self, "_journal_prior", None)
+        readback_diff: dict[str, Any] = {}
         if change.kind is ChangeKind.DELETE:
             owned = bool(prior and prior.keeper_uid == uid)
             desired = not matches
+            if not desired:
+                readback_diff["still_present"] = uid
         else:
             row = matches[0] if len(matches) == 1 else None
             owned = bool(
@@ -640,22 +652,123 @@ class VaultHandler:
             )
             from keeper_manifest.core.diff import _compute_diff_fields_for_resource
 
-            payload = dict(change.after or {})
-            desired = bool(
-                row
-                and row.title == payload.get("title", row.title)
-                and row.resource_type == payload.get("type", change.resource_type)
-                and not _compute_diff_fields_for_resource(
+            raw_after = dict(change.after or {})
+            # On partial UPDATE changes (e.g. login/generalNote notes update),
+            # change.after contains only mutated keys; merge onto live payload
+            # (or canonical manifest source) so unchanged fields do not cause
+            # spurious readback diffs against _compute_diff_fields_for_resource.
+            if change.kind is ChangeKind.UPDATE and row is not None:
+                payload = {**dict(row.payload or {}), **raw_after}
+            else:
+                payload = raw_after
+
+            def _norm_vault_readback(data: Mapping[str, Any]) -> dict[str, Any]:
+                out: dict[str, Any] = {}
+                for k, v in data.items():
+                    if k in {"uid_ref", "keeper_uid", "marker", "generate", "folder_uid", "type"}:
+                        continue
+                    if k == "password" and isinstance(v, Mapping) and v.get("generate"):
+                        continue
+                    if k == "port" and isinstance(v, int):
+                        out[k] = str(v)
+                    elif k == "host" and isinstance(v, Mapping):
+                        norm_host = dict(v)
+                        if "port" in norm_host and isinstance(norm_host["port"], int):
+                            norm_host["port"] = str(norm_host["port"])
+                        out[k] = norm_host
+                    elif k == "fields" and isinstance(v, list):
+                        norm_fields: list[Any] = []
+                        for f in v:
+                            if not isinstance(f, Mapping):
+                                norm_fields.append(f)
+                                continue
+                            fcopy = dict(f)
+                            if fcopy.get("type") == "password" and (
+                                fcopy.get("generate") is True
+                                or (
+                                    isinstance(fcopy.get("value"), list)
+                                    and len(fcopy["value"]) == 1
+                                    and isinstance(fcopy["value"][0], Mapping)
+                                    and fcopy["value"][0].get("generate")
+                                )
+                            ):
+                                continue
+                            if fcopy.get("type") == "host" and isinstance(fcopy.get("value"), list):
+                                new_vals = []
+                                for hv in fcopy["value"]:
+                                    if isinstance(hv, Mapping):
+                                        hc = dict(hv)
+                                        if "port" in hc and isinstance(hc["port"], int):
+                                            hc["port"] = str(hc["port"])
+                                        new_vals.append(hc)
+                                    else:
+                                        new_vals.append(hv)
+                                fcopy["value"] = new_vals
+                            norm_fields.append(fcopy)
+                        out[k] = norm_fields
+                    else:
+                        out[k] = v
+                return out
+
+            diff_fields: list[str] = []
+            if row is not None:
+                from dataclasses import replace as _dc_replace
+
+                norm_live = _dc_replace(row, payload=_norm_vault_readback(row.payload or {}))
+                norm_desired = _norm_vault_readback(payload)
+                diff_fields = _compute_diff_fields_for_resource(
                     resource_type=change.resource_type,
-                    live=row,
-                    payload=payload,
+                    live=norm_live,
+                    payload=norm_desired,
                     vault_login_diff=True,
                     uid_ref=change.uid_ref or "",
                 )
-            )
+                # For typed vault records like databaseCredentials where Commander
+                # materializes host/login/password inside typed fields[] vs top-level keys,
+                # verify every explicitly desired non-secret key is satisfied.
+                if diff_fields and change.resource_type not in {"login", "pamUser", "pamMachine", "pamDatabase", "pamDirectory", "pamRemoteBrowser"}:
+                    live_flat = dict(norm_live.payload)
+                    for f in norm_live.payload.get("fields") or []:
+                        if isinstance(f, Mapping) and f.get("type") and isinstance(f.get("value"), list) and f["value"]:
+                            ftype = str(f["type"])
+                            fval = f["value"][0]
+                            live_flat.setdefault(ftype, fval)
+                            if ftype == "host" and isinstance(fval, Mapping):
+                                if fval.get("hostName"):
+                                    live_flat.setdefault("hostname", str(fval["hostName"]))
+                                if fval.get("port") is not None:
+                                    live_flat.setdefault("port", str(fval["port"]))
+                    remaining: list[str] = []
+                    for df in diff_fields:
+                        if df == "fields":
+                            continue
+                        des_v = norm_desired.get(df)
+                        if des_v is None or des_v == [] or des_v == {}:
+                            continue
+                        if df in {"password", "secret", "passphrase"}:
+                            continue
+                        live_v = live_flat.get(df)
+                        if str(live_v) != str(des_v):
+                            remaining.append(df)
+                    diff_fields = remaining
+
+            title_ok = bool(row and row.title == payload.get("title", row.title))
+            type_ok = bool(row and row.resource_type == payload.get("type", change.resource_type))
+            desired = bool(row and title_ok and type_ok and not diff_fields)
+            if not desired or not owned:
+                readback_diff = {
+                    "owned": owned,
+                    "row_found": row is not None,
+                    "title_ok": title_ok,
+                    "type_ok": type_ok,
+                    "diff_fields": diff_fields,
+                }
         from dataclasses import replace
 
-        result = replace(result, keeper_uid=uid)
+        details = dict(result.details) if isinstance(result.details, Mapping) else {}
+        if readback_diff:
+            details["readback_diff"] = readback_diff
+        result = replace(result, keeper_uid=uid, details=details)
         return _pilot_observation(session, change, result, rows, owned=owned, desired=desired)
 
     def _journal_shared_folder_authority(self, *, absent_owned_uid: str = "") -> tuple[Any, Any]:

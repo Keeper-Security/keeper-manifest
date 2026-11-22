@@ -48,6 +48,7 @@ def register_commands(main: click.Group) -> dict[str, Any]:
     from keeper_manifest.cli.cmd_shim_info import shim_info_cmd
     from keeper_manifest.cli.cmd_snapshot import snapshot_cmd
     from keeper_manifest.cli.cmd_staleness import staleness_report_cmd
+    from keeper_manifest.cli.cmd_state import state_group
     from keeper_manifest.cli.cmd_validate import validate
     from keeper_manifest.cli.cmd_verify import verify_cmd
     from keeper_manifest.cli.discover import discover_cmd
@@ -93,6 +94,7 @@ def register_commands(main: click.Group) -> dict[str, Any]:
     main.add_command(diff)  # type: ignore[has-type]
     main.add_command(import_)  # type: ignore[has-type]
     main.add_command(apply)  # type: ignore[has-type]
+    main.add_command(state_group, name="state")
 
     return {
         "precommit_group": precommit_group,
