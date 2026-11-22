@@ -1,7 +1,8 @@
 //! Live Keeper provider (`KprProvider`) backed directly by `keeper-sdk` (`CacheMode::Memory`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::{fs, io};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -2189,6 +2190,7 @@ impl KprProvider {
             doc,
             &filtered_plan,
             dry_run,
+            Some(workdir),
         )
         .await?
         {
@@ -4365,18 +4367,142 @@ async fn reconcile_vault_record_types(
     Ok(outcomes)
 }
 
-fn resolve_attachment_path(raw_path: &str, workdir: Option<&Path>) -> Option<PathBuf> {
-    let p = Path::new(raw_path.trim());
-    if p.is_absolute() {
-        return p.is_file().then(|| p.to_path_buf());
+pub(crate) fn resolve_attachment_path(
+    raw_path: &str,
+    workdir: Option<&Path>,
+) -> Result<PathBuf, KmError> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(KmError::manifest(
+            "source_path must be a non-empty relative path beneath the manifest directory",
+        ));
     }
-    if let Some(wd) = workdir {
-        let joined = wd.join(p);
-        if joined.is_file() {
-            return Some(joined);
+    let Some(base_dir) = workdir else {
+        return Err(KmError::manifest(format!(
+            "source_path '{}' requires an explicit manifest directory (unanchored resolution is prohibited)",
+            redact_str(trimmed)
+        )));
+    };
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return Err(KmError::manifest(format!(
+            "source_path '{}' must be relative to the manifest directory; absolute paths are rejected",
+            redact_str(trimmed)
+        )));
+    }
+
+    let mut normal_parts = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => normal_parts.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(KmError::manifest(format!(
+                    "source_path '{}' must stay within the manifest directory ('..' and root prefixes are rejected)",
+                    redact_str(trimmed)
+                )));
+            }
         }
     }
-    p.is_file().then(|| p.to_path_buf())
+    if normal_parts.is_empty() {
+        return Err(KmError::manifest(format!(
+            "source_path '{}' must point to a regular file beneath the manifest directory",
+            redact_str(trimmed)
+        )));
+    }
+
+    let canon_base = fs::canonicalize(base_dir).map_err(|e| {
+        KmError::capability(
+            format!(
+                "manifest directory '{}' is not accessible: {}",
+                redact_str(&base_dir.display().to_string()),
+                redact_str(&e.to_string())
+            ),
+            Some("ensure the manifest resides in an existing local directory".to_string()),
+        )
+    })?;
+    let base_meta = fs::metadata(&canon_base).map_err(|e| {
+        KmError::capability(
+            format!(
+                "manifest directory '{}' metadata error: {}",
+                redact_str(&base_dir.display().to_string()),
+                redact_str(&e.to_string())
+            ),
+            None,
+        )
+    })?;
+    if !base_meta.is_dir() {
+        return Err(KmError::manifest(format!(
+            "manifest base path '{}' is not a directory",
+            redact_str(&base_dir.display().to_string())
+        )));
+    }
+
+    let mut cur = canon_base.clone();
+    for (idx, seg) in normal_parts.iter().enumerate() {
+        cur.push(seg);
+        let meta = fs::symlink_metadata(&cur).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                KmError::capability(
+                    format!(
+                        "local source_path '{}' does not exist beneath manifest directory",
+                        redact_str(trimmed)
+                    ),
+                    Some(
+                        "ensure source_path points to an existing regular file beneath the manifest directory"
+                            .to_string(),
+                    ),
+                )
+            } else {
+                KmError::capability(
+                    format!(
+                        "local source_path '{}' could not be inspected: {}",
+                        redact_str(trimmed),
+                        redact_str(&e.to_string())
+                    ),
+                    None,
+                )
+            }
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(KmError::manifest(format!(
+                "source_path '{}' resolves through a symlink, which is rejected",
+                redact_str(trimmed)
+            )));
+        }
+        let is_last = idx + 1 == normal_parts.len();
+        if is_last {
+            if !meta.file_type().is_file() {
+                return Err(KmError::manifest(format!(
+                    "source_path '{}' must reference a regular file",
+                    redact_str(trimmed)
+                )));
+            }
+        } else if !meta.file_type().is_dir() {
+            return Err(KmError::manifest(format!(
+                "source_path '{}' traverses non-directory intermediate component",
+                redact_str(trimmed)
+            )));
+        }
+    }
+
+    let canon_target = fs::canonicalize(&cur).map_err(|e| {
+        KmError::capability(
+            format!(
+                "source_path '{}' canonicalization failed: {}",
+                redact_str(trimmed),
+                redact_str(&e.to_string())
+            ),
+            None,
+        )
+    })?;
+    if !canon_target.starts_with(&canon_base) || canon_target == canon_base {
+        return Err(KmError::manifest(format!(
+            "source_path '{}' escapes the manifest directory",
+            redact_str(trimmed)
+        )));
+    }
+    Ok(canon_target)
 }
 
 async fn reconcile_vault_attachments(
@@ -4539,51 +4665,42 @@ async fn reconcile_vault_attachments(
             }
             (AttachmentSource::InlineBytes(bytes), uid_ref.clone())
         } else if let Some(sp) = raw_path {
-            if let Some(resolved) = resolve_attachment_path(sp, workdir) {
-                let bytes = std::fs::read(&resolved).map_err(|e| {
-                    KmError::capability(
+            let resolved = resolve_attachment_path(sp, workdir)?;
+            let bytes = std::fs::read(&resolved).map_err(|e| {
+                KmError::capability(
+                    format!(
+                        "attachment '{uid_ref}' failed reading '{}': {}",
+                        redact_str(&resolved.display().to_string()),
+                        redact_str(&e.to_string())
+                    ),
+                    None,
+                )
+            })?;
+            if let Some(exp_sha) = obj
+                .get("content_sha256")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let actual = hex::encode(Sha256::digest(&bytes));
+                if !actual.eq_ignore_ascii_case(exp_sha) {
+                    return Err(KmError::capability(
                         format!(
-                            "attachment '{uid_ref}' failed reading '{}': {}",
-                            redact_str(&resolved.display().to_string()),
-                            redact_str(&e.to_string())
+                            "attachment '{uid_ref}' content_sha256 mismatch (expected {exp_sha}, got {actual})"
                         ),
                         None,
-                    )
-                })?;
-                if let Some(exp_sha) = obj
-                    .get("content_sha256")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let actual = hex::encode(Sha256::digest(&bytes));
-                    if !actual.eq_ignore_ascii_case(exp_sha) {
-                        return Err(KmError::capability(
-                            format!(
-                                "attachment '{uid_ref}' content_sha256 mismatch (expected {exp_sha}, got {actual})"
-                            ),
-                            None,
-                        ));
-                    }
+                    ));
                 }
-                let fname = resolved
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&uid_ref)
-                    .to_string();
-                (
-                    AttachmentSource::LocalFile(resolved, bytes.len() as u64),
-                    fname,
-                )
-            } else {
-                return Err(KmError::capability(
-                    format!(
-                        "attachment '{uid_ref}' local source_path '{}' does not exist",
-                        redact_str(sp)
-                    ),
-                    Some("ensure source_path points to an existing local file".to_string()),
-                ));
             }
+            let fname = resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&uid_ref)
+                .to_string();
+            (
+                AttachmentSource::LocalFile(resolved, bytes.len() as u64),
+                fname,
+            )
         } else {
             return Err(KmError::capability(
                 format!("attachment '{uid_ref}' lacks a valid local source_path or inline content"),
@@ -5375,5 +5492,49 @@ mod tests {
         let ambig_err = classify_already_trashed_purge_target("tr_", &["tr_01", "tr_02"])
             .expect("ambiguous trashed prefix must fail closed");
         assert!(ambig_err.to_string().contains("matches 2 trashed records"));
+    }
+
+    #[test]
+    fn resolve_attachment_path_enforces_manifest_dir_and_rejects_symlinks_and_dot_dot() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mdir = tmp.path().join("mdir");
+        let files = mdir.join("files");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&files).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let cert = files.join("cert.pem");
+        std::fs::write(&cert, b"PEM\n").unwrap();
+        let out_file = outside.join("secret.txt");
+        std::fs::write(&out_file, b"SECRET\n").unwrap();
+
+        let ok_path = resolve_attachment_path("files/cert.pem", Some(&mdir))
+            .expect("valid relative file under manifest dir");
+        assert_eq!(ok_path, std::fs::canonicalize(&cert).unwrap());
+
+        assert!(resolve_attachment_path("../outside/secret.txt", Some(&mdir)).is_err());
+        assert!(resolve_attachment_path("files/../../outside/secret.txt", Some(&mdir)).is_err());
+        assert!(
+            resolve_attachment_path(&out_file.to_string_lossy(), Some(&mdir)).is_err(),
+            "absolute path must be rejected"
+        );
+        assert!(
+            resolve_attachment_path("files/cert.pem", None).is_err(),
+            "missing workdir must fail closed"
+        );
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&cert, files.join("intra_symlink.pem")).unwrap();
+            std::os::unix::fs::symlink(&out_file, files.join("escape_symlink.pem")).unwrap();
+            assert!(
+                resolve_attachment_path("files/intra_symlink.pem", Some(&mdir)).is_err(),
+                "intra-dir symlink must be rejected"
+            );
+            assert!(
+                resolve_attachment_path("files/escape_symlink.pem", Some(&mdir)).is_err(),
+                "escaping symlink must be rejected"
+            );
+        }
     }
 }

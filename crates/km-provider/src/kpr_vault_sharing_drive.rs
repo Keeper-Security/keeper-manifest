@@ -9,6 +9,7 @@
 //! - `mcp-secrets-binding.v1`
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use keeper_sdk::{
     DefaultPermissions, ErrorKind, Folder, Keeper, Record, RecordPermissions, UserPermissions,
@@ -73,6 +74,7 @@ pub async fn apply_slice1_live(
     doc: &Value,
     plan: &Plan,
     dry_run: bool,
+    workdir: Option<&Path>,
 ) -> Result<Option<Vec<ApplyOutcome>>, KmError> {
     if !SLICE1_FAMILIES.contains(&family) {
         return Ok(None);
@@ -81,7 +83,9 @@ pub async fn apply_slice1_live(
         "keeper-vault-sharing.v1" => {
             apply_vault_sharing(keeper, folder_uid, doc, plan, dry_run).await?
         }
-        "keeper-drive.v1" => apply_keeper_drive(keeper, folder_uid, doc, plan, dry_run).await?,
+        "keeper-drive.v1" => {
+            apply_keeper_drive(keeper, folder_uid, doc, plan, dry_run, workdir).await?
+        }
         "keeper-manifest-spec.v1"
         | "agentic-skill-policy.v1"
         | "mcp-server-allowlist.v1"
@@ -1499,7 +1503,39 @@ async fn apply_keeper_drive(
     doc: &Value,
     plan: &Plan,
     dry_run: bool,
+    workdir: Option<&Path>,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
+    let mut doc_file_source_by_leaf: HashMap<String, String> = HashMap::new();
+    if let Some(arr) = doc.get("files").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(m) = item.as_object() {
+                if let (Some(u), Some(sp)) = (
+                    non_empty_str(m, "uid_ref"),
+                    m.get("source_path").and_then(Value::as_str),
+                ) {
+                    doc_file_source_by_leaf.insert(drive_leaf_uid(u).to_string(), sp.to_string());
+                }
+            }
+        }
+    }
+
+    for change in ordered_plan_changes(plan) {
+        if matches!(change.kind, ChangeKind::Create | ChangeKind::Update)
+            && change.resource_type == "keeper_drive_file"
+        {
+            let uid_ref = change.uid_ref.as_deref().unwrap_or_default();
+            let leaf = drive_leaf_uid(uid_ref);
+            let preflight_sp = change
+                .after
+                .get("source_path")
+                .and_then(Value::as_str)
+                .or_else(|| doc_file_source_by_leaf.get(leaf).map(String::as_str));
+            if let Some(sp) = preflight_sp {
+                crate::kpr::resolve_attachment_path(sp, workdir)?;
+            }
+        }
+    }
+
     let sidecar_title = format!("{DRIVE_SIDECAR_PREFIX}{}", plan.manifest_name);
     let mut sidecar = if !dry_run && folder_uid.is_some() {
         let recs = keeper
@@ -1513,19 +1549,6 @@ async fn apply_keeper_drive(
         SidecarState::default()
     };
     let mut sidecar_dirty = false;
-
-    let mut doc_file_source_by_leaf: HashMap<String, String> = HashMap::new();
-    if let Some(arr) = doc.get("files").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(m) = item.as_object() {
-                if let (Some(u), Some(sp)) =
-                    (non_empty_str(m, "uid_ref"), non_empty_str(m, "source_path"))
-                {
-                    doc_file_source_by_leaf.insert(drive_leaf_uid(u).to_string(), sp.to_string());
-                }
-            }
-        }
-    }
 
     let nsf = keeper.vault().nsf();
     let mut folder_kuid_by_leaf: HashMap<String, String> = HashMap::new();
@@ -1648,6 +1671,16 @@ async fn apply_keeper_drive(
                         outcomes.push(make_outcome(&change, kuid, action, dry_run));
                     }
                     "keeper_drive_file" => {
+                        let source_path_opt = change
+                            .after
+                            .get("source_path")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .or_else(|| doc_file_source_by_leaf.get(&leaf).cloned());
+                        let resolved_source_path = match source_path_opt.as_deref() {
+                            Some(sp) => Some(crate::kpr::resolve_attachment_path(sp, workdir)?),
+                            None => None,
+                        };
                         let name = non_empty_str(&change.after, "name")
                             .unwrap_or(&change.title)
                             .to_string();
@@ -1700,48 +1733,42 @@ async fn apply_keeper_drive(
                             );
                             sidecar_dirty = true;
 
-                            let source_path_opt = non_empty_str(&change.after, "source_path")
-                                .map(ToOwned::to_owned)
-                                .or_else(|| doc_file_source_by_leaf.get(&leaf).cloned());
-                            if let Some(sp) = source_path_opt {
-                                let local_path = std::path::Path::new(&sp);
-                                if local_path.is_file() {
-                                    let local_len =
-                                        std::fs::metadata(local_path).ok().map(|m| m.len());
-                                    let mut already_uploaded = false;
-                                    if is_update {
-                                        if let Ok(existing_files) =
-                                            keeper.vault().files().list(&record_uid).await
-                                        {
-                                            for ef in existing_files {
-                                                if ef.name == name {
-                                                    if local_len == Some(ef.size) {
-                                                        already_uploaded = true;
-                                                    } else {
-                                                        keeper
-                                                            .vault()
-                                                            .files()
-                                                            .delete(&record_uid, &ef.uid)
-                                                            .await
-                                                            .map_err(sdk_to_km_error)?;
-                                                    }
+                            if let Some(local_path) = resolved_source_path.as_deref() {
+                                let local_len =
+                                    std::fs::metadata(local_path).ok().map(|m| m.len());
+                                let mut already_uploaded = false;
+                                if is_update {
+                                    if let Ok(existing_files) =
+                                        keeper.vault().files().list(&record_uid).await
+                                    {
+                                        for ef in existing_files {
+                                            if ef.name == name {
+                                                if local_len == Some(ef.size) {
+                                                    already_uploaded = true;
+                                                } else {
+                                                    keeper
+                                                        .vault()
+                                                        .files()
+                                                        .delete(&record_uid, &ef.uid)
+                                                        .await
+                                                        .map_err(sdk_to_km_error)?;
                                                 }
                                             }
                                         }
                                     }
-                                    if !already_uploaded {
-                                        keeper
-                                            .vault()
-                                            .files()
-                                            .upload(&record_uid)
-                                            .file(local_path)
-                                            .await
-                                            .map_err(sdk_to_km_error)?
-                                            .name(&name)
-                                            .save()
-                                            .await
-                                            .map_err(sdk_to_km_error)?;
-                                    }
+                                }
+                                if !already_uploaded {
+                                    keeper
+                                        .vault()
+                                        .files()
+                                        .upload(&record_uid)
+                                        .file(local_path)
+                                        .await
+                                        .map_err(sdk_to_km_error)?
+                                        .name(&name)
+                                        .save()
+                                        .await
+                                        .map_err(sdk_to_km_error)?;
                                 }
                             }
                             record_uid
@@ -1901,6 +1928,7 @@ async fn apply_keeper_drive(
     _doc: &Value,
     _plan: &Plan,
     _dry_run: bool,
+    _workdir: Option<&Path>,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
     Err(KmError::capability(
         "keeper-drive.v1 live provider requires Cargo feature 'nsf' enabled on km-provider",

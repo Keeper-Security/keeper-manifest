@@ -428,6 +428,7 @@ async fn wi2_class_a_mutations_propagate_errors_and_abort_follow_up_creates() {
         &json!({ "schema": "mcp-secrets-binding.v1" }),
         &mcp_plan,
         false,
+        None,
     )
     .await;
     assert!(mcp_res.is_err(), "failed mcp().agent_revoke must propagate Err");
