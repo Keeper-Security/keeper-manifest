@@ -272,11 +272,15 @@ def _dispatch_apply_plan_for_context(
     manifest_path: Any,
     dry_run: Any,
     manifest_workdir: Any = None,
+    mc_params: Any = None,
 ) -> Any:
     import click
 
     from keeper_manifest.core.checkpoint import ApplyRunSession
-    from keeper_manifest.providers._commander.provider_helpers import _durable_context_for_provider
+    from keeper_manifest.providers._commander.provider_helpers import (
+        _bundle_target_mc,
+        _durable_context_for_provider,
+    )
 
     ctx = click.get_current_context(silent=True)
     parent = (
@@ -286,6 +290,7 @@ def _dispatch_apply_plan_for_context(
         name: (hasattr(provider, name), getattr(provider, name, None))
         for name in ("_apply_run_session", "_apply_manifest_path")
     }
+    target_mc = _bundle_target_mc(bundle)
     try:
         if parent is not None and not dry_run:
             assert ctx is not None
@@ -300,7 +305,12 @@ def _dispatch_apply_plan_for_context(
                 "pam",
             )
             namespace = _apply_namespace(bundle, fallback)
-            identity = _durable_context_for_provider(provider, provider_name)
+            identity = _durable_context_for_provider(
+                provider,
+                provider_name,
+                mc_params=mc_params,
+                target_mc=target_mc,
+            )
             admitted = ctx.obj.get("_apply_plan_context_identity")
             if admitted is not None and admitted.key() != identity.key():
                 raise CapabilityError(reason="apply account/context changed after planning")
@@ -313,6 +323,14 @@ def _dispatch_apply_plan_for_context(
                     return ContextIdentity(
                         provider="service", folder_uid=provider._require_folder()
                     )
+            elif mc_params is not None and callable(context_fn):
+                raw_context_fn = context_fn
+
+                def context_fn() -> Any:
+                    return raw_context_fn(
+                        mc_params,
+                        target_mc=str(target_mc) if target_mc is not None else None,
+                    )
 
             current_runtime = context_fn() if callable(context_fn) else None
             session = ApplyRunSession(
@@ -323,7 +341,12 @@ def _dispatch_apply_plan_for_context(
                 identity,
                 namespace,
                 runtime_context=current_runtime,
-                _identity_resolver=lambda: _durable_context_for_provider(provider, provider_name),
+                _identity_resolver=lambda: _durable_context_for_provider(
+                    provider,
+                    provider_name,
+                    mc_params=mc_params,
+                    target_mc=target_mc,
+                ),
                 _runtime_resolver=context_fn if callable(context_fn) else None,
             )
             provider._apply_run_session = session
@@ -365,7 +388,7 @@ def _dispatch_apply_plan(
         provider,
         bundle,
         provider_name,
-        lambda: _dispatch_apply_plan_for_context(
+        lambda mc_params=None: _dispatch_apply_plan_for_context(
             bundle,
             provider,
             plan_obj,
@@ -373,5 +396,6 @@ def _dispatch_apply_plan(
             manifest_path=manifest_path,
             dry_run=dry_run,
             manifest_workdir=manifest_workdir,
+            mc_params=mc_params,
         ),
     )

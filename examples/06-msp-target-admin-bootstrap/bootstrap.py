@@ -11,12 +11,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
+import string
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-from keepercommander import api
+from keepercommander import api, loginv3
+from keepercommander.auth import login_steps
 from keepercommander.commands.enterprise import EnterpriseRoleCommand
 from keepercommander.commands.enterprise_create_user import CreateEnterpriseUserCommand
 from keepercommander.config_storage.loader import load_config_properties
@@ -182,6 +185,68 @@ def _tail(text: str, limit: int = 800) -> str:
     return text[-limit:].replace("\n", "\\n")
 
 
+def _generate_permanent_password(length: int = 32) -> str:
+    alphabet = string.ascii_letters + string.digits + "!@#$%^&*-_=+"
+    while True:
+        candidate = "".join(secrets.choice(alphabet) for _ in range(length))
+        if (
+            any(c.islower() for c in candidate)
+            and any(c.isupper() for c in candidate)
+            and any(c.isdigit() for c in candidate)
+            and any(c in "!@#$%^&*-_=+" for c in candidate)
+        ):
+            return candidate
+
+
+def _rotate_expired_password_if_needed(
+    mc_params: Any,
+    *,
+    email: str,
+    one_time_password: str,
+    server: str,
+    bound_device: dict[str, str],
+) -> str:
+    """Complete first-login mandatory expired-password reset via LoginV3Flow."""
+    permanent_password = _generate_permanent_password()
+    user_params = KeeperParams(server=server)
+    user_params.user = email
+    user_params.password = one_time_password
+    user_params.device_token = bound_device["device_token"]
+    user_params.device_private_key = bound_device["private_key"]
+    user_params.config["device_token"] = bound_device["device_token"]
+    user_params.config["private_key"] = bound_device["private_key"]
+
+    class _BootstrapLoginUi(login_steps.LoginUi):  # type: ignore[misc]
+        def __init__(self) -> None:
+            self._approved = False
+
+        def on_device_approval(self, step: Any) -> None:
+            if self._approved:
+                raise RuntimeError("device approval required for newly created admin")
+            self._approved = True
+            channel = getattr(
+                getattr(login_steps, "DeviceApprovalChannel", None), "KeeperPush", 0
+            )
+            if hasattr(step, "send_push"):
+                step.send_push(channel)
+            api.query_enterprise(mc_params, force=True)
+            from keeper_manifest.providers._commander_mixins import device_approval
+
+            device_approval.approve_user_devices(mc_params, email)
+            if hasattr(step, "resume"):
+                step.resume()
+
+        def on_two_factor(self, step: Any) -> None:
+            raise RuntimeError("unexpected 2FA prompt during target-admin bootstrap")
+
+        def on_password(self, step: Any) -> None:
+            raise RuntimeError("password rejected during target-admin expired-password reset")
+
+    flow = loginv3.LoginV3Flow(login_ui=_BootstrapLoginUi())
+    flow.login(user_params, new_password_if_reset_required=permanent_password)
+    return str(getattr(user_params, "password", "") or permanent_password)
+
+
 def main() -> int:
     args = _parse_args()
     try:
@@ -195,12 +260,20 @@ def main() -> int:
         mc_params.device_private_key = bound_device["private_key"]
         mc_params.config["device_token"] = bound_device["device_token"]
         mc_params.config["private_key"] = bound_device["private_key"]
-        record_uid, password = _create_user_and_password(mc_params, args.new_email)
+        record_uid, one_time_password = _create_user_and_password(mc_params, args.new_email)
         _promote_to_admin(mc_params, args.new_email, _target_root_node_id(mc_params))
+        server = getattr(msp_params, "server", "") or "keepersecurity.com"
+        password = _rotate_expired_password_if_needed(
+            mc_params,
+            email=args.new_email,
+            one_time_password=one_time_password,
+            server=server,
+            bound_device=bound_device,
+        )
         payload = {
             "user": args.new_email,
             "password": password,
-            "server": getattr(msp_params, "server", "") or "keepersecurity.com",
+            "server": server,
             "device_token": bound_device["device_token"],
             "private_key": bound_device["private_key"],
         }

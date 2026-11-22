@@ -200,11 +200,33 @@ def authenticate_as_bootstrapped_user(
         target_mc=target_mc,
     )
 
+    import inspect
+
     device_attempts = 0
     pwd_attempts = 0
+    _login_flow_accepts_admin = False
+    try:
+        inspect.signature(_run_login_flow).bind(
+            user_params,
+            new_password_if_reset_required=new_password,
+            admin_params=pre_approval_params,
+            target_email=email,
+        )
+        _login_flow_accepts_admin = True
+    except TypeError:
+        _login_flow_accepts_admin = False
+
     while True:
         try:
-            _run_login_flow(user_params, new_password_if_reset_required=new_password)
+            if _login_flow_accepts_admin:
+                _run_login_flow(
+                    user_params,
+                    new_password_if_reset_required=new_password,
+                    admin_params=pre_approval_params,
+                    target_email=email,
+                )
+            else:
+                _run_login_flow(user_params, new_password_if_reset_required=new_password)
             break
         except CapabilityError:
             raise
@@ -395,13 +417,21 @@ def _create_user_keeper_params(
     return params
 
 
-def _run_login_flow(params: Any, *, new_password_if_reset_required: str) -> None:
+def _run_login_flow(
+    params: Any,
+    *,
+    new_password_if_reset_required: str,
+    admin_params: Any = None,
+    target_email: str | None = None,
+) -> None:
     """Run :class:`keepercommander.loginv3.LoginV3Flow.login` non-interactively.
 
-    Provides a NON-INTERACTIVE :class:`LoginUi` that raises on every prompt
-    surface (password, 2FA, device approval, SSO) - those branches are
-    handled by the outer retry loop in
-    :func:`authenticate_as_bootstrapped_user`, never by interactive prompts.
+    Provides a NON-INTERACTIVE :class:`LoginUi`. When Keeper challenges for
+    device approval and an ``admin_params`` MSP/MC admin session is available,
+    requests admin approval via ``step.send_push(...)``, refreshes enterprise
+    state and approves pending devices via ``enterprise/approve_user_devices``,
+    then calls ``step.resume()``. Raises ``RuntimeError("device_needs_approval")``
+    if approval is unavailable or still fails so the outer retry loop handles it.
 
     Hookable: tests replace this with a callable that simulates the
     login-flow outcome they want (success, device-not-approved exception,
@@ -417,8 +447,47 @@ def _run_login_flow(params: Any, *, new_password_if_reset_required: str) -> None
             next_action="pip install 'keepercommander>=18.0.0,<19'",
         ) from exc
 
+    resolved_email = target_email or getattr(params, "user", None)
+
     class _NonInteractiveLoginUi(login_steps.LoginUi):  # type: ignore[misc]
+        def __init__(self) -> None:
+            self._approval_attempted = False
+
         def on_device_approval(self, step: Any) -> None:  # noqa: D401
+            if self._approval_attempted or admin_params is None or not resolved_email:
+                raise RuntimeError("device_needs_approval")
+            self._approval_attempted = True
+            channel_enum = getattr(login_steps, "DeviceApprovalChannel", None)
+            push_channel = (
+                getattr(channel_enum, "KeeperPush", None)
+                or getattr(channel_enum, "TwoFactorPush", None)
+                or 0
+            )
+            send_push = getattr(step, "send_push", None)
+            if callable(send_push):
+                try:
+                    send_push(push_channel)
+                except Exception as push_exc:  # noqa: BLE001
+                    LOGGER.debug("auth_as_user: step.send_push failed (continuing): %s", push_exc)
+            try:
+                from keepercommander import api as _kc_api  # type: ignore[import-not-found]
+
+                query_ent = getattr(_kc_api, "query_enterprise", None)
+                if callable(query_ent):
+                    try:
+                        query_ent(admin_params, force=True)
+                    except TypeError:
+                        query_ent(admin_params)
+            except Exception as q_exc:  # noqa: BLE001
+                LOGGER.debug("auth_as_user: admin query_enterprise before approval failed: %s", q_exc)
+            try:
+                _pre_approve_devices_for_user(admin_params, str(resolved_email))
+                resume = getattr(step, "resume", None)
+                if callable(resume):
+                    resume()
+                    return
+            except Exception as approve_exc:  # noqa: BLE001
+                raise RuntimeError(f"device_needs_approval: {approve_exc}") from approve_exc
             raise RuntimeError("device_needs_approval")
 
         def on_two_factor(self, step: Any) -> None:

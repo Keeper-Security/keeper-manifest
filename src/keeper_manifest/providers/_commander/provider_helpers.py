@@ -369,6 +369,12 @@ def _manifest_source_is_gateway_ha(source: Any) -> bool:
     return manifest_source_schema(source) == "gateway-ha.v1"
 
 
+class _KeeperSessionExpiredError(RuntimeError):
+    """Refreshable Keeper session-expiry sentinel caught by ``_with_keeper_session_refresh``."""
+
+    result_code = _SESSION_EXPIRED_CODE
+
+
 # ── COMMANDER SESSION HELPERS ─────────────────────────────────────────────────
 def _is_retryable_keeper_session_error(exc: BaseException) -> bool:
     """True when *exc* or its ``__cause__`` chain signals a refreshable session."""
@@ -648,43 +654,89 @@ def _argv_value(argv: list[str], flag: str) -> str | None:
     return argv[index + 1]
 
 
-def _durable_context_for_provider(provider: Any, provider_name: str = "commander") -> Any:
+def _durable_context_for_provider(
+    provider: Any,
+    provider_name: str = "commander",
+    *,
+    mc_params: Any = None,
+    target_mc: str | int | None = None,
+) -> Any:
     """Only an authenticated account UID establishes durable account admission."""
     import base64
+    import inspect
 
     from keeper_manifest.core.apply_state import DurableContextIdentity
 
     own = getattr(provider, "_durable_context_identity", None)
-    if callable(own):
+    if callable(own) and mc_params is None:
         return own()
+    if callable(own) and mc_params is not None:
+        try:
+            inspect.signature(own).bind(mc_params=mc_params)
+        except TypeError:
+            pass
+        else:
+            return own(mc_params=mc_params)
     runtime_fn = getattr(provider, "_context_identity_for_params", None)
-    params = None
-    getter = getattr(provider, "_get_keeper_params", None)
-    if callable(getter) and provider_name == "commander":
-        params = getter()
+    params = mc_params
+    if params is None:
+        getter = getattr(provider, "_get_keeper_params", None)
+        if callable(getter) and provider_name == "commander":
+            params = getter()
     runtime = None
     if callable(runtime_fn):
-        import inspect
-
-        try:
-            inspect.signature(runtime_fn).bind(params)
-        except TypeError:
-            runtime = runtime_fn()
-        else:
-            runtime = runtime_fn(params)
+        if target_mc is not None:
+            try:
+                inspect.signature(runtime_fn).bind(params, target_mc=str(target_mc))
+            except TypeError:
+                pass
+            else:
+                runtime = runtime_fn(params, target_mc=str(target_mc))
+        if runtime is None:
+            try:
+                inspect.signature(runtime_fn).bind(params)
+            except TypeError:
+                runtime = runtime_fn()
+            else:
+                runtime = runtime_fn(params)
     account = getattr(params, "account_uid", None) or getattr(params, "account_uid_bytes", None)
     if isinstance(account, bytes):
         account = base64.urlsafe_b64encode(account).decode().rstrip("=")
-    server = str(getattr(getattr(params, "rest_context", None), "server_base", "") or "")
+    server = str(
+        getattr(getattr(params, "rest_context", None), "server_base", "")
+        or getattr(params, "server", "")
+        or ""
+    )
+    mc_enterprise_id = ""
+    if mc_params is not None:
+        enterprise = getattr(mc_params, "enterprise", None)
+        if isinstance(enterprise, Mapping):
+            raw_eid = enterprise.get("enterprise_id") or enterprise.get("mc_enterprise_id")
+            if raw_eid is not None:
+                mc_enterprise_id = str(raw_eid)
+        if not mc_enterprise_id:
+            raw_eid = getattr(mc_params, "enterprise_id", None)
+            if raw_eid is not None:
+                mc_enterprise_id = str(raw_eid)
+    tenant_id = str(getattr(runtime, "tenant_id", "") or mc_enterprise_id or "")
+    resolved_target_mc = str(
+        getattr(runtime, "target_mc", "")
+        or mc_enterprise_id
+        or (str(target_mc) if target_mc is not None else "")
+        or ""
+    )
+    scope_seed = server
+    if mc_params is not None and (mc_enterprise_id or resolved_target_mc):
+        scope_seed = f"{server}|mc:{mc_enterprise_id or resolved_target_mc}"
     return DurableContextIdentity(
         provider=provider_name,
         principal=str(account or ""),
-        tenant_id=str(getattr(runtime, "tenant_id", "") or ""),
-        target_mc=str(getattr(runtime, "target_mc", "") or ""),
+        tenant_id=tenant_id,
+        target_mc=resolved_target_mc,
         folder_uid=str(
             getattr(runtime, "folder_uid", None) or getattr(provider, "_folder_uid", "") or ""
         ),
-        provider_scope=hashlib.sha256(server.encode()).hexdigest() if server else "",
+        provider_scope=hashlib.sha256(scope_seed.encode()).hexdigest() if scope_seed else "",
         account_binding_verified=bool(account and server),
     )
 
@@ -976,10 +1028,10 @@ def _pilot_project_batch(
     return boundary()
 
 
-def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation: Any) -> Any:
+def _bundle_target_mc(bundle: Any) -> Any:
     from keeper_manifest.core.capabilities import DISPATCH_ATTR_TO_FAMILY
 
-    target = next(
+    return next(
         (
             getattr(getattr(bundle, key, None), "target_mc", None)
             for key in DISPATCH_ATTR_TO_FAMILY
@@ -987,18 +1039,38 @@ def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation:
         ),
         None,
     )
+
+
+def _with_resolved_mc(provider: Any, bundle: Any, provider_name: str, operation: Any) -> Any:
+    import inspect
+
+    target = _bundle_target_mc(bundle)
     switch = getattr(provider, "_with_mc_context", None)
     if provider_name == "commander" and target is not None:
         if not callable(switch):
             raise CapabilityError(reason="provider cannot establish the requested MC context")
+        try:
+            inspect.signature(operation).bind(None)
+        except TypeError:
+            return switch(target, lambda _mc_params=None: operation())
         return switch(target, operation)
-    return operation()
+    try:
+        inspect.signature(operation).bind(None)
+    except TypeError:
+        return operation()
+    return operation(None)
 
 
 def _durable_context_for_bundle(provider: Any, bundle: Any, provider_name: str) -> Any:
+    target = _bundle_target_mc(bundle)
     return _with_resolved_mc(
         provider,
         bundle,
         provider_name,
-        lambda: _durable_context_for_provider(provider, provider_name),
+        lambda mc_params=None: _durable_context_for_provider(
+            provider,
+            provider_name,
+            mc_params=mc_params,
+            target_mc=target,
+        ),
     )

@@ -321,6 +321,9 @@ class _TransportMixin(_ServiceModeTransportMixin):
                 from keepercommander.commands.enterprise import (
                     EnterpriseInfoCommand,
                 )
+                from keeper_manifest.providers._commander.provider_helpers import (
+                    _KeeperSessionExpiredError,
+                )
 
                 cmd = EnterpriseInfoCommand()
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
@@ -330,6 +333,17 @@ class _TransportMixin(_ServiceModeTransportMixin):
                     # sync. ``EnterpriseCommand.execute_args`` enforces
                     # this; we skip it by calling `.execute` directly.
                     api.query_enterprise(params)
+                    query_stdout = buf_out.getvalue()
+                    query_stderr = buf_err.getvalue()
+                    if _is_retryable_keeper_session_text(query_stdout, query_stderr):
+                        raise _KeeperSessionExpiredError(
+                            f"session_token_expired during api.query_enterprise({command})"
+                        )
+                    enterprise_data = getattr(params, "enterprise", None)
+                    if isinstance(enterprise_data, dict) and not enterprise_data and query_stderr:
+                        raise _KeeperSessionExpiredError(
+                            f"session_token_expired: api.query_enterprise({command}) left params.enterprise empty"
+                        )
                     # argv[0] is the command name (``enterprise-info``); the
                     # parser only consumes flags + the optional positional
                     # ``pattern``. ``discover_enterprise`` never sends a
@@ -338,7 +352,21 @@ class _TransportMixin(_ServiceModeTransportMixin):
                     parsed = vars(cmd.get_parser().parse_args(args[1:]))
                     buf_out.seek(0)
                     buf_out.truncate(0)
-                    result = cmd.execute(params, **parsed)
+                    try:
+                        result = cmd.execute(params, **parsed)
+                    except KeyError as key_exc:
+                        cur_stderr = buf_err.getvalue()
+                        cur_ent = getattr(params, "enterprise", None)
+                        if (
+                            _is_retryable_keeper_session_text(buf_out.getvalue(), cur_stderr)
+                            or not isinstance(cur_ent, dict)
+                            or not cur_ent
+                            or str(key_exc).strip("'\"") == "enterprise_name"
+                        ):
+                            raise _KeeperSessionExpiredError(
+                                f"session_token_expired: enterprise-info missing {key_exc}"
+                            ) from key_exc
+                        raise
                     _write_command_result(buf_out, result)
             finally:
                 stdout = buf_out.getvalue()
