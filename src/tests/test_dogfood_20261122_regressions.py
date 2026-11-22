@@ -428,9 +428,9 @@ def test_msp_07_bootstrap_example_login_ui_implements_all_abstract_methods(
     pwd = mod._rotate_expired_password_if_needed(
         SimpleNamespace(),
         email="admin@example.com",
-        one_time_password="otp",
+        one_time_password="otp",  # pragma: allowlist secret
         server="keepersecurity.com",
-        bound_device={"device_token": "tok", "private_key": "key"},
+        bound_device={"device_token": "tok", "private_key": "key"},  # pragma: allowlist secret
     )
     assert len(pwd) >= 32
     assert len(captured_ui) == 1
