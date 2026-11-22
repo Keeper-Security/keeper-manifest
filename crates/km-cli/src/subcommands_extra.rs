@@ -2579,20 +2579,26 @@ pub async fn cmd_audit(args: &AuditArgs, provider: &str, kpr_cfg: &KprConnectCon
             summary,
             hmac_key_env,
         } => {
-            let key = std::env::var(hmac_key_env)
-                .unwrap_or_else(|_| "keeper-manifest-default-audit-key".to_string());
+            let key = match require_audit_hmac_key(hmac_key_env) {
+                Ok(k) => k,
+                Err(e) => return emit_err(&e),
+            };
             match verify_audit_chain(audit_log, key.as_bytes()) {
                 Ok(res) => {
+                    let is_valid = res["valid"]
+                        .as_bool()
+                        .or_else(|| res["verified"].as_bool())
+                        .unwrap_or(false);
+                    let entry_count = res["entry_count"]
+                        .as_u64()
+                        .or_else(|| res["entries"].as_u64())
+                        .unwrap_or(0);
                     if *summary {
-                        println!(
-                            "audit chain valid={} entries={}",
-                            res["valid"].as_bool().unwrap_or(false),
-                            res["entry_count"].as_u64().unwrap_or(0)
-                        );
+                        println!("audit chain valid={is_valid} entries={entry_count}");
                     } else {
                         println!("{}", serde_json::to_string_pretty(&redact_value(&res)).unwrap_or_default());
                     }
-                    if res["valid"].as_bool() == Some(true) { EXIT_OK } else { EXIT_GENERIC }
+                    if is_valid { EXIT_OK } else { EXIT_GENERIC }
                 }
                 Err(e) => emit_err(&e),
             }
@@ -4789,6 +4795,15 @@ fn posix_single_quote(val: &str) -> String {
     format!("'{}'", val.replace('\'', "'\\''"))
 }
 
+fn require_audit_hmac_key(env_name: &str) -> Result<String, KmError> {
+    match std::env::var(env_name) {
+        Ok(val) if !val.trim().is_empty() => Ok(val),
+        _ => Err(KmError::manifest(format!(
+            "audit chain HMAC key environment variable '{env_name}' must be set to a non-empty value"
+        ))),
+    }
+}
+
 fn is_denylisted_run_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     upper.starts_with("DYLD_")
@@ -5235,9 +5250,16 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
         }
     }
 
-    if let Some(ref sink) = args.audit_sink {
-        let hmac_key = std::env::var("KEEPER_MANIFEST_AUDIT_HMAC_KEY")
-            .unwrap_or_else(|_| "keeper-manifest-default-audit-key".to_string());
+    let audit_hmac_key = if args.audit_sink.is_some() {
+        match require_audit_hmac_key("KEEPER_MANIFEST_AUDIT_HMAC_KEY") {
+            Ok(k) => Some(k),
+            Err(e) => return emit_err(&e),
+        }
+    } else {
+        None
+    };
+
+    let write_run_audit_entry = |sink: &Path, hmac_key: &str| -> Result<(), KmError> {
         let evt = json!({
             "event": "agent.run",
             "identity": redact_str(&args.identity_id),
@@ -5245,12 +5267,15 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
             "dry_run": args.dry_run,
             "ts": utc_timestamp(),
         });
-        if let Err(e) = append_audit_chain_entry(sink, &evt, hmac_key.as_bytes()) {
-            return emit_err(&e);
-        }
-    }
+        append_audit_chain_entry(sink, &evt, hmac_key.as_bytes()).map(|_| ())
+    };
 
     if args.dry_run {
+        if let (Some(ref sink), Some(ref hmac_key)) = (&args.audit_sink, &audit_hmac_key) {
+            if let Err(e) = write_run_audit_entry(sink, hmac_key) {
+                return emit_err(&e);
+            }
+        }
         println!(
             "dry-run: identity='{}' argv={:?}",
             redact_str(&args.identity_id),
@@ -5331,6 +5356,12 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
                 }
             }
             Err(e) => return emit_err(&e),
+        }
+    }
+
+    if let (Some(ref sink), Some(ref hmac_key)) = (&args.audit_sink, &audit_hmac_key) {
+        if let Err(e) = write_run_audit_entry(sink, hmac_key) {
+            return emit_err(&e);
         }
     }
 
