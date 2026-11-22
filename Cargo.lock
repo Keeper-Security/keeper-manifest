@@ -1747,6 +1747,7 @@ name = "km-schema"
 version = "0.2.0"
 dependencies = [
  "jsonschema",
+ "libc",
  "regex",
  "serde",
  "serde_json",

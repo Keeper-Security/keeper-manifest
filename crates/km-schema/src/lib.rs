@@ -394,11 +394,20 @@ pub fn read_manifest_text_safe(path: &Path) -> Result<String, KmError> {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
         let mut opts = std::fs::OpenOptions::new();
-        opts.read(true).custom_flags(libc_o_nofollow());
+        opts.read(true).custom_flags(libc::O_NOFOLLOW);
         let file = opts.open(path).map_err(|e| KmError::Manifest {
             reason: format!("failed opening manifest {}: {e}", path.display()),
             next_action: Some("check permissions and symlinks".to_string()),
         })?;
+        let file_meta = file
+            .metadata()
+            .map_err(|e| KmError::manifest(format!("failed inspecting manifest: {e}")))?;
+        if !file_meta.is_file() {
+            return Err(KmError::Manifest {
+                reason: format!("manifest is not a regular file: {}", path.display()),
+                next_action: Some("check the path".to_string()),
+            });
+        }
         let mut buf = Vec::new();
         file.take((max_bytes + 1) as u64)
             .read_to_end(&mut buf)
@@ -406,8 +415,43 @@ pub fn read_manifest_text_safe(path: &Path) -> Result<String, KmError> {
         buf
     };
     #[cfg(not(unix))]
-    let bytes = std::fs::read(path)
-        .map_err(|e| KmError::manifest(format!("failed reading manifest: {e}")))?;
+    let bytes = {
+        use std::io::Read;
+        let non_unix_meta = std::fs::symlink_metadata(path).map_err(|_| KmError::Manifest {
+            reason: format!("manifest not found: {}", path.display()),
+            next_action: Some("check the path".to_string()),
+        })?;
+        if non_unix_meta.file_type().is_symlink() {
+            return Err(KmError::Manifest {
+                reason: format!("refusing symlinked manifest path: {}", path.display()),
+                next_action: Some("pass the canonical regular file path".to_string()),
+            });
+        }
+        if !non_unix_meta.is_file() {
+            return Err(KmError::Manifest {
+                reason: format!("manifest is not a regular file: {}", path.display()),
+                next_action: Some("check the path".to_string()),
+            });
+        }
+        let file = std::fs::File::open(path).map_err(|e| KmError::Manifest {
+            reason: format!("failed opening manifest {}: {e}", path.display()),
+            next_action: Some("check permissions and symlinks".to_string()),
+        })?;
+        let file_meta = file
+            .metadata()
+            .map_err(|e| KmError::manifest(format!("failed inspecting manifest: {e}")))?;
+        if file_meta.file_type().is_symlink() || !file_meta.is_file() {
+            return Err(KmError::Manifest {
+                reason: format!("manifest is not a regular file: {}", path.display()),
+                next_action: Some("check the path".to_string()),
+            });
+        }
+        let mut buf = Vec::new();
+        file.take((max_bytes + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| KmError::manifest(format!("failed reading manifest: {e}")))?;
+        buf
+    };
 
     if bytes.len() > max_bytes {
         return Err(KmError::manifest(format!(
@@ -416,15 +460,6 @@ pub fn read_manifest_text_safe(path: &Path) -> Result<String, KmError> {
     }
     String::from_utf8(bytes)
         .map_err(|e| KmError::manifest(format!("manifest is not valid UTF-8: {e}")))
-}
-
-#[cfg(target_os = "macos")]
-const fn libc_o_nofollow() -> i32 {
-    0x0100
-}
-#[cfg(all(unix, not(target_os = "macos")))]
-const fn libc_o_nofollow() -> i32 {
-    0o400000
 }
 
 fn check_yaml_alias_budget(text: &str) -> Result<(), KmError> {
