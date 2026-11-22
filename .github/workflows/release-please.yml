@@ -98,13 +98,14 @@ jobs:
           match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:rc\d+)?", version)
           if match is None:
               raise SystemExit(f"Invalid release version: {version}")
+          lower = f"{match[1]}.{match[2]}.0"
           upper = f"{match[1]}.{int(match[2]) + 1}.0"
           for filename in ("pyproject.toml", "src/keeper-manifest-mcp-server/pyproject.toml", "src/keeper-manifest-drift-watch/pyproject.toml"):
               path = Path(filename)
               source = path.read_text()
               source = re.sub(
                   r'"(keeper-manifest(?:-mcp-server|-drift-watch)?)[><=!~][^"\n]*"',
-                  lambda item: f'"{item[1]}>={version},<{upper}"',
+                  lambda item: f'"{item[1]}>={lower},<{upper}"',
                   source,
               )
               path.write_text(source)
