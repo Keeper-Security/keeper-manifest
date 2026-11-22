@@ -1321,7 +1321,7 @@ wheels = [
 
 [[package]]
 name = "keeper-manifest"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -1435,7 +1435,7 @@ provides-extras = ["dev", "ksm", "hcl", "spiffe", "slack", "langchain", "service
 
 [[package]]
 name = "keeper-manifest-drift-watch"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "src/keeper-manifest-drift-watch" }
 dependencies = [
     { name = "keeper-manifest" },
@@ -1463,7 +1463,7 @@ provides-extras = ["dev", "test"]
 
 [[package]]
 name = "keeper-manifest-mcp-server"
-version = "0.4.0"
+version = "0.4.1"
 source = { editable = "src/keeper-manifest-mcp-server" }
 dependencies = [
     { name = "keeper-manifest" },
