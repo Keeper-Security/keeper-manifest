@@ -197,11 +197,11 @@ def _collect_node(node: Any, path: str, mappings: list[EnvMapping], *, parent_ke
 
 
 _REF_KEY_SUFFIX: dict[str, str] = {
-    "password_ksm_ref": "password",  # nosec B105 - env var suffix for schema key, not a secret
+    "password_ksm_ref": "password",  # nosec B105  # pragma: allowlist secret
     "value_ksm_ref": "value",
-    "private_key_ksm_ref": "private_key",
-    "private_pem_key_ksm_ref": "private_key",
-    "passphrase_ksm_ref": "passphrase",  # nosec B105 - env var suffix for schema key, not a secret
+    "private_key_ksm_ref": "private_key",  # pragma: allowlist secret
+    "private_pem_key_ksm_ref": "private_key",  # pragma: allowlist secret
+    "passphrase_ksm_ref": "passphrase",  # nosec B105  # pragma: allowlist secret
 }
 
 
