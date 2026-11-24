@@ -117,8 +117,28 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
     for name in ("publish-pypi", "attach-to-release"):
         assert "!inputs.testpypi" in jobs[name]["if"]
     testpypi = jobs["publish-testpypi"]
-    assert testpypi["environment"]["name"] == "testpypi"
     assert "inputs.testpypi == true" in testpypi["if"]
+    # PyPI allows one pending Trusted Publisher per (repo, workflow, environment),
+    # so every distribution publishes from its own environment.
+    expected_envs = {
+        "publish-pypi": {
+            "keeper-manifest": "pypi",
+            "keeper-manifest-mcp-server": "pypi-mcp-server",
+            "keeper-manifest-drift-watch": "pypi-drift-watch",
+        },
+        "publish-testpypi": {
+            "keeper-manifest": "testpypi",
+            "keeper-manifest-mcp-server": "testpypi-mcp-server",
+            "keeper-manifest-drift-watch": "testpypi-drift-watch",
+        },
+    }
+    for name, envs in expected_envs.items():
+        job = jobs[name]
+        assert job["environment"]["name"] == "${{ matrix.environment }}"
+        include = job["strategy"]["matrix"]["include"]
+        assert {row["project"]: row["environment"] for row in include} == envs
+        for row in include:
+            assert row["dist"] == row["project"].replace("-", "_")
     for name in ("publish-pypi", "publish-testpypi"):
         publisher = next(s for s in jobs[name]["steps"] if "pypa/gh-action" in s.get("uses", ""))
         assert publisher["with"]["attestations"] is True

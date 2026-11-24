@@ -83,7 +83,10 @@ keeper-manifest --version
 
 ## One-time trust setup (reference only, do not repeat blindly)
 
-PyPI Trusted Publisher at <https://pypi.org/manage/account/publishing/>:
-Project `keeper-manifest`, Owner `Keeper-Security`, Repository
-`keeper-manifest`, workflow `publish.yml`, environment `pypi` (must also
-exist under repo Settings > Environments).
+One PyPI Trusted Publisher per project, registered at
+<https://pypi.org/manage/organization/keeper-security/publishing/>: Owner
+`Keeper-Security`, Repository `keeper-manifest`, workflow `publish.yml`, and a
+per-project environment - `keeper-manifest` -> `pypi`,
+`keeper-manifest-mcp-server` -> `pypi-mcp-server`,
+`keeper-manifest-drift-watch` -> `pypi-drift-watch` (each must also exist
+under repo Settings > Environments). See `docs/operations/RELEASING.md`.
