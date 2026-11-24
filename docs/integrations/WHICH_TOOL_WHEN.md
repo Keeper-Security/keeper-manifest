@@ -34,7 +34,8 @@ flowchart TD
 - **Surfaces:** `keeper-manifest` CLI, Python library API, `keeper-manifest-drift-watch`, and `keeper-manifest-mcp-server`.
 - **Scope:** 58 schema families (44 Supported, 14 Preview; see [Capability status](../capabilities/CAPABILITY_STATUS.md)) spanning Enterprise Password Manager (nodes, roles, enforcements, teams, users, SSO/SCIM, Vault records, Shared Folders, Audit/SIEM), KSM, KeeperPAM, KEPM, and MSP Managed Companies.
 - **State and safety:** No external plaintext `.tfstate`. Reconciles YAML directly against the live Keeper tenant using encrypted Vault state and per-object ownership markers (`no marker, no edit`) so hand-built records are left untouched.
-- **Best for:** Version-controlled Keeper tenant governance, repeatable PAM/MSP rollouts, safe brownfield adoption (`export` / `discover` / `import`), continuous drift detection, and GitOps PR review.
+- **Terraform / OpenTofu interoperability:** Works directly with Terraform (>= 1.0) and OpenTofu (>= 1.6) without hosting a Commander Service Mode daemon or writing Keeper secrets into `.tfstate` — via `terraform output -json` handoffs, `keeper-terraform.v1` intent-out HCL generation, or the preview `integrations/terraform/` bridge module (`hashicorp/external` + `hashicorp/null` invoking `keeper-manifest plan/apply`).
+- **Best for:** Version-controlled Keeper tenant governance, repeatable PAM/MSP rollouts, pairing Keeper governance with Terraform/OpenTofu stacks without a Service Mode daemon, safe brownfield adoption (`export` / `discover` / `import`), continuous drift detection, and GitOps PR review.
 
 ### 2. Official Keeper Terraform Providers (three providers)
 
@@ -49,11 +50,13 @@ Keeper publishes three distinct providers on the Terraform Registry. They are no
   - **Scope:** Core Enterprise org primitives (nodes, roles, teams, privileges, role enforcements).
   - **Best for:** Small, HCL-native enterprise org baselines where teams want direct Commander authentication without running a Service Mode daemon. Verify the latest registry release status before adopting for new deployments.
 - **Keeper Commander provider (`Keeper-Security/commander`)**
-  - **Auth:** Commander Service Mode REST API (`service_mode_url` + `service_mode_api_key`), which requires async queue mode (`-q y`).
+  - **Auth:** Commander Service Mode REST API (`service_mode_url` + `service_mode_api_key`), which requires hosting and securing a persistent Service Mode daemon with async queue mode (`-q y`).
   - **Scope:** Broad tenant administration in HCL (60 resources and 58 data sources in v1.4.0) across enterprise orgs, Classic and Nested Shared Folders (NSF), records, KSM, KeeperPAM, KEPM, and MSP (`commander_managed_company`).
-  - **Best for:** Platform teams already standardized on Terraform/OpenTofu and operating a managed Commander Service Mode daemon who want Keeper resources inside existing HCL workspaces.
+  - **Best for:** Locked-down Terraform Cloud/Enterprise SaaS runners where Python/`keeper-manifest` cannot run locally, or teams that require one native HCL `resource` block per Keeper object inside Terraform's dependency graph and already operate Commander Service Mode.
 
-See [Keeper Terraform Providers vs. Keeper Manifest](../about/TERRAFORM_INTEROP.md) for the deep-dive architectural comparison, `terraform import` rotation caveats, and handoff recipes.
+> **Using Terraform or OpenTofu with Keeper?** In most setups, pairing Terraform/OpenTofu with **Keeper Manifest** (plus `Keeper-Security/secretsmanager` `ephemeral` resources for secret injection) is simpler and safer than calling Commander CLI via `local-exec` or operating a Commander Service Mode daemon for `Keeper-Security/commander`: no persistent HTTP daemon to secure, real `plan`/`diff`/exit-code (`0`/`2`/`4`/`5`) semantics, Vault ownership markers, and no Keeper secrets stored in `.tfstate`. Reach for `Keeper-Security/commander` when you specifically need a pure-Go provider inside locked-down SaaS Terraform runners or native per-object HCL resource addresses.
+
+See [Keeper Terraform Providers vs. Keeper Manifest](../about/TERRAFORM_INTEROP.md) and [Terraform and OpenTofu integration](TERRAFORM_INTEGRATION.md) for the architectural comparison, preview bridge module, `terraform import` rotation caveats, and handoff recipes.
 
 ### 3. Keeper Commander (CLI and Service Mode)
 
@@ -122,9 +125,10 @@ Keeper maintains two separate SDK ecosystems with different trust boundaries:
 
 | If you are trying to... | Use | Why |
 |---|---|---|
-| Stand up AWS/Azure/GCP networks, VMs, and databases while pulling DB credentials from Keeper without leaking them into `.tfstate` | Terraform + `Keeper-Security/secretsmanager` (`ephemeral` resources) | Terraform owns the cloud graph; `ephemeral` lookups resolve secrets in memory without writing them to state. |
+| Stand up AWS/Azure/GCP networks, VMs, and databases while pulling DB credentials from Keeper without leaking them into `.tfstate` | Terraform / OpenTofu + `Keeper-Security/secretsmanager` (`ephemeral` resources) | Terraform owns the cloud graph; `ephemeral` lookups resolve secrets in memory without writing them to state. |
+| Drive Keeper tenant configuration directly alongside a Terraform or OpenTofu workflow without hosting a Commander Service Mode daemon | Terraform / OpenTofu + Keeper Manifest (`terraform output -json`, `keeper-terraform.v1`, or preview `integrations/terraform/` bridge module) | Gives you deterministic `plan`/`diff`, exit codes (`0`/`2`/`4`/`5`), Vault ownership markers, and zero Keeper secrets in `.tfstate` — much simpler than raw Commander `local-exec` scripts or babysitting a Service Mode server. |
 | Govern the full Keeper tenant (EPM, Vault folders, KSM apps, KeeperPAM, KEPM, MSP) from Git with PR plans and zero plaintext `.tfstate` | Keeper Manifest | Multi-family dependency ordering, Vault-backed ownership markers (`no marker, no edit`), live drift detection, and secret redaction. |
-| Standardize everything in HCL using an existing Terraform Cloud/Enterprise runner and a managed Commander Service Mode daemon | Terraform + `Keeper-Security/commander` (`-q y`) | Keeps Keeper resources inside the team's existing HCL workflow without introducing a second IaC syntax. |
+| Run pure-HCL Keeper resources inside locked-down Terraform Cloud/Enterprise SaaS runners where local CLI/Python execution is not allowed | Terraform + `Keeper-Security/commander` (`-q y` Service Mode) | Uses a pure-Go registry provider over HTTPS to a centralized Commander Service Mode daemon, with one native HCL `resource` block per Keeper object. |
 | Fetch API keys or database passwords inside a Python, Go, Java, .NET, Node.js, Ruby, Rust, or Kubernetes workload | KSM Developer SDKs or `ksm` CLI | Least-privilege KSM app boundary, zero-knowledge decryption in-process, zero admin credentials in runtime workloads. |
 | Build a custom internal admin app, HR onboarding bridge, or Windows/AD PowerShell automation script | Commander SDK (`keepersdk` / `KeeperSdk`) or `PowerCommander` | Native language bindings with full enterprise and vault control when declarative YAML or HCL does not fit. |
 | Troubleshoot a broken gateway, run an emergency revocation, or export an ad-hoc compliance report | Keeper Commander CLI | Fastest imperative loop with zero manifest ceremony. |
