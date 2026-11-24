@@ -90,12 +90,14 @@ at merge and a human approval is still required.
 If a dispatch fails after release creation, retry only the missing workflow:
 
 ```bash
-gh workflow run publish.yml --ref main -f tag=keeper-manifest-vX.Y.Z
+gh workflow run publish.yml --ref keeper-manifest-vX.Y.Z -f tag=keeper-manifest-vX.Y.Z
 gh workflow run keeper-manifest-sbom-pipeline.yml --ref main -f tag=keeper-manifest-vX.Y.Z
 ```
 
-Publication authorizes a published canonical GA tag on `main` history before
-checking out its frozen SHA. Publication and SBOM runs serialize per tag instead
+Publication runs on the selected tag, never in the default branch's cache scope.
+It authorizes a published canonical GA tag on `main` history before checking out
+the matching `github.sha`. A mismatched workflow ref or moved tag fails closed.
+Publication and SBOM runs serialize per tag instead
 of cancelling an earlier in-flight release.
 
 ## RC tags are internal only

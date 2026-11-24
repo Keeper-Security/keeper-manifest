@@ -41,6 +41,9 @@ def test_bot_release_flow_dispatches_ci_and_publication_from_trusted_main() -> N
     publication = steps[-1]
     assert publication["if"] == "steps.rp.outputs.releases_created == 'true'"
     assert "gh workflow run publish.yml" in publication["run"]
+    assert (
+        'gh workflow run publish.yml --repo "$GH_REPO" --ref "$RELEASE_TAG"' in publication["run"]
+    )
     assert "gh workflow run keeper-manifest-sbom-pipeline.yml" in publication["run"]
     assert "-f testpypi=false" in publication["run"]
     assert "--ref main" in publication["run"]
@@ -57,7 +60,9 @@ def test_publication_authorizes_main_tags_and_does_not_cancel_releases() -> None
     assert ".draft == false and .prerelease == false" in guard["run"]
     assert "git/ref/tags/$SELECTED_TAG" in guard["run"]
     assert "compare/$sha...$main_sha" in guard["run"]
-    assert checkout["with"]["ref"] == "${{ steps.authorized_tag.outputs.sha }}"
+    assert '[[ "$WORKFLOW_REF" == "refs/tags/$SELECTED_TAG" ]]' in guard["run"]
+    assert '[[ "$sha" == "$WORKFLOW_SHA" ]]' in guard["run"]
+    assert checkout["with"]["ref"] == "${{ github.sha }}"
     assert checkout["with"]["persist-credentials"] is False
     metadata = next(s for s in steps if s.get("id") == "tag_meta")
     assert '[[ "$tag_sha" == "$EXPECTED_TAG_SHA" ]]' in metadata["run"]
@@ -78,6 +83,38 @@ def test_tag_publication_does_not_use_shared_caches() -> None:
     commander = next(s for s in steps if s.get("name") == "Clone Commander at pinned SHA")
     assert "if" not in commander
     assert '"$EXPECTED_PIN"' in commander["run"]
+
+
+@pytest.mark.parametrize(
+    "workflow_ref,accepted",
+    [
+        ("refs/tags/keeper-manifest-v1.0.0", True),
+        ("refs/heads/main", False),
+        ("refs/tags/keeper-manifest-v0.9.0", False),
+    ],
+)
+def test_publication_rejects_wrong_workflow_ref_before_api_calls(workflow_ref, accepted) -> None:
+    import os
+    import subprocess
+
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    guard = workflow["jobs"]["build"]["steps"][0]["run"].split('if [[ "$TESTPYPI" == true ]]', 1)[0]
+    result = subprocess.run(
+        ["bash", "-c", guard],
+        env={
+            **os.environ,
+            "SELECTED_TAG": "keeper-manifest-v1.0.0",
+            "WORKFLOW_REF": workflow_ref,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is accepted
+    if not accepted:
+        assert "Dispatch publication on the selected tag" in result.stdout
 
 
 def test_canonical_gate_selects_workspace_suites_in_separate_processes() -> None:

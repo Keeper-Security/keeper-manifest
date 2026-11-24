@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Disable shared caches in tag-selected publication builds and PR constraint
   synchronization to prevent default-branch cache poisoning.
+- Dispatch publication on the release tag and require its workflow ref and
+  commit to match the authorized tag before executing source.
 
 ## [0.4.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.1...keeper-manifest-v0.4.2) (2026-11-24)
 

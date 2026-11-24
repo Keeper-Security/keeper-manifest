@@ -51,7 +51,7 @@ jobs:
           [[ "$RELEASE_TAG" =~ ^keeper-manifest-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
             echo "::error::Refusing missing or non-GA release tag"; exit 1;
           }
-          gh workflow run publish.yml --repo "$GH_REPO" --ref main \
+          gh workflow run publish.yml --repo "$GH_REPO" --ref "$RELEASE_TAG" \
             -f "tag=$RELEASE_TAG" -f testpypi=false
           gh workflow run keeper-manifest-sbom-pipeline.yml --repo "$GH_REPO" \
             --ref main -f "tag=$RELEASE_TAG"

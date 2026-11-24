@@ -42,8 +42,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SELECTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
           TESTPYPI: ${{ inputs.testpypi || false }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          [[ "$WORKFLOW_REF" == "refs/tags/$SELECTED_TAG" ]] || {
+            echo "::error::Dispatch publication on the selected tag, not the default branch"; exit 1;
+          }
           if [[ "$TESTPYPI" == true ]]; then
             [[ "$SELECTED_TAG" =~ ^(keeper-manifest-v|v)[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$ ]] || exit 1
           else
@@ -63,6 +68,9 @@ jobs:
             object="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object')"
           done
           [[ "$kind" == commit ]] || exit 1
+          [[ "$sha" == "$WORKFLOW_SHA" ]] || {
+            echo "::error::Workflow commit does not match the authorized tag"; exit 1;
+          }
           main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')"
           [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
           gh api "repos/$GH_REPO/compare/$sha...$main_sha" \
@@ -71,7 +79,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.authorized_tag.outputs.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Resolve frozen tag SHA and verify workspace version lockstep
