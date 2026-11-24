@@ -478,7 +478,6 @@ def build_report(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         "dispatch_coverage_missing": [row for row in dispatch_coverage if not row["coverage_ok"]],
         "workspace_package_count": len(workspace_pkgs),
         "workspace_packages": workspace_pkgs,
-        "webui_present": (REPO_ROOT / "webui").exists() or (REPO_ROOT / "src" / "webui").exists(),
         "mcp_server_count": mcp_server_count,
         "mcp_tool_count": mcp_tool_count,
         "mcp_apply_blocked": mcp_apply_blocked,

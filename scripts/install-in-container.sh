@@ -10,4 +10,3 @@ c = re.sub(r'[^\n]*keeper-manifest-mcp-server @ file:[^\n]*\n?', '', c)
 p.write_text(c)
 "
 uv pip install --quiet --force-reinstall '/tmp/sdk'
-uv pip install --quiet fastapi uvicorn pydantic

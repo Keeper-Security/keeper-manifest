@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restore the shared-action SBOM pipeline with separate generation, publication,
   and NEXT/PROD product-linking jobs; retain newer security and release fixes.
 - Ignore journal and lock sidecars created by manifest apply runs.
+- Limit supported distributions to the core CLI, MCP server, and drift-watch daemon.
 
 ## [0.4.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.1...keeper-manifest-v0.4.2) (2026-11-24)
 
@@ -40,9 +41,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Upgrade Commander to `keepercommander==18.1.11` (`ff5baded1b53a905c0bbe4e5fcca5bde74436766`); inventory the 26 upstream commits in `docs/capabilities/COMMANDER_18.1.11_DELTA.md`.
 - Prepare v1.0.0 public readiness: governance and Community OSS support, packaging/license metadata, release lockstep automation, clean-wheel SBOM and Manifest Cyber tracks, PyPI attestations, and TestPyPI dry-run routing.
-
-### Removed
-- Removed the `keeper-manifest-webui` distribution ahead of the public release.
 
 ### Added
 - Commander 18.1.9 upgrade and delta inventory in `docs/capabilities/COMMANDER_18.1.9_DELTA.md` bumping pin from `18.1.6` to `18.1.9` (`ba6c3a944ba359bbd3d8b3b261a30839f926f8ea`).
@@ -216,7 +214,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-* **assets:** remove Web UI box from architecture overview diagram ([0c791cf](https://github.com/Keeper-Security/keeper-manifest/commit/0c791cfde2fd0b71bbad635542445013e4df7ac2))
 * **ksm:** update secrets-ksm-owner and companion KSM/migrate/run docs ([e59931b](https://github.com/Keeper-Security/keeper-manifest/commit/e59931b4a5216755174a4f248bc77ae0238fd396))
 * sync 44/14/0 family maturity counts in index and family-maturity ([18e4682](https://github.com/Keeper-Security/keeper-manifest/commit/18e4682b979d5fde2a96ab6535c3c3c045bb8669))
 
@@ -230,9 +227,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2026-06-03
 
 ### Added
-- **Core CLI:** Introduces the `keeper-manifest` CLI and Python package for `validate`, `plan`, `apply`, `diff`, `import`, `adopt`, `export`, `report`, `run`, `pre-commit`, `live-smoke`, `audit`, `verify`, `webui`, `mcp serve`, `drift-watch`, `integrations`, `spiffe-verify`, `orient`, `doctor`, and related operator workflows.
+- **Core CLI:** Introduces the `keeper-manifest` CLI and Python package for `validate`, `plan`, `apply`, `diff`, `import`, `adopt`, `export`, `report`, `run`, `pre-commit`, `live-smoke`, `audit`, `verify`, `mcp serve`, `drift-watch`, `integrations`, `spiffe-verify`, `orient`, `doctor`, and related operator workflows.
 - **Manifest families:** Covers 58 manifest families across PAM, vault, sharing, MSP, KSM, enterprise, SCIM, NHI, AI-token, GitOps, Kubernetes, compliance, database access, rotation policy, and manifest-in-vault scenarios.
-- **Ecosystem distributions:** Ships optional sibling distributions for the MCP server, local WebUI, and drift-watch daemon; all four distributions are versioned together at `0.1.0`.
+- **Ecosystem distributions:** Ships optional sibling distributions for the MCP server and drift-watch daemon; all three distributions are versioned together at `0.1.0`.
 - **Developer workflow tooling (W17):**
   - `keeper-manifest init` - interactive scaffold wizard generating a starter manifest in 5 questions
   - `keeper-manifest fmt` - YAML normaliser with `--check` mode for CI enforcement
@@ -261,14 +258,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `keeper-manifest history` - audit log timeline for all keeper-manifest operations
   - `keeper-manifest snapshot --format spdx` / `--format cyclonedx` - SBOM export
   - `keeper-manifest plan --explain` - human-readable per-row diff explanation
-  - WebUI Timeline tab - visual history of apply operations
 - **Commander-backed release coverage:** `keeper-vault-sharing.v1` can now place records into shared folders declaratively via `share_folders[].kind=record`; `keeper-manifest-spec.v1` plan/diff now route through `KeeperManifestSpecProvider`; the rehearse report pipeline and Commander service-provider path are wired and covered by regression tests.
 - **Live-proof documentation:** Phase G evidence includes sanitized lab proof, enterprise online validate, workflow create/readback/delete, KSM helper lifecycle/usage proof, EPM policy add/list/delete proof, and MSP `msp-environment.v1` create -> verify -> surgical teardown proof. `msp-target-admin-bootstrap.v1` remains labelled as plan-level/idempotent-replan evidence.
 - **Documentation (W22):**
   - Lurey-style audit of all 166 `docs/` markdown files: removed session vocabulary, apologetic framing, passive constructions, and hedging verbs.
 - **Code review enhancements:**
   - `capability_audit.py --emit-doc-fragment` - single computed source for family counts
-  - WebUI: in-memory IP rate limiter (20 req/60s pre-auth, 120 req/60s post-auth)
   - CI provider warning when `--provider` is unset in CI environments
   - `keeper_manifest.api` - stable module alias for the Tier-1 `shim.*` surface
   - `require_explicit_approval_opt_in: true` required for `on_timeout: auto_approve`
@@ -280,8 +275,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **CLI/core structure:** Split CLI command registration/output/plan context and manifest loading/validation modules into cohesive files without changing behavior; characterization tests pin the public dispatch and loader surfaces.
-- **WebUI/provider structure:** Split WebUI `create_app` routes and mock-provider apply capabilities by family, reducing router/provider churn while preserving the existing CLI-backed UX.
-- **Release packaging:** Builds all four distributions with typed package markers, twine checks, an honest coverage floor, and a dedicated release checklist.
+- **Release packaging:** Builds all three distributions with typed package markers, twine checks, an honest coverage floor, and a dedicated release checklist.
 - **Capability documentation:** `docs/capabilities/GAP_ANALYSIS.md`, `CAPABILITY_STATUS.md`, and `KEEPER_MANIFEST_CAPABILITY_MATRIX.md` now agree on 58 canonical families, 20 Commander-backed rows, 18 partial Commander rows, 2 REST/env rows, 2 external CLI rows, and 16 upstream gaps as of 2026-06-10.
 
 ### Fixed
@@ -304,7 +298,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SEC HIGH:** URL validators reject IMDS-style metadata endpoints such as `169.254.169.254`.
 - **SEC HIGH:** OPA `policy_path` validates extension and existence before use.
 - **SEC MEDIUM:** `_consteq` avoids a timing oracle caused by early exit on length mismatch.
-- **SEC MEDIUM:** WebUI now sends security response headers.
 
 ### Known gaps / limitations at v0.1.0
 - Live manifest-driven MSP managed-company deletion is intentionally disabled against real tenants until a persisted per-MC ownership marker exists. The delete-safety footgun is resolved through marker-gated planning, but live MSP managed-company removal remains an explicit surgical `msp-remove` operation until Commander exposes durable marker/readback.

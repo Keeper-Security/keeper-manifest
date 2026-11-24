@@ -10,8 +10,8 @@ globs: ["**/*"]
 ## Stack
 
 - Python `>=3.11`, tested through 3.14 (see `classifiers` in `pyproject.toml`).
-- `uv` workspace with four packages: root `keeper_manifest/` plus
-  `src/keeper-manifest-mcp-server/`, `src/keeper-manifest-drift-watch/`,
+- `uv` workspace with three packages: root `keeper_manifest/` plus
+  `src/keeper-manifest-mcp-server/` and `src/keeper-manifest-drift-watch/`.
 - Core dependencies: `click` (CLI), `pydantic` v2 (schemas/models),
   `networkx` (dependency graphs), `pyyaml`, `rich` (terminal output),
   `jsonschema`, `keepercommander` (pinned exact version - see below),
@@ -77,8 +77,8 @@ uv run pytest -q tests/path/to/test_x.py    # one file while iterating
   Keeper-approved credentials for the target tenant.
 - `task gates` runs the **full root pytest config**, not just `tests/` -
   this includes the sibling package suites
-  (`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`,
-  directory has not been fully validated.
+  (`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`). A change
+  that only runs the root `tests/` directory has not been fully validated.
 
 ## Documentation style
 
