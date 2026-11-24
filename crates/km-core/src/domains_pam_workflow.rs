@@ -1654,6 +1654,16 @@ fn pam_resource_settings_equivalent(live_ps: Option<&Value>, desired_ps: Option<
                     }
                     continue;
                 }
+                if k == "ignore_server_cert" || k == "ignore_cert" {
+                    let g_eff = live_sec
+                        .get("ignore_server_cert")
+                        .or_else(|| live_sec.get("ignore_cert"))
+                        .or_else(|| live_sec.get("ignore_initial_ssl_cert"));
+                    if g_eff != Some(want) {
+                        return false;
+                    }
+                    continue;
+                }
                 if k == "port" {
                     if !pam_ports_equivalent(got, Some(want)) {
                         return false;
@@ -1783,6 +1793,23 @@ fn compute_pam_diff_fields(
             continue;
         }
         match resource_type {
+            "pam_configuration" if key == "environment" => {
+                let norm_env = |v: Option<&Value>| -> Option<String> {
+                    v.and_then(Value::as_str).map(|s| {
+                        let lc = s.trim().to_ascii_lowercase();
+                        if lc == "local" {
+                            "network".to_string()
+                        } else {
+                            lc
+                        }
+                    })
+                };
+                if norm_env(live.payload.get("environment"))
+                    != norm_env(desired.get("environment"))
+                {
+                    changed.push(key.clone());
+                }
+            }
             "pam_configuration" if key == "options" => {
                 if let Some(d_opts) = desired.get("options").and_then(Value::as_object) {
                     let empty = Map::new();

@@ -906,6 +906,29 @@ fn normalize_epm_policy_enable(val: Option<&Value>) -> Option<bool> {
     }
 }
 
+fn canonical_epm_policy_type_key(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().replace(['-', '_', ' '], "").as_str() {
+        "elevation" | "privilegeelevation" => "privilegeelevation".to_string(),
+        "command" | "commandline" => "commandline".to_string(),
+        "fileaccess" => "fileaccess".to_string(),
+        "leastprivilege" => "leastprivilege".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn canonical_epm_control_token(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow" => "ALLOW".to_string(),
+        "deny" => "DENY".to_string(),
+        "audit" => "AUDIT".to_string(),
+        "notify" => "NOTIFY".to_string(),
+        "mfa" | "require_mfa" => "MFA".to_string(),
+        "justify" | "justification" | "require_justification" => "JUSTIFY".to_string(),
+        "approval" | "require_approval" => "APPROVAL".to_string(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
 fn epm_policy_live_matches(desired: &Map<String, Value>, live: &Map<String, Value>) -> bool {
     let d_name = desired
         .get("name")
@@ -920,6 +943,14 @@ fn epm_policy_live_matches(desired: &Map<String, Value>, live: &Map<String, Valu
         .trim();
     if !d_name.is_empty() && !l_name.is_empty() && d_name != l_name {
         return false;
+    }
+
+    if let Some(d_pt) = non_empty_str(desired.get("policy_type")) {
+        if let Some(l_pt) = non_empty_str(live.get("policy_type")) {
+            if canonical_epm_policy_type_key(d_pt) != canonical_epm_policy_type_key(l_pt) {
+                return false;
+            }
+        }
     }
 
     let d_controls: Vec<&str> = desired
@@ -939,7 +970,7 @@ fn epm_policy_live_matches(desired: &Map<String, Value>, live: &Map<String, Valu
                 "deny" => vec!["DENY"],
                 "require_mfa" => vec!["MFA"],
                 "require_approval" => vec!["APPROVAL"],
-                "require_justification" => vec!["JUSTIFICATION"],
+                "require_justification" => vec!["JUSTIFY"],
                 _ => vec!["AUDIT"],
             };
             if let Some(l_arr) = live
@@ -950,7 +981,7 @@ fn epm_policy_live_matches(desired: &Map<String, Value>, live: &Map<String, Valu
                 let l_norm: BTreeSet<String> = l_arr
                     .iter()
                     .filter_map(Value::as_str)
-                    .map(|s| s.trim().to_uppercase())
+                    .map(canonical_epm_control_token)
                     .collect();
                 let e_norm: BTreeSet<String> = expected.into_iter().map(ToOwned::to_owned).collect();
                 if l_norm != e_norm {
@@ -963,7 +994,10 @@ fn epm_policy_live_matches(desired: &Map<String, Value>, live: &Map<String, Valu
             }
         }
     } else {
-        let d_norm: BTreeSet<String> = d_controls.iter().map(|s| s.to_uppercase()).collect();
+        let d_norm: BTreeSet<String> = d_controls
+            .iter()
+            .map(|s| canonical_epm_control_token(s))
+            .collect();
         let l_norm: BTreeSet<String> = live
             .get("controls")
             .or_else(|| live.get("control"))
@@ -971,14 +1005,16 @@ fn epm_policy_live_matches(desired: &Map<String, Value>, live: &Map<String, Valu
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .map(|s| s.trim().to_uppercase())
+            .map(canonical_epm_control_token)
             .collect();
         if d_norm != l_norm {
             return false;
         }
     }
 
-    if let Some(want_en) = normalize_epm_policy_enable(desired.get("enable")) {
+    if let Some(want_en) = normalize_epm_policy_enable(
+        desired.get("enable").or_else(|| desired.get("enabled")),
+    ) {
         if let Some(got_en) = normalize_epm_policy_enable(
             live.get("enabled").or_else(|| live.get("enable")),
         ) {
@@ -998,7 +1034,10 @@ fn epm_policy_live_matches(desired: &Map<String, Value>, live: &Map<String, Valu
         "subjects",
         "actions",
         "applications",
+        "application_patterns",
         "users",
+        "target_users",
+        "target_groups",
         "roles",
         "teams",
         "collections",
@@ -1279,6 +1318,19 @@ fn build_keeper_epm_object(
 
     let mut keeper_uid = raw.get("keeper_uid").and_then(value_as_string_id);
     match block {
+        "watchlists" | "approvers" | "audit_config" => {
+            if keeper_uid.is_none() {
+                keeper_uid = raw.get("id").and_then(value_as_string_id);
+            }
+        }
+        "policies" => {
+            if keeper_uid.is_none() {
+                keeper_uid = raw
+                    .get("policy_id")
+                    .or_else(|| raw.get("id"))
+                    .and_then(value_as_string_id);
+            }
+        }
         "deployments" => {
             if keeper_uid.is_none() {
                 keeper_uid = raw.get("deployment_uid").and_then(value_as_string_id);
@@ -1318,6 +1370,7 @@ fn build_keeper_epm_object(
     }
 
     let readonly_keys: &[&str] = match block {
+        "audit_config" => &["uid_ref"],
         "deployments" => &["created", "modified", "deployment_uid", "enabled"],
         "agents" => &["created", "modified", "agent_uid", "enabled", "properties"],
         "approvals" => &[
@@ -1342,7 +1395,14 @@ fn build_keeper_epm_object(
         if !v.is_null()
             && !matches!(
                 k.as_str(),
-                "keeper_uid" | "marker" | "_marker" | "_ownership"
+                "keeper_uid"
+                    | "marker"
+                    | "_marker"
+                    | "_ownership"
+                    | "id"
+                    | "policy_id"
+                    | "km_kind"
+                    | "manifest"
             )
             && !readonly_keys.contains(&k.as_str())
         {
@@ -1359,6 +1419,40 @@ fn build_keeper_epm_object(
                 .or_insert_with(|| Value::Array(Vec::new()));
         }
         "policies" => {
+            if let Some(pt) = payload
+                .get("policy_type")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+            {
+                let canonical = match canonical_epm_policy_type_key(&pt).as_str() {
+                    "privilegeelevation" => "PrivilegeElevation".to_string(),
+                    "commandline" => "CommandLine".to_string(),
+                    "fileaccess" => "FileAccess".to_string(),
+                    "leastprivilege" => "LeastPrivilege".to_string(),
+                    _ => pt,
+                };
+                payload.insert("policy_type".to_string(), Value::String(canonical));
+            }
+            if let Some(ctrls) = payload
+                .remove("control")
+                .or_else(|| payload.get("controls").cloned())
+                .and_then(|v| v.as_array().cloned())
+            {
+                let norm_ctrls: Vec<Value> = ctrls
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| Value::String(canonical_epm_control_token(s)))
+                    .collect();
+                if !norm_ctrls.is_empty() {
+                    payload.insert("controls".to_string(), Value::Array(norm_ctrls));
+                }
+            }
+            if let Some(en) = normalize_epm_policy_enable(
+                payload.get("enable").or_else(|| payload.get("enabled")),
+            ) {
+                payload.remove("enable");
+                payload.insert("enabled".to_string(), Value::Bool(en));
+            }
             payload
                 .entry("target_users".to_string())
                 .or_insert_with(|| Value::Array(Vec::new()));
@@ -1608,8 +1702,8 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
             continue;
         };
 
-        let (before, after) = field_delta(&lobj.payload, &dobj.payload, dobj.key_field);
-        if !before.is_empty() || !after.is_empty() {
+        let (before_delta, after_delta) = field_delta(&lobj.payload, &dobj.payload, dobj.key_field);
+        if !before_delta.is_empty() || !after_delta.is_empty() {
             let mut ch = Change::new(
                 ChangeKind::Update,
                 Some(dobj.uid_ref.clone()),
@@ -1617,8 +1711,10 @@ fn plan_keeper_epm(doc: &Value, live_state: &Value, allow_delete: bool) -> Resul
                 &dobj.title,
             );
             ch.keeper_uid = lobj.keeper_uid.clone();
-            ch.before = before;
-            ch.after = after;
+            // Populate full before/after payloads so provider full-replacement updates
+            // (collections/policies) never wipe unchanged fields like name/entries/description.
+            ch.before = lobj.payload.clone();
+            ch.after = dobj.payload.clone();
             ch.manifest_name = Some(manifest_name.to_string());
             changes.push(ch);
         } else {
@@ -5830,5 +5926,297 @@ mod tests {
             .as_object()
             .unwrap()
             .contains_key("ticket_system"));
+    }
+
+    #[test]
+    fn keeper_epm_replan_zero_drift_preserves_keeper_uid_and_full_update_payload() {
+        let doc = json!({
+            "schema": "keeper-epm.v1",
+            "name": "epm-test",
+            "watchlists": [
+                {
+                    "uid_ref": "wl-linux",
+                    "name": "Linux Watchlist",
+                    "description": "initial desc",
+                    "entries": ["/usr/bin/id", "/usr/bin/uname"]
+                }
+            ],
+            "policies": [
+                {
+                    "uid_ref": "pol-cmd",
+                    "name": "pol-cmd",
+                    "policy_type": "command",
+                    "status": "enforce",
+                    "control": ["justify"],
+                    "enable": "on",
+                    "application_patterns": ["/usr/bin/id"],
+                    "target_users": ["*"],
+                    "target_groups": []
+                }
+            ],
+            "audit_config": {
+                "log_level": "info"
+            }
+        });
+        let live = json!({
+            "watchlists": [
+                {
+                    "id": "WL_UID_1",
+                    "km_kind": "epm_watchlist",
+                    "uid_ref": "wl-linux",
+                    "name": "Linux Watchlist",
+                    "description": "initial desc",
+                    "entries": ["/usr/bin/id", "/usr/bin/uname"],
+                    "marker": { "manager": "keeper-manifest", "manifest": "keeper-epm.v1", "uid_ref": "wl-linux" }
+                }
+            ],
+            "policies": [
+                {
+                    "policy_id": "POL_UID_1",
+                    "uid_ref": "pol-cmd",
+                    "name": "pol-cmd",
+                    "policy_type": "CommandLine",
+                    "status": "enforce",
+                    "controls": ["JUSTIFY"],
+                    "enabled": true,
+                    "application_patterns": ["/usr/bin/id"],
+                    "target_users": ["*"],
+                    "target_groups": [],
+                    "marker": { "manager": "keeper-manifest", "manifest": "keeper-epm.v1", "uid_ref": "pol-cmd" }
+                }
+            ],
+            "audit_config": {
+                "id": "AUD_UID_1",
+                "km_kind": "epm_audit_config",
+                "uid_ref": "audit_config",
+                "log_level": "info",
+                "marker": { "manager": "keeper-manifest", "manifest": "keeper-epm.v1", "uid_ref": "audit_config" }
+            }
+        });
+
+        // 1. Replan must be 0-drift and preserve keeper_uid for all objects
+        let replan = compute_slice4_family_plan("keeper-epm.v1", &doc, &live, "epm-test", false, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replan.updates().len(), 0, "expected 0 updates, got {:?}", replan.updates());
+        assert_eq!(replan.noops().len(), 3);
+        for ch in &replan.changes {
+            assert!(ch.keeper_uid.is_some(), "missing keeper_uid on {:?}", ch.uid_ref);
+        }
+
+        // 2. Updating watchlist description must pass FULL desired payload in ch.after (never wipe name/entries!)
+        let mut doc_upd = doc.clone();
+        doc_upd["watchlists"][0]["description"] = json!("updated desc");
+        let upd_plan =
+            compute_slice4_family_plan("keeper-epm.v1", &doc_upd, &live, "epm-test", false, true)
+                .unwrap()
+                .unwrap();
+        let wl_upd = upd_plan
+            .updates()
+            .into_iter()
+            .find(|c| c.uid_ref.as_deref() == Some("wl-linux"))
+            .expect("wl-linux update");
+        assert_eq!(wl_upd.keeper_uid.as_deref(), Some("WL_UID_1"));
+        assert_eq!(wl_upd.after.get("name"), Some(&json!("Linux Watchlist")));
+        assert_eq!(
+            wl_upd.after.get("entries"),
+            Some(&json!(["/usr/bin/id", "/usr/bin/uname"]))
+        );
+        assert_eq!(wl_upd.after.get("description"), Some(&json!("updated desc")));
+
+        // 3. Removing owned watchlist with allow_delete=true must plan Delete with keeper_uid
+        let mut doc_del = doc.clone();
+        doc_del["watchlists"] = json!([]);
+        let del_plan =
+            compute_slice4_family_plan("keeper-epm.v1", &doc_del, &live, "epm-test", true, true)
+                .unwrap()
+                .unwrap();
+        let wl_del = del_plan
+            .deletes()
+            .into_iter()
+            .find(|c| c.uid_ref.as_deref() == Some("wl-linux"))
+            .expect("wl-linux delete");
+        assert_eq!(wl_del.keeper_uid.as_deref(), Some("WL_UID_1"));
+    }
+
+    #[test]
+    fn epm_policy_normalizes_policy_type_controls_enable_and_allow_delete() {
+        let doc = json!({
+            "schema": "epm-policy.v1",
+            "name": "fix23-epm",
+            "target_mc": 999001,
+            "policies": [
+                {
+                    "uid_ref": "pol-cmd",
+                    "name": "pol-cmd",
+                    "policy_type": "command",
+                    "status": "enforce",
+                    "control": ["justify"],
+                    "enable": "on",
+                    "application_patterns": ["/usr/bin/id"],
+                    "target_users": ["*"]
+                }
+            ]
+        });
+        km_schema::validate_manifest_document(&doc)
+            .expect("updated epm-policy.v1 schema must accept target_mc & application_patterns");
+
+        let live = json!({
+            "policies": [
+                {
+                    "policy_id": "POL_LIVE_1",
+                    "uid_ref": "pol-cmd",
+                    "name": "pol-cmd",
+                    "policy_type": "CommandLine",
+                    "status": "enforce",
+                    "controls": ["JUSTIFY"],
+                    "enabled": true,
+                    "enable": "on",
+                    "application_patterns": ["/usr/bin/id"],
+                    "target_users": ["*"],
+                    "marker": { "manager": "keeper-manifest", "manifest": "epm-policy.v1", "uid_ref": "pol-cmd" }
+                }
+            ]
+        });
+
+        let replan = compute_slice4_family_plan("epm-policy.v1", &doc, &live, "fix23-epm", false, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replan.updates().len(), 0);
+        assert_eq!(replan.noops().len(), 1);
+
+        // Changing enable: "off" triggers Update
+        let mut doc_off = doc.clone();
+        doc_off["policies"][0]["enable"] = json!("off");
+        let off_plan =
+            compute_slice4_family_plan("epm-policy.v1", &doc_off, &live, "fix23-epm", false, true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(off_plan.updates().len(), 1);
+
+        // Removing policy with allow_delete=true triggers Delete via canonical marker object
+        let mut doc_empty = doc.clone();
+        doc_empty["policies"] = json!([]);
+        let del_plan =
+            compute_slice4_family_plan("epm-policy.v1", &doc_empty, &live, "fix23-epm", true, true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(del_plan.deletes().len(), 1);
+        assert_eq!(del_plan.deletes()[0].keeper_uid.as_deref(), Some("POL_LIVE_1"));
+    }
+
+    #[test]
+    fn keeper_epm_deployment_ownership_replan_allow_delete_and_unmanaged_protection() {
+        let doc = json!({
+            "schema": "keeper-epm.v1",
+            "deployments": [
+                {
+                    "uid_ref": "qa23-fix-rs-dep",
+                    "name": "qa23-fix-rs-dep",
+                    "disabled": true
+                }
+            ]
+        });
+
+        let live = json!({
+            "watchlists": [],
+            "policies": [],
+            "approvers": [],
+            "audit_config": null,
+            "deployments": [
+                {
+                    "deployment_uid": "DEP_OWNED_QA23",
+                    "uid_ref": "qa23-fix-rs-dep",
+                    "name": "qa23-fix-rs-dep",
+                    "disabled": true,
+                    "enabled": false,
+                    "created": 1795400000000_i64,
+                    "modified": 1795400000000_i64,
+                    "marker": {
+                        "manager": "keeper-manifest",
+                        "manifest": "keeper-epm.v1",
+                        "uid_ref": "qa23-fix-rs-dep"
+                    }
+                },
+                {
+                    "deployment_uid": "Eb7z-VaMAb6oWPz6-EUuVA",
+                    "uid_ref": "kcm-windows-2022",
+                    "name": "kcm-windows-2022",
+                    "disabled": false,
+                    "enabled": true,
+                    "created": 1795397728000_i64,
+                    "modified": 1795397728000_i64
+                },
+                {
+                    "deployment_uid": "Nl5Fk4Po-aPzM0BrPlFUdg",
+                    "uid_ref": "kcm-linux-ubuntu2404",
+                    "name": "kcm-linux-ubuntu2404",
+                    "disabled": false,
+                    "enabled": true,
+                    "created": 1795397728000_i64,
+                    "modified": 1795397728000_i64
+                }
+            ]
+        });
+
+        // 1. Owned deployment converges to 0-drift Noop; unmanaged deployments are Skipped.
+        let replan = compute_slice4_family_plan("keeper-epm.v1", &doc, &live, "epm-dep", false, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replan.creates().len(), 0);
+        assert_eq!(replan.updates().len(), 0);
+        assert_eq!(replan.deletes().len(), 0);
+        assert_eq!(replan.noops().len(), 1);
+        assert_eq!(
+            replan.noops()[0].keeper_uid.as_deref(),
+            Some("DEP_OWNED_QA23")
+        );
+
+        // 2. Removing owned deployment WITHOUT allow_delete skips it (does not delete).
+        let doc_removed = json!({
+            "schema": "keeper-epm.v1",
+            "deployments": []
+        });
+        let no_del_plan =
+            compute_slice4_family_plan("keeper-epm.v1", &doc_removed, &live, "epm-dep", false, true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(no_del_plan.deletes().len(), 0);
+        assert_eq!(no_del_plan.skips().len(), 3);
+
+        // 3. Removing owned deployment WITH allow_delete deletes ONLY the owned deployment
+        //    and strictly skips unmanaged deployments (`kcm-windows-2022`, `kcm-linux-ubuntu2404`).
+        let del_plan =
+            compute_slice4_family_plan("keeper-epm.v1", &doc_removed, &live, "epm-dep", true, true)
+                .unwrap()
+                .unwrap();
+        assert_eq!(del_plan.deletes().len(), 1);
+        assert_eq!(del_plan.deletes()[0].resource_type, "epm_deployment");
+        assert_eq!(
+            del_plan.deletes()[0].uid_ref.as_deref(),
+            Some("qa23-fix-rs-dep")
+        );
+        assert_eq!(
+            del_plan.deletes()[0].keeper_uid.as_deref(),
+            Some("DEP_OWNED_QA23")
+        );
+
+        let skipped_refs: Vec<&str> = del_plan
+            .skips()
+            .iter()
+            .filter_map(|c| c.uid_ref.as_deref())
+            .collect();
+        assert!(skipped_refs.contains(&"kcm-windows-2022"));
+        assert!(skipped_refs.contains(&"kcm-linux-ubuntu2404"));
+        for skip in del_plan.skips() {
+            assert!(
+                skip.reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("unmanaged EPM object"),
+                "expected unmanaged skip reason, got {:?}",
+                skip.reason
+            );
+        }
     }
 }
