@@ -23,15 +23,21 @@ version: "1"
 name: acme-epm-policy
 manager: keeper-manifest
 
-default_policies:
-  - block_unsigned_executables
-  - audit_all_executions
-
 policies:
-  - name: acme-dev-workstations
-    rules:
-      - effect: allow
-        path_pattern: "C:\\Dev\\**"
+  - uid_ref: acme.dev.elevation
+    name: acme-dev-workstations
+    policy_type: elevation
+    status: enforce
+    control:
+      - justify
+      - notify
+    enable: "on"
+    application_patterns:
+      - "C:\\Dev\\**"
+    target_users:
+      - "*"
+    collections:
+      - "*"
 ```
 
 ## What's supported today
