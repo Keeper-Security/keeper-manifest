@@ -8,10 +8,15 @@ import tarfile
 import tomllib
 import zipfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from scripts.coverage.release_artifact_audit import audit_artifacts
+
+if TYPE_CHECKING:
+    from packaging.specifiers import SpecifierSet
+    from packaging.version import Version
 
 
 def _write_sdist(path: Path, members: dict[str, bytes]) -> None:
@@ -588,9 +593,21 @@ def test_km33_verify_installed_wheel_origins_and_clean_venv_smoke_guard(
         run_wheel_smoke(sys.executable, repo_root=REPO_ROOT)
 
 
+def _expected_sibling_range(v: Version) -> SpecifierSet:
+    """Sibling keeper-manifest range for release version ``v``.
+
+    GA versions use the release-please form ``>=X.Y.0,<X.(Y+1).0``. Release
+    candidates written by ``scripts/release/cut_release.sh`` use the exact rc as
+    the lower bound, because ``>=X.Y.0`` excludes ``X.Y.ZrcN`` pre-releases.
+    """
+    from packaging.specifiers import SpecifierSet
+
+    lower = str(v) if v.is_prerelease else f"{v.major}.{v.minor}.0"
+    return SpecifierSet(f">={lower},<{v.major}.{v.minor + 1}.0")
+
+
 def test_km34_sibling_pyproject_version_classifier_and_dependency_lockstep() -> None:
     from packaging.requirements import Requirement
-    from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
     root_doc = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -614,7 +631,7 @@ def test_km34_sibling_pyproject_version_classifier_and_dependency_lockstep() -> 
     # Mandatory exact Commander pin preserved on root package.
     assert "keepercommander==18.1.11" in root_doc["project"]["dependencies"]
 
-    expected_range = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")
+    expected_range = _expected_sibling_range(v)
     for label, sibling_doc in (("mcp-server", mcp_doc), ("drift-watch", drift_doc)):
         reqs = [Requirement(dep) for dep in sibling_doc["project"]["dependencies"]]
         km_req = next((r for r in reqs if r.name == "keeper-manifest"), None)
@@ -654,7 +671,7 @@ def test_km34_uv_lock_workspace_member_and_drift_watch_constraint_parity() -> No
         assert pkg_name in by_name
         assert by_name[pkg_name]["version"] == root_ver
 
-    expected_range = SpecifierSet(f">={v.major}.{v.minor}.0,<{v.major}.{v.minor + 1}.0")
+    expected_range = _expected_sibling_range(v)
     for sibling_name, expected_editable in (
         ("keeper-manifest-mcp-server", "src/keeper-manifest-mcp-server"),
         ("keeper-manifest-drift-watch", "src/keeper-manifest-drift-watch"),
