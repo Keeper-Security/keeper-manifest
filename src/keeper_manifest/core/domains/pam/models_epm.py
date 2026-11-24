@@ -87,11 +87,21 @@ class EpmAuditConfig(_EpmModel):
 class EpmManifestV1(_EpmModel):
     """Top-level ``keeper-epm.v1`` manifest."""
 
+    model_config = ConfigDict(populate_by_name=True, extra="allow", str_strip_whitespace=True)
+
     epm_schema: Literal["keeper-epm.v1"] = Field(default=EPM_FAMILY, alias="schema")
+    name: NonEmptyString | None = None
+    version: str | None = None
+    manager: str | None = None
+    target_mc: int | NonEmptyString | None = None
     watchlists: list[EpmWatchlist] = Field(default_factory=lambda: list())
     policies: list[EpmElevationPolicy] = Field(default_factory=lambda: list())
     approvers: list[EpmApprover] = Field(default_factory=lambda: list())
     audit_config: EpmAuditConfig | None = None
+    deployments: list[dict[str, Any]] = Field(default_factory=lambda: list())
+    agents: list[dict[str, Any]] = Field(default_factory=lambda: list())
+    approvals: list[dict[str, Any]] = Field(default_factory=lambda: list())
+    collection_links: list[dict[str, Any]] = Field(default_factory=lambda: list())
 
     @model_validator(mode="after")
     def _uid_refs_are_unique(self) -> EpmManifestV1:
@@ -216,6 +226,10 @@ class EpmPolicy(BaseModel):
         None,
         description="Effective PEDM control when an explicit control list is omitted (defaults to audit)",
     )
+    application_patterns: list[str] | None = None
+    target_users: list[str] | None = None
+    target_groups: list[str] | None = None
+    collections: list[str] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -250,6 +264,7 @@ class EpmPolicyManifestV1(BaseModel):
     name: NonEmptyString
     version: str = "1"
     manager: str = "keeper_manifest"
+    target_mc: int | NonEmptyString | None = None
     policies: list[EpmPolicy] = Field(default_factory=lambda: list())
 
     @property

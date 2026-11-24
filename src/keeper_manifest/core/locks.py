@@ -85,11 +85,12 @@ class LockIntent:
                 reason=f"lock block must be a mapping, got {type(raw).__name__}",
                 next_action="set lock.mode to enforce, warn, or off",
             )
-        _validate_lock_fragment(dict(raw))
-        mode = raw["mode"]
-        unlock = raw.get("unlock", "gitops")
-        reason = raw.get("reason")
-        sealed_at = raw.get("sealed_at")
+        normalized = _normalize_lock_dict(raw)
+        _validate_lock_fragment(normalized)
+        mode = normalized["mode"]
+        unlock = normalized.get("unlock", "gitops")
+        reason = normalized.get("reason")
+        sealed_at = normalized.get("sealed_at")
         return cls(
             mode=mode,
             unlock=unlock,
@@ -97,6 +98,21 @@ class LockIntent:
             sealed_at=sealed_at,
             source=source,
         )
+
+
+def _normalize_lock_dict(raw: Mapping[str, Any]) -> dict[str, Any]:
+    import datetime as _dt
+
+    out = dict(raw)
+    sealed_at = out.get("sealed_at")
+    if isinstance(sealed_at, _dt.datetime):
+        if sealed_at.tzinfo is not None:
+            out["sealed_at"] = sealed_at.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            out["sealed_at"] = sealed_at.isoformat()
+    elif isinstance(sealed_at, _dt.date):
+        out["sealed_at"] = sealed_at.isoformat()
+    return out
 
 
 LockIntentMap = dict[str | None, LockIntent]

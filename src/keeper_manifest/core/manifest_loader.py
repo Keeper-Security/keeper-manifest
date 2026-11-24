@@ -273,6 +273,62 @@ def _parse(raw: str, suffix: str) -> Any:
     return data
 
 
+_YAML11_ON_OFF_OPTION_KEYS: frozenset[str] = frozenset(
+    {
+        "connections",
+        "tunneling",
+        "rotation",
+        "remote_browser_isolation",
+        "graphical_session_recording",
+        "text_session_recording",
+        "ai_threat_detection",
+        "ai_terminate_session_on_detection",
+        "enable",
+    }
+)
+
+
+def _format_yaml_datetime(value: Any) -> str:
+    import datetime as _dt
+
+    if isinstance(value, _dt.datetime):
+        if value.tzinfo is not None:
+            utc_val = value.astimezone(_dt.UTC)
+            return utc_val.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return value.isoformat()
+    if isinstance(value, _dt.date):
+        return value.isoformat()
+    return str(value)
+
+
+def _normalize_yaml11_interop(node: Any) -> Any:
+    """Normalize YAML 1.1 datetime/on-off scalars produced by cross-runtime tools (e.g. Rust seal)."""
+    import datetime as _dt
+
+    if isinstance(node, dict):
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "lock" and isinstance(v, dict):
+                lock_copy = dict(v)
+                if isinstance(lock_copy.get("sealed_at"), (_dt.date, _dt.datetime)):
+                    lock_copy["sealed_at"] = _format_yaml_datetime(lock_copy["sealed_at"])
+                out[k] = lock_copy
+            elif k == "options" and isinstance(v, dict):
+                opts_copy: dict[str, Any] = {}
+                for ok, ov in v.items():
+                    if ok in _YAML11_ON_OFF_OPTION_KEYS and isinstance(ov, bool):
+                        opts_copy[ok] = "on" if ov else "off"
+                    else:
+                        opts_copy[ok] = _normalize_yaml11_interop(ov)
+                out[k] = opts_copy
+            else:
+                out[k] = _normalize_yaml11_interop(v)
+        return out
+    if isinstance(node, list):
+        return [_normalize_yaml11_interop(item) for item in node]
+    return node
+
+
 def _parse_yaml_bounded(raw: str, yaml: Any) -> Any:
     """Parse YAML with the same pre-parse depth guard the JSON branches use.
 
@@ -292,7 +348,7 @@ def _parse_yaml_bounded(raw: str, yaml: Any) -> Any:
     try:
         _check_alias_bomb(raw)
         check_yaml_alias_budget(raw, max_depth=limit)
-        return yaml.safe_load(raw)
+        return _normalize_yaml11_interop(yaml.safe_load(raw))
     except ResourceLimitError as exc:
         msg = str(exc)
         if "cyclic" in msg.lower():
