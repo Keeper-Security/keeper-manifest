@@ -2328,9 +2328,13 @@ pub fn audit_refs_report(doc: &Value) -> Value {
                         "password_ksm_ref"
                             | "value_ksm_ref"
                             | "otp_ksm_ref"
+                            | "private_key_ksm_ref"
+                            | "passphrase_ksm_ref"
                             | "password_env_ref"
                             | "value_env_ref"
                             | "otp_env_ref"
+                            | "private_key_env_ref"
+                            | "passphrase_env_ref"
                     ) {
                         let raw = v.as_str().unwrap_or("");
                         let status = if k.ends_with("_env_ref") {

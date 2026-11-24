@@ -2529,6 +2529,10 @@ fn walk_credentials(node: &Value, path: &str, out: &mut Vec<CredentialFinding>) 
                         | "otp_env_ref"
                         | "value_ksm_ref"
                         | "value_env_ref"
+                        | "private_key_ksm_ref"
+                        | "private_key_env_ref"
+                        | "passphrase_ksm_ref"
+                        | "passphrase_env_ref"
                 ) {
                     continue;
                 }
@@ -2647,6 +2651,10 @@ pub fn has_credential_refs(doc: &Value) -> bool {
                     | "otp_env_ref"
                     | "value_ksm_ref"
                     | "value_env_ref"
+                    | "private_key_ksm_ref"
+                    | "private_key_env_ref"
+                    | "passphrase_ksm_ref"
+                    | "passphrase_env_ref"
             ) || has_credential_refs(v)
         }),
         _ => false,
@@ -2672,6 +2680,8 @@ where
                     "password_env_ref" | "password_ksm_ref" => Some(("password", false)),
                     "otp_env_ref" | "otp_ksm_ref" => Some(("otp", false)),
                     "value_env_ref" | "value_ksm_ref" => Some(("value", true)),
+                    "private_key_env_ref" | "private_key_ksm_ref" => Some(("private_pem_key", false)),
+                    "passphrase_env_ref" | "passphrase_ksm_ref" => Some(("passphrase", false)),
                     _ => None,
                 };
                 if let Some((target_key, wrap_list)) = target_and_is_list {

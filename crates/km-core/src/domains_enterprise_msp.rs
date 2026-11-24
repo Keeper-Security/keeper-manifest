@@ -3228,6 +3228,26 @@ fn canonical_msp_seats(v: Option<&Value>) -> i64 {
     }
 }
 
+/// Non-seat-bearing / org-wide flat-rate MSP add-ons whose live Keeper sync
+/// always reports `seats: 0` regardless of the seat count declared in a manifest.
+fn is_flat_rate_msp_addon(addon_name_lower: &str) -> bool {
+    matches!(
+        addon_name_lower,
+        "compliance_report"
+            | "secrets_manager"
+            | "chat"
+            | "enterprise_audit_and_reporting"
+            | "consumer_breach_watch"
+            | "enterprise_breach_watch"
+            | "password_rotation"
+            | "remote_browser_isolation"
+            | "msp_service_and_support"
+            | "professional_services_silver_add_on"
+            | "gold_professional_services_add_on"
+            | "platinum_professional_services_add_on"
+    )
+}
+
 fn msp_has_drift(
     live: &Map<String, Value>,
     desired: &Map<String, Value>,
@@ -3276,8 +3296,11 @@ fn msp_has_drift(
         .unwrap_or_default();
 
     for (k, d_seats) in &desired_addons {
-        if live_addons.get(k) != Some(d_seats) {
-            return true;
+        match live_addons.get(k) {
+            None => return true,
+            Some(&l_seats) if l_seats == *d_seats => {}
+            Some(&0) if *d_seats >= 0 && is_flat_rate_msp_addon(k) => {}
+            Some(_) => return true,
         }
     }
     if allow_addon_removal && live_addons.keys().any(|k| !desired_addons.contains_key(k)) {
@@ -4817,5 +4840,83 @@ mod tests {
             compute_slice2_family_plan(NHI_AGENT_FAMILY, &doc, &live, "acme-agents", false, true)
                 .unwrap_err();
         assert!(matches!(err, KmError::Capability { .. }));
+    }
+
+    #[test]
+    fn msp_flat_rate_addons_zero_live_seats_produce_zero_drift() {
+        let doc = json!({
+            "schema": MSP_ENVIRONMENT_FAMILY,
+            "name": "msp-mc-test",
+            "managed_companies": [
+                {
+                    "name": "epm-dogfood-20261123",
+                    "plan": "enterprisePlus",
+                    "seats": 25,
+                    "addons": [
+                        { "name": "compliance_report", "seats": 25 },
+                        { "name": "secrets_manager", "seats": 25 },
+                        { "name": "privileged_access_manager", "seats": 25 },
+                        { "name": "keeper_endpoint_privilege_manager", "seats": 25 }
+                    ]
+                }
+            ]
+        });
+        let live = json!({
+            "managed_companies": [
+                {
+                    "mc_enterprise_id": 999001,
+                    "name": "epm-dogfood-20261123",
+                    "plan": "enterprisePlus",
+                    "seats": 25,
+                    "addons": [
+                        { "name": "compliance_report", "seats": 0 },
+                        { "name": "secrets_manager", "seats": 0 },
+                        { "name": "privileged_access_manager", "seats": 25 },
+                        { "name": "keeper_endpoint_privilege_manager", "seats": 25 }
+                    ]
+                }
+            ]
+        });
+        let plan = compute_slice2_family_plan(
+            MSP_ENVIRONMENT_FAMILY,
+            &doc,
+            &live,
+            "msp-mc-test",
+            false,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.updates().len(), 0);
+        assert_eq!(plan.noops().len(), 1);
+
+        // Seat-bearing addon mismatch (PAM 0 vs 25) MUST still report drift!
+        let live_pam_drift = json!({
+            "managed_companies": [
+                {
+                    "mc_enterprise_id": 999001,
+                    "name": "epm-dogfood-20261123",
+                    "plan": "enterprisePlus",
+                    "seats": 25,
+                    "addons": [
+                        { "name": "compliance_report", "seats": 0 },
+                        { "name": "secrets_manager", "seats": 0 },
+                        { "name": "privileged_access_manager", "seats": 0 },
+                        { "name": "keeper_endpoint_privilege_manager", "seats": 25 }
+                    ]
+                }
+            ]
+        });
+        let drift_plan = compute_slice2_family_plan(
+            MSP_ENVIRONMENT_FAMILY,
+            &doc,
+            &live_pam_drift,
+            "msp-mc-test",
+            false,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(drift_plan.updates().len(), 1);
     }
 }
