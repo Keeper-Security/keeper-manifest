@@ -43,9 +43,11 @@ main ──●──●──●────────────────
    archives and checksums to the GitHub Release, and publishes the package
    archives to PyPI via the OIDC Trusted Publisher, with PEP 740 attestations
    (`attestations: true`). The clean-wheel smoke explicitly runs `keeper-manifest doctor`.
-   `.github/workflows/sbom.yml` also fires on the same event and attaches a
-   CycloneDX SBOM to GitHub Releases and uploads it to Manifest Cyber when configured.
-   SBOMs inventory all three shipped wheels and runtime dependencies in a clean venv;
+   `.github/workflows/keeper-manifest-sbom-pipeline.yml` also fires on the same event.
+   It generates an SBOM using the shared `generate-sbom` action in an unprivileged
+   job, then publishes it to Manifest Cyber and links it to `KeeperManifest/PROD`
+   or `KeeperManifest/NEXT` in separate jobs that never check out repository code.
+   The pipeline requires the `MANIFEST_API_KEY` secret;
    releases/tagged dispatches use the `prod` track, while pushes to `main` and
    untagged dispatches use `next` with a 12-character commit version.
 

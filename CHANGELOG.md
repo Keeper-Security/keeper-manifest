@@ -5,6 +5,14 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Restore the shared-action SBOM pipeline with separate generation, publication,
+  and NEXT/PROD product-linking jobs; retain newer security and release fixes.
+- Ignore journal and lock sidecars created by manifest apply runs.
+
 ## [0.4.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.1...keeper-manifest-v0.4.2) (2026-11-24)
 
 

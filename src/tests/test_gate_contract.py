@@ -89,13 +89,16 @@ def test_release_workflows_build_all_packages_and_selected_revision() -> None:
     assert "uv build --all-packages" in commands
     assert "release_artifact_audit.py" in commands
     assert "--out-dir" in commands
-    sbom = yaml.safe_load((ROOT / ".github/workflows/sbom.yml").read_text())
-    checkout = sbom["jobs"]["sbom"]["steps"][0]
-    assert "inputs.tag" in checkout["with"]["ref"]
-    assert (
-        sbom["jobs"]["upload-release-asset"]["steps"][-1]["env"]["GH_REPO"]
-        == "${{ github.repository }}"
+    sbom = yaml.safe_load(
+        (ROOT / ".github/workflows/keeper-manifest-sbom-pipeline.yml").read_text()
     )
+    checkout = sbom["jobs"]["generate-keeper-manifest"]["steps"][0]
+    assert "inputs.tag" in checkout["with"]["ref"]
+    assert checkout["with"]["persist-credentials"] is False
+    assert checkout["with"]["path"] == "source"
+    generator = sbom["jobs"]["generate-keeper-manifest"]["steps"][1]
+    assert generator["with"]["path"] == "source"
+    assert not (ROOT / ".github/workflows/sbom.yml").exists()
 
 
 def test_fork_build_and_plan_permissions_fail_closed() -> None:
@@ -149,16 +152,35 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
     )
     assert '"$SMOKE_VENV/bin/keeper-manifest" doctor' in smoke["run"]
     assert smoke["env"]["PYTHONPATH"] == "${{ runner.temp }}/Commander"
-    sbom = yaml.safe_load((ROOT / ".github/workflows/sbom.yml").read_text())
+    sbom = yaml.safe_load(
+        (ROOT / ".github/workflows/keeper-manifest-sbom-pipeline.yml").read_text()
+    )
     # PyYAML's YAML 1.1 loader reads the Actions `on` key as True.
     triggers = sbom[True]
     assert set(triggers) == {"release", "push", "workflow_dispatch"}
-    job = sbom["jobs"]["sbom"]
+    job = sbom["jobs"]["version"]
     assert job["if"] == "github.repository == 'Keeper-Security/keeper-manifest'"
-    commands = "\n".join(s.get("run", "") for s in job["steps"])
-    assert "uv build --all-packages" in commands
-    assert "uv sync" not in commands
-    assert "dist/*.whl" in commands
+    generation = sbom["jobs"]["generate-keeper-manifest"]
+    assert generation["permissions"] == {"contents": "read"}
+    assert "secrets." not in str(generation)
+    for name in ("version", "publish", "resolve-products", "link"):
+        assert not any(
+            s.get("uses", "").startswith("actions/checkout@") for s in sbom["jobs"][name]["steps"]
+        )
+    assert "generate-keeper-manifest" in sbom["jobs"]["publish"]["needs"]
+    assert set(sbom["jobs"]["link"]["needs"]) == {"publish", "resolve-products"}
+    resolver = sbom["jobs"]["resolve-products"]["steps"][0]
+    assert "KeeperManifest/PROD" in resolver["with"]["products"]
+    assert "KeeperManifest/NEXT" in resolver["with"]["products"]
+    downloader = sbom["jobs"]["publish"]["steps"][0]
+    assert downloader["with"]["name"] == (
+        "sbom-${{ github.event.repository.name }}-keeper-manifest"
+    )
+    for job in sbom["jobs"].values():
+        for step in job["steps"]:
+            if "uses" in step:
+                ref = step["uses"].rsplit("@", 1)[-1]
+                assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
 
 
 @pytest.mark.parametrize(
