@@ -23,15 +23,21 @@ version: "1"
 name: acme-epm-policy
 manager: keeper-manifest
 
-default_policies:
-  - block_unsigned_executables
-  - audit_all_executions
-
 policies:
-  - name: acme-dev-workstations
-    rules:
-      - effect: allow
-        path_pattern: "C:\\Dev\\**"
+  - uid_ref: acme-dev-workstations
+    name: acme-dev-workstations
+    policy_type: command
+    status: enforce
+    control:
+      - justify
+    enable: "on"
+    application_patterns:
+      - "/usr/bin/id"
+      - "C:\\Dev\\**"
+    target_users:
+      - "*"
+    collections:
+      - "*"
 ```
 
 ## What's supported today
@@ -64,7 +70,7 @@ keeper-manifest --provider mock apply examples/epm/acme-epm-policies.yaml --dry-
 
 ## Design notes
 
-`default_policies` strings map to built-in Admin Console bundles (see schema comments in-repo). Typed loading uses `keeper_manifest.core.models_epm.load_epm_policy_manifest`. Unknown category strings fail JSON Schema validation - keep enumerations aligned with packaged schema, not with informal memos.
+Each policy entry validates strictly against `epm-policy.v1.schema.json` (`additionalProperties: false`), supporting `policy_type` (`elevation`, `file_access`, `command`, `least_privilege`), `status`, `control`, `enable` (`"on"` / `"off"`), and optional `application_patterns`, `target_users`, `target_groups`, and `collections` (plus optional top-level `target_mc` for MSP Managed Company targeting). Unknown keys fail JSON Schema validation - keep manifests aligned with the packaged schema.
 
 When extending rules, keep blast-radius small: prefer additive allow lists in manifests that still validate offline, and rely on Admin Console enforcement unless the target tenant is approved for the preview Commander path. Cross-reference [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) before naming this family in RFP responses - customers rightfully treat EPM as sensitive.
 

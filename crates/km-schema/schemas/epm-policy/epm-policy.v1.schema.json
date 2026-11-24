@@ -22,6 +22,13 @@
     "name": {"type": "string", "minLength": 1},
     "version": {"type": "string", "default": "1"},
     "manager": {"type": "string"},
+    "target_mc": {
+      "description": "Optional Managed Company enterprise_id (integer), exact MC name, or 'msp'.",
+      "oneOf": [
+        {"type": "integer", "minimum": 1},
+        {"type": "string", "minLength": 1}
+      ]
+    },
     "policies": {
       "type": "array",
       "default": [],
@@ -63,7 +70,11 @@
           "type": "string",
           "enum": ["allow", "audit", "deny"],
           "default": "audit"
-        }
+        },
+        "application_patterns": {"type": "array", "items": {"type": "string"}},
+        "target_users": {"type": "array", "items": {"type": "string"}},
+        "target_groups": {"type": "array", "items": {"type": "string"}},
+        "collections": {"type": "array", "items": {"type": "string"}}
       }
     }
   }

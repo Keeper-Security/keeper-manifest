@@ -734,6 +734,21 @@
         },
         "reuse_port": {
           "type": "boolean"
+        },
+        "use_specified_local_port": {
+          "type": "boolean"
+        },
+        "local_port": {
+          "$ref": "#/$defs/port"
+        },
+        "allow_keeper_db_proxy": {
+          "type": "boolean"
+        },
+        "allow_keeper_rdp_proxy": {
+          "type": "boolean"
+        },
+        "allow_keeper_ssh_proxy": {
+          "type": "boolean"
         }
       }
     },

@@ -930,6 +930,24 @@ pub struct PolicyData {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// Normalize an EPM policy type slug or PascalCase string into the canonical
+/// Keeper PEDM wire value (`PrivilegeElevation`, `CommandLine`, `FileAccess`, `LeastPrivilege`).
+pub fn normalize_policy_type(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "PrivilegeElevation".to_string();
+    }
+    match trimmed.to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+        "elevation" | "privilege_elevation" | "privilegeelevation" => {
+            "PrivilegeElevation".to_string()
+        }
+        "command" | "command_line" | "commandline" => "CommandLine".to_string(),
+        "file_access" | "fileaccess" => "FileAccess".to_string(),
+        "least_privilege" | "leastprivilege" => "LeastPrivilege".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
 impl PolicyData {
     /// Construct a default PEDM policy JSON document matching Commander's `pedm policy add` schema.
     pub fn new_default(
@@ -939,7 +957,7 @@ impl PolicyData {
         status: impl Into<String>,
         controls: Vec<String>,
     ) -> Self {
-        let policy_type_str = policy_type.into();
+        let policy_type_str = normalize_policy_type(&policy_type.into());
         let (user_check, machine_check, app_check) = match policy_type_str.as_str() {
             "CommandLine" => (vec!["*".to_string()], vec!["*".to_string()], Vec::new()),
             "LeastPrivilege" => (Vec::new(), vec!["*".to_string()], Vec::new()),
