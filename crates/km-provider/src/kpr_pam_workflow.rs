@@ -942,7 +942,7 @@ fn convert_live_settings_map(src: &Map<String, Value>, is_rbi: bool) -> Map<Stri
             }
         }
         let norm_v = normalize_live_setting_scalar(&sk, v);
-        if is_rbi && sk == "ignore_initial_ssl_cert" {
+        if (is_rbi && sk == "ignore_initial_ssl_cert") || sk == "ignore_cert" {
             out.entry("ignore_server_cert".to_string())
                 .or_insert_with(|| norm_v.clone());
         }
@@ -1463,10 +1463,11 @@ fn build_config_variant(after: &Map<String, Value>) -> ConfigVariant {
             api_user: str_field("api_user").unwrap_or_default(),
             api_key: sec_field("api_key"),
         },
-        "local" => ConfigVariant::Local {
-            local_id: str_field("local_id")
-                .or_else(|| str_field("title"))
-                .unwrap_or_else(|| "local".to_string()),
+        "local" => ConfigVariant::Network {
+            network_id: str_field("network_id")
+                .or_else(|| str_field("local_id"))
+                .or_else(|| str_field("title")),
+            network_cidr: str_field("network_cidr"),
         },
         _ => ConfigVariant::Network {
             network_id: str_field("network_id"),
@@ -3423,9 +3424,8 @@ fn build_pam_settings_json_for_create(
         .and_then(|ps| ps.get("port_forward").or_else(|| ps.get("tunnel")))
         .and_then(Value::as_object)
     {
-        let pfs = build_port_forward_from_map(pf);
-        if !pfs.is_empty() {
-            out.insert("portForward".to_string(), pfs.to_json());
+        if let Some(pf_json) = build_port_forward_json(pf) {
+            out.insert("portForward".to_string(), pf_json);
         }
     }
     if let Some(allow_host) = ps_obj
@@ -5570,6 +5570,37 @@ pub(crate) fn build_port_forward_from_map(pf: &Map<String, Value>) -> PortForwar
             .get("allow_keeper_db_proxy")
             .or_else(|| pf.get("db_proxy_enabled"))
             .and_then(Value::as_bool),
+    }
+}
+
+/// Build the `pamSettings.portForward` JSON object, preserving `PortForwardSettings`
+/// fields and patching `allowKeeperRDPProxy` / `allowKeeperSSHProxy` (which are not
+/// yet exposed on `keeper-sdk`'s `PortForwardSettings` struct).
+pub(crate) fn build_port_forward_json(pf: &Map<String, Value>) -> Option<Value> {
+    let pfs = build_port_forward_from_map(pf);
+    let mut obj = if !pfs.is_empty() {
+        pfs.to_json().as_object().cloned().unwrap_or_default()
+    } else {
+        Map::new()
+    };
+    if let Some(rdp) = pf
+        .get("allow_keeper_rdp_proxy")
+        .or_else(|| pf.get("allowKeeperRDPProxy"))
+        .and_then(Value::as_bool)
+    {
+        obj.insert("allowKeeperRDPProxy".to_string(), Value::Bool(rdp));
+    }
+    if let Some(ssh) = pf
+        .get("allow_keeper_ssh_proxy")
+        .or_else(|| pf.get("allowKeeperSSHProxy"))
+        .and_then(Value::as_bool)
+    {
+        obj.insert("allowKeeperSSHProxy".to_string(), Value::Bool(ssh));
+    }
+    if obj.is_empty() {
+        None
+    } else {
+        Some(Value::Object(obj))
     }
 }
 
@@ -9178,6 +9209,52 @@ mod tests {
             rbi_upd.updates().len(),
             1,
             "mutated RBI session_persistence must trigger Update"
+        );
+    }
+
+    #[test]
+    fn pam_local_env_maps_to_network_and_rdp_ignore_cert_and_proxy_flags() {
+        // 1. environment: local must map to ConfigVariant::Network (pamNetworkConfiguration), never Local
+        let local_cfg = json!({
+            "title": "Local Gateway Config",
+            "environment": "local"
+        });
+        let variant = build_config_variant(local_cfg.as_object().unwrap());
+        assert!(
+            matches!(variant, ConfigVariant::Network { .. }),
+            "environment: local must map to ConfigVariant::Network, got {variant:?}"
+        );
+
+        // 2. Live RDP ignoreCert must normalize into ignore_server_cert for 0-drift replan
+        let live_conn = json!({
+            "protocol": "rdp",
+            "port": "3389",
+            "ignoreCert": true
+        });
+        let converted = convert_live_settings_map(live_conn.as_object().unwrap(), false);
+        assert_eq!(converted.get("ignore_server_cert"), Some(&Value::Bool(true)));
+        assert_eq!(converted.get("ignore_cert"), Some(&Value::Bool(true)));
+
+        // 3. port_forward JSON patch must preserve allowKeeperRDPProxy / allowKeeperSSHProxy / allowKeeperDBProxy
+        let pf = json!({
+            "port": 3389,
+            "reuse_port": true,
+            "allow_keeper_rdp_proxy": true,
+            "allow_keeper_ssh_proxy": true,
+            "allow_keeper_db_proxy": false
+        });
+        let pf_json = build_port_forward_json(pf.as_object().unwrap()).expect("portForward json");
+        assert_eq!(pf_json.get("allowKeeperRDPProxy"), Some(&Value::Bool(true)));
+        assert_eq!(pf_json.get("allowKeeperSSHProxy"), Some(&Value::Bool(true)));
+        assert_eq!(pf_json.get("allowKeeperDBProxy"), Some(&Value::Bool(false)));
+        let pf_roundtrip = convert_live_settings_map(pf_json.as_object().unwrap(), false);
+        assert_eq!(
+            pf_roundtrip.get("allow_keeper_rdp_proxy"),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            pf_roundtrip.get("allow_keeper_ssh_proxy"),
+            Some(&Value::Bool(true))
         );
     }
 }

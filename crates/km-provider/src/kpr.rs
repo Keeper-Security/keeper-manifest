@@ -155,6 +155,9 @@ pub struct KprProvider {
     keeper: Arc<Keeper>,
     folder_uid: Option<String>,
     ksm_config_path: Option<PathBuf>,
+    /// Externally-resolved Managed Company 32-byte `tree_key` when operating in
+    /// MSP act-as-MC (`target_mc`) mode (reused by `ProtoSession` for EPM/PEDM).
+    mc_tree_key: Option<Arc<Zeroizing<[u8; 32]>>>,
 }
 
 impl KprProvider {
@@ -288,6 +291,7 @@ impl KprProvider {
             keeper: Arc::new(keeper),
             folder_uid,
             ksm_config_path: cfg.ksm_config_path.clone(),
+            mc_tree_key: None,
         })
     }
 
@@ -296,6 +300,7 @@ impl KprProvider {
             keeper: Arc::new(keeper),
             folder_uid,
             ksm_config_path: None,
+            mc_tree_key: None,
         }
     }
 
@@ -305,7 +310,12 @@ impl KprProvider {
             keeper: Arc::clone(&self.keeper),
             folder_uid,
             ksm_config_path: self.ksm_config_path.clone(),
+            mc_tree_key: self.mc_tree_key.clone(),
         }
+    }
+
+    fn mc_tree_key_bytes(&self) -> Option<&[u8; 32]> {
+        self.mc_tree_key.as_deref().map(|z| &**z)
     }
 
     pub fn keeper(&self) -> &Keeper {
@@ -622,6 +632,18 @@ impl KprProvider {
             }
         };
 
+        // Resolve the MC 32-byte tree_key from the MSP session BEFORE calling SDK
+        // `login_to_mc` so the SDK's returned MC session remains the newest active
+        // MC session while `ProtoSession` (PEDM/EPM/Automator) can reuse the exact
+        // MC tree key without failing RSA decryption on the MSP admin key.
+        let mc_tree_key = crate::kpr_proto_workflows::resolve_mc_tree_key_from_msp(
+            &self.keeper,
+            mc_id,
+        )
+        .await
+        .ok()
+        .map(Arc::new);
+
         let mc_keeper = self
             .keeper
             .enterprise()
@@ -633,6 +655,7 @@ impl KprProvider {
             keeper: Arc::new(mc_keeper),
             folder_uid: self.folder_uid.clone(),
             ksm_config_path: self.ksm_config_path.clone(),
+            mc_tree_key,
         })
     }
 
@@ -1989,8 +2012,9 @@ impl KprProvider {
         {
             return Ok(v);
         }
-        if let Some(v) = crate::kpr_proto_workflows::discover_slice4_live(
+        if let Some(v) = crate::kpr_proto_workflows::discover_slice4_live_with_tree_key(
             Some(&eff.keeper),
+            eff.mc_tree_key_bytes(),
             eff.folder_uid.as_deref(),
             family,
             doc,
@@ -2287,8 +2311,9 @@ impl KprProvider {
         .await?
         {
             v
-        } else if let Some(v) = crate::kpr_proto_workflows::apply_slice4_live(
+        } else if let Some(v) = crate::kpr_proto_workflows::apply_slice4_live_with_tree_key(
             Some(&eff.keeper),
+            eff.mc_tree_key_bytes(),
             eff.folder_uid.as_deref(),
             family,
             doc,
@@ -3490,13 +3515,49 @@ impl KprProvider {
             .await
             .map_err(sdk_to_km_error)?;
 
+        let otat = created_client.token.expose_secret().to_string();
         Ok(json!({
             "app_uid": app_uid,
             "app_title": title_trimmed,
             "folder_uid": clean_folder,
             "client_name": created_client.name,
-            "one_time_token": created_client.token.expose_secret(),
+            "one_time_token": otat,
         }))
+    }
+
+    /// Live KSM bootstrap that also redeems the freshly issued one-time access token
+    /// into a standard bound KSM SDK JSON config (`hostname`, `clientId`, `privateKey`,
+    /// `appKey`, `serverPublicKeyId`) when `init_config` is true.
+    pub async fn bootstrap_ksm_live_with_init(
+        &self,
+        app_title: &str,
+        folder_uid: Option<&str>,
+        client_name: &str,
+        unlock_ip: bool,
+        init_config: bool,
+    ) -> Result<Value, KmError> {
+        let mut out = self
+            .bootstrap_ksm_live(app_title, folder_uid, client_name, unlock_ip)
+            .await?;
+        if init_config {
+            if let Some(otat) = out.get("one_time_token").and_then(Value::as_str) {
+                let ksm_cfg = self
+                    .keeper
+                    .vault()
+                    .applications()
+                    .clients()
+                    .init_config(otat)
+                    .await
+                    .map_err(sdk_to_km_error)?;
+                let cfg_json: Value = serde_json::from_str(&ksm_cfg.to_json()).map_err(|e| {
+                    KmError::capability(format!("failed serializing initialized KSM config: {e}"), None)
+                })?;
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("ksm_config".to_string(), cfg_json);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Sync the Vault and check which `uids` exist across records, shared folders, or KSM applications.
@@ -4016,7 +4077,11 @@ impl KprProvider {
 
     /// Inspect the live Keeper Endpoint Privilege Manager (PEDM / EPM) state.
     pub async fn epm_inspect(&self) -> Result<Value, KmError> {
-        crate::kpr_proto_workflows::epm_inspect_live(&self.keeper).await
+        crate::kpr_proto_workflows::epm_inspect_live_with_tree_key(
+            &self.keeper,
+            self.mc_tree_key_bytes(),
+        )
+        .await
     }
 
     /// Approve, deny, or remove one or more PEDM approval requests (`approve` | `deny` | `remove`).
@@ -4025,7 +4090,13 @@ impl KprProvider {
         action: &str,
         approval_uids: &[String],
     ) -> Result<Value, KmError> {
-        crate::kpr_proto_workflows::epm_act_approval_live(&self.keeper, action, approval_uids).await
+        crate::kpr_proto_workflows::epm_act_approval_live_with_tree_key(
+            &self.keeper,
+            self.mc_tree_key_bytes(),
+            action,
+            approval_uids,
+        )
+        .await
     }
 }
 
