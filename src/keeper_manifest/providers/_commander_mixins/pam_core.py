@@ -368,12 +368,14 @@ class _PamCoreMixin:
                 ),
                 resolve_reference_gateway=lambda payload: self._resolve_reference_gateway(payload),
                 declared_managed_pam_configuration=(
-                    lambda: self._declared_managed_pam_configuration()
+                    lambda **kw: self._declared_managed_pam_configuration(**kw)
                 ),
                 create_pam_configuration_for_existing_gateway=(
-                    lambda *, gateway, shared_folder_uid: (
+                    lambda *, gateway, shared_folder_uid, config_title=None: (
                         self._create_pam_configuration_for_existing_gateway(
-                            gateway=gateway, shared_folder_uid=shared_folder_uid
+                            gateway=gateway,
+                            shared_folder_uid=shared_folder_uid,
+                            config_title=config_title,
                         )
                     )
                 ),
@@ -738,11 +740,35 @@ class _PamCoreMixin:
             )
         return gateway_row
 
-    def _declared_managed_pam_configuration(self) -> dict[str, Any]:
-        configs = self._manifest_source.get("pam_configurations") or []
-        for config in configs:
-            if isinstance(config, dict) and config.get("mode") != "reference_existing":
-                return config
+    def _declared_managed_pam_configuration(
+        self,
+        *,
+        config_title: str | None = None,
+        gateway_uid: str | None = None,
+    ) -> dict[str, Any]:
+        configs = [
+            config
+            for config in (self._manifest_source.get("pam_configurations") or [])
+            if isinstance(config, dict) and config.get("mode") != "reference_existing"
+        ]
+        if config_title:
+            for config in configs:
+                if str(config.get("title") or config.get("uid_ref") or "").strip() == config_title:
+                    return config
+        if gateway_uid:
+            gw_uid_refs = {
+                str(gw.get("uid_ref") or "").strip()
+                for gw in (self._manifest_source.get("gateways") or [])
+                if isinstance(gw, dict) and str(gw.get("keeper_uid") or "").strip() == gateway_uid
+            }
+            for config in configs:
+                if (
+                    str(config.get("gateway_uid") or "").strip() == gateway_uid
+                    or str(config.get("gateway_uid_ref") or "").strip() in gw_uid_refs
+                ):
+                    return config
+        if configs:
+            return configs[0]
         raise CapabilityError(
             reason="manifest has no managed pam_configuration to create",
             next_action="add pam_configurations[] with environment/title or use mode: reference_existing + keeper_uid",
@@ -1132,10 +1158,13 @@ class _PamCoreMixin:
         *,
         gateway: dict[str, str],
         shared_folder_uid: str,
+        config_title: str | None = None,
     ) -> None:
         """Create the declared PAM config without creating a duplicate gateway."""
         return self._pam_core_handler().create_pam_configuration_for_existing_gateway(
-            gateway=gateway, shared_folder_uid=shared_folder_uid
+            gateway=gateway,
+            shared_folder_uid=shared_folder_uid,
+            config_title=config_title,
         )
 
     def _pam_gateway_rows_with_params(self, params: Any) -> list[dict[str, str]]:
