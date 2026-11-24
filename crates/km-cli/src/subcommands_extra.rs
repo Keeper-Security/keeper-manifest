@@ -1226,6 +1226,9 @@ pub enum EpmSubcommand {
     /// Inspect Keeper Endpoint Privilege Manager (PEDM / EPM) policies, deployments, agents, and approvals.
     #[command(visible_alias = "list")]
     Status {
+        /// Optional Managed Company enterprise_id, exact MC name, or 'msp'.
+        #[arg(long)]
+        target_mc: Option<String>,
         #[arg(long = "json")]
         as_json: bool,
     },
@@ -1235,6 +1238,9 @@ pub enum EpmSubcommand {
         action: String,
         #[arg(required = true, num_args = 1..)]
         approval_uids: Vec<String>,
+        /// Optional Managed Company enterprise_id, exact MC name, or 'msp'.
+        #[arg(long)]
+        target_mc: Option<String>,
         #[arg(long)]
         dry_run: bool,
         #[arg(long, visible_alias = "yes")]
@@ -2778,7 +2784,11 @@ fn collect_referenced_keeper_uids(node: &Value, out: &mut BTreeSet<String>) {
             for (k, v) in map {
                 if matches!(
                     k.as_str(),
-                    "password_ksm_ref" | "value_ksm_ref" | "otp_ksm_ref"
+                    "password_ksm_ref"
+                        | "value_ksm_ref"
+                        | "otp_ksm_ref"
+                        | "private_key_ksm_ref"
+                        | "passphrase_ksm_ref"
                 ) {
                     if let Some(raw) = v.as_str() {
                         if let Some((uid, _, _)) = parse_keeper_or_ksm_uri(raw) {
@@ -4713,6 +4723,74 @@ pub fn cmd_precommit(args: &PrecommitArgs) -> u8 {
     }
 }
 
+/// Quote YAML 1.1 ambiguous scalars (`on`/`off`/`yes`/`no`/`y`/`n`) and unquoted
+/// ISO-8601 timestamps (such as `sealed_at: 2026-11-23T01:48:59Z`) emitted by
+/// `serde_yaml` so Python's PyYAML `yaml.safe_load` preserves them as strings
+/// instead of coercing them to `bool` or `datetime.datetime`.
+fn quote_yaml_1_1_ambiguous_scalars(yaml: &str) -> String {
+    fn is_yaml_1_1_ambiguous_scalar(val: &str) -> bool {
+        let lower = val.to_ascii_lowercase();
+        if matches!(lower.as_str(), "on" | "off" | "yes" | "no" | "y" | "n") {
+            return true;
+        }
+        let bytes = val.as_bytes();
+        bytes.len() >= 10
+            && bytes[0..4].iter().all(u8::is_ascii_digit)
+            && bytes[4] == b'-'
+            && bytes[5..7].iter().all(u8::is_ascii_digit)
+            && bytes[7] == b'-'
+            && bytes[8..10].iter().all(u8::is_ascii_digit)
+            && (bytes.len() == 10 || matches!(bytes[10], b'T' | b't' | b' '))
+    }
+
+    let mut out = String::with_capacity(yaml.len() + 64);
+    for line in yaml.split_inclusive('\n') {
+        let (body, nl) = match line.strip_suffix('\n') {
+            Some(stripped) => (stripped, "\n"),
+            None => (line, ""),
+        };
+        let trimmed_start = body.trim_start();
+        if trimmed_start.is_empty() || trimmed_start.starts_with('#') {
+            out.push_str(line);
+            continue;
+        }
+        let rewritten = if let Some(colon_idx) = body.find(": ") {
+            let lhs = &body[..colon_idx + 2];
+            let rhs = body[colon_idx + 2..].trim();
+            if !rhs.is_empty()
+                && !rhs.starts_with('"')
+                && !rhs.starts_with('\'')
+                && is_yaml_1_1_ambiguous_scalar(rhs)
+            {
+                Some(format!("{lhs}\"{rhs}\""))
+            } else {
+                None
+            }
+        } else if let Some(dash_rest) = trimmed_start.strip_prefix("- ") {
+            let indent_len = body.len() - trimmed_start.len();
+            let rhs = dash_rest.trim();
+            if !rhs.is_empty()
+                && !rhs.starts_with('"')
+                && !rhs.starts_with('\'')
+                && is_yaml_1_1_ambiguous_scalar(rhs)
+            {
+                Some(format!("{}- \"{rhs}\"", &body[..indent_len]))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(new_body) = rewritten {
+            out.push_str(&new_body);
+            out.push_str(nl);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 pub fn cmd_seal(args: &SealArgs) -> u8 {
     let mut doc = match load_raw_value(&args.manifest_path) {
         Ok(v) => v,
@@ -4732,11 +4810,15 @@ pub fn cmd_seal(args: &SealArgs) -> u8 {
     }
     let dest = args.output.as_deref().unwrap_or(&args.manifest_path);
     if args.dry_run {
-        let redacted_yaml = serde_yaml::to_string(&redact_value(&doc)).unwrap_or_default();
+        let redacted_yaml = quote_yaml_1_1_ambiguous_scalars(
+            &serde_yaml::to_string(&redact_value(&doc)).unwrap_or_default(),
+        );
         print!("{redacted_yaml}");
         return EXIT_OK;
     }
-    let raw_yaml = serde_yaml::to_string(&doc).unwrap_or_default();
+    let raw_yaml = quote_yaml_1_1_ambiguous_scalars(
+        &serde_yaml::to_string(&doc).unwrap_or_default(),
+    );
     match write_secret_text_output(Some(dest), &raw_yaml, false) {
         Ok(()) => {
             println!("sealed manifest written -> {}", dest.display());
@@ -4760,7 +4842,11 @@ fn collect_secret_lookup_triples(
             for (k, v) in map {
                 if matches!(
                     k.as_str(),
-                    "password_ksm_ref" | "value_ksm_ref" | "otp_ksm_ref"
+                    "password_ksm_ref"
+                        | "value_ksm_ref"
+                        | "otp_ksm_ref"
+                        | "private_key_ksm_ref"
+                        | "passphrase_ksm_ref"
                 ) {
                     if let Some(notation) = v.as_str() {
                         if let Some(triple) = parse_keeper_or_ksm_uri(notation) {
@@ -4993,7 +5079,11 @@ fn validate_record_no_embedded_nul(
                     }
                 } else if matches!(
                     k.as_str(),
-                    "password_ksm_ref" | "otp_ksm_ref" | "value_ksm_ref"
+                    "password_ksm_ref"
+                        | "otp_ksm_ref"
+                        | "value_ksm_ref"
+                        | "private_key_ksm_ref"
+                        | "passphrase_ksm_ref"
                 ) {
                     if let Some(notation) = v.as_str() {
                         if let Ok(CredentialRef::Env(var_name)) = parse_credential_ref(notation) {
@@ -5199,7 +5289,107 @@ async fn resolve_manifest_secrets_for_env(
             env_pairs.insert(key_base, val_out);
         }
     }
+    collect_pam_env_ref_pairs(doc, Some(&resolved_doc), &mut env_pairs)?;
     Ok(env_pairs)
+}
+
+fn sanitize_env_key_fragment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_uppercase());
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "SECRET".to_string()
+    } else if out.as_bytes()[0].is_ascii_digit() {
+        format!("K_{out}")
+    } else {
+        out
+    }
+}
+
+/// Collect env var key/value pairs for `pam-environment.v1` `users` / `pam_users`
+/// entries declaring `password_ksm_ref`, `private_key_ksm_ref`, `passphrase_ksm_ref`,
+/// or `otp_ksm_ref` (and their `*_env_ref` counterparts).
+fn collect_pam_env_ref_pairs(
+    raw_doc: &Value,
+    resolved_doc: Option<&Value>,
+    out: &mut BTreeMap<String, String>,
+) -> Result<(), KmError> {
+    const PAM_REF_FIELDS: &[(&str, &str, &str)] = &[
+        ("password_ksm_ref", "password", "PASSWORD"),
+        ("password_env_ref", "password", "PASSWORD"),
+        ("private_key_ksm_ref", "private_pem_key", "PRIVATE_KEY"),
+        ("private_key_env_ref", "private_pem_key", "PRIVATE_KEY"),
+        ("passphrase_ksm_ref", "passphrase", "PASSPHRASE"),
+        ("passphrase_env_ref", "passphrase", "PASSPHRASE"),
+        ("otp_ksm_ref", "otp", "OTP"),
+        ("otp_env_ref", "otp", "OTP"),
+    ];
+
+    for section in [
+        "users",
+        "pam_users",
+        "resources",
+        "machines",
+        "databases",
+        "directories",
+    ] {
+        let Some(raw_arr) = raw_doc.get(section).and_then(Value::as_array) else {
+            continue;
+        };
+        let res_arr = resolved_doc
+            .and_then(|d| d.get(section))
+            .and_then(Value::as_array);
+        for (idx, item) in raw_arr.iter().enumerate() {
+            let Some(raw_map) = item.as_object() else {
+                continue;
+            };
+            let base = raw_map
+                .get("uid_ref")
+                .or_else(|| raw_map.get("title"))
+                .or_else(|| raw_map.get("login"))
+                .and_then(Value::as_str)
+                .map(sanitize_env_key_fragment)
+                .unwrap_or_else(|| format!("{}_{}", section.to_ascii_uppercase(), idx));
+            let res_map = res_arr.and_then(|a| a.get(idx)).and_then(Value::as_object);
+            for &(ref_key, resolved_key, suffix) in PAM_REF_FIELDS {
+                if !raw_map
+                    .get(ref_key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    continue;
+                }
+                let env_key = format!("{base}_{suffix}");
+                let val_out = if let Some(rm) = res_map {
+                    let v = rm
+                        .get(resolved_key)
+                        .and_then(extract_field_scalar_str)
+                        .unwrap_or_else(|| REDACTED_SENTINEL.to_string());
+                    if v.contains('\0') {
+                        return Err(KmError::manifest(format!(
+                            "environment variable '{env_key}' contains an embedded NUL byte"
+                        )));
+                    }
+                    v
+                } else {
+                    REDACTED_SENTINEL.to_string()
+                };
+                out.insert(env_key, val_out);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub async fn cmd_env(args: &EnvArgs, provider: &str, kpr_cfg: &KprConnectConfig) -> u8 {
@@ -5230,6 +5420,9 @@ pub async fn cmd_env(args: &EnvArgs, provider: &str, kpr_cfg: &KprConnectConfig)
                 }
                 pairs.insert(key_base, REDACTED_SENTINEL.to_string());
             }
+        }
+        if let Err(e) = collect_pam_env_ref_pairs(&doc, None, &mut pairs) {
+            return emit_err(&e);
         }
         pairs
     };
@@ -5520,9 +5713,14 @@ pub async fn cmd_ksm_ref(
             if *emit_json {
                 println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
             } else {
+                let ref_count = out["refs"]["summary"]["credential_refs"]
+                    .as_u64()
+                    .or_else(|| out["refs"]["summary"]["total_refs"].as_u64())
+                    .or_else(|| out["refs"]["total_refs"].as_u64())
+                    .unwrap_or(0);
                 println!(
                     "ksm-ref scan: refs={} generated={} plaintext={}",
-                    out["refs"]["total_refs"].as_u64().unwrap_or(0),
+                    ref_count,
                     generated_count,
                     out["plaintext_count"].as_u64().unwrap_or(0)
                 );
@@ -5961,11 +6159,12 @@ pub async fn cmd_bootstrap_ksm(
             Err(e) => return emit_err(&e),
         };
         let live_boot = match kpr
-            .bootstrap_ksm_live(
+            .bootstrap_ksm_live_with_init(
                 &args.app_name,
                 kpr_cfg.folder_uid.as_deref(),
                 &client_ref,
                 args.unlock_ip,
+                args.config_out.is_some(),
             )
             .await
         {
@@ -5974,11 +6173,19 @@ pub async fn cmd_bootstrap_ksm(
         };
 
         if let Some(ref out_p) = args.config_out {
-            let mut secret_out = live_boot.clone();
-            if let Some(obj) = secret_out.as_object_mut() {
-                obj.insert("app_uid_ref".to_string(), Value::String(app_ref.clone()));
-                obj.insert("manifest".to_string(), ksm_doc.clone());
-            }
+            // Write standard bound KSM SDK JSON (`hostname`, `clientId`, `privateKey`,
+            // `appKey`, `serverPublicKeyId`) when OTAT redemption succeeded so the file
+            // is directly consumable by `KEEPER_MANIFEST_KSM_CONFIG` and KSM SDKs.
+            let secret_out = if let Some(bound_cfg) = live_boot.get("ksm_config") {
+                bound_cfg.clone()
+            } else {
+                let mut fallback = live_boot.clone();
+                if let Some(obj) = fallback.as_object_mut() {
+                    obj.insert("app_uid_ref".to_string(), Value::String(app_ref.clone()));
+                    obj.insert("manifest".to_string(), ksm_doc.clone());
+                }
+                fallback
+            };
             let secret_json = serde_json::to_string_pretty(&secret_out).unwrap_or_default();
             if let Err(e) = write_secret_text_output(Some(out_p), &format!("{secret_json}\n"), false)
             {
@@ -5991,6 +6198,12 @@ pub async fn cmd_bootstrap_ksm(
             if obj.contains_key("one_time_token") {
                 obj.insert(
                     "one_time_token".to_string(),
+                    Value::String(REDACTED_SENTINEL.to_string()),
+                );
+            }
+            if obj.contains_key("ksm_config") {
+                obj.insert(
+                    "ksm_config".to_string(),
                     Value::String(REDACTED_SENTINEL.to_string()),
                 );
             }
@@ -7124,7 +7337,7 @@ pub async fn cmd_epm(
     kpr_cfg: &KprConnectConfig,
 ) -> u8 {
     match &args.command {
-        EpmSubcommand::Status { as_json } => {
+        EpmSubcommand::Status { target_mc, as_json } => {
             let mode = match resolve_sdk_surface_provider(provider, *as_json) {
                 Ok(m) => m,
                 Err(code) => return code,
@@ -7158,9 +7371,22 @@ pub async fn cmd_epm(
                     "collection_links": [],
                 }),
                 SdkSurfaceProvider::LiveKpr => {
-                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                    let base_kpr = match KprProvider::connect(kpr_cfg).await {
                         Ok(p) => p,
                         Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    let kpr = if let Some(ref tmc) = target_mc {
+                        let tc_val = tmc
+                            .trim()
+                            .parse::<i64>()
+                            .map(Value::from)
+                            .unwrap_or_else(|_| Value::String(tmc.trim().to_string()));
+                        match base_kpr.with_target_mc(&tc_val).await {
+                            Ok(mc) => mc,
+                            Err(e) => return emit_surface_km_error(&e, *as_json),
+                        }
+                    } else {
+                        base_kpr
                     };
                     match kpr.epm_inspect().await {
                         Ok(v) => v,
@@ -7206,6 +7432,7 @@ pub async fn cmd_epm(
         EpmSubcommand::Approval {
             action,
             approval_uids,
+            target_mc,
             dry_run,
             auto_approve,
             as_json,
@@ -7253,9 +7480,22 @@ pub async fn cmd_epm(
                     "status": "ok",
                 }),
                 SdkSurfaceProvider::LiveKpr => {
-                    let kpr = match KprProvider::connect(kpr_cfg).await {
+                    let base_kpr = match KprProvider::connect(kpr_cfg).await {
                         Ok(p) => p,
                         Err(e) => return emit_surface_km_error(&e, *as_json),
+                    };
+                    let kpr = if let Some(ref tmc) = target_mc {
+                        let tc_val = tmc
+                            .trim()
+                            .parse::<i64>()
+                            .map(Value::from)
+                            .unwrap_or_else(|_| Value::String(tmc.trim().to_string()));
+                        match base_kpr.with_target_mc(&tc_val).await {
+                            Ok(mc) => mc,
+                            Err(e) => return emit_surface_km_error(&e, *as_json),
+                        }
+                    } else {
+                        base_kpr
                     };
                     match kpr.epm_act_approval(action, approval_uids).await {
                         Ok(v) => v,
@@ -7417,5 +7657,88 @@ mod tests {
             .await,
             EXIT_OK
         );
+    }
+
+    #[test]
+    fn seal_quotes_yaml_1_1_scalars_and_pam_ksm_refs_are_scanned_for_scan_and_env() {
+        // 1. quote_yaml_1_1_ambiguous_scalars quotes ISO timestamps & YAML 1.1 on/off
+        let raw_yaml = "sealed: true\nlock:\n  mode: enforce\n  sealed_at: 2026-11-23T01:48:59Z\noptions:\n  connections: on\n  rotation: off\n  tunneling: on\n";
+        let quoted = quote_yaml_1_1_ambiguous_scalars(raw_yaml);
+        assert!(quoted.contains("sealed_at: \"2026-11-23T01:48:59Z\""));
+        assert!(quoted.contains("connections: \"on\""));
+        assert!(quoted.contains("rotation: \"off\""));
+        assert!(quoted.contains("tunneling: \"on\""));
+        assert!(quoted.contains("sealed: true"));
+
+        // 2. audit_refs_report + collect_secret_lookup_triples + collect_pam_env_ref_pairs
+        //    recognize pam-environment.v1 password_ksm_ref, private_key_ksm_ref, passphrase_ksm_ref
+        let pam_doc = json!({
+            "schema": "pam-environment.v1",
+            "name": "pam-ksm-test",
+            "users": [
+                {
+                    "uid_ref": "usr.ksm.win",
+                    "title": "Win User",
+                    "login": "Administrator",
+                    "password_ksm_ref": "KjdbwMcv_LYUn3DGii3rYA:password"
+                },
+                {
+                    "uid_ref": "usr.ksm.ubu",
+                    "title": "Ubuntu Key",
+                    "login": "ubuntu",
+                    "private_key_ksm_ref": "rw_90yE-IsPbd9Puy1Gchg:text:privatePEMKey",
+                    "passphrase_ksm_ref": "rw_90yE-IsPbd9Puy1Gchg:password"
+                }
+            ]
+        });
+        let rep = audit_refs_report(&pam_doc);
+        assert_eq!(rep["summary"]["credential_refs"].as_u64(), Some(3));
+
+        let mut triples = BTreeSet::new();
+        collect_secret_lookup_triples(&pam_doc, &mut triples);
+        assert_eq!(triples.len(), 3);
+
+        let mut env_pairs = BTreeMap::new();
+        collect_pam_env_ref_pairs(&pam_doc, None, &mut env_pairs).unwrap();
+        assert_eq!(
+            env_pairs.get("USR_KSM_WIN_PASSWORD").map(String::as_str),
+            Some(REDACTED_SENTINEL)
+        );
+        assert_eq!(
+            env_pairs.get("USR_KSM_UBU_PRIVATE_KEY").map(String::as_str),
+            Some(REDACTED_SENTINEL)
+        );
+        assert_eq!(
+            env_pairs.get("USR_KSM_UBU_PASSPHRASE").map(String::as_str),
+            Some(REDACTED_SENTINEL)
+        );
+
+        // 3. pam-environment.v1 schema accepts port_forward proxy booleans
+        let pam_proxy_doc = json!({
+            "schema": "pam-environment.v1",
+            "version": "1",
+            "name": "pam-proxy-test",
+            "resources": [
+                {
+                    "uid_ref": "res.win.rdp",
+                    "type": "pamMachine",
+                    "title": "Win RDP",
+                    "host": "10.0.0.10",
+                    "pam_settings": {
+                        "port_forward": {
+                            "port": 3389,
+                            "reuse_port": true,
+                            "use_specified_local_port": false,
+                            "local_port": 13389,
+                            "allow_keeper_db_proxy": false,
+                            "allow_keeper_rdp_proxy": true,
+                            "allow_keeper_ssh_proxy": false
+                        }
+                    }
+                }
+            ]
+        });
+        km_schema::validate_manifest_document(&pam_proxy_doc)
+            .expect("updated pam-environment.v1 schema must accept port_forward proxy flags");
     }
 }
