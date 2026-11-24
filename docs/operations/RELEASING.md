@@ -51,27 +51,58 @@ main ──●──●──●────────────────
    releases/tagged dispatches use the `prod` track, while pushes to `main` and
    untagged dispatches use `next` with a 12-character commit version.
 
-   This cascade only fires if `release-please.yml` authenticates with a real
-   PAT via the `RELEASE_PLEASE_TOKEN` repo/org secret. GitHub Actions never
-   lets an event created by the ambient `GITHUB_TOKEN` trigger *other*
-   workflows (an anti-recursion rule) - without that secret, release-please
-   still tags and creates the GA Release correctly, but `publish.yml` and
-   `sbom.yml` never run automatically. Set `RELEASE_PLEASE_TOKEN` to a PAT
-   (classic: `repo` scope; fine-grained: Contents + Pull requests
-   read/write) from an account with write access to unblock the automatic
-   path. Until then, or if a release ever gets created without triggering
-   the build, run both manually:
+   Release automation uses only `github-actions[bot]` and the per-run
+   `GITHUB_TOKEN`; no PAT or custom GitHub App is required. Because token-created
+   releases and merges do not trigger downstream workflows automatically,
+   `release-please.yml` explicitly dispatches CI and secret scanning on the
+   release branch, finalization on `main` after merge, and publication plus SBOM
+   with the exact GA tag after release creation. The dispatch token has
+   `actions: write`; validation workflows remain read-only.
 
-   ```bash
-   gh workflow run publish.yml -f tag=keeper-manifest-vX.Y.Z
-   gh workflow run sbom.yml -f tag=keeper-manifest-vX.Y.Z
-   ```
+   The merge helper runs from the trusted `main` workflow revision, never from
+   the release PR. Dependency resolution runs in a separate read-only job;
+   its artifact is treated as untrusted data and semantically validated before
+   a GitHub-signed, expected-head commit. The helper validates the bot author, same-repository release branch,
+   allowed release-only edits, verified signatures, and the exact head/base.
+   Both explicitly dispatched validation runs must succeed for that head.
+   It rechecks the head/base before squash merging, never self-approves and
+   never uses an administrator merge override. Unexpected changes, failed CI,
+   missing secret-scan baseline, or review-policy rejection stop the release.
+
+### Organization policy prerequisite
+
+`main` inherits Keeper-Security organization ruleset **199895** requiring one
+approval. The bot cannot approve its own PR. Repository administration cannot
+weaken an inherited organization rule, and GitHub rejected adding its built-in
+Actions integration as a repository ruleset bypass actor. An organization
+administrator must exempt this repository from that review rule or change its
+applicable review policy before unattended merges can work. This also removes
+the enforced review requirement for human PRs in this repository; the workflow's
+release-only validation is not a replacement for human review on other PRs.
+
+The separate organization signature ruleset **226535** remains unchanged.
+Repository ruleset **28000318** requires the aggregate CI build and
+`detect-secrets` checks from GitHub Actions on an up-to-date head, with no bypass
+actors. Do not remove or bypass those validation requirements to make a release
+merge. Until the organization review policy is changed, automation fails closed
+at merge and a human approval is still required.
+
+If a dispatch fails after release creation, retry only the missing workflow:
+
+```bash
+gh workflow run publish.yml --ref main -f tag=keeper-manifest-vX.Y.Z
+gh workflow run keeper-manifest-sbom-pipeline.yml --ref main -f tag=keeper-manifest-vX.Y.Z
+```
+
+Publication authorizes a published canonical GA tag on `main` history before
+checking out its frozen SHA. Publication and SBOM runs serialize per tag instead
+of cancelling an earlier in-flight release.
 
 ## RC tags are internal only
 
 `vX.Y.Z-rcN` tags pushed by `cut_release.sh` are plain git tags - no GitHub
 Release object is created for them. Tag pushes do not trigger production publication. `publish.yml` responds to
-`release: published` or explicit dispatch; `sbom.yml` additionally inventories
+`release: published` or explicit dispatch; `keeper-manifest-sbom-pipeline.yml` additionally inventories
 `main` pushes on the `next` track. An RC tag alone never publishes packages. Use rc tags for internal testing (`uv pip install git+...@vX.Y.Z-rc1`
 style installs, or checking out the tag directly) before the single PR into
 `main`.

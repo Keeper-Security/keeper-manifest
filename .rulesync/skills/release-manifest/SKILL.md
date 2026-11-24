@@ -53,14 +53,18 @@ main ──●──●──●────────────────
    `chore(main): release X.Y.Z` PR with the computed bump and generated
    `CHANGELOG.md`. Merging *that* PR creates the `vX.Y.Z` tag and GitHub
    Release.
-6. **Publish (automatic)**: the Release's `published` event fires
+6. **Publish (automatic)**: release-please uses `GITHUB_TOKEN` and explicitly
+   dispatches publication after creating a GA release; it does not rely on
+   token-created `release: published` events cascading. The workflows are
    `.github/workflows/publish.yml` (sdist + wheels for all three
    distributions, `twine check --strict`, PyPI via OIDC Trusted Publisher)
    and `.github/workflows/keeper-manifest-sbom-pipeline.yml` (shared actions
    generate and publish the SBOM, then link it to `KeeperManifest/PROD`).
    The SBOM pipeline also runs on pushes to `main`, linking to
    `KeeperManifest/NEXT`, and supports manual dispatch (an explicit tag
-   selects PROD; otherwise NEXT).
+   selects PROD; otherwise NEXT). Unattended merge still requires an
+   organization review-policy exception; the bot cannot self-approve and
+   never overrides required CI or verified signatures.
 
 ## Rules
 

@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and NEXT/PROD product-linking jobs; retain newer security and release fixes.
 - Ignore journal and lock sidecars created by manifest apply runs.
 - Limit supported distributions to the core CLI, MCP server, and drift-watch daemon.
+- Add bot-only release automation with explicitly dispatched validation and
+  publication, release-only change guards, and head-pinned squash merging.
+- Restore the audited secret-scanning baseline and its pre-commit configuration.
 
 ## [0.4.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.1...keeper-manifest-v0.4.2) (2026-11-24)
 
