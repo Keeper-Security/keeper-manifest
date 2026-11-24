@@ -129,15 +129,9 @@ jobs:
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Commander checkout
-        id: commander-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/Commander
-          key: commander-release-${{ steps.pin.outputs.sha }}
-
+      # Tag builds execute source selected by dispatch input. Never restore or
+      # save shared caches in this job, including on a default-branch dispatch.
       - name: Clone Commander at pinned SHA
-        if: steps.commander-cache.outputs.cache-hit != 'true'
         env:
           EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
           COMMANDER_DIR: ${{ runner.temp }}/Commander
@@ -169,7 +163,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: "3.12"
 
       - run: uv sync --all-packages --extra dev

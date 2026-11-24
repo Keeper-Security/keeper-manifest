@@ -36,6 +36,8 @@ def test_bot_release_flow_dispatches_ci_and_publication_from_trusted_main() -> N
     assert sync["needs"] == "release-please"
     assert not any("GH_TOKEN" in s.get("env", {}) for s in sync["steps"])
     assert not any("createCommitOnBranch" in s.get("run", "") for s in sync["steps"])
+    sync_uv = next(s for s in sync["steps"] if s.get("uses", "").startswith("astral-sh/setup-uv@"))
+    assert sync_uv["with"]["enable-cache"] is False
     publication = steps[-1]
     assert publication["if"] == "steps.rp.outputs.releases_created == 'true'"
     assert "gh workflow run publish.yml" in publication["run"]
@@ -63,6 +65,19 @@ def test_publication_authorizes_main_tags_and_does_not_cancel_releases() -> None
         workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
         assert "github.event.release.tag_name || inputs.tag" in workflow["concurrency"]["group"]
         assert workflow["concurrency"]["cancel-in-progress"] is False
+
+
+def test_tag_publication_does_not_use_shared_caches() -> None:
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    steps = workflow["jobs"]["build"]["steps"]
+    assert not any(s.get("uses", "").startswith("actions/cache") for s in steps)
+    setup_uv = next(s for s in steps if s.get("uses", "").startswith("astral-sh/setup-uv@"))
+    assert setup_uv["with"]["enable-cache"] is False
+    commander = next(s for s in steps if s.get("name") == "Clone Commander at pinned SHA")
+    assert "if" not in commander
+    assert '"$EXPECTED_PIN"' in commander["run"]
 
 
 def test_canonical_gate_selects_workspace_suites_in_separate_processes() -> None:
