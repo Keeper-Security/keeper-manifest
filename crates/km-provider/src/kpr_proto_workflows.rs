@@ -82,6 +82,21 @@ pub async fn discover_slice4_live(
     manifest_name: &str,
     workdir: &Path,
 ) -> Result<Option<Value>, KmError> {
+    discover_slice4_live_with_tree_key(keeper, None, folder_uid, family, doc, manifest_name, workdir)
+        .await
+}
+
+/// Discover live state for Slice 4 families with an optional externally-resolved
+/// Managed Company `tree_key` (used in MSP act-as-MC / `target_mc` mode).
+pub async fn discover_slice4_live_with_tree_key(
+    keeper: Option<&Keeper>,
+    external_tree_key: Option<&[u8; 32]>,
+    folder_uid: Option<&str>,
+    family: &str,
+    doc: &Value,
+    manifest_name: &str,
+    workdir: &Path,
+) -> Result<Option<Value>, KmError> {
     if SLICE4_REFUSAL_FAMILIES.contains(&family) {
         check_live_family_supported(family)?;
     }
@@ -92,9 +107,15 @@ pub async fn discover_slice4_live(
         "ai-token.v1" | "keeper-ai-policy.v1" => {
             discover_ai_family(keeper, folder_uid, family, doc, manifest_name).await?
         }
-        "keeper-automator.v1" => discover_automators(require_keeper(keeper, family)?).await?,
-        "epm-policy.v1" => discover_epm_policy(require_keeper(keeper, family)?).await?,
-        "keeper-epm.v1" => discover_keeper_epm(require_keeper(keeper, family)?).await?,
+        "keeper-automator.v1" => {
+            discover_automators(require_keeper(keeper, family)?, external_tree_key).await?
+        }
+        "epm-policy.v1" => {
+            discover_epm_policy(require_keeper(keeper, family)?, external_tree_key).await?
+        }
+        "keeper-epm.v1" => {
+            discover_keeper_epm(require_keeper(keeper, family)?, external_tree_key).await?
+        }
         "keeper-integrations-identity.v1" => {
             discover_integrations_identity(require_keeper(keeper, family)?, folder_uid).await?
         }
@@ -160,6 +181,32 @@ pub async fn apply_slice4_live(
     dry_run: bool,
     workdir: &Path,
 ) -> Result<Option<Vec<ApplyOutcome>>, KmError> {
+    apply_slice4_live_with_tree_key(
+        keeper,
+        None,
+        folder_uid,
+        family,
+        doc,
+        plan,
+        dry_run,
+        workdir,
+    )
+    .await
+}
+
+/// Apply a computed [`Plan`] for Slice 4 families with an optional externally-resolved
+/// Managed Company `tree_key` (used in MSP act-as-MC / `target_mc` mode).
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_slice4_live_with_tree_key(
+    keeper: Option<&Keeper>,
+    external_tree_key: Option<&[u8; 32]>,
+    folder_uid: Option<&str>,
+    family: &str,
+    doc: &Value,
+    plan: &Plan,
+    dry_run: bool,
+    workdir: &Path,
+) -> Result<Option<Vec<ApplyOutcome>>, KmError> {
     if SLICE4_REFUSAL_FAMILIES.contains(&family) {
         check_live_family_supported(family)?;
     }
@@ -171,10 +218,18 @@ pub async fn apply_slice4_live(
             apply_ai_family(keeper, folder_uid, family, doc, plan, dry_run).await?
         }
         "keeper-automator.v1" => {
-            apply_automators(require_keeper(keeper, family)?, plan, dry_run).await?
+            apply_automators(require_keeper(keeper, family)?, external_tree_key, plan, dry_run)
+                .await?
         }
         "epm-policy.v1" | "keeper-epm.v1" => {
-            apply_epm_family(require_keeper(keeper, family)?, family, plan, dry_run).await?
+            apply_epm_family(
+                require_keeper(keeper, family)?,
+                external_tree_key,
+                family,
+                plan,
+                dry_run,
+            )
+            .await?
         }
         "keeper-integrations-identity.v1" => {
             validate_email_plan_providers(doc, plan)?;
@@ -312,6 +367,7 @@ struct ProtoSession {
     data_key: Zeroizing<[u8; 32]>,
     user_rsa_priv: Option<Zeroizing<Vec<u8>>>,
     user_ec_priv: Option<Zeroizing<Vec<u8>>>,
+    external_tree_key: Option<Zeroizing<[u8; 32]>>,
     transport: Transport,
     router: RouterTransport,
 }
@@ -326,8 +382,55 @@ struct WireRouterResponse {
     pub encrypted_payload: Vec<u8>,
 }
 
+/// Resolve the 32-byte Managed Company `tree_key` from an MSP `Keeper` session before
+/// switching into `mc_enterprise_id` (`act-as-MC` / `target_mc` mode).
+///
+/// The MC tree key is returned by `authentication/login_to_mc` encrypted under the MSP
+/// enterprise tree key and decrypted via `msp_keeper.enterprise().unwrap_bytes(...)`,
+/// so MC-scoped `ProtoSession` calls never attempt to RSA-decrypt an MSP-wrapped key.
+pub(crate) async fn resolve_mc_tree_key_from_msp(
+    msp_keeper: &Keeper,
+    mc_enterprise_id: i32,
+) -> Result<Zeroizing<[u8; 32]>, KmError> {
+    let ps = ProtoSession::from_keeper(msp_keeper)?;
+    let req = keeper_api::proto::enterprise::LoginToMcRequest {
+        mc_enterprise_id,
+        message_session_uid: Vec::new(),
+    };
+    let resp: keeper_api::proto::enterprise::LoginToMcResponse =
+        ps.rest_proto("authentication/login_to_mc", &req).await?;
+    let enc_tk = URL_SAFE_NO_PAD
+        .decode(resp.encrypted_tree_key.trim().trim_end_matches('='))
+        .or_else(|_| BASE64.decode(resp.encrypted_tree_key.trim()))
+        .map_err(|e| {
+            KmError::capability(format!("invalid MC encrypted_tree_key base64: {e}"), None)
+        })?;
+    let dec = msp_keeper
+        .enterprise()
+        .unwrap_bytes(&enc_tk)
+        .await
+        .map_err(sdk_err)?;
+    let raw = dec.expose_secret();
+    if raw.len() != 32 {
+        return Err(KmError::capability(
+            format!("decrypted MC tree_key must be 32 bytes, got {}", raw.len()),
+            None,
+        ));
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(raw);
+    Ok(out)
+}
+
 impl ProtoSession {
     fn from_keeper(keeper: &Keeper) -> Result<Self, KmError> {
+        Self::from_keeper_with_tree_key(keeper, None)
+    }
+
+    fn from_keeper_with_tree_key(
+        keeper: &Keeper,
+        external_tree_key: Option<&[u8; 32]>,
+    ) -> Result<Self, KmError> {
         let sd = keeper.session_data().map_err(sdk_err)?;
         let session_token = Zeroizing::new(sd.session_token_bytes().map_err(sdk_err)?);
         let data_key = Zeroizing::new(sd.data_key_bytes().map_err(sdk_err)?);
@@ -386,6 +489,7 @@ impl ProtoSession {
             data_key,
             user_rsa_priv: decode_opt_key(&sd.rsa_private_key),
             user_ec_priv: decode_opt_key(&sd.ec_private_key),
+            external_tree_key: external_tree_key.map(|k| Zeroizing::new(*k)),
             transport,
             router,
         })
@@ -532,51 +636,64 @@ impl ProtoSession {
             .await
             .map_err(|e| api_err("enterprise/get_enterprise_data_keys", e))?;
 
-        let tk_msg = keys_resp.tree_key.as_ref().ok_or_else(|| {
-            KmError::capability(
-                "enterprise tree_key unavailable; enterprise admin privileges required",
-                Some("authenticate with an enterprise admin account".to_string()),
-            )
-        })?;
-        let enc_tk = BASE64
-            .decode(&tk_msg.tree_key)
-            .or_else(|_| URL_SAFE_NO_PAD.decode(tk_msg.tree_key.trim_end_matches('=')))
-            .map_err(|e| KmError::capability(format!("invalid tree_key base64: {e}"), None))?;
+        // In MSP act-as-MC (`target_mc`) mode, the MC `tree_key` was already decrypted
+        // by the MSP session from `authentication/login_to_mc` and is NOT derivable from
+        // the MC-scoped session's `keys_resp.tree_key` (attempting RSA decrypt with the
+        // MSP admin key unconditionally fails). Reuse the externally-resolved tree key.
+        let tree_key = if let Some(ext_tk) = self.external_tree_key.as_ref() {
+            Zeroizing::new(**ext_tk)
+        } else {
+            let tk_msg = keys_resp.tree_key.as_ref().ok_or_else(|| {
+                KmError::capability(
+                    "enterprise tree_key unavailable; enterprise admin privileges required",
+                    Some("authenticate with an enterprise admin account".to_string()),
+                )
+            })?;
+            let enc_tk = BASE64
+                .decode(&tk_msg.tree_key)
+                .or_else(|_| URL_SAFE_NO_PAD.decode(tk_msg.tree_key.trim_end_matches('=')))
+                .map_err(|e| KmError::capability(format!("invalid tree_key base64: {e}"), None))?;
 
-        let raw_tk = Zeroizing::new(match tk_msg.key_type_id {
-            1 => keeper_crypto::decrypt_aes_v1(&enc_tk, &self.data_key)
-                .map_err(|e| KmError::capability(format!("tree_key AES-V1 decrypt: {e}"), None))?,
-            2 => {
-                let rsa = self.user_rsa_priv.as_ref().ok_or_else(|| {
-                    KmError::capability("missing user RSA private key for tree_key", None)
-                })?;
-                keeper_crypto::decrypt_rsa(&enc_tk, rsa.as_slice())
-                    .map_err(|e| KmError::capability(format!("tree_key RSA decrypt: {e}"), None))?
-            }
-            3 => keeper_crypto::decrypt_aes_v2(&enc_tk, &self.data_key)
-                .map_err(|e| KmError::capability(format!("tree_key AES-V2 decrypt: {e}"), None))?,
-            4 => {
-                let ec = self.user_ec_priv.as_ref().ok_or_else(|| {
-                    KmError::capability("missing user EC private key for tree_key", None)
-                })?;
-                keeper_crypto::decrypt_ec(&enc_tk, ec.as_slice())
-                    .map_err(|e| KmError::capability(format!("tree_key EC decrypt: {e}"), None))?
-            }
-            other => {
+            let raw_tk = Zeroizing::new(match tk_msg.key_type_id {
+                1 => keeper_crypto::decrypt_aes_v1(&enc_tk, &self.data_key).map_err(|e| {
+                    KmError::capability(format!("tree_key AES-V1 decrypt: {e}"), None)
+                })?,
+                2 => {
+                    let rsa = self.user_rsa_priv.as_ref().ok_or_else(|| {
+                        KmError::capability("missing user RSA private key for tree_key", None)
+                    })?;
+                    keeper_crypto::decrypt_rsa(&enc_tk, rsa.as_slice()).map_err(|e| {
+                        KmError::capability(format!("tree_key RSA decrypt: {e}"), None)
+                    })?
+                }
+                3 => keeper_crypto::decrypt_aes_v2(&enc_tk, &self.data_key).map_err(|e| {
+                    KmError::capability(format!("tree_key AES-V2 decrypt: {e}"), None)
+                })?,
+                4 => {
+                    let ec = self.user_ec_priv.as_ref().ok_or_else(|| {
+                        KmError::capability("missing user EC private key for tree_key", None)
+                    })?;
+                    keeper_crypto::decrypt_ec(&enc_tk, ec.as_slice()).map_err(|e| {
+                        KmError::capability(format!("tree_key EC decrypt: {e}"), None)
+                    })?
+                }
+                other => {
+                    return Err(KmError::capability(
+                        format!("unsupported enterprise tree_key key_type_id={other}"),
+                        None,
+                    ))
+                }
+            });
+            if raw_tk.len() != 32 {
                 return Err(KmError::capability(
-                    format!("unsupported enterprise tree_key key_type_id={other}"),
+                    format!("enterprise tree_key must be 32 bytes, got {}", raw_tk.len()),
                     None,
-                ))
+                ));
             }
-        });
-        if raw_tk.len() != 32 {
-            return Err(KmError::capability(
-                format!("enterprise tree_key must be 32 bytes, got {}", raw_tk.len()),
-                None,
-            ));
-        }
-        let mut tree_key = Zeroizing::new([0u8; 32]);
-        tree_key.copy_from_slice(&raw_tk);
+            let mut tk = Zeroizing::new([0u8; 32]);
+            tk.copy_from_slice(&raw_tk);
+            tk
+        };
 
         let mut encrypted_ec_priv = None;
         let mut encrypted_rsa_priv = None;
@@ -708,8 +825,11 @@ async fn list_live_automators(
     Ok((root_node_id, all))
 }
 
-async fn discover_automators(keeper: &Keeper) -> Result<Value, KmError> {
-    let ps = ProtoSession::from_keeper(keeper)?;
+async fn discover_automators(
+    keeper: &Keeper,
+    external_tree_key: Option<&[u8; 32]>,
+) -> Result<Value, KmError> {
+    let ps = ProtoSession::from_keeper_with_tree_key(keeper, external_tree_key)?;
     let (_, infos) = list_live_automators(keeper, &ps).await?;
     let rows: Vec<Value> = infos.iter().map(automator_info_to_json).collect();
     Ok(json!({ "automators": rows }))
@@ -791,6 +911,7 @@ async fn setup_and_init_automator(
 
 async fn apply_automators(
     keeper: &Keeper,
+    external_tree_key: Option<&[u8; 32]>,
     plan: &Plan,
     dry_run: bool,
 ) -> Result<Vec<ApplyOutcome>, KmError> {
@@ -813,7 +934,7 @@ async fn apply_automators(
             .collect());
     }
 
-    let ps = ProtoSession::from_keeper(keeper)?;
+    let ps = ProtoSession::from_keeper_with_tree_key(keeper, external_tree_key)?;
     let (root_node_id, _) = list_live_automators(keeper, &ps).await?;
     let crypto = ps.fetch_enterprise_crypto().await?;
     let mut outcomes = Vec::new();
@@ -1153,13 +1274,19 @@ async fn sync_pedm_snapshot(ps: &ProtoSession) -> Result<PedmSnapshot, KmError> 
     })
 }
 
-fn pedm_deployment_to_json(d: &DecodedDeploymentNode) -> Value {
-    let uid_ref = if d.name.is_empty() {
-        &d.deployment_uid
-    } else {
-        &d.name
-    };
-    json!({
+fn pedm_deployment_to_json(
+    d: &DecodedDeploymentNode,
+    marker_info: Option<(&Value, Option<&str>)>,
+) -> Value {
+    let uid_ref = marker_info
+        .and_then(|(_, u)| u)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if d.name.is_empty() {
+            &d.deployment_uid
+        } else {
+            &d.name
+        });
+    let mut obj = json!({
         "deployment_uid": d.deployment_uid,
         "uid_ref": uid_ref,
         "name": d.name,
@@ -1167,7 +1294,11 @@ fn pedm_deployment_to_json(d: &DecodedDeploymentNode) -> Value {
         "enabled": !d.disabled,
         "created": d.created,
         "modified": d.modified,
-    })
+    });
+    if let (Some((marker, _)), Some(map)) = (marker_info, obj.as_object_mut()) {
+        map.insert("marker".to_string(), marker.clone());
+    }
+    obj
 }
 
 fn pedm_agent_to_json(a: &DecodedAgentNode) -> Value {
@@ -1223,13 +1354,32 @@ fn pedm_collection_link_to_json(cl: &DecodedCollectionLink) -> Value {
 /// Inspect the full live Keeper Endpoint Privilege Manager (PEDM / EPM) surface
 /// (deployments, agents, approvals, policies, collections, and collection links).
 pub async fn epm_inspect_live(keeper: &Keeper) -> Result<Value, KmError> {
-    discover_keeper_epm(keeper).await
+    epm_inspect_live_with_tree_key(keeper, None).await
+}
+
+/// Inspect the live PEDM / EPM surface with an optional Managed Company `tree_key`
+/// (used in MSP act-as-MC / `--target-mc` mode).
+pub async fn epm_inspect_live_with_tree_key(
+    keeper: &Keeper,
+    external_tree_key: Option<&[u8; 32]>,
+) -> Result<Value, KmError> {
+    discover_keeper_epm(keeper, external_tree_key).await
 }
 
 /// Approve, deny, or remove one or more PEDM elevation/file/command approval requests
 /// directly via `pedm/approval_action`.
 pub async fn epm_act_approval_live(
     keeper: &Keeper,
+    action: &str,
+    approval_uids: &[String],
+) -> Result<Value, KmError> {
+    epm_act_approval_live_with_tree_key(keeper, None, action, approval_uids).await
+}
+
+/// Approve, deny, or remove PEDM approval requests with an optional Managed Company `tree_key`.
+pub async fn epm_act_approval_live_with_tree_key(
+    keeper: &Keeper,
+    external_tree_key: Option<&[u8; 32]>,
     action: &str,
     approval_uids: &[String],
 ) -> Result<Value, KmError> {
@@ -1256,7 +1406,7 @@ pub async fn epm_act_approval_live(
         _ => pedm::build_approval_action_request(Vec::new(), Vec::new(), raw_uids),
     };
 
-    let ps = ProtoSession::from_keeper(keeper)?;
+    let ps = ProtoSession::from_keeper_with_tree_key(keeper, external_tree_key)?;
     let resp: PedmStatusResponse = ps
         .router_proto(pedm::ENDPOINT_PEDM_APPROVAL_ACTION, &req)
         .await?;
@@ -1298,8 +1448,159 @@ fn check_pedm_status(ctx: &str, resp: &PedmStatusResponse) -> Result<(), KmError
     Ok(())
 }
 
-async fn discover_epm_policy(keeper: &Keeper) -> Result<Value, KmError> {
-    let ps = ProtoSession::from_keeper(keeper)?;
+const KM_EPM_WATCHLIST_COLLECTION_TYPE: i32 = 100;
+const KM_EPM_APPROVER_COLLECTION_TYPE: i32 = 200;
+/// Non-colliding custom CollectionType for `epm_audit_config` (avoids official
+/// Keeper PEDM `CollectionType=201` = `CustomMachineCollection`).
+const KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE: i32 = 1001;
+/// Non-colliding custom CollectionType for server-persisted `epm_deployment`
+/// ownership markers (`PEDM.DeploymentData` protobuf carries only `name` and
+/// `ec_private_key`, so manifest ownership is stored in an encrypted collection).
+const KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE: i32 = 1002;
+const KM_EPM_DEPLOYMENT_MARKER_KIND: &str = "epm_deployment_marker";
+
+fn resolve_epm_collection_type(
+    rtype: &str,
+    change_kind: ChangeKind,
+    existing_ctype: Option<i32>,
+) -> i32 {
+    let default_ctype = match rtype {
+        "epm_approver" => KM_EPM_APPROVER_COLLECTION_TYPE,
+        "epm_audit_config" => KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE,
+        _ => KM_EPM_WATCHLIST_COLLECTION_TYPE,
+    };
+    if change_kind == ChangeKind::Update {
+        existing_ctype.unwrap_or(default_ctype)
+    } else {
+        default_ctype
+    }
+}
+
+fn canonical_epm_ownership_marker(manifest_name: &str, uid_ref: &str) -> Value {
+    json!({
+        "manager": "keeper-manifest",
+        "manifest": manifest_name,
+        "uid_ref": uid_ref,
+    })
+}
+
+fn build_epm_deployment_marker_payload(
+    manifest_name: &str,
+    deployment_uid: &str,
+    uid_ref: &str,
+    name: &str,
+) -> Value {
+    json!({
+        "km_kind": KM_EPM_DEPLOYMENT_MARKER_KIND,
+        "deployment_uid": deployment_uid,
+        "uid_ref": uid_ref,
+        "name": name,
+        "marker": canonical_epm_ownership_marker(manifest_name, uid_ref),
+    })
+}
+
+/// Extract server-persisted `epm_deployment` ownership markers keyed by `deployment_uid`.
+/// Returns `deployment_uid -> (collection_uid, collection_type, marker_value, optional_uid_ref)`.
+fn extract_epm_deployment_markers(
+    collections: &[(String, i32, Value)],
+) -> HashMap<String, (String, i32, Value, Option<String>)> {
+    let mut out = HashMap::new();
+    for (col_uid, ctype, payload) in collections {
+        let Some(obj) = payload.as_object() else {
+            continue;
+        };
+        let is_dep_marker = obj.get("km_kind").and_then(Value::as_str)
+            == Some(KM_EPM_DEPLOYMENT_MARKER_KIND)
+            || *ctype == KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE;
+        if !is_dep_marker {
+            continue;
+        }
+        let Some(dep_uid) = obj
+            .get("deployment_uid")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let Some(marker) = obj.get("marker").or_else(|| obj.get("manifest")).cloned() else {
+            continue;
+        };
+        let uid_ref = obj
+            .get("uid_ref")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToOwned::to_owned);
+        out.insert(
+            dep_uid.to_string(),
+            (col_uid.clone(), *ctype, marker, uid_ref),
+        );
+    }
+    out
+}
+
+fn normalize_epm_control_wire(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow" => "ALLOW".to_string(),
+        "deny" => "DENY".to_string(),
+        "audit" => "AUDIT".to_string(),
+        "notify" => "NOTIFY".to_string(),
+        "mfa" | "require_mfa" => "MFA".to_string(),
+        "justify" | "justification" | "require_justification" => "JUSTIFY".to_string(),
+        "approval" | "require_approval" => "APPROVAL".to_string(),
+        other => other.to_ascii_uppercase(),
+    }
+}
+
+fn parse_epm_disabled(after: &Map<String, Value>) -> bool {
+    if let Some(en) = after.get("enable") {
+        match en {
+            Value::Bool(b) => return !*b,
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "off" | "false" | "0" => return true,
+                "on" | "true" | "1" => return false,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if let Some(en) = after.get("enabled") {
+        match en {
+            Value::Bool(b) => return !*b,
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "off" | "false" | "0" => return true,
+                "on" | "true" | "1" => return false,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if let Some(dis) = after.get("disabled").and_then(Value::as_bool) {
+        return dis;
+    }
+    false
+}
+
+fn extract_string_list(after: &Map<String, Value>, keys: &[&str]) -> Vec<String> {
+    for &key in keys {
+        if let Some(arr) = after.get(key).and_then(Value::as_array) {
+            let items: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                .map(ToOwned::to_owned)
+                .collect();
+            if !items.is_empty() {
+                return items;
+            }
+        }
+    }
+    Vec::new()
+}
+
+async fn discover_epm_policy(
+    keeper: &Keeper,
+    external_tree_key: Option<&[u8; 32]>,
+) -> Result<Value, KmError> {
+    let ps = ProtoSession::from_keeper_with_tree_key(keeper, external_tree_key)?;
     let snap = sync_pedm_snapshot(&ps).await?;
     let rows: Vec<Value> = snap
         .policies
@@ -1316,13 +1617,41 @@ async fn discover_epm_policy(keeper: &Keeper) -> Result<Value, KmError> {
                 "uid_ref": uid_ref,
                 "name": p.data.policy_name,
                 "policy_name": p.data.policy_name,
-                "policy_type": p.data.policy_type,
+                "policy_type": pedm::normalize_policy_type(&p.data.policy_type),
                 "status": p.data.status,
+                "enable": if !p.disabled { "on" } else { "off" },
                 "enabled": !p.disabled,
                 "controls": p.data.actions.on_success.controls,
             });
-            if let Some(m) = p.admin_data.get("manifest").or_else(|| p.admin_data.get("marker")) {
-                row.as_object_mut().unwrap().insert("marker".to_string(), m.clone());
+            let map = row.as_object_mut().unwrap();
+            if !p.data.application_check.is_empty() {
+                map.insert(
+                    "application_patterns".to_string(),
+                    json!(p.data.application_check),
+                );
+            }
+            if !p.data.user_check.is_empty() {
+                map.insert("target_users".to_string(), json!(p.data.user_check));
+            }
+            if let Some(mp) = p
+                .admin_data
+                .get("manifest_policy")
+                .and_then(Value::as_object)
+            {
+                for opt_k in ["target_groups", "collections"] {
+                    if let Some(val) = mp.get(opt_k) {
+                        map.entry(opt_k.to_string()).or_insert_with(|| val.clone());
+                    }
+                }
+            }
+            // Prefer canonical marker object over legacy string `manifest` field so
+            // `row_owned_by_manifest` recognizes ownership for `--allow-delete`.
+            if let Some(m) = p
+                .admin_data
+                .get("marker")
+                .or_else(|| p.admin_data.get("manifest"))
+            {
+                map.insert("marker".to_string(), m.clone());
             }
             row
         })
@@ -1330,26 +1659,55 @@ async fn discover_epm_policy(keeper: &Keeper) -> Result<Value, KmError> {
     Ok(json!({ "policies": rows }))
 }
 
-async fn discover_keeper_epm(keeper: &Keeper) -> Result<Value, KmError> {
-    let ps = ProtoSession::from_keeper(keeper)?;
+async fn discover_keeper_epm(
+    keeper: &Keeper,
+    external_tree_key: Option<&[u8; 32]>,
+) -> Result<Value, KmError> {
+    let ps = ProtoSession::from_keeper_with_tree_key(keeper, external_tree_key)?;
     let snap = sync_pedm_snapshot(&ps).await?;
+
+    let deployment_markers = extract_epm_deployment_markers(&snap.collections);
 
     let mut watchlists = Vec::new();
     let mut approvers = Vec::new();
     let mut audit_config = Value::Null;
     for (uid, ctype, payload) in &snap.collections {
-        let kind = payload
+        let Some(src_obj) = payload.as_object() else {
+            continue;
+        };
+        let has_km_kind = src_obj
             .get("km_kind")
             .and_then(Value::as_str)
-            .unwrap_or(match ctype {
-                200 => "epm_approver",
-                201 => "epm_audit_config",
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_marker = src_obj.contains_key("marker") || src_obj.contains_key("manifest");
+        // Ignore agent-discovered OS/App/User/Group/Machine collections that carry
+        // neither `km_kind` nor a manifest ownership marker.
+        if !has_km_kind && !has_marker {
+            continue;
+        }
+
+        let kind = src_obj
+            .get("km_kind")
+            .and_then(Value::as_str)
+            .unwrap_or(match *ctype {
+                KM_EPM_APPROVER_COLLECTION_TYPE => "epm_approver",
+                KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE => "epm_audit_config",
+                KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE => KM_EPM_DEPLOYMENT_MARKER_KIND,
                 _ => "epm_watchlist",
             });
-        let mut obj = payload.as_object().cloned().unwrap_or_default();
+        if *ctype == KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE
+            || kind == KM_EPM_DEPLOYMENT_MARKER_KIND
+        {
+            continue;
+        }
+        let mut obj = src_obj.clone();
         obj.insert("id".to_string(), Value::String(uid.clone()));
-        if let Some(m) = obj.remove("manifest") {
-            obj.insert("marker".to_string(), m);
+        if !obj.contains_key("marker") {
+            if let Some(m) = obj.remove("manifest") {
+                obj.insert("marker".to_string(), m);
+            }
+        } else {
+            obj.remove("manifest");
         }
         match kind {
             "epm_approver" => approvers.push(Value::Object(obj)),
@@ -1378,17 +1736,51 @@ async fn discover_keeper_epm(keeper: &Keeper) -> Result<Value, KmError> {
                         .to_string(),
                 )
             });
-            obj.entry("name".to_string())
-                .or_insert_with(|| Value::String(p.data.policy_name.clone()));
+            obj.insert("name".to_string(), Value::String(p.data.policy_name.clone()));
+            obj.insert(
+                "policy_type".to_string(),
+                Value::String(pedm::normalize_policy_type(&p.data.policy_type)),
+            );
+            if !p.data.status.trim().is_empty() {
+                obj.insert("status".to_string(), Value::String(p.data.status.clone()));
+            }
+            if !p.data.actions.on_success.controls.is_empty() {
+                obj.insert(
+                    "controls".to_string(),
+                    json!(p.data.actions.on_success.controls),
+                );
+            }
+            if !p.data.application_check.is_empty() {
+                obj.insert(
+                    "application_patterns".to_string(),
+                    json!(p.data.application_check),
+                );
+            }
+            if !p.data.user_check.is_empty() {
+                obj.insert("target_users".to_string(), json!(p.data.user_check));
+            }
             obj.insert("enabled".to_string(), Value::Bool(!p.disabled));
-            if let Some(m) = p.admin_data.get("manifest").or_else(|| p.admin_data.get("marker")) {
+            if let Some(m) = p
+                .admin_data
+                .get("marker")
+                .or_else(|| p.admin_data.get("manifest"))
+            {
                 obj.insert("marker".to_string(), m.clone());
             }
             Value::Object(obj)
         })
         .collect();
 
-    let deployments: Vec<Value> = snap.deployments.iter().map(pedm_deployment_to_json).collect();
+    let deployments: Vec<Value> = snap
+        .deployments
+        .iter()
+        .map(|d| {
+            let marker_info = deployment_markers
+                .get(&d.deployment_uid)
+                .map(|(_, _, marker, uref)| (marker, uref.as_deref()));
+            pedm_deployment_to_json(d, marker_info)
+        })
+        .collect();
     let agents: Vec<Value> = snap.agents.iter().map(pedm_agent_to_json).collect();
     let approvals: Vec<Value> = snap.approvals.iter().map(pedm_approval_to_json).collect();
     let collection_links: Vec<Value> = snap
@@ -1415,35 +1807,120 @@ fn build_pedm_policy_data(policy_id: &str, after: &Map<String, Value>) -> Policy
         .or_else(|| after.get("policy_name"))
         .and_then(Value::as_str)
         .unwrap_or(policy_id);
-    let ptype = after
+    let raw_ptype = after
         .get("policy_type")
         .and_then(Value::as_str)
         .unwrap_or("PrivilegeElevation");
+    let ptype = pedm::normalize_policy_type(raw_ptype);
     let status = after
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("enforce");
+
+    // Read both schema-canonical singular `control` and plural `controls`, normalizing
+    // to uppercase PEDM tokens (`justify` -> `JUSTIFY`, etc.) so `control: [justify]`
+    // never silently downgrades to `["ALLOW"]`.
     let mut controls: Vec<String> = after
-        .get("controls")
+        .get("control")
+        .or_else(|| after.get("controls"))
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                .map(normalize_epm_control_wire)
                 .collect()
         })
         .unwrap_or_default();
     if controls.is_empty() {
         if let Some(action) = after.get("action").and_then(Value::as_str) {
-            controls.push(action.to_ascii_uppercase());
+            controls.push(normalize_epm_control_wire(action));
+        } else if let Some(effect) = after.get("default_effect").and_then(Value::as_str) {
+            controls.push(normalize_epm_control_wire(effect));
         } else {
             controls.push("ALLOW".to_string());
         }
     }
-    PolicyData::new_default(policy_id, name, ptype, status, controls)
+
+    let mut pdata = PolicyData::new_default(policy_id, name, ptype, status, controls);
+
+    let app_patterns = extract_string_list(after, &["application_patterns", "applications"]);
+    if !app_patterns.is_empty() {
+        pdata.application_check = app_patterns;
+    }
+    let target_users = extract_string_list(after, &["target_users", "users"]);
+    if !target_users.is_empty() {
+        pdata.user_check = target_users;
+    } else {
+        let target_groups = extract_string_list(after, &["target_groups"]);
+        if !target_groups.is_empty() {
+            pdata.user_check = target_groups;
+        }
+    }
+    pdata
+}
+
+async fn upsert_epm_deployment_marker(
+    ps: &ProtoSession,
+    agent_key: &[u8; 32],
+    manifest_name: &str,
+    deployment_uid: &str,
+    uid_ref: &str,
+    dep_name: &str,
+    existing_marker: Option<&(String, i32)>,
+) -> Result<(String, i32), KmError> {
+    let (col_uid, ctype, is_update) = match existing_marker {
+        Some((existing_uid, existing_ctype)) => (
+            decode_base64url(existing_uid)
+                .map_err(|e| proto_err("decode deployment marker collection_uid", e))?,
+            *existing_ctype,
+            true,
+        ),
+        None => (
+            pedm::compute_collection_uid_bytes(
+                &agent_key[..],
+                KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE,
+                deployment_uid,
+            )
+            .map_err(|e| proto_err("compute deployment marker collection_uid", e))?
+            .to_vec(),
+            KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE,
+            false,
+        ),
+    };
+    let payload =
+        build_epm_deployment_marker_payload(manifest_name, deployment_uid, uid_ref, dep_name);
+    let plain = serde_json::to_vec(&payload)
+        .map_err(|e| KmError::capability(format!("encode EPM deployment marker: {e}"), None))?;
+    let encrypted_data = automator::keeper_aes256_gcm_encrypt(&plain, agent_key)
+        .map_err(|e| proto_err("encrypt EPM deployment marker", e))?;
+    let col_val = CollectionValue {
+        collection_uid: col_uid.clone(),
+        collection_type: ctype,
+        encrypted_data,
+    };
+    let req = if is_update {
+        CollectionRequest {
+            add_collection: Vec::new(),
+            update_collection: vec![col_val],
+            remove_collection: Vec::new(),
+        }
+    } else {
+        CollectionRequest {
+            add_collection: vec![col_val],
+            update_collection: Vec::new(),
+            remove_collection: Vec::new(),
+        }
+    };
+    let resp: PedmStatusResponse = ps
+        .router_proto(pedm::ENDPOINT_PEDM_MODIFY_COLLECTION, &req)
+        .await?;
+    check_pedm_status("pedm/modify_collection(deployment_marker)", &resp)?;
+    Ok((encode_base64url(&col_uid), ctype))
 }
 
 async fn apply_epm_family(
     keeper: &Keeper,
+    external_tree_key: Option<&[u8; 32]>,
     _family: &str,
     plan: &Plan,
     dry_run: bool,
@@ -1467,13 +1944,23 @@ async fn apply_epm_family(
             .collect());
     }
 
-    let ps = ProtoSession::from_keeper(keeper)?;
+    let ps = ProtoSession::from_keeper_with_tree_key(keeper, external_tree_key)?;
     let snap = sync_pedm_snapshot(&ps).await?;
     let policy_by_uid: HashMap<String, &DecodedPolicyNode> = snap
         .policies
         .iter()
         .map(|p| (p.policy_uid.clone(), p))
         .collect();
+    let collection_by_uid: HashMap<String, (i32, &Value)> = snap
+        .collections
+        .iter()
+        .map(|(uid, ctype, payload)| (uid.clone(), (*ctype, payload)))
+        .collect();
+    let mut deployment_marker_by_dep_uid: HashMap<String, (String, i32)> =
+        extract_epm_deployment_markers(&snap.collections)
+            .into_iter()
+            .map(|(dep_uid, (col_uid, ctype, _, _))| (dep_uid, (col_uid, ctype)))
+            .collect();
     let mut deployment_by_uid: HashMap<String, DecodedDeploymentNode> = snap
         .deployments
         .iter()
@@ -1486,7 +1973,13 @@ async fn apply_epm_family(
         .map(|d| (d.name.clone(), d.deployment_uid.clone()))
         .collect();
     let mut watchlist_uid_by_ref: HashMap<String, Vec<u8>> = HashMap::new();
-    for (uid_str, _, payload) in &snap.collections {
+    for (uid_str, ctype, payload) in &snap.collections {
+        if *ctype == KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE
+            || payload.get("km_kind").and_then(Value::as_str)
+                == Some(KM_EPM_DEPLOYMENT_MARKER_KIND)
+        {
+            continue;
+        }
         if let (Some(uref), Ok(raw)) = (
             payload.get("uid_ref").and_then(Value::as_str),
             decode_base64url(uid_str),
@@ -1502,11 +1995,7 @@ async fn apply_epm_family(
             ChangeKind::Create | ChangeKind::Update
                 if matches!(rtype, "epm_watchlist" | "epm_approver" | "epm_audit_config") =>
             {
-                let ctype = match rtype {
-                    "epm_approver" => 200,
-                    "epm_audit_config" => 201,
-                    _ => 100,
-                };
+                let default_ctype = resolve_epm_collection_type(rtype, ChangeKind::Create, None);
                 let seed = change.uid_ref.as_deref().unwrap_or(&change.title);
                 let col_uid = match change
                     .keeper_uid
@@ -1515,13 +2004,66 @@ async fn apply_epm_family(
                     .and_then(|s| decode_base64url(s).ok())
                 {
                     Some(b) => b,
-                    None => pedm::compute_collection_uid_bytes(&snap.agent_key[..], ctype, seed)
-                        .map_err(|e| proto_err("compute_collection_uid_bytes", e))?
-                        .to_vec(),
+                    None => {
+                        let matched_existing = if change.kind == ChangeKind::Update {
+                            snap.collections.iter().find_map(|(uid_str, _, payload)| {
+                                let obj = payload.as_object()?;
+                                if obj.get("km_kind").and_then(Value::as_str) == Some(rtype)
+                                    && obj.get("uid_ref").and_then(Value::as_str) == Some(seed)
+                                {
+                                    decode_base64url(uid_str).ok()
+                                } else {
+                                    None
+                                }
+                            })
+                        } else {
+                            None
+                        };
+                        match matched_existing {
+                            Some(b) => b,
+                            None => pedm::compute_collection_uid_bytes(
+                                &snap.agent_key[..],
+                                default_ctype,
+                                seed,
+                            )
+                            .map_err(|e| proto_err("compute_collection_uid_bytes", e))?
+                            .to_vec(),
+                        }
+                    }
                 };
-                let mut body = change.after.clone();
+                let kuid_preview = encode_base64url(&col_uid);
+                let existing_col = collection_by_uid.get(&kuid_preview).copied();
+                let ctype = resolve_epm_collection_type(
+                    rtype,
+                    change.kind,
+                    existing_col.map(|(ct, _)| ct),
+                );
+                let mut body = if change.kind == ChangeKind::Update {
+                    // Defensive merge: preserve existing fields if a caller passed a partial delta,
+                    // then overlay full desired `change.after` (omitting null removals).
+                    let mut merged = existing_col
+                        .and_then(|(_, v)| v.as_object())
+                        .cloned()
+                        .unwrap_or_default();
+                    for (k, v) in &change.after {
+                        if v.is_null() {
+                            merged.remove(k);
+                        } else {
+                            merged.insert(k.clone(), v.clone());
+                        }
+                    }
+                    merged
+                } else {
+                    change.after.clone()
+                };
+                body.remove("id");
+                body.remove("manifest");
                 body.insert("km_kind".to_string(), Value::String(rtype.to_string()));
                 body.insert("uid_ref".to_string(), Value::String(seed.to_string()));
+                body.insert(
+                    "marker".to_string(),
+                    canonical_epm_ownership_marker(&plan.manifest_name, seed),
+                );
                 let plain = serde_json::to_vec(&Value::Object(body))
                     .map_err(|e| KmError::capability(format!("encode EPM collection: {e}"), None))?;
                 let encrypted_data = automator::keeper_aes256_gcm_encrypt(&plain, &snap.agent_key)
@@ -1630,6 +2172,19 @@ async fn apply_epm_family(
                     check_pedm_status("pedm/modify_deployment(disable)", &upd_resp)?;
                 }
 
+                let uid_ref_val = change.uid_ref.as_deref().unwrap_or(dep_name);
+                let marker_ref = upsert_epm_deployment_marker(
+                    &ps,
+                    &snap.agent_key,
+                    &plan.manifest_name,
+                    &kuid,
+                    uid_ref_val,
+                    dep_name,
+                    deployment_marker_by_dep_uid.get(&kuid),
+                )
+                .await?;
+                deployment_marker_by_dep_uid.insert(kuid.clone(), marker_ref);
+
                 deployment_uid_by_name.insert(dep_name.to_string(), kuid.clone());
                 if let Some(uref) = change.uid_ref.as_deref() {
                     deployment_uid_by_name.insert(uref.to_string(), kuid.clone());
@@ -1711,6 +2266,19 @@ async fn apply_epm_family(
                     .router_proto(pedm::ENDPOINT_PEDM_MODIFY_DEPLOYMENT, &req)
                     .await?;
                 check_pedm_status("pedm/modify_deployment(update)", &resp)?;
+                let effective_name = new_name.unwrap_or(&existing.name);
+                let uid_ref_val = change.uid_ref.as_deref().unwrap_or(effective_name);
+                let marker_ref = upsert_epm_deployment_marker(
+                    &ps,
+                    &snap.agent_key,
+                    &plan.manifest_name,
+                    &kuid,
+                    uid_ref_val,
+                    effective_name,
+                    deployment_marker_by_dep_uid.get(&kuid),
+                )
+                .await?;
+                deployment_marker_by_dep_uid.insert(kuid.clone(), marker_ref);
                 outcomes.push(make_outcome(change, kuid, "update", false, None));
             }
             ChangeKind::Delete if matches!(rtype, "epm_deployment" | "deployment") => {
@@ -1730,6 +2298,19 @@ async fn apply_epm_family(
                     .router_proto(pedm::ENDPOINT_PEDM_MODIFY_DEPLOYMENT, &req)
                     .await?;
                 check_pedm_status("pedm/modify_deployment(remove)", &resp)?;
+                if let Some((marker_col_uid, _)) = deployment_marker_by_dep_uid.remove(kuid) {
+                    let marker_col_bytes = decode_base64url(&marker_col_uid)
+                        .map_err(|e| proto_err("decode deployment marker collection_uid", e))?;
+                    let rem_req = CollectionRequest {
+                        add_collection: Vec::new(),
+                        update_collection: Vec::new(),
+                        remove_collection: vec![marker_col_bytes],
+                    };
+                    let rem_resp: PedmStatusResponse = ps
+                        .router_proto(pedm::ENDPOINT_PEDM_MODIFY_COLLECTION, &rem_req)
+                        .await?;
+                    check_pedm_status("pedm/modify_collection(remove_deployment_marker)", &rem_resp)?;
+                }
                 outcomes.push(make_outcome(change, kuid, "delete", false, None));
             }
             ChangeKind::Create | ChangeKind::Update
@@ -1930,14 +2511,12 @@ async fn apply_epm_family(
                 let uid_bytes = generate_keeper_uid_bytes().to_vec();
                 let kuid = encode_base64url(&uid_bytes);
                 let policy_key = Zeroizing::new(generate_keeper_aes_key());
-                let disabled = !change
-                    .after
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
+                let disabled = parse_epm_disabled(&change.after);
                 let pdata = build_pedm_policy_data(&kuid, &change.after);
+                let uid_ref_val = change.uid_ref.as_deref().unwrap_or(&change.title);
                 let admin_data = json!({
-                    "uid_ref": change.uid_ref.as_deref().unwrap_or(&change.title),
+                    "uid_ref": uid_ref_val,
+                    "marker": canonical_epm_ownership_marker(&plan.manifest_name, uid_ref_val),
                     "manifest": plan.manifest_name,
                     "manifest_policy": change.after,
                 });
@@ -1980,14 +2559,12 @@ async fn apply_epm_family(
                         None,
                     )
                 })?;
-                let disabled = !change
-                    .after
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
+                let disabled = parse_epm_disabled(&change.after);
                 let pdata = build_pedm_policy_data(kuid, &change.after);
+                let uid_ref_val = change.uid_ref.as_deref().unwrap_or(&change.title);
                 let admin_data = json!({
-                    "uid_ref": change.uid_ref.as_deref().unwrap_or(&change.title),
+                    "uid_ref": uid_ref_val,
+                    "marker": canonical_epm_ownership_marker(&plan.manifest_name, uid_ref_val),
                     "manifest": plan.manifest_name,
                     "manifest_policy": change.after,
                 });
@@ -2133,11 +2710,37 @@ fn build_epm_policy_linked_collections(
     after: &Map<String, Value>,
     watchlist_uid_by_ref: &HashMap<String, Vec<u8>>,
 ) -> Vec<Vec<u8>> {
-    let mut linked_cols = vec![pedm::PEDM_ALL_AGENTS_UID.to_vec()];
-    let mut push_unique = |uid_bytes: Vec<u8>| {
-        if !uid_bytes.is_empty() && !linked_cols.iter().any(|existing| existing == &uid_bytes) {
-            linked_cols.push(uid_bytes);
+    let push_unique = |target: &mut Vec<Vec<u8>>, uid_bytes: Vec<u8>| {
+        if !uid_bytes.is_empty() && !target.iter().any(|existing| existing == &uid_bytes) {
+            target.push(uid_bytes);
         }
+    };
+
+    // When `collections` (epm-policy.v1 explicit collection scope) is provided and non-empty,
+    // honor those explicit collections without silently forcing `*` unless `*` is listed.
+    let mut explicit_scope: Vec<Vec<u8>> = Vec::new();
+    for item in after
+        .get("collections")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if raw == "*" || raw == "AAAAAAAAAAAAAAAAAAAAAA" {
+            push_unique(&mut explicit_scope, pedm::PEDM_ALL_AGENTS_UID.to_vec());
+        } else if let Some(mapped) = watchlist_uid_by_ref.get(raw) {
+            push_unique(&mut explicit_scope, mapped.clone());
+        } else if let Ok(decoded) = decode_base64url(raw) {
+            push_unique(&mut explicit_scope, decoded);
+        }
+    }
+
+    let mut linked_cols = if explicit_scope.is_empty() {
+        vec![pedm::PEDM_ALL_AGENTS_UID.to_vec()]
+    } else {
+        explicit_scope
     };
 
     if let Some(wref) = after
@@ -2147,27 +2750,27 @@ fn build_epm_policy_linked_collections(
         .filter(|s| !s.is_empty())
     {
         if let Some(w_uid) = watchlist_uid_by_ref.get(wref) {
-            push_unique(w_uid.clone());
+            push_unique(&mut linked_cols, w_uid.clone());
         } else if let Ok(decoded) = decode_base64url(wref) {
-            push_unique(decoded);
+            push_unique(&mut linked_cols, decoded);
         }
     }
 
-    for key in ["collection_uids", "collections"] {
-        for item in after
-            .get(key)
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            if let Some(mapped) = watchlist_uid_by_ref.get(raw) {
-                push_unique(mapped.clone());
-            } else if let Ok(decoded) = decode_base64url(raw) {
-                push_unique(decoded);
-            }
+    for item in after
+        .get("collection_uids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(raw) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if raw == "*" || raw == "AAAAAAAAAAAAAAAAAAAAAA" {
+            push_unique(&mut linked_cols, pedm::PEDM_ALL_AGENTS_UID.to_vec());
+        } else if let Some(mapped) = watchlist_uid_by_ref.get(raw) {
+            push_unique(&mut linked_cols, mapped.clone());
+        } else if let Ok(decoded) = decode_base64url(raw) {
+            push_unique(&mut linked_cols, decoded);
         }
     }
 
@@ -2685,7 +3288,7 @@ async fn apply_integrations_identity(
             }
             (_, "identity_automator") => {
                 let sub_plan = Plan::new(&plan.manifest_name, vec![change.clone()], Vec::new());
-                let mut sub = apply_automators(keeper, &sub_plan, false).await?;
+                let mut sub = apply_automators(keeper, None, &sub_plan, false).await?;
                 outcomes.append(&mut sub);
             }
             (ChangeKind::Create | ChangeKind::Update, "identity_sso_provider") => {
@@ -8667,5 +9270,157 @@ mod tests {
         });
         let hcl_v2 = render_terraform_hcl(&doc_v2);
         assert_ne!(hcl_v1, hcl_v2);
+    }
+
+    #[test]
+    fn epm_policy_data_normalizes_slug_controls_patterns_users_disabled_and_marker() {
+        let after = json!({
+            "uid_ref": "fix23-cmd-justify",
+            "name": "fix23-cmd-justify",
+            "policy_type": "command",
+            "status": "enforce",
+            "control": ["justify"],
+            "enable": "off",
+            "application_patterns": ["/usr/bin/id"],
+            "target_users": ["alice@example.com"],
+        });
+        let pdata = build_pedm_policy_data("POL_UID_1", after.as_object().unwrap());
+        assert_eq!(pdata.policy_type, "CommandLine");
+        assert_eq!(pdata.status, "enforce");
+        assert_eq!(pdata.actions.on_success.controls, vec!["JUSTIFY".to_string()]);
+        assert_eq!(pdata.application_check, vec!["/usr/bin/id".to_string()]);
+        assert_eq!(pdata.user_check, vec!["alice@example.com".to_string()]);
+        assert!(parse_epm_disabled(after.as_object().unwrap()));
+
+        let on_after = json!({ "enable": "on" });
+        assert!(!parse_epm_disabled(on_after.as_object().unwrap()));
+
+        // Canonical ownership marker object must satisfy `row_owned_by_manifest`
+        let marker = canonical_epm_ownership_marker("epm-policy.v1", "fix23-cmd-justify");
+        let mut live_row = Map::new();
+        live_row.insert("marker".to_string(), marker);
+        assert!(km_core::row_owned_by_manifest(&live_row, "epm-policy.v1"));
+
+        // Non-colliding CollectionType for epm_audit_config (must NOT be 201 = CustomMachineCollection)
+        assert_ne!(KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE, 201);
+
+        // Explicit `collections` vs default `*` wildcard link
+        let mut wl_map = HashMap::new();
+        wl_map.insert("col.scoped".to_string(), vec![9u8; 16]);
+        let default_cols = build_epm_policy_linked_collections(&Map::new(), &wl_map);
+        assert_eq!(default_cols, vec![pedm::PEDM_ALL_AGENTS_UID.to_vec()]);
+        let scoped_after = json!({ "collections": ["col.scoped"] });
+        let scoped_cols =
+            build_epm_policy_linked_collections(scoped_after.as_object().unwrap(), &wl_map);
+        assert_eq!(scoped_cols, vec![vec![9u8; 16]]);
+    }
+
+    #[test]
+    fn epm_collection_type_update_preserves_legacy_201_and_new_1001() {
+        // Creating a new epm_audit_config uses non-colliding 1001.
+        assert_eq!(
+            resolve_epm_collection_type("epm_audit_config", ChangeKind::Create, None),
+            KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE
+        );
+        assert_eq!(
+            resolve_epm_collection_type("epm_audit_config", ChangeKind::Create, Some(201)),
+            KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE
+        );
+        // Updating a legacy collection_type=201 audit_config MUST preserve 201 so
+        // `pedm/modify_collection` does not reject with "Collection does not exist".
+        assert_eq!(
+            resolve_epm_collection_type("epm_audit_config", ChangeKind::Update, Some(201)),
+            201
+        );
+        // Updating a 1001 audit_config preserves 1001, and missing snapshot falls back to 1001.
+        assert_eq!(
+            resolve_epm_collection_type("epm_audit_config", ChangeKind::Update, Some(1001)),
+            1001
+        );
+        assert_eq!(
+            resolve_epm_collection_type("epm_audit_config", ChangeKind::Update, None),
+            KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE
+        );
+        // Sibling collection types also preserve live collection_type on update.
+        assert_eq!(
+            resolve_epm_collection_type("epm_watchlist", ChangeKind::Update, Some(102)),
+            102
+        );
+        assert_eq!(
+            resolve_epm_collection_type("epm_approver", ChangeKind::Update, None),
+            KM_EPM_APPROVER_COLLECTION_TYPE
+        );
+    }
+
+    #[test]
+    fn epm_deployment_marker_roundtrip_and_unmanaged_isolation() {
+        assert_ne!(KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE, 201);
+        assert_ne!(
+            KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE,
+            KM_EPM_AUDIT_CONFIG_COLLECTION_TYPE
+        );
+
+        let dep_owned = DecodedDeploymentNode {
+            deployment_uid: "DEP_OWNED_1".to_string(),
+            name: "qa23-fix-rs-dep".to_string(),
+            disabled: true,
+            deployment_key: [1u8; 32],
+            ec_private_key: Vec::new(),
+            ec_public_key: Vec::new(),
+            created: 100,
+            modified: 200,
+        };
+        let dep_unmanaged = DecodedDeploymentNode {
+            deployment_uid: "Eb7z-VaMAb6oWPz6-EUuVA".to_string(),
+            name: "kcm-windows-2022".to_string(),
+            disabled: false,
+            deployment_key: [2u8; 32],
+            ec_private_key: Vec::new(),
+            ec_public_key: Vec::new(),
+            created: 100,
+            modified: 200,
+        };
+
+        let marker_payload = build_epm_deployment_marker_payload(
+            "keeper-epm.v1",
+            &dep_owned.deployment_uid,
+            "qa23-fix-rs-dep",
+            &dep_owned.name,
+        );
+        let collections = vec![
+            (
+                "COL_DEP_MARKER_1".to_string(),
+                KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE,
+                marker_payload,
+            ),
+            (
+                "COL_WL_1".to_string(),
+                KM_EPM_WATCHLIST_COLLECTION_TYPE,
+                json!({ "km_kind": "epm_watchlist", "uid_ref": "wl-1", "name": "WL" }),
+            ),
+        ];
+
+        let markers = extract_epm_deployment_markers(&collections);
+        assert_eq!(markers.len(), 1);
+        let (col_uid, ctype, marker_val, uref) =
+            markers.get("DEP_OWNED_1").expect("owned deployment marker");
+        assert_eq!(col_uid, "COL_DEP_MARKER_1");
+        assert_eq!(*ctype, KM_EPM_DEPLOYMENT_MARKER_COLLECTION_TYPE);
+        assert_eq!(uref.as_deref(), Some("qa23-fix-rs-dep"));
+
+        let owned_json =
+            pedm_deployment_to_json(&dep_owned, Some((marker_val, uref.as_deref())));
+        assert!(km_core::row_owned_by_manifest(
+            owned_json.as_object().unwrap(),
+            "keeper-epm.v1"
+        ));
+        assert_eq!(owned_json["uid_ref"], json!("qa23-fix-rs-dep"));
+
+        let unmanaged_json = pedm_deployment_to_json(&dep_unmanaged, None);
+        assert!(!km_core::row_owned_by_manifest(
+            unmanaged_json.as_object().unwrap(),
+            "keeper-epm.v1"
+        ));
+        assert!(unmanaged_json.get("marker").is_none());
     }
 }
