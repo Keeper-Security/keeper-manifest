@@ -422,7 +422,11 @@ def run_keeper_batch(
                 next_action="install Keeper Commander or set KEEPER_BIN",
             )
         base = [bin_name, "--batch-mode"]
-        cfg = config_file or os.environ.get("KEEPER_CONFIG")
+        cfg = (
+            config_file
+            or os.environ.get("KEEPER_COMMANDER_CONFIG")
+            or os.environ.get("KEEPER_CONFIG")
+        )
         if cfg:
             base += ["--config", cfg]
         env = os.environ.copy()
@@ -488,7 +492,9 @@ def run_keeper_passthrough(
             next_action="install Keeper Commander or set KEEPER_BIN",
         )
     base = [bin_name, "--batch-mode"]
-    cfg = config_file or os.environ.get("KEEPER_CONFIG")
+    cfg = (
+        config_file or os.environ.get("KEEPER_COMMANDER_CONFIG") or os.environ.get("KEEPER_CONFIG")
+    )
     if cfg:
         base += ["--config", cfg]
     env = os.environ.copy()

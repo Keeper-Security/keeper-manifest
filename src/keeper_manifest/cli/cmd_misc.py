@@ -608,7 +608,12 @@ def _load_commander_config_params() -> Any:
             next_action="uv pip install keepercommander>=18.0.0,<19",
         ) from exc
 
-    config_path = Path.home() / ".keeper" / "config.json"
+    from keeper_manifest.auth._config_probe import resolve_commander_config_env  # noqa: PLC0415
+
+    resolved_env = resolve_commander_config_env()
+    config_path = (
+        Path(resolved_env).expanduser() if resolved_env else Path.home() / ".keeper" / "config.json"
+    )
     config: dict[str, object] = {}
     if config_path.is_file():
         try:
@@ -635,6 +640,18 @@ def _uid_prefix(uid: str | None) -> str:
     return uid[:6] + "..." if len(uid) > 6 else uid
 
 
+_FORMAT_JSON_PREFIXES: tuple[tuple[str, ...], ...] = (
+    ("epm",),
+    ("pedm",),
+    ("pam", "action", "pedm"),
+)
+
+
+def _prefers_format_json(argv: list[str]) -> bool:
+    lowered = tuple(token.lower() for token in argv)
+    return any(lowered[: len(prefix)] == prefix for prefix in _FORMAT_JSON_PREFIXES)
+
+
 def _dispatch_run_commander(
     ctx: click.Context,
     sanitize_uids: bool,
@@ -652,16 +669,36 @@ def _dispatch_run_commander(
         sys.exit(EXIT_CAPABILITY)
     try:
         argv = _run_argv_from_command(command)
-        if as_json and "--json" not in argv:
-            argv.append("--json")
+        appended_json_flag = False
+        if as_json and "--json" not in argv and "--format" not in argv:
+            if _prefers_format_json(argv):
+                argv.extend(["--format", "json"])
+            else:
+                argv.append("--json")
+                appended_json_flag = True
+        from keeper_manifest.auth._config_probe import resolve_commander_config_env  # noqa: PLC0415
         from keeper_manifest.cli._report import runner as keeper_runner  # noqa: PLC0415
 
+        cfg_file = resolve_commander_config_env()
         result = keeper_runner.run_keeper_passthrough(
             argv,
             keeper_bin=os.environ.get("KEEPER_BIN"),
-            config_file=os.environ.get("KEEPER_CONFIG"),
+            config_file=cfg_file,
             password=os.environ.get("KEEPER_PASSWORD"),
         )
+        stderr_lower = (result.stderr or "").lower()
+        if (
+            appended_json_flag
+            and "unrecognized arguments: --json" in stderr_lower
+            and not (result.stdout or "").strip()
+        ):
+            retry_argv = [arg for arg in argv if arg != "--json"] + ["--format", "json"]
+            result = keeper_runner.run_keeper_passthrough(
+                retry_argv,
+                keeper_bin=os.environ.get("KEEPER_BIN"),
+                config_file=cfg_file,
+                password=os.environ.get("KEEPER_PASSWORD"),
+            )
     except CapabilityError as exc:
         click.echo(f"capability error: {redact(str(exc))}", err=True)
         sys.exit(EXIT_CAPABILITY)
@@ -671,7 +708,14 @@ def _dispatch_run_commander(
         _redact_run_output(result.stderr or "", sanitize_uids=sanitize_uids),
         err=True,
     )
-    sys.exit(result.returncode)
+    rc = result.returncode
+    if (
+        rc == 0
+        and not (result.stdout or "").strip()
+        and "unrecognized arguments:" in (result.stderr or "").lower()
+    ):
+        rc = 2
+    sys.exit(rc)
 
 
 def _run_argv_from_command(command: tuple[str, ...]) -> list[str]:
