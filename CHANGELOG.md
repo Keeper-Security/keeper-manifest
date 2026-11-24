@@ -5,6 +5,14 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.1...keeper-manifest-v0.4.2) (2026-11-24)
+
+
+### Bug Fixes
+
+* **dogfood:** resolve Nov 22-23 PY/MSP/KSM/EPM/PAM/TF regressions and handler decomposition ([#26](https://github.com/Keeper-Security/keeper-manifest/issues/26)) ([1cbd84f](https://github.com/Keeper-Security/keeper-manifest/commit/1cbd84fd0a9166b804e80af2ebcfdaca39d7a8d5))
+* **packaging:** restore &gt;=0.4.0,&lt;0.5.0 sibling constraint floor ([#24](https://github.com/Keeper-Security/keeper-manifest/issues/24)) ([fe19b28](https://github.com/Keeper-Security/keeper-manifest/commit/fe19b280eb9eeb024f6e3f3bc07773c537024e0d))
+
 ## [0.4.1](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.0...keeper-manifest-v0.4.1) (2026-11-22)
 
 
