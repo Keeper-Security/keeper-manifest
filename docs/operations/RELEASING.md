@@ -104,25 +104,37 @@ the fix, then follow the same cut/stabilize/finalize/merge flow above.
 
 ## Trust setup (one-time)
 
-The PyPI Trusted Publisher must be configured at
-<https://pypi.org/manage/account/publishing/> with these exact values:
+Each project needs its own PyPI Trusted Publisher, registered from the
+`keeper_security` organization at
+<https://pypi.org/manage/organization/keeper-security/publishing/> so new
+projects are created inside the organization. Every distribution publishes from
+its own GitHub environment: PyPI accepts only one pending publisher per
+owner/repository/workflow/environment, so three new projects cannot share one.
+
+| PyPI project | Production environment | TestPyPI environment |
+| --- | --- | --- |
+| `keeper-manifest` | `pypi` | `testpypi` |
+| `keeper-manifest-mcp-server` | `pypi-mcp-server` | `testpypi-mcp-server` |
+| `keeper-manifest-drift-watch` | `pypi-drift-watch` | `testpypi-drift-watch` |
+
+All other publisher fields are identical:
 
 | Field | Value |
 | --- | --- |
-| PyPI projects (organization `keeper_security`) | `keeper-manifest`, `keeper-manifest-mcp-server`, `keeper-manifest-drift-watch` |
 | GitHub owner | `Keeper-Security` |
 | Repository name | `keeper-manifest` |
 | Workflow filename | `publish.yml` |
-| Production OIDC environment | `pypi`; protect `keeper-manifest-v*` tags and require maintainer approval |
-| TestPyPI OIDC environment | `testpypi`; configure a Trusted Publisher for each of the same three projects on TestPyPI |
+| Production OIDC environments | `pypi`, `pypi-mcp-server`, `pypi-drift-watch`; each protects `keeper-manifest-v*` tags and requires maintainer approval |
+| TestPyPI OIDC environments | `testpypi`, `testpypi-mcp-server`, `testpypi-drift-watch`; same protections, plus `main` |
 | Release automation | `RELEASE_PLEASE_TOKEN`, with Contents and Pull requests read/write; required for automatic downstream workflow triggers |
 | Manifest Cyber | `MANIFEST_API_KEY` (legacy `MANIFEST_TOKEN` fallback) and repository variable `MANIFEST_PRODUCT_ID` |
 | Manifest Cyber track overrides | `MANIFEST_PRODUCT_ID_PROD` / `MANIFEST_PRODUCT_ID_NEXT`, falling back to `MANIFEST_PRODUCT_ID` |
 
-Create the matching protected environments in the repository settings. Configure
-Trusted Publishers separately for all three projects; publication requires those
-external entries and environment approval. For a project that does not yet exist,
-register a pending publisher in the appropriate PyPI service first.
+Create the matching protected environments in the repository settings.
+Publication requires those external entries and environment approval; a release
+asks for approval of all three environments, which reviewers can grant in one
+dialog. For a project that does not yet exist, register a pending publisher in
+the appropriate PyPI service first.
 
 ## TestPyPI dry-run
 
@@ -132,7 +144,8 @@ gh workflow run publish.yml -f tag=keeper-manifest-v1.0.0 -f testpypi=true
 
 This runs the same frozen-tag build, canonical source QA, bundle audit, strict
 Twine check, installed-wheel smoke and checksum verification. Only the
-`publish-testpypi` job publishes, with attestations, to TestPyPI; production
+`publish-testpypi` matrix (one job per distribution) publishes, with
+attestations, to TestPyPI; production
 publication and GitHub Release attachment are skipped.
 
 ## Scheduled Commander pin review

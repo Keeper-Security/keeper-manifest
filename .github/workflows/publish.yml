@@ -218,14 +218,31 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS.txt)
           gh release upload "$TAG" dist/* --clobber
 
+  # One job per distribution, each in its own GitHub environment. PyPI keys a
+  # (pending) Trusted Publisher on owner/repo/workflow/environment, so three
+  # projects cannot share one environment before they exist; separate
+  # environments also let each package move to its own repository later.
   publish-pypi:
     if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.testpypi)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: keeper-manifest
+            dist: keeper_manifest
+            environment: pypi
+          - project: keeper-manifest-mcp-server
+            dist: keeper_manifest_mcp_server
+            environment: pypi-mcp-server
+          - project: keeper-manifest-drift-watch
+            dist: keeper_manifest_drift_watch
+            environment: pypi-drift-watch
     environment:
-      name: pypi
-      url: https://pypi.org/project/keeper-manifest/
+      name: ${{ matrix.environment }}
+      url: https://pypi.org/project/${{ matrix.project }}/
     permissions:
       id-token: write  # required for Trusted Publishers OIDC
     steps:
@@ -234,12 +251,16 @@ jobs:
           name: dist
           path: dist/
 
-      - name: Verify SHA256SUMS.txt and stage package archives
+      - name: Verify SHA256SUMS.txt and stage ${{ matrix.project }} archives
+        env:
+          DIST: ${{ matrix.dist }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS.txt)
           mkdir -p pypi-dist
-          cp dist/*.whl dist/*.tar.gz pypi-dist/
+          cp dist/"$DIST"-[0-9]*.whl dist/"$DIST"-[0-9]*.tar.gz pypi-dist/
+          ls -1 pypi-dist
+          test "$(ls -1 pypi-dist | wc -l)" -eq 2
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
@@ -254,9 +275,22 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.testpypi == true
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: keeper-manifest
+            dist: keeper_manifest
+            environment: testpypi
+          - project: keeper-manifest-mcp-server
+            dist: keeper_manifest_mcp_server
+            environment: testpypi-mcp-server
+          - project: keeper-manifest-drift-watch
+            dist: keeper_manifest_drift_watch
+            environment: testpypi-drift-watch
     environment:
-      name: testpypi
-      url: https://test.pypi.org/project/keeper-manifest/
+      name: ${{ matrix.environment }}
+      url: https://test.pypi.org/project/${{ matrix.project }}/
     permissions:
       id-token: write
     steps:
@@ -264,12 +298,16 @@ jobs:
         with:
           name: dist
           path: dist/
-      - name: Verify SHA256SUMS.txt and stage package archives
+      - name: Verify SHA256SUMS.txt and stage ${{ matrix.project }} archives
+        env:
+          DIST: ${{ matrix.dist }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum -c SHA256SUMS.txt)
           mkdir -p pypi-dist
-          cp dist/*.whl dist/*.tar.gz pypi-dist/
+          cp dist/"$DIST"-[0-9]*.whl dist/"$DIST"-[0-9]*.tar.gz pypi-dist/
+          ls -1 pypi-dist
+          test "$(ls -1 pypi-dist | wc -l)" -eq 2
       - name: Publish to TestPyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:
