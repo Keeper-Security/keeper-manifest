@@ -38,7 +38,7 @@ Starting in `v1.4.0`, `Keeper-Security/secretsmanager` adds **25 `ephemeral` res
 
 ### 2. Full Keeper platform coverage (Password Manager first)
 
-Terraform's two official Keeper providers fit teams that already standardize on HCL for specific slices (`secretsmanager` for application secret injection and basic record CRUD; `keeper` for core enterprise org primitives). Keeper Manifest models the entire Keeper tenant in one reviewable YAML workflow:
+Terraform's official Keeper providers fit teams that already standardize on HCL for specific slices (`secretsmanager` for application secret injection and basic record CRUD; `commander` / `keeper` for core enterprise org primitives). Keeper Manifest models the entire Keeper tenant in one reviewable YAML workflow:
 
 - **Enterprise Password Manager & Vault (core)**:
   - Organization nodes, teams, users, invitations, and role assignments (`keeper-enterprise.v1`).

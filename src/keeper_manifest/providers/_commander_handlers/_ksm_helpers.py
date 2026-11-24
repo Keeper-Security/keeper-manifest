@@ -837,3 +837,68 @@ def _resolve_ksm_uid_ref_for_live_app(
         if desired_uid_ref:
             return str(desired_uid_ref)
     return app_uid
+
+
+def assert_isolated_mc_ksm_session(
+    target_mc: str | int,
+    parent_params: Any,
+    mc_params: Any,
+) -> None:
+    """Fail closed when ``target_mc`` still points at the MSP parent vault.
+
+    Commander's ``SwitchToMcCommand`` switches ``params.enterprise`` only and
+    leaves the MSP admin's personal vault active - either mutating the same
+    ``KeeperParams`` object in-place OR returning a distinct ``KeeperParams``
+    with a freshly minted ``session_token`` for the SAME MSP admin ``user``.
+    Running vault-scoped ``keeper-ksm.v1`` calls in that state leaks KSM apps
+    into the MSP parent vault.
+    """
+    if parent_params is None or mc_params is None:
+        return
+    same_obj = mc_params is parent_params
+    parent_tok = getattr(parent_params, "session_token", None)
+    mc_tok = getattr(mc_params, "session_token", None)
+    parent_user = str(getattr(parent_params, "user", "") or "").strip().casefold()
+    mc_user = str(getattr(mc_params, "user", "") or "").strip().casefold()
+    same_user = bool(parent_user) and bool(mc_user) and mc_user == parent_user
+    same_tok = bool(parent_tok) and bool(mc_tok) and mc_tok == parent_tok
+    if same_obj or same_user or same_tok:
+        raise CapabilityError(
+            reason=(
+                f"keeper-ksm.v1 with target_mc={target_mc!r} refused under an "
+                "MSP-parent Commander session: Commander switch-to-mc only switches "
+                "enterprise scope and leaves the MSP parent personal vault active "
+                "(even when a fresh session_token is issued for the same MSP user), "
+                "which would leak KSM apps into the MSP parent vault"
+            ),
+            resource_type="ksm_app",
+            next_action=(
+                "bootstrap an isolated MC-local admin with msp-target-admin-bootstrap.v1, "
+                "authenticate directly with that target-MC admin config "
+                "(e.g. KEEPER_CONFIG=/path/to/mc-admin-config.json), and omit target_mc"
+            ),
+        )
+
+
+def _ksm_read_app_marker(
+    app_uid: str,
+    *,
+    run_cmd: Any,
+    load_json: Any,
+    extract_marker_field: Any,
+    decode_marker_fn: Any,
+    load_sidecar_markers: Any,
+) -> dict[str, Any] | None:
+    """Best-effort read of the SDK ownership marker from a KSM app record or sidecar."""
+    try:
+        raw = run_cmd(["get", app_uid, "--format", "json"])
+        item = load_json(raw, command="get <ksm_app_uid> --format json")
+    except CapabilityError:
+        item = None
+    if isinstance(item, dict):
+        marker = decode_marker_fn(extract_marker_field(item))
+        if isinstance(marker, dict):
+            return marker
+    sidecar_markers = load_sidecar_markers()
+    sidecar_marker = sidecar_markers.get(app_uid)
+    return dict(sidecar_marker) if isinstance(sidecar_marker, dict) else None

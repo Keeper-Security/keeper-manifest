@@ -27,7 +27,13 @@ EXIT_OK = 0
 EXIT_GENERIC = 1
 EXIT_CAPABILITY = 5
 
-_REF_KEYS = ("password_ksm_ref", "value_ksm_ref")
+_REF_KEYS = (
+    "password_ksm_ref",
+    "value_ksm_ref",
+    "private_key_ksm_ref",
+    "private_pem_key_ksm_ref",
+    "passphrase_ksm_ref",
+)
 _SUPPORTED_ENV_PROVIDERS: frozenset[str] = frozenset({"mock", "commander"})
 _ENV_RESOLVER: ContextVar[CredentialResolver | None] = ContextVar("env_resolver", default=None)
 
@@ -40,12 +46,34 @@ class EnvMapping:
     path: str
 
 
+def _resolve_env_manifest_path(
+    positional_manifest: Path | None,
+    manifest_option: Path | None,
+) -> Path | None:
+    if positional_manifest is not None and manifest_option is not None:
+        if positional_manifest.resolve() != manifest_option.resolve():
+            raise click.UsageError(
+                f"conflicting manifest paths: positional '{positional_manifest}' and "
+                f"--manifest '{manifest_option}'; specify only one"
+            )
+        return positional_manifest
+    return positional_manifest if positional_manifest is not None else manifest_option
+
+
 @click.command("env")
-@click.option(
-    "--manifest",
-    "manifest_path",
+@click.argument(
+    "positional_manifest",
+    metavar="[MANIFEST]",
+    required=False,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
+)
+@click.option(
+    "--manifest",
+    "manifest_option",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help="Path to a manifest file (alternative to positional MANIFEST argument).",
 )
 @click.option("--reveal", is_flag=True, default=False, help="Print resolved secret values.")
 @click.option(
@@ -54,11 +82,13 @@ class EnvMapping:
 @click.pass_context
 def env_cmd(
     ctx: click.Context,
-    manifest_path: Path | None,
+    positional_manifest: Path | None,
+    manifest_option: Path | None,
     reveal: bool,
     export_shell: bool,
 ) -> None:
     """Print KSM-backed environment mappings for a manifest."""
+    manifest_path = _resolve_env_manifest_path(positional_manifest, manifest_option)
     try:
         provider = _validate_env_provider(str((ctx.obj or {}).get("provider") or "mock"))
         manifest = _load_manifest(manifest_path)
@@ -166,6 +196,15 @@ def _collect_node(node: Any, path: str, mappings: list[EnvMapping], *, parent_ke
             _collect_node(item, f"{path}[{index}]", mappings, parent_key=parent_key)
 
 
+_REF_KEY_SUFFIX: dict[str, str] = {
+    "password_ksm_ref": "password",  # nosec B105  # pragma: allowlist secret
+    "value_ksm_ref": "value",
+    "private_key_ksm_ref": "private_key",  # pragma: allowlist secret
+    "private_pem_key_ksm_ref": "private_key",  # pragma: allowlist secret
+    "passphrase_ksm_ref": "passphrase",  # nosec B105  # pragma: allowlist secret
+}
+
+
 def _var_name_for(node: dict[str, Any], *, path: str, parent_key: str, ref_key: str) -> str:
     for key in ("env_var", "var_name", "name"):
         value = node.get(key)
@@ -176,7 +215,10 @@ def _var_name_for(node: dict[str, Any], *, path: str, parent_key: str, ref_key: 
     tail = path.rsplit(".", 1)[-1].split("[", 1)[0]
     if tail and _looks_like_env_name(tail):
         return tail
-    target = "password" if ref_key == "password_ksm_ref" else "value"
+    target = _REF_KEY_SUFFIX.get(ref_key, "value")
+    uid_ref = node.get("uid_ref")
+    if isinstance(uid_ref, str) and uid_ref.strip():
+        return _normalise_env_name(f"{uid_ref}_{target}")
     return _normalise_env_name(f"{tail}_{target}" if tail else target)
 
 

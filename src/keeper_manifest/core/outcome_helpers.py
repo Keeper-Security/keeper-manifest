@@ -100,10 +100,12 @@ def assert_outcomes_postconditions(
                 and (not result.accepted or not result.observed)
             )
         ):
-            raise CapabilityError(
+            err = CapabilityError(
                 reason=f"apply postcondition was not verified ({result.verification_state})",
                 uid_ref=result.uid_ref or None,
             )
+            err.outcomes = list(outcomes)  # type: ignore[attr-defined]
+            raise err
 
 
 def assert_plan_actionable_outcomes_complete(

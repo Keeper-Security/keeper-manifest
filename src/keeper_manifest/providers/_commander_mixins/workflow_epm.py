@@ -70,7 +70,7 @@ class _WorkflowEpmMixin:
             WorkflowEpmHandler(
                 get_keeper_params=lambda: self._get_keeper_params(),
                 with_keeper_session_refresh=lambda fn: self._with_keeper_session_refresh(fn),
-                get_manifest_source=lambda: self._manifest_source,
+                get_manifest_source=lambda: getattr(self, "_manifest_source", None),
                 get_workflow_apply_result=lambda: getattr(self, "_workflow_apply_result", None),
                 set_workflow_apply_result=lambda cache: setattr(
                     self, "_workflow_apply_result", cache
@@ -92,6 +92,11 @@ class _WorkflowEpmMixin:
                 ensure_enterprise_queried=lambda params=None, force=False: (
                     self._ensure_enterprise_queried(params, force=force)  # type: ignore[attr-defined]
                     if hasattr(self, "_ensure_enterprise_queried")
+                    else None
+                ),
+                with_mc_context=(
+                    (lambda mc, fn: self._with_mc_context(mc, fn))  # type: ignore[attr-defined]
+                    if hasattr(self, "_with_mc_context")
                     else None
                 ),
             ),

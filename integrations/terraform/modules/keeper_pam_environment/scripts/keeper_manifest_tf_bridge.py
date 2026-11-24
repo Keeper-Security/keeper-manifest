@@ -17,9 +17,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 DEFAULT_QUERY_BYTES = 1_048_576
@@ -115,6 +117,7 @@ def _read_query() -> dict[str, Any]:
 
 
 def _emit_error(message: str, exit_code: int = 1) -> None:
+    sys.stderr.write(f"{message}\n")
     json.dump(
         {
             "exit_code": str(exit_code),
@@ -143,6 +146,72 @@ def _query_string(query: dict[str, Any], key: str, default: str) -> str:
 
 def _truthy(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+_TOP_LEVEL_NAME_RE = re.compile(r"^(?:manifest_name|name)\s*:\s*(.+?)\s*$")
+
+
+def _infer_manifest_name(manifest_path: str) -> str:
+    """Infer effective manifest_name from a YAML/JSON manifest without third-party libs."""
+    path = Path(manifest_path)
+    text = path.read_text(encoding="utf-8")
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            doc = json.loads(text)
+            if isinstance(doc, dict):
+                explicit = doc.get("manifest_name") or doc.get("name")
+                if isinstance(explicit, str) and explicit.strip():
+                    return explicit.strip()
+        except json.JSONDecodeError:
+            pass
+    for line in text.splitlines():
+        if not line or line[0].isspace() or line.lstrip().startswith("#"):
+            continue
+        match = _TOP_LEVEL_NAME_RE.match(line)
+        if not match:
+            continue
+        raw_val = match.group(1).strip()
+        if raw_val and raw_val[0] in {"'", '"'}:
+            quote = raw_val[0]
+            end = raw_val.find(quote, 1)
+            if end > 1:
+                candidate = raw_val[1:end].strip()
+                if candidate:
+                    return candidate
+        else:
+            candidate = raw_val.split("#", 1)[0].strip()
+            if candidate and candidate not in {"null", "~"}:
+                return candidate
+    return path.stem
+
+
+def _validate_destroy_manifest_name(
+    *,
+    destroy_behavior: str,
+    destroy_manifest_path: str,
+    primary_manifest_name: str,
+) -> str | None:
+    """Return an error string if destroy_manifest_path cannot match primary manifest ownership."""
+    if destroy_behavior != "apply_destroy_manifest" or not destroy_manifest_path:
+        return None
+    target = Path(destroy_manifest_path)
+    if not target.is_file():
+        return f"destroy_manifest_path {destroy_manifest_path!r} does not exist or is not a file"
+    if not primary_manifest_name:
+        return None
+    try:
+        destroy_name = _infer_manifest_name(destroy_manifest_path)
+    except OSError as exc:
+        return f"failed to read destroy_manifest_path {destroy_manifest_path!r}: {exc}"
+    if destroy_name != primary_manifest_name:
+        return (
+            f"destroy_manifest_path manifest_name {destroy_name!r} does not match "
+            f"manifest_path manifest_name {primary_manifest_name!r}; set matching "
+            f"'name: {primary_manifest_name}' in {destroy_manifest_path} so "
+            f"--allow-delete ownership checks do not silently skip records"
+        )
+    return None
 
 
 def _plan_change_digest(summary: dict[str, Any], changes: Any) -> str:
@@ -186,6 +255,8 @@ def main() -> None:
         extra_args_raw = _query_string(query, "extra_args", "").strip()
         allow_delete = _truthy(_query_string(query, "allow_delete", "false"))
         fail_on_conflict = _truthy(_query_string(query, "fail_on_conflict", "true"))
+        destroy_behavior = _query_string(query, "destroy_behavior", "none").strip() or "none"
+        destroy_manifest_path = _query_string(query, "destroy_manifest_path", "").strip()
     except (json.JSONDecodeError, ResourceLimitError) as exc:
         _emit_error(str(exc))
 
@@ -252,6 +323,16 @@ def main() -> None:
         summary = {}
         json_parse_error = str(exc)
 
+    primary_manifest_name = str(plan_data.get("manifest_name", "") or "").strip()
+    if command != "validate" and not json_parse_error:
+        destroy_err = _validate_destroy_manifest_name(
+            destroy_behavior=destroy_behavior,
+            destroy_manifest_path=destroy_manifest_path,
+            primary_manifest_name=primary_manifest_name,
+        )
+        if destroy_err:
+            _emit_error(destroy_err, exit_code=1)
+
     plan_digest = (
         _plan_change_digest(summary, plan_data.get("changes"))
         if has_summary and command != "validate"
@@ -266,7 +347,7 @@ def main() -> None:
         "conflict": str(summary.get("conflict", 0)),
         "noop": str(summary.get("noop", 0)),
         "skip": str(summary.get("skip", 0)),
-        "manifest_name": str(plan_data.get("manifest_name", "")),
+        "manifest_name": primary_manifest_name,
         "plan_digest": plan_digest,
         "stderr": result.stderr[:500] if result.stderr else "",
         "json_parse_error": json_parse_error,
@@ -278,10 +359,12 @@ def main() -> None:
     # TF-05: Fail non-zero whenever stdout JSON could not be parsed or lacks `summary`
     # (prevents schema validation exit code 2 from masquerading as valid plan changes).
     if json_parse_error or (command != "validate" and not has_summary):
+        sys.stderr.write(f"{json_parse_error or result.stderr or 'keeper-manifest plan failed'}\n")
         sys.exit(1)
 
     if command == "validate":
         if result.returncode != 0 or plan_data.get("valid") is False:
+            sys.stderr.write(f"{result.stderr or 'keeper-manifest validate failed'}\n")
             sys.exit(result.returncode or 2)
         return
 
@@ -292,6 +375,7 @@ def main() -> None:
 
     # Exit 0 (clean) and exit 2 (changes present with valid summary JSON) are informational.
     if result.returncode not in (0, 2):
+        sys.stderr.write(f"{result.stderr or f'keeper-manifest plan exited {result.returncode}'}\n")
         sys.exit(result.returncode)
 
 

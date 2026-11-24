@@ -17,7 +17,23 @@ from keeper_manifest.providers._commander.workflow import _workflow_string_list
 from keeper_manifest.providers.commander_cli import _commander_on_off
 
 _EPM_VALID_POLICY_TYPES = {"elevation", "file_access", "command", "least_privilege"}
+_EPM_POLICY_TYPE_ALIASES: dict[str, str] = {
+    "elevation": "elevation",
+    "privilegeelevation": "elevation",
+    "privilege_elevation": "elevation",
+    "file_access": "file_access",
+    "fileaccess": "file_access",
+    "command": "command",
+    "commandline": "command",
+    "command_line": "command",
+    "least_privilege": "least_privilege",
+    "leastprivilege": "least_privilege",
+}
 _EPM_VALID_CONTROLS = {"allow", "deny", "audit", "notify", "mfa", "justify", "approval"}
+_EPM_CONTROL_ALIASES: dict[str, str] = {
+    "justification": "justify",
+    "denied": "deny",
+}
 _EPM_VALID_DEFAULT_EFFECTS = {"allow", "deny", "audit"}
 _EPM_UNSUPPORTED_POLICY_KEYS = (
     "rules",
@@ -26,6 +42,11 @@ _EPM_UNSUPPORTED_POLICY_KEYS = (
     "applies_to_groups",
     "audit_log",
 )
+
+
+def _epm_canonical_policy_type(raw: Any) -> str:
+    value = str(raw or "").strip().replace("-", "_").replace(" ", "_").lower()
+    return _EPM_POLICY_TYPE_ALIASES.get(value, value)
 
 
 def _epm_policy_target(change: Change) -> str:
@@ -52,7 +73,7 @@ def _epm_policy_target(change: Change) -> str:
 
 def _epm_policy_type(payload: Mapping[str, Any]) -> str:
     raw = str(payload.get("policy_type") or payload.get("type") or "elevation")
-    value = raw.strip().replace("-", "_").lower()
+    value = _epm_canonical_policy_type(raw)
     return value if value in _EPM_VALID_POLICY_TYPES else "elevation"
 
 
@@ -86,6 +107,7 @@ def _epm_controls(
         out: list[str] = []
         for value in values:
             control = str(value).strip().replace("-", "_").lower()
+            control = _EPM_CONTROL_ALIASES.get(control, control)
             if control not in _EPM_VALID_CONTROLS:
                 raise CapabilityError(
                     reason=f"unsupported EPM policy control {value!r}",

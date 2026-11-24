@@ -392,6 +392,8 @@ def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str
         if key in ignored or expected_value is None:
             continue
         observed_value = observed.get(key)
+        if key == "private_pem_key" and observed_value is None:
+            observed_value = observed.get("privatePEMKey")
         if key == "port" and _port_value(expected_value) == _port_value(observed_value):
             continue
         if (

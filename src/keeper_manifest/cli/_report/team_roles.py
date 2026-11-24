@@ -120,13 +120,18 @@ def run_team_report(
     password: str | None = None,
 ) -> dict[str, Any]:
     """Run ``keeper enterprise-info -t -v --format json``."""
-    rows = _team_rows(
-        _TEAM_COLUMNS,
-        node=None,
+    with keeper_runner.open_in_process_report_session(
         keeper_bin=keeper_bin,
         config_file=config_file,
         password=password,
-    )
+    ):
+        rows = _team_rows(
+            _TEAM_COLUMNS,
+            node=None,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
     sanitized_rows = prepare_report_rows(
         rows,
         sanitize_uids=sanitize_uids,
@@ -155,13 +160,18 @@ def run_role_report(
     password: str | None = None,
 ) -> dict[str, Any]:
     """Run ``keeper enterprise-info -r -v --format json``."""
-    rows = _role_rows(
-        _ROLE_COLUMNS,
-        node=None,
+    with keeper_runner.open_in_process_report_session(
         keeper_bin=keeper_bin,
         config_file=config_file,
         password=password,
-    )
+    ):
+        rows = _role_rows(
+            _ROLE_COLUMNS,
+            node=None,
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            password=password,
+        )
     sanitized_rows = prepare_report_rows(
         rows,
         sanitize_uids=sanitize_uids,
@@ -284,30 +294,11 @@ def run_team_roles_report(
     enterprise query session when available so ``-t`` and ``-r`` do not pay two
     cold Commander subprocess logins.
     """
-    import contextlib
-
-    session_cm: Any = contextlib.nullcontext()
-    if (
-        getattr(keeper_runner, "_ACTIVE_REPORT_SESSION", None) is not None
-        and keeper_runner._ACTIVE_REPORT_SESSION.get() is None
-        and getattr(keeper_runner.run_keeper_batch, "__module__", "")
-        == "keeper_manifest.cli._report.runner"
+    with keeper_runner.open_in_process_report_session(
+        keeper_bin=keeper_bin,
+        config_file=config_file,
+        password=password,
     ):
-        try:
-            from keeper_manifest.providers.commander_cli import CommanderCliProvider
-
-            prov = CommanderCliProvider(
-                keeper_bin=keeper_bin,
-                config_file=config_file,
-                keeper_password=password,
-            )
-            if prov._can_attempt_in_process_login():
-                params = prov._get_keeper_params()
-                session_cm = keeper_runner.keeper_report_session(params)
-        except Exception:  # noqa: BLE001 - fall back to subprocess batch runner
-            session_cm = contextlib.nullcontext()
-
-    with session_cm:
         team_rows = _team_rows(
             _TEAM_ROLES_TEAM_COLUMNS,
             node=node,

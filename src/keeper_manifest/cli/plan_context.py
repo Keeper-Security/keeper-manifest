@@ -587,6 +587,8 @@ def _make_provider(
         manifest_name = email.name or EMAIL_FAMILY
     elif policy is not None:
         manifest_name = policy.name
+    elif enterprise is not None:
+        manifest_name = enterprise.name or manifest_path.stem
     else:
         manifest_name = manifest_path.stem
     if provider_name == "mock" and ksm is not None:
@@ -673,10 +675,21 @@ def _make_provider(
     )
 
     if provider_name == "commander":
-        return CommanderCliProvider(
+        provider = CommanderCliProvider(
             folder_uid=folder_uid or os.environ.get("KEEPER_DECLARATIVE_FOLDER"),
             manifest_source=manifest_source,
         )
+        if (
+            enterprise is not None
+            and manifest_name
+            and hasattr(provider, "_manifest_name")
+            and not getattr(provider, "_manifest_name", None)
+        ):
+            try:
+                provider._manifest_name = manifest_name
+            except Exception:  # noqa: BLE001 - read-only custom test provider stub
+                pass
+        return provider
     if provider_name == "service":
         return CommanderServiceProvider(
             base_url=os.environ.get("KEEPER_SERVICE_URL", "http://localhost:4020"),

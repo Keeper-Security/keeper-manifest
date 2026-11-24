@@ -539,6 +539,9 @@ def _is_internal_marker_or_sidecar_record(row: Mapping[str, Any]) -> bool:
         or title_cf.startswith("keeper-manifest-sidecar")
         or title_cf.startswith("[keeper-manifest]")
         or title_cf.startswith("[keeper-pam-declarative]")
+        or title_cf.startswith("keeper manifest sharing marker:")
+        or title_cf.startswith("__km_sharing_state:")
+        or title_cf.startswith("__km_mc:")
         or "km_sidecar_index" in title_cf
     ):
         return True

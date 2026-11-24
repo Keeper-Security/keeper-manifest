@@ -353,6 +353,9 @@ def _diff_fields(live: dict[str, Any], desired: dict[str, Any]) -> list[str]:
     return fields
 
 
+_FLAT_RATE_ADDONS: frozenset[str] = frozenset({"compliance_report", "secrets_manager"})
+
+
 def _addons_drift(
     live_addons: list[dict[str, Any]],
     desired_addons: list[dict[str, Any]],
@@ -374,7 +377,17 @@ def _addons_drift(
     for key, desired_addon in desired_by_name.items():
         if key not in live_by_name:
             return True
-        if live_by_name[key].get("seats") != desired_addon.get("seats"):
+        live_seats = live_by_name[key].get("seats")
+        desired_seats = desired_addon.get("seats")
+        if live_seats != desired_seats:
+            # Flat-rate / org-wide addons report seats=0 live regardless of manifest seats >= 0.
+            if (
+                key in _FLAT_RATE_ADDONS
+                and live_seats == 0
+                and isinstance(desired_seats, int)
+                and desired_seats >= 0
+            ):
+                continue
             return True
 
     # Extra live addons not in manifest: strict mode counts as drift,

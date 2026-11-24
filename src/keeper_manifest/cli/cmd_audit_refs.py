@@ -22,7 +22,7 @@ EXIT_BROKEN = 2
 _UID_RE = r"([A-Za-z0-9_\-]{20,})"
 _KSM_NOTATION_RE = re.compile(rf"ksm://{_UID_RE}:[A-Za-z_][A-Za-z0-9_]*")
 _YAML_REF_RE = re.compile(
-    rf"(?m)\b(?:password|value|otp)_ksm_ref:\s*['\"]?{_UID_RE}(?::[A-Za-z0-9_\-]+)?"
+    rf"(?m)\b(?:password|value|otp|private_key|private_pem_key|passphrase)_ksm_ref:\s*['\"]?{_UID_RE}(?::[A-Za-z0-9_:\-]+)?"
 )
 _SKIP_DIRS = {".git", ".hg", ".svn", "__pycache__", ".mypy_cache", ".pytest_cache", "node_modules"}
 
@@ -91,11 +91,13 @@ def build_ref_status(findings: list[RefFinding], *, provider: str) -> list[dict[
 
 
 def check_ksm_uid(uid: str) -> bool:
+    from keeper_manifest.auth._config_probe import resolve_commander_config_env  # noqa: PLC0415
+
     try:
         keeper_runner.run_keeper_batch(
             ["secrets-manager", "secret", "get", "--uid", uid],
             keeper_bin=os.environ.get("KEEPER_BIN"),
-            config_file=os.environ.get("KEEPER_CONFIG"),
+            config_file=resolve_commander_config_env(),
             password=os.environ.get("KEEPER_PASSWORD"),
         )
     except CapabilityError as exc:

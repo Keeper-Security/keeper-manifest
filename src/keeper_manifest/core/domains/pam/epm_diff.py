@@ -36,6 +36,89 @@ _KIND_ORDER = {
 }
 
 
+def _watchlist_alias_groups(
+    desired_payload: Mapping[str, Any],
+    live_payload: Mapping[str, Any],
+) -> list[set[str]]:
+    """Build equivalence sets linking each watchlist's keeper_uid, name, and uid_ref."""
+    groups: list[set[str]] = []
+
+    def _merge(tokens: set[str]) -> None:
+        clean = {tok for tok in tokens if tok}
+        if not clean:
+            return
+        matching: list[set[str]] = []
+        remaining: list[set[str]] = []
+        for group in groups:
+            if group & clean:
+                matching.append(group)
+            else:
+                remaining.append(group)
+        merged = set(clean)
+        for group in matching:
+            merged |= group
+        remaining.append(merged)
+        groups[:] = remaining
+
+    for source in (desired_payload, live_payload):
+        for row in source.get("watchlists") or []:
+            if not isinstance(row, Mapping):
+                continue
+            tokens = {
+                str(row[key]).strip()
+                for key in ("keeper_uid", "name", "uid_ref")
+                if row.get(key) not in (None, "")
+            }
+            _merge(tokens)
+    return groups
+
+
+def _align_policy_live_payload(
+    live_payload: dict[str, Any],
+    desired_payload: dict[str, Any],
+    alias_groups: list[set[str]],
+) -> dict[str, Any]:
+    """Align live policy target_groups aliases and PEDM wildcard defaults to desired shape."""
+    updated: dict[str, Any] | None = None
+
+    # PEDM defaults omitted user/app/collection filters to ["*"] on create; treat ["*"] as
+    # equivalent to an omitted ([]) filter on desired, while still flagging any concrete drift.
+    for wildcard_field in ("target_users", "application_patterns", "target_groups"):
+        if desired_payload.get(wildcard_field) == [] and live_payload.get(wildcard_field) == ["*"]:
+            if updated is None:
+                updated = dict(live_payload)
+            updated[wildcard_field] = []
+
+    if not alias_groups:
+        return updated if updated is not None else live_payload
+    cur = updated if updated is not None else live_payload
+    live_groups = cur.get("target_groups")
+    desired_groups = desired_payload.get("target_groups")
+    if not isinstance(live_groups, list) or not isinstance(desired_groups, list):
+        return cur
+    desired_set = {str(item) for item in desired_groups}
+    aligned: list[str] = []
+    changed = False
+    for item in live_groups:
+        token = str(item)
+        mapped = token
+        if token not in desired_set:
+            for group in alias_groups:
+                if token in group:
+                    preferred = sorted(group & desired_set)
+                    if len(preferred) == 1:
+                        mapped = preferred[0]
+                        changed = True
+                    break
+        aligned.append(mapped)
+    if not changed:
+        return cur
+    if updated is None:
+        updated = dict(live_payload)
+    updated["target_groups"] = sorted(aligned, key=str)
+    return updated
+
+
 def compute_epm_diff(
     manifest: EpmManifestV1,
     live_epm: EpmManifestV1 | Mapping[str, Any] | None = None,
@@ -44,8 +127,11 @@ def compute_epm_diff(
     allow_delete: bool = False,
 ) -> list[Change]:
     """Classify desired EPM state against an offline live snapshot."""
-    desired = _index_objects(_payload_from_manifest(manifest))
-    live, duplicate_live = _index_live(_payload_from_live(live_epm))
+    desired_payload = _payload_from_manifest(manifest)
+    live_payload = _payload_from_live(live_epm)
+    desired = _index_objects(desired_payload)
+    live, duplicate_live = _index_live(live_payload)
+    alias_groups = _watchlist_alias_groups(desired_payload, live_payload)
     manifest_name = manifest_name or "keeper-epm"
 
     changes: list[Change] = []
@@ -67,7 +153,14 @@ def compute_epm_diff(
             )
             continue
 
-        before, after = _field_delta(live_obj.payload, desired_obj.payload, desired_obj.key_field)
+        compare_live_payload = (
+            _align_policy_live_payload(live_obj.payload, desired_obj.payload, alias_groups)
+            if desired_obj.block == "policies"
+            else live_obj.payload
+        )
+        before, after = _field_delta(
+            compare_live_payload, desired_obj.payload, desired_obj.key_field
+        )
         if before or after:
             changes.append(
                 Change(
@@ -269,11 +362,53 @@ _EPM_POLICY_DOC_KEYS = frozenset(
     {"uid_ref", "keeper_uid", "policy_uid", "policy", "id", "description", "marker", "manager"}
 )
 _EPM_POLICY_CONTROL_KEYS = frozenset({"control", "controls", "default_effect"})
+_EPM_POLICY_OPTIONAL_SET_KEYS = frozenset(
+    {"collections", "target_users", "target_groups", "application_patterns"}
+)
 _EPM_POLICY_IMPLICIT_DEFAULTS: dict[str, Any] = {
     "policy_type": "elevation",
     "status": "enforce",
     "enable": "on",
 }
+_EPM_POLICY_TYPE_ALIASES: dict[str, str] = {
+    "elevation": "elevation",
+    "privilegeelevation": "elevation",
+    "privilege_elevation": "elevation",
+    "file_access": "file_access",
+    "fileaccess": "file_access",
+    "command": "command",
+    "commandline": "command",
+    "command_line": "command",
+    "least_privilege": "least_privilege",
+    "leastprivilege": "least_privilege",
+}
+_EPM_CONTROL_ALIASES: dict[str, str] = {
+    "justification": "justify",
+    "elevate": "allow",
+    "denied": "deny",
+}
+
+
+def _canonical_epm_policy_type(value: Any) -> str | None:
+    if value in (None, ""):
+        return None
+    norm = str(value).strip().replace("-", "_").replace(" ", "_").lower()
+    return _EPM_POLICY_TYPE_ALIASES.get(norm, norm)
+
+
+def _normalise_epm_control_token(token: Any) -> str:
+    norm = str(token).strip().replace("-", "_").lower()
+    return _EPM_CONTROL_ALIASES.get(norm, norm)
+
+
+def _normalise_epm_str_set(value: Any) -> frozenset[str]:
+    if value in (None, ""):
+        return frozenset()
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = [str(item).strip() for item in value if str(item).strip()]
+    else:
+        items = [part.strip() for part in str(value).replace("\n", ",").split(",") if part.strip()]
+    return frozenset(items)
 
 
 def _epm_policy_desired_payload(policy: Any) -> dict[str, Any]:
@@ -283,19 +418,19 @@ def _epm_policy_desired_payload(policy: Any) -> dict[str, Any]:
     return desired
 
 
-def _effective_epm_policy_controls(entry: Mapping[str, Any]) -> list[str] | None:
+def _effective_epm_policy_controls(entry: Mapping[str, Any]) -> frozenset[str] | None:
     raw_ctrl = entry.get("control", entry.get("controls"))
     if isinstance(raw_ctrl, list) and raw_ctrl:
-        vals = [str(x).strip().replace("-", "_").lower() for x in raw_ctrl if str(x).strip()]
+        vals = {_normalise_epm_control_token(x) for x in raw_ctrl if str(x).strip()}
         if vals:
-            return vals
+            return frozenset(vals)
     elif isinstance(raw_ctrl, str) and raw_ctrl.strip():
-        vals = [x.strip().replace("-", "_").lower() for x in raw_ctrl.split(",") if x.strip()]
+        vals = {_normalise_epm_control_token(x) for x in raw_ctrl.split(",") if x.strip()}
         if vals:
-            return vals
+            return frozenset(vals)
     eff = entry.get("default_effect")
     if eff not in (None, ""):
-        return [str(eff).strip().lower()]
+        return frozenset({_normalise_epm_control_token(eff)})
     return None
 
 
@@ -303,13 +438,45 @@ def _epm_policy_live_matches(desired: Mapping[str, Any], live_entry: Mapping[str
     if _effective_epm_policy_controls(desired) != _effective_epm_policy_controls(live_entry):
         return False
     skip_keys = _EPM_POLICY_DOC_KEYS | _EPM_POLICY_CONTROL_KEYS
+    desired_disabled = str(desired.get("enable") or "").strip().lower() == "off"
+    live_disabled = str(live_entry.get("enable") or "").strip().lower() == "off"
     for key, value in desired.items():
         if key in skip_keys:
             continue
-        if live_entry.get(key) != value:
+        live_val = live_entry.get(key)
+        if key == "policy_type":
+            if _canonical_epm_policy_type(live_val) != _canonical_epm_policy_type(value):
+                return False
+            continue
+        if key == "enable":
+            desired_en = str(value).strip().lower()
+            # When live omits enable but reports a non-off status, treat as implicitly enabled.
+            if live_val in (None, ""):
+                live_status = str(live_entry.get("status") or "").strip().lower()
+                live_en = "off" if live_status == "off" else ("on" if live_status else "")
+            else:
+                live_en = str(live_val).strip().lower()
+            if live_en != desired_en:
+                return False
+            continue
+        if key == "status" and desired_disabled and live_disabled:
+            # Commander overwrites Status to "off" while disabled; preserve desired status without false drift.
+            if live_val in (None, "", "off"):
+                continue
+        if key in _EPM_POLICY_OPTIONAL_SET_KEYS:
+            if _normalise_epm_str_set(live_val) != _normalise_epm_str_set(value):
+                return False
+            continue
+        if live_val != value:
             return False
     for key, live_val in live_entry.items():
         if key in skip_keys or key in desired:
+            continue
+        if key in _EPM_POLICY_OPTIONAL_SET_KEYS:
+            continue
+        if key == "policy_type":
+            if _canonical_epm_policy_type(live_val) != _EPM_POLICY_IMPLICIT_DEFAULTS["policy_type"]:
+                return False
             continue
         if key in _EPM_POLICY_IMPLICIT_DEFAULTS:
             if live_val != _EPM_POLICY_IMPLICIT_DEFAULTS[key]:

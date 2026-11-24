@@ -3,7 +3,7 @@
 Status: Preview design. Review support status before treating this as a committed feature.
 > See `docs/integrations/INTEGRATION_ROADMAP.md` for release plan.
 
-> **Versioning:** This Terraform adapter follows the keeper-manifest release tag (current: v0.4.0).
+> **Versioning:** This Terraform adapter follows the keeper-manifest release tag (current: v0.4.1).
 
 Integrates [Keeper Manifest](../../README.md) with Terraform via an external data source bridge.
 
@@ -58,13 +58,15 @@ integrations/terraform/
 | `allow_delete` | bool | `false` | Pass `--allow-delete` to `keeper-manifest apply` |
 | `python_executable` | string | `"python3"` | Python interpreter used to execute the stdlib-only bridge script |
 | `keeper_manifest_bin` | string | `"keeper-manifest"` | Path or command name of the `keeper-manifest` CLI binary |
-| `config_path` | string | `""` | Optional Commander config file path (`--config`) |
+| `config_path` | string | `""` | Optional Commander / `kpr` config file path (exported as `KEEPER_CONFIG`) |
 | `folder_uid` | string | `""` | Optional target Vault folder UID (`--folder-uid`) |
-| `target_mc` | string | `""` | Optional MSP Managed Company name or enterprise ID (`--target-mc`) |
+| `target_mc` | string | `""` | Optional MSP Managed Company name or enterprise ID (recorded in trigger scope) |
 | `extra_args` | string | `""` | Additional shell-quoted CLI flags appended to `keeper-manifest` invocations |
 | `fail_on_conflict` | bool | `true` | Fail the external data source on exit code `4` (set `false` to inspect `has_conflicts`) |
-| `destroy_behavior` | string | `"none"` | On `terraform destroy`: `"none"` (leave Keeper state intact) or `"apply_destroy_manifest"` |
-| `destroy_manifest_path` | string | `""` | Companion manifest applied with `--allow-delete` when `destroy_behavior = "apply_destroy_manifest"` |
+| `reapply_on_drift` | bool | `false` | When `true`, remote drift (`exit_code == 2`) triggers re-apply automatically; defaults to `false` so 0-drift plans converge immediately |
+| `drift_remediation_nonce` | string | `""` | Optional operator/CI token to explicitly trigger one-shot remote drift remediation without triggering destroy |
+| `destroy_behavior` | string | `"none"` | On `terraform destroy`: `"none"` (leave Keeper state intact) or `"apply_destroy_manifest"` (isolated on `keeper_manifest_destroy_hook`) |
+| `destroy_manifest_path` | string | `""` | Companion manifest applied with `--allow-delete` when `destroy_behavior = "apply_destroy_manifest"` (must declare matching `manifest_name`) |
 
 ## Security notes
 

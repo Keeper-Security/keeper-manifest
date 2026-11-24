@@ -339,6 +339,70 @@ def _enterprise_role_enforcements_from_params(
     return by_role
 
 
+def _enterprise_role_managed_nodes_and_privileges_from_params(
+    params: Any,
+) -> dict[str, dict[str, Any]]:
+    """Extract ``managed_node_uid_refs``, ``cascade_node_management``, and ``privileges`` per role.
+
+    Hydrates from Commander's ``params.enterprise['managed_nodes']`` and
+    ``params.enterprise['role_privileges']`` tables so ``discover_enterprise()``
+    returns complete role administration state and avoids perpetual drift.
+    """
+    enterprise = getattr(params, "enterprise", None)
+    if not isinstance(enterprise, Mapping):
+        return {}
+    raw_managed = enterprise.get("managed_nodes") or []
+    raw_privs = enterprise.get("role_privileges") or []
+    if not isinstance(raw_managed, list):
+        raw_managed = []
+    if not isinstance(raw_privs, list):
+        raw_privs = []
+
+    nodes_by_role: dict[str, set[str]] = {}
+    cascade_by_role: dict[str, list[bool]] = {}
+    for row in raw_managed:
+        if not isinstance(row, Mapping):
+            continue
+        role_id = row.get("role_id")
+        managed_node_id = row.get("managed_node_id")
+        if role_id is None or managed_node_id is None:
+            continue
+        rid = str(role_id)
+        node_ref = _enterprise_ref("nodes", _enterprise_uid_ref("node", managed_node_id))
+        nodes_by_role.setdefault(rid, set()).add(node_ref)
+        cascade_by_role.setdefault(rid, []).append(
+            _enterprise_bool(row.get("cascade_node_management", False))
+        )
+
+    privs_by_role: dict[str, set[str]] = {}
+    for row in raw_privs:
+        if not isinstance(row, Mapping):
+            continue
+        role_id = row.get("role_id")
+        privilege = row.get("privilege")
+        if role_id is None or not privilege:
+            continue
+        cleaned_priv = str(privilege).strip().lower()
+        if not cleaned_priv:
+            continue
+        privs_by_role.setdefault(str(role_id), set()).add(cleaned_priv)
+
+    by_role: dict[str, dict[str, Any]] = {}
+    all_rids = set(nodes_by_role) | set(privs_by_role)
+    for rid in all_rids:
+        entry: dict[str, Any] = {}
+        if rid in nodes_by_role:
+            entry["managed_node_uid_refs"] = sorted(nodes_by_role[rid])
+            cascades = cascade_by_role.get(rid) or []
+            entry["cascade_node_management"] = any(cascades)
+        if rid in privs_by_role:
+            entry["privileges"] = sorted(privs_by_role[rid])
+        if entry:
+            by_role[rid] = entry
+            by_role[_enterprise_uid_ref("role", rid)] = entry
+    return by_role
+
+
 def _enterprise_bool(value: Any) -> bool:
     if isinstance(value, bool):
         return value

@@ -752,11 +752,22 @@ def _apply_node_ref_remap(
 _ENTERPRISE_DEFAULT_FALSE_FIELDS = frozenset(
     {
         "manage_nodes",
+        "cascade_node_management",
         "visible_below",
         "new_user_inherit",
         "restrict_view",
         "restrict_edit",
         "restrict_share",
+    }
+)
+
+_ENTERPRISE_UNORDERED_STRING_LIST_FIELDS = frozenset(
+    {
+        "role_uid_refs",
+        "team_uid_refs",
+        "user_uid_refs",
+        "managed_node_uid_refs",
+        "privileges",
     }
 )
 
@@ -783,6 +794,17 @@ def _field_delta(
             _des_default = des_val is None or des_val is False
             if _live_default and _des_default:
                 continue
+        # Commander's ``enterprise-info -r`` derives ``admin`` (mapped to ``manage_nodes``)
+        # automatically as True whenever a role has managed_nodes. When the manifest omits
+        # ``manage_nodes`` (declaring ``managed_node_uid_refs`` instead), live=True is
+        # derived state, not drift.
+        if (
+            key == "manage_nodes"
+            and des_val is None
+            and live_val is True
+            and bool(desired_payload.get("managed_node_uid_refs"))
+        ):
+            continue
         if key == "enforcements" and (
             isinstance(live_val, Mapping) or isinstance(des_val, Mapping)
         ):
@@ -796,6 +818,21 @@ def _field_delta(
             continue
         if _is_empty(live_val) and _is_empty(des_val):
             continue
+        if (
+            key in _ENTERPRISE_UNORDERED_STRING_LIST_FIELDS
+            and isinstance(live_val, list)
+            and isinstance(des_val, list)
+            and all(isinstance(item, str) for item in live_val)
+            and all(isinstance(item, str) for item in des_val)
+        ):
+            norm_live = sorted(
+                item.strip().lower() if key == "privileges" else item for item in live_val
+            )
+            norm_des = sorted(
+                item.strip().lower() if key == "privileges" else item for item in des_val
+            )
+            if norm_live == norm_des:
+                continue
         before[key] = live_val
         after[key] = des_val
     return before, after
@@ -815,6 +852,8 @@ def _role_enforcement_delta(
             continue
         if _bool_enforcement_values_match(live_val, desired_val):
             continue
+        if _int_enforcement_values_match(live_val, desired_val):
+            continue
         if _is_empty(live_val) and _is_empty(desired_val):
             continue
         before[key] = live_val
@@ -829,6 +868,20 @@ def _bool_enforcement_values_match(live_val: Any, desired_val: Any) -> bool:
     if not _is_bool_enforcement_default(desired_val):
         return False
     return _normalise_bool_enforcement(live_val) == _normalise_bool_enforcement(desired_val)
+
+
+def _int_enforcement_values_match(live_val: Any, desired_val: Any) -> bool:
+    """Treat Commander stringified integers (e.g. '14') and YAML ints (14) as equal."""
+    if isinstance(live_val, bool) or isinstance(desired_val, bool):
+        return False
+    if live_val is None or desired_val is None:
+        return False
+    if not (isinstance(live_val, (int, str)) and isinstance(desired_val, (int, str))):
+        return False
+    try:
+        return int(str(live_val).strip()) == int(str(desired_val).strip())
+    except ValueError:
+        return False
 
 
 def _is_bool_enforcement_default(value: Any) -> bool:
@@ -868,6 +921,9 @@ def _change_sort_key(change: Change) -> tuple[int, int, str]:
     block_rank = {
         resource: index for index, resource in enumerate(_RESOURCE_BY_BLOCK.values())
     }.get(change.resource_type, len(_RESOURCE_BY_BLOCK))
+    if change.kind is ChangeKind.DELETE:
+        # Delete dependent objects (aliases, enforcements, teams, roles, users) before parent nodes.
+        block_rank = len(_RESOURCE_BY_BLOCK) - block_rank
     return (_KIND_ORDER[change.kind], block_rank, change.uid_ref or change.title)
 
 

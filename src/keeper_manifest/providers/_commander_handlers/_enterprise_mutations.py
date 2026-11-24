@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import threading
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from keeper_manifest.core.diff import Change
+from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
-from keeper_manifest.core.outcome_helpers import outcome
+from keeper_manifest.core.outcome_helpers import mismatch_outcome, outcome
 from keeper_manifest.core.redact import redact
 from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
+    _build_enforcement_flags,
+    _build_enterprise_role_command_kwargs,
     _EnterpriseApplyCtx,
+    _resolve_node_ref_to_display_name,
     _row_field,
+    _strip_node_ref,
 )
 
 
@@ -320,3 +325,455 @@ class EnterpriseMutationMixin:
                     uid_ref=change.uid_ref,
                     next_action="inspect member eligibility and permissions before retrying",
                 )
+
+    def _apply_enterprise_role_enforcements_inline(
+        self,
+        change: Change,
+        ctx: _EnterpriseApplyCtx,
+        payload_after: dict[str, Any],
+        *,
+        role_target: str,
+        enterprise_role_command_cls: Any,
+        rt: str,
+        observed_params: list[Any] | None = None,
+    ) -> None:
+        desired_enf: dict[str, Any] = payload_after.get("enforcements") or {}
+        before_enf: dict[str, Any] = (change.before or {}).get("enforcements") or {}
+        if not desired_enf and not before_enf:
+            return
+        enforcement_flags = _build_enforcement_flags(desired_enf, before_enf)
+        if not enforcement_flags:
+            return
+        enf_role_target = role_target
+        enf_flags_copy = list(enforcement_flags)
+
+        def _run_role_enf(
+            _enf_flags_copy: Any = enf_flags_copy,
+            _enf_role_target: Any = enf_role_target,
+            change: Any = change,
+            enterprise_role_command_cls: Any = enterprise_role_command_cls,
+            rt: Any = rt,
+        ) -> Any:
+            _params = ctx.active_params()
+            if observed_params is not None:
+                observed_params.append(_params)
+            _runtime()._ensure_enterprise_snapshot_for_role_enforcement(
+                _params,
+                uid_ref=change.uid_ref or "",
+                resource_type=rt,
+            )
+            _cmd = enterprise_role_command_cls()
+            with contextlib.redirect_stdout(io.StringIO()):
+                return _cmd.execute(
+                    _params,
+                    role=[_enf_role_target],
+                    enforcements=_enf_flags_copy,
+                    force=True,
+                )
+
+        try:
+            self._with_keeper_session_refresh(_run_role_enf)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family=rt,
+                command="enterprise-role --enforcement",
+                exc=exc,
+                reason=f"role enforcement update failed: {type(exc).__name__}: {exc}",
+                uid_ref=change.uid_ref or "",
+                next_action="verify Commander session has enforcement-edit permissions",
+            ) from exc
+
+    def _apply_enterprise_role_managed_nodes_and_privileges_inline(
+        self,
+        change: Change,
+        ctx: _EnterpriseApplyCtx,
+        payload_after: dict[str, Any],
+        *,
+        role_target: str,
+        enterprise_role_command_cls: Any,
+        rt: str,
+        observed_params: list[Any] | None = None,
+    ) -> None:
+        """Apply ``managed_node_uid_refs``, ``cascade_node_management``, and ``privileges``."""
+        manifest_role: Any = None
+        if ctx.manifest is not None and change.uid_ref:
+            for item in getattr(ctx.manifest, "roles", None) or []:
+                if str(_row_field(item, "uid_ref") or "") == str(change.uid_ref):
+                    manifest_role = item
+                    break
+
+        has_nodes_delta = "managed_node_uid_refs" in payload_after
+        has_cascade_delta = "cascade_node_management" in payload_after
+        has_privs_delta = "privileges" in payload_after
+        if not (has_nodes_delta or has_cascade_delta or has_privs_delta):
+            return
+
+        raw_desired_nodes: list[str]
+        if has_nodes_delta:
+            raw_desired_nodes = [
+                str(ref) for ref in (payload_after.get("managed_node_uid_refs") or []) if ref
+            ]
+        elif manifest_role is not None:
+            raw_desired_nodes = [
+                str(ref)
+                for ref in (_row_field(manifest_role, "managed_node_uid_refs") or [])
+                if ref
+            ]
+        else:
+            raw_desired_nodes = []
+
+        raw_before_nodes = [
+            str(ref) for ref in ((change.before or {}).get("managed_node_uid_refs") or []) if ref
+        ]
+
+        desired_node_set = set(raw_desired_nodes)
+        before_node_set = set(raw_before_nodes)
+        add_node_refs = sorted(desired_node_set - before_node_set)
+        remove_node_refs = sorted(before_node_set - desired_node_set) if has_nodes_delta else []
+
+        if has_cascade_delta:
+            cascade_flag = bool(payload_after.get("cascade_node_management"))
+            if raw_desired_nodes:
+                add_node_refs = sorted(desired_node_set)
+        elif manifest_role is not None:
+            cascade_flag = bool(_row_field(manifest_role, "cascade_node_management"))
+        else:
+            cascade_flag = False
+
+        def _resolve_node_target(ref: str) -> str:
+            resolved = _resolve_node_ref_to_display_name(
+                ctx.manifest, ref, node_map=ctx.node_uid_to_name
+            )
+            return resolved or _strip_node_ref(ref)
+
+        add_admin_targets = [_resolve_node_target(ref) for ref in add_node_refs]
+        remove_admin_targets = [_resolve_node_target(ref) for ref in remove_node_refs]
+
+        if add_admin_targets or remove_admin_targets:
+            admin_kwargs: dict[str, Any] = {
+                "role": [role_target],
+                "force": True,
+            }
+            if add_admin_targets:
+                admin_kwargs["add_admin"] = add_admin_targets
+                admin_kwargs["cascade"] = "on" if cascade_flag else "off"
+            if remove_admin_targets:
+                admin_kwargs["remove_admin"] = remove_admin_targets
+
+            def _run_role_admin(
+                _admin_kwargs: Any = admin_kwargs,
+                enterprise_role_command_cls: Any = enterprise_role_command_cls,
+            ) -> Any:
+                _params = ctx.active_params()
+                if observed_params is not None:
+                    observed_params.append(_params)
+                _cmd = enterprise_role_command_cls()
+                return self._execute_enterprise_checked(
+                    _params, lambda: _cmd.execute(_params, **_admin_kwargs)
+                )
+
+            try:
+                self._with_keeper_session_refresh(_run_role_admin)
+            except CapabilityError:
+                raise
+            except Exception as exc:
+                raise CapabilityError.from_command(
+                    family=rt,
+                    command="enterprise-role --add-admin/--remove-admin",
+                    exc=exc,
+                    reason=f"role managed-node update failed: {type(exc).__name__}: {exc}",
+                    uid_ref=change.uid_ref or "",
+                    next_action="verify Commander session has role-admin permissions and target nodes exist",
+                ) from exc
+
+        if has_privs_delta:
+            raw_desired_privs = [
+                str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p
+            ]
+        elif add_node_refs and manifest_role is not None:
+            raw_desired_privs = [
+                str(p).strip().lower() for p in (_row_field(manifest_role, "privileges") or []) if p
+            ]
+        else:
+            raw_desired_privs = []
+
+        raw_before_privs = [
+            str(p).strip().lower() for p in ((change.before or {}).get("privileges") or []) if p
+        ]
+        desired_priv_set = set(raw_desired_privs)
+        before_priv_set = set(raw_before_privs)
+        remove_privs = sorted(before_priv_set - desired_priv_set) if has_privs_delta else []
+
+        target_node_refs = sorted(desired_node_set)
+        if not target_node_refs:
+            return
+        newly_added_node_set = set(desired_node_set - before_node_set)
+        for node_ref in target_node_refs:
+            add_privs = (
+                sorted(desired_priv_set)
+                if node_ref in newly_added_node_set
+                else sorted(desired_priv_set - before_priv_set)
+            )
+            if not add_privs and not remove_privs:
+                continue
+            priv_kwargs: dict[str, Any] = {
+                "role": [role_target],
+                "node": _resolve_node_target(node_ref),
+                "force": True,
+            }
+            if add_privs:
+                priv_kwargs["add_privilege"] = add_privs
+            if remove_privs:
+                priv_kwargs["remove_privilege"] = remove_privs
+
+            def _run_role_privs(
+                _priv_kwargs: Any = priv_kwargs,
+                enterprise_role_command_cls: Any = enterprise_role_command_cls,
+            ) -> Any:
+                _params = ctx.active_params()
+                if observed_params is not None:
+                    observed_params.append(_params)
+                _cmd = enterprise_role_command_cls()
+                return self._execute_enterprise_checked(
+                    _params, lambda: _cmd.execute(_params, **_priv_kwargs)
+                )
+
+            try:
+                self._with_keeper_session_refresh(_run_role_privs)
+            except CapabilityError:
+                raise
+            except Exception as exc:
+                raise CapabilityError.from_command(
+                    family=rt,
+                    command="enterprise-role --add-privilege/--remove-privilege",
+                    exc=exc,
+                    reason=f"role privilege update failed: {type(exc).__name__}: {exc}",
+                    uid_ref=change.uid_ref or "",
+                    next_action="verify Commander session holds the target role privileges and retry",
+                ) from exc
+
+    @staticmethod
+    def _verify_enterprise_role_postcondition(
+        change: Change,
+        params: Any,
+        payload_after: dict[str, Any],
+        *,
+        role_name: str,
+    ) -> tuple[str | None, list[str]]:
+        """Verify declared role fields materialized in ``params.enterprise`` when hydrated."""
+        if params is None:
+            return None, []
+        enterprise = getattr(params, "enterprise", None)
+        if not isinstance(enterprise, dict):
+            return None, []
+        roles = enterprise.get("roles")
+        if not isinstance(roles, list) or not roles:
+            return None, []
+
+        matched_role: dict[str, Any] | None = None
+        keeper_uid_str = str(change.keeper_uid or "").strip()
+        for row in roles:
+            if not isinstance(row, dict):
+                continue
+            rid = str(row.get("role_id") or "")
+            if keeper_uid_str and rid == keeper_uid_str:
+                matched_role = row
+                break
+        if matched_role is None:
+            wanted = role_name.strip().casefold()
+            for row in roles:
+                if not isinstance(row, dict):
+                    continue
+                raw_data = row.get("data")
+                data = raw_data if isinstance(raw_data, dict) else {}
+                disp = str(data.get("displayname") or row.get("name") or "").strip().casefold()
+                if wanted and disp == wanted:
+                    matched_role = row
+                    break
+        if matched_role is None:
+            return None, []
+
+        resolved_role_id = str(matched_role.get("role_id") or "")
+        missing: list[str] = []
+
+        desired_enf = payload_after.get("enforcements")
+        if isinstance(desired_enf, dict) and desired_enf:
+            live_enf_map: dict[str, Any] = {}
+            for row in enterprise.get("role_enforcements") or []:
+                if isinstance(row, dict) and str(row.get("role_id") or "") == resolved_role_id:
+                    raw_enfs = row.get("enforcements")
+                    if isinstance(raw_enfs, dict):
+                        live_enf_map = {str(k).lower(): v for k, v in raw_enfs.items()}
+                    break
+            for key, val in desired_enf.items():
+                if val is None or val is False:
+                    continue
+                if str(key).lower() not in live_enf_map:
+                    missing.append(f"enforcements.{key}")
+
+        desired_managed = [
+            str(ref) for ref in (payload_after.get("managed_node_uid_refs") or []) if ref
+        ]
+        live_managed_rows = [
+            row
+            for row in (enterprise.get("managed_nodes") or [])
+            if isinstance(row, dict) and str(row.get("role_id") or "") == resolved_role_id
+        ]
+        if desired_managed and not live_managed_rows:
+            missing.append("managed_node_uid_refs")
+        if (
+            payload_after.get("cascade_node_management") is True
+            and (desired_managed or live_managed_rows)
+            and not any(bool(r.get("cascade_node_management")) for r in live_managed_rows)
+        ):
+            missing.append("cascade_node_management")
+
+        desired_privs = [
+            str(p).strip().lower() for p in (payload_after.get("privileges") or []) if p
+        ]
+        if desired_privs:
+            live_privs = {
+                str(row.get("privilege") or "").strip().lower()
+                for row in (enterprise.get("role_privileges") or [])
+                if isinstance(row, dict) and str(row.get("role_id") or "") == resolved_role_id
+            }
+            for priv in desired_privs:
+                if priv not in live_privs:
+                    missing.append(f"privileges.{priv}")
+
+        return resolved_role_id or None, missing
+
+    def _apply_enterprise_role_change(
+        self,
+        change: Change,
+        ctx: _EnterpriseApplyCtx,
+        payload_after: dict[str, Any],
+    ) -> ApplyOutcome:
+        if change.kind is ChangeKind.DELETE:
+            return self._apply_enterprise_delete(change, ctx)
+        rt = change.resource_type
+        is_external_role = (
+            bool(payload_after.get("external")) or (change.uid_ref or "") in ctx.external_role_uids
+        )
+        if is_external_role:
+            return outcome(
+                change,
+                "adopt",
+                {"dry_run": ctx.dry_run, "external": True, "resource_type": rt},
+            )
+        role_name = str(payload_after.get("name") or change.title or change.uid_ref or "")
+        node_ref = _resolve_node_ref_to_display_name(
+            ctx.manifest,
+            str(payload_after.get("node_uid_ref") or ""),
+            node_map=ctx.node_uid_to_name,
+        )
+        if ctx.dry_run:
+            return outcome(
+                change,
+                "create" if change.kind is ChangeKind.CREATE else "update",
+                {"dry_run": True, "role_name": role_name},
+            )
+        try:
+            enterprise_role_command_cls = enterprise_role_command_class()
+        except CapabilityError as exc:
+            raise CapabilityError.from_command(
+                family="keeper-enterprise.v1",
+                command="enterprise-role",
+                exc=exc,
+                reason=("keeper-enterprise.v1 role apply requires Commander EnterpriseRoleCommand"),
+                uid_ref=change.uid_ref or "",
+                resource_type=rt,
+                next_action=(
+                    "upgrade keepercommander to a version that provides "
+                    "keepercommander.commands.enterprise.EnterpriseRoleCommand"
+                ),
+            ) from exc
+        self._ensure_keepercommander_version_for_apply()
+        is_role_create = change.kind is ChangeKind.CREATE
+        role_kwargs = _build_enterprise_role_command_kwargs(
+            change,
+            payload_after,
+            role_name=role_name,
+            node_ref=node_ref,
+        )
+        has_core_role_mutation = is_role_create or any(
+            k in role_kwargs for k in ("node", "name", "visible_below", "new_user")
+        )
+        observed_params: list[Any] = []
+
+        if has_core_role_mutation:
+
+            def _run_role_op(
+                _role_kwargs: Any = role_kwargs,
+                enterprise_role_command_cls: Any = enterprise_role_command_cls,
+            ) -> Any:
+                _params = ctx.active_params()
+                observed_params.append(_params)
+                _cmd = enterprise_role_command_cls()
+                return self._execute_enterprise_checked(
+                    _params, lambda: _cmd.execute(_params, **_role_kwargs)
+                )
+
+            try:
+                self._with_keeper_session_refresh(_run_role_op)
+            except CapabilityError:
+                raise
+            except Exception as exc:
+                op = "create" if is_role_create else "update"
+                raise CapabilityError.from_command(
+                    family=rt,
+                    command="enterprise-role",
+                    exc=exc,
+                    reason=f"Enterprise role {op} failed: {type(exc).__name__}: {exc}",
+                    uid_ref=change.uid_ref or "",
+                    next_action="verify Commander enterprise admin permissions, then retry",
+                ) from exc
+
+        role_target = role_name if is_role_create else str(change.keeper_uid or role_name)
+        self._apply_enterprise_role_managed_nodes_and_privileges_inline(
+            change,
+            ctx,
+            payload_after,
+            role_target=role_target,
+            enterprise_role_command_cls=enterprise_role_command_cls,
+            rt=rt,
+            observed_params=observed_params,
+        )
+        self._apply_enterprise_role_enforcements_inline(
+            change,
+            ctx,
+            payload_after,
+            role_target=role_target,
+            enterprise_role_command_cls=enterprise_role_command_cls,
+            rt=rt,
+            observed_params=observed_params,
+        )
+        action = "create" if is_role_create else "update"
+        resolved_role_id, missing_fields = self._verify_enterprise_role_postcondition(
+            change,
+            observed_params[-1] if observed_params else None,
+            payload_after,
+            role_name=role_name,
+        )
+        if missing_fields:
+            return mismatch_outcome(
+                change,
+                action,
+                {
+                    "role_name": role_name,
+                    "unapplied_fields": missing_fields,
+                    "reason": (
+                        "declared enterprise_role fields did not materialize in "
+                        "Commander enterprise readback: " + ", ".join(missing_fields)
+                    ),
+                },
+                keeper_uid=resolved_role_id,
+            )
+        return outcome(
+            change,
+            action,
+            {"role_name": role_name},
+            keeper_uid=resolved_role_id,
+        )

@@ -142,6 +142,40 @@ def keeper_report_session(params: Any) -> Iterator[Any]:
         _ACTIVE_REPORT_SESSION.reset(reset_handle)
 
 
+def open_in_process_report_session(
+    *,
+    keeper_bin: str | None = None,
+    config_file: str | None = None,
+    password: str | None = None,
+) -> contextlib.AbstractContextManager[Any]:
+    """Return an in-process ``keeper_report_session`` when Commander login is available.
+
+    Falls back to ``contextlib.nullcontext()`` when a report session is already
+    bound, when ``keeper_bin`` is explicitly overridden, when tests monkeypatch
+    ``run_keeper_batch``, or when in-process login cannot be initialized.
+    """
+    if (
+        keeper_bin is not None
+        or _ACTIVE_REPORT_SESSION.get() is not None
+        or getattr(run_keeper_batch, "__module__", "") != __name__
+    ):
+        return contextlib.nullcontext()
+    try:
+        from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+        prov = CommanderCliProvider(
+            keeper_bin=keeper_bin,
+            config_file=config_file,
+            keeper_password=password,
+        )
+        if prov._can_attempt_in_process_login():
+            params = prov._get_keeper_params()
+            return keeper_report_session(params)
+    except Exception:  # noqa: BLE001 - fall back to subprocess batch runner
+        return contextlib.nullcontext()
+    return contextlib.nullcontext()
+
+
 def _run_in_process_report_command(
     session: _BoundReportSession,
     argv: list[str],
@@ -388,7 +422,11 @@ def run_keeper_batch(
                 next_action="install Keeper Commander or set KEEPER_BIN",
             )
         base = [bin_name, "--batch-mode"]
-        cfg = config_file or os.environ.get("KEEPER_CONFIG")
+        cfg = (
+            config_file
+            or os.environ.get("KEEPER_COMMANDER_CONFIG")
+            or os.environ.get("KEEPER_CONFIG")
+        )
         if cfg:
             base += ["--config", cfg]
         env = os.environ.copy()
@@ -454,7 +492,9 @@ def run_keeper_passthrough(
             next_action="install Keeper Commander or set KEEPER_BIN",
         )
     base = [bin_name, "--batch-mode"]
-    cfg = config_file or os.environ.get("KEEPER_CONFIG")
+    cfg = (
+        config_file or os.environ.get("KEEPER_COMMANDER_CONFIG") or os.environ.get("KEEPER_CONFIG")
+    )
     if cfg:
         base += ["--config", cfg]
     env = os.environ.copy()

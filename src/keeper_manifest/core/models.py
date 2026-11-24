@@ -92,6 +92,11 @@ class SftpBlock(_Model):
 class PortForward(_Model):
     port: str | int | None = None
     reuse_port: bool | None = None
+    use_specified_local_port: bool | None = None
+    local_port: str | int | None = None
+    allow_keeper_db_proxy: bool | None = None
+    allow_keeper_rdp_proxy: bool | None = None
+    allow_keeper_ssh_proxy: bool | None = None
 
 
 class JitSettings(_Model):
