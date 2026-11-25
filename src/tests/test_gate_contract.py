@@ -265,13 +265,14 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
     )
     # PyYAML's YAML 1.1 loader reads the Actions `on` key as True.
     triggers = sbom[True]
-    assert set(triggers) == {"release", "push", "workflow_dispatch"}
+    assert set(triggers) == {"release", "workflow_dispatch"}
     job = sbom["jobs"]["version"]
     assert job["if"] == "github.repository == 'Keeper-Security/keeper-manifest'"
     generation = sbom["jobs"]["generate-keeper-manifest"]
     assert generation["permissions"] == {"contents": "read"}
     assert "secrets." not in str(generation)
-    for name in ("version", "publish", "resolve-products", "link"):
+    assert "secrets." not in str(job)
+    for name in ("publish", "resolve-products", "link"):
         assert not any(
             s.get("uses", "").startswith("actions/checkout@") for s in sbom["jobs"][name]["steps"]
         )

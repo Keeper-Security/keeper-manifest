@@ -46,10 +46,17 @@ main ──●──●──●────────────────
    `.github/workflows/keeper-manifest-sbom-pipeline.yml` also fires on the same event.
    It generates an SBOM using the shared `generate-sbom` action in an unprivileged
    job, then publishes it to Manifest Cyber and links it to `KeeperManifest/PROD`
-   or `KeeperManifest/NEXT` in separate jobs that never check out repository code.
-   The pipeline requires the `MANIFEST_API_KEY` secret;
-   releases/tagged dispatches use the `prod` track, while pushes to `main` and
-   untagged dispatches use `next` with a 12-character commit version.
+   or `KeeperManifest/NEXT`. The version job checks out the release commit
+   without secrets; privileged publish and link jobs never check out repository
+   code. The pipeline requires the `MANIFEST_TOKEN` secret;
+   SBOM runs are triggered only by published GitHub Releases or explicit
+   workflow dispatch with a required release `tag`, never by pushes to `main`.
+   RC tags `vX.Y.Z-rcN`, `vX.Y.ZrcN`, `keeper-manifest-vX.Y.Z-rcN`, and
+   `keeper-manifest-vX.Y.ZrcN` use the `next` track (`KeeperManifest/NEXT`);
+   stable release tags use `prod` (`KeeperManifest/PROD`). The SBOM version is
+   `v<pyproject version>-<checked-out release commit SHA first 7>`, with the
+   `pyproject.toml` version verified against the selected tag. The SHA comes
+   from the checked-out release commit, not the dispatch workflow's commit.
 
    Release automation uses only `github-actions[bot]` and the per-run
    `GITHUB_TOKEN`; no PAT or custom GitHub App is required. Because token-created
@@ -103,9 +110,12 @@ of cancelling an earlier in-flight release.
 ## RC tags are internal only
 
 `vX.Y.Z-rcN` tags pushed by `cut_release.sh` are plain git tags - no GitHub
-Release object is created for them. Tag pushes do not trigger production publication. `publish.yml` responds to
-`release: published` or explicit dispatch; `keeper-manifest-sbom-pipeline.yml` additionally inventories
-`main` pushes on the `next` track. An RC tag alone never publishes packages. Use rc tags for internal testing (`uv pip install git+...@vX.Y.Z-rc1`
+Release object is created for them. Plain RC tag pushes trigger neither
+`publish.yml` nor `keeper-manifest-sbom-pipeline.yml`. The SBOM pipeline responds
+only to `release: published` or explicit dispatch with a required release tag;
+publishing an RC GitHub Release or dispatching its tag routes its SBOM to
+`KeeperManifest/NEXT`. An RC tag alone never publishes packages. Use rc tags
+for internal testing (`uv pip install git+...@vX.Y.Z-rc1`
 style installs, or checking out the tag directly) before the single PR into
 `main`.
 
@@ -162,8 +172,8 @@ All other publisher fields are identical:
 | Production OIDC environments | `pypi`, `pypi-mcp-server`, `pypi-drift-watch`; each protects `keeper-manifest-v*` tags and requires maintainer approval |
 | TestPyPI OIDC environments | `testpypi`, `testpypi-mcp-server`, `testpypi-drift-watch`; same protections, plus `main` |
 | Release automation | `RELEASE_PLEASE_TOKEN`, with Contents and Pull requests read/write; required for automatic downstream workflow triggers |
-| Manifest Cyber | `MANIFEST_API_KEY` (legacy `MANIFEST_TOKEN` fallback) and repository variable `MANIFEST_PRODUCT_ID` |
-| Manifest Cyber track overrides | `MANIFEST_PRODUCT_ID_PROD` / `MANIFEST_PRODUCT_ID_NEXT`, falling back to `MANIFEST_PRODUCT_ID` |
+| Manifest Cyber | Organization secret `MANIFEST_TOKEN`, accessible to this repository |
+| Manifest Cyber tracks | Product IDs resolved by name: `KeeperManifest/PROD` and `KeeperManifest/NEXT` |
 
 Create the matching protected environments in the repository settings.
 Publication requires those external entries and environment approval; a release

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Run SBOM publication only for releases or explicit release-tag dispatches;
+  use package version plus release commit, routing RCs to NEXT and stable releases to PROD.
 - Restore the shared-action SBOM pipeline with separate generation, publication,
   and NEXT/PROD product-linking jobs; retain newer security and release fixes.
 - Ignore journal and lock sidecars created by manifest apply runs.
