@@ -1,0 +1,168 @@
+name: keeper-manifest SBOM Pipeline
+run-name: keeper-manifest SBOM Pipeline ${{ github.event.release.tag_name || inputs.tag }}
+
+# generate-* (unprivileged) -> publish (privileged) -> resolve-products -> link-sbom (per product)
+# Libraries have no regions, so each leaf is the environment itself: KeeperManifest/NEXT and KeeperManifest/PROD.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag: stable uses PROD; rc uses NEXT"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------- version
+  version:
+    if: github.repository == 'Keeper-Security/keeper-manifest'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      track: ${{ steps.version.outputs.track }}
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^(keeper-manifest-v|v)[0-9]+\.[0-9]+\.[0-9]+(-?rc[0-9]+)?$ ]] || {
+            echo "::error::A stable or RC release tag is required"; exit 1;
+          }
+
+      - name: Check out release metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Derive version and track
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          tag_version = re.sub(r"^(keeper-manifest-v|v)", "", os.environ["TAG"]).replace("-rc", "rc")
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:rc\d+)?", version) or version != tag_version:
+              raise SystemExit("Release tag does not match pyproject.toml version")
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"version=v{version}-{sha[:7]}\n")
+          PY
+          if [[ "$TAG" =~ -?rc[0-9]+$ ]]; then
+            echo "track=next" >> "$GITHUB_OUTPUT"
+          else
+            echo "track=prod" >> "$GITHUB_OUTPUT"
+          fi
+      # No secrets in this job; read metadata without installing or executing release code.
+
+  # Unprivileged: reads the repository, holds no secret. Uploads the SBOM file as an artifact.
+  generate-keeper-manifest:
+    name: generate SBOM (keeper-manifest)
+    needs: [ version ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        # uses https://github.com/actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.sha }}
+          path: source
+
+      - name: Generate SBOM
+        # Resolved from Keeper-Security/github-workflows main.
+        uses: Keeper-Security/github-workflows/generate-sbom@cbee5b7721e467bfa328b0ec585d37b8b983da66
+        with:
+          component: keeper-manifest
+          path: source
+          version: ${{ needs.version.outputs.version }}
+
+  # Privileged: holds the Manifest key. Never checks out the repository. Reads the SBOM file as data only.
+  publish:
+    name: publish SBOM
+    needs: [ version, generate-keeper-manifest ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      assets: ${{ steps.assets.outputs.assets }}
+    steps:
+      - name: Download SBOM
+        # uses https://github.com/actions/download-artifact (pinned in github-workflows)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: sbom-${{ github.event.repository.name }}-keeper-manifest
+          path: sbom-in/keeper-manifest
+
+      - name: Publish SBOM
+        id: keeper-manifest
+        # Bounded read retries; Keeper-Security/github-workflows PR #60.
+        uses: Keeper-Security/github-workflows/publish-sbom@44675718064616e6e77d23d275bcbbc7c767031d
+        with:
+          manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
+          bom-dir: sbom-in/keeper-manifest
+          component: keeper-manifest
+          type: library
+          exposure: internal-only
+          version: ${{ needs.version.outputs.version }}
+
+      - name: Collect asset list
+        id: assets
+        env:
+          ASSET: ${{ steps.keeper-manifest.outputs.asset }}
+        run: echo "assets=$(jq -cn --argjson a "$ASSET" '[$a]')" >> "$GITHUB_OUTPUT"
+
+  # ------------------------------------------- resolve the deploy plan
+  resolve-products:
+    needs: version
+    runs-on: ubuntu-latest
+    outputs:
+      products: ${{ steps.plan.outputs.products }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - name: Build deploy plan
+        id: plan
+        # Resolved from Keeper-Security/github-workflows main.
+        uses: Keeper-Security/github-workflows/resolve-products@cbee5b7721e467bfa328b0ec585d37b8b983da66
+        with:
+          manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
+          products: ${{ needs.version.outputs.track == 'prod' && 'KeeperManifest/PROD' || 'KeeperManifest/NEXT' }}
+
+  # ------------------------------------------------ attach the verified SBOM to each product
+  # One matrix job per product. No checkout; attaches the assets through the Manifest API.
+  link:
+    needs: [ publish, resolve-products ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    name: link (${{ matrix.product.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        product: ${{ fromJSON(needs.resolve-products.outputs.products) }}
+    steps:
+      - name: Attach SBOM assets to product
+        # Resolved main includes the former fix/link-sbom-verify-name fix.
+        uses: Keeper-Security/github-workflows/link-sbom@cbee5b7721e467bfa328b0ec585d37b8b983da66
+        with:
+          manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
+          product-id: ${{ matrix.product.id }}
+          assets: ${{ needs.publish.outputs.assets }}

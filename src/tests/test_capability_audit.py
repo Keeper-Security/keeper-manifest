@@ -223,7 +223,6 @@ def test_km30_single_source_parity_across_capabilities_registries_mcp_and_audit(
         "keeper-manifest-mcp-server",
         "keeper-manifest-drift-watch",
     ]
-    assert report["webui_present"] is False
     assert report["mcp_server_count"] == 1
     assert report["mcp_tool_count"] == 17
     assert report["mcp_apply_blocked"] is True

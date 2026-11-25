@@ -133,3 +133,7 @@ rulesync.local.jsonc
 **/.claude/
 !.rulesync/.aiignore
 # End of Rulesync
+
+# Journal/lock sidecars written by keeper-manifest apply runs (run artifacts)
+*.keeper-manifest-journal
+*.keeper-manifest-lock

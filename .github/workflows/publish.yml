@@ -6,11 +6,9 @@ name: Release assets
 on:
   release:
     types: [published]
-  # Manual escape valve: a release created by release-please-action (or any
-  # workflow authenticated with the default GITHUB_TOKEN) does NOT trigger
-  # `release: published` on other workflows - GitHub Actions never lets one
-  # token-authenticated event cascade into another, to prevent infinite
-  # loops. Use this to publish a release that was created but never built.
+  # release-please explicitly dispatches this with the GA tag because
+  # GITHUB_TOKEN-created releases do not trigger `release: published`.
+  # This also remains the manual recovery path for a failed dispatch.
   workflow_dispatch:
     inputs:
       tag:
@@ -26,28 +24,74 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: github.event_name != 'release' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
     timeout-minutes: 35
     outputs:
       tag_sha: ${{ steps.tag_meta.outputs.sha }}
       tag_name: ${{ steps.tag_meta.outputs.tag }}
     steps:
+      - name: Authorize publication tag
+        id: authorized_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SELECTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TESTPYPI: ${{ inputs.testpypi || false }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$WORKFLOW_REF" == "refs/tags/$SELECTED_TAG" ]] || {
+            echo "::error::Dispatch publication on the selected tag, not the default branch"; exit 1;
+          }
+          if [[ "$TESTPYPI" == true ]]; then
+            [[ "$SELECTED_TAG" =~ ^(keeper-manifest-v|v)[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$ ]] || exit 1
+          else
+            [[ "$SELECTED_TAG" =~ ^keeper-manifest-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              echo "::error::Production publication requires a canonical GA tag"; exit 1;
+            }
+            gh api "repos/$GH_REPO/releases/tags/$SELECTED_TAG" \
+              --jq 'if .draft == false and .prerelease == false then true else error("Not a published GA release") end'
+          fi
+          object="$(gh api "repos/$GH_REPO/git/ref/tags/$SELECTED_TAG" --jq '.object')"
+          for _ in 1 2 3 4 5; do
+            kind="$(jq -r '.type' <<< "$object")"
+            sha="$(jq -r '.sha' <<< "$object")"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            if [[ "$kind" == commit ]]; then break; fi
+            [[ "$kind" == tag ]] || exit 1
+            object="$(gh api "repos/$GH_REPO/git/tags/$sha" --jq '.object')"
+          done
+          [[ "$kind" == commit ]] || exit 1
+          [[ "$sha" == "$WORKFLOW_SHA" ]] || {
+            echo "::error::Workflow commit does not match the authorized tag"; exit 1;
+          }
+          main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')"
+          [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          gh api "repos/$GH_REPO/compare/$sha...$main_sha" \
+            --jq 'if .status == "ahead" or .status == "identical" then true else error("Tag is not on main history") end'
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Resolve frozen tag SHA and verify workspace version lockstep
         id: tag_meta
         env:
           SELECTED_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          EXPECTED_TAG_SHA: ${{ steps.authorized_tag.outputs.sha }}
         run: |
           set -euo pipefail
           tag_sha="$(git rev-parse HEAD)"
+          [[ "$tag_sha" == "$EXPECTED_TAG_SHA" ]] || exit 1
           if ! grep -Eq '^[0-9a-f]{40}$' <<< "$tag_sha"; then
             echo "::error::Resolved tag commit SHA is invalid: $tag_sha"
             exit 1
@@ -94,15 +138,9 @@ jobs:
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Commander checkout
-        id: commander-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/Commander
-          key: commander-release-${{ steps.pin.outputs.sha }}
-
+      # Tag builds execute source selected by dispatch input. Never restore or
+      # save shared caches in this job, including on a default-branch dispatch.
       - name: Clone Commander at pinned SHA
-        if: steps.commander-cache.outputs.cache-hit != 'true'
         env:
           EXPECTED_PIN: ${{ steps.pin.outputs.sha }}
           COMMANDER_DIR: ${{ runner.temp }}/Commander
@@ -134,7 +172,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: "3.12"
 
       - run: uv sync --all-packages --extra dev
@@ -181,7 +219,7 @@ jobs:
           set -euo pipefail
           (
             cd "${{ github.workspace }}/dist"
-            sha256sum *.whl *.tar.gz > SHA256SUMS.txt
+            sha256sum -- *.whl *.tar.gz > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
 
@@ -260,7 +298,8 @@ jobs:
           mkdir -p pypi-dist
           cp dist/"$DIST"-[0-9]*.whl dist/"$DIST"-[0-9]*.tar.gz pypi-dist/
           ls -1 pypi-dist
-          test "$(ls -1 pypi-dist | wc -l)" -eq 2
+          archives=(pypi-dist/*)
+          test "${#archives[@]}" -eq 2
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
@@ -307,7 +346,8 @@ jobs:
           mkdir -p pypi-dist
           cp dist/"$DIST"-[0-9]*.whl dist/"$DIST"-[0-9]*.tar.gz pypi-dist/
           ls -1 pypi-dist
-          test "$(ls -1 pypi-dist | wc -l)" -eq 2
+          archives=(pypi-dist/*)
+          test "${#archives[@]}" -eq 2
       - name: Publish to TestPyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # release/v1
         with:

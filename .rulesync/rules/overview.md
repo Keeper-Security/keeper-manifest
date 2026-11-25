@@ -47,9 +47,9 @@ uv tool install keeper-manifest # once published to PyPI
 
 ## Monorepo layout
 
-This repository carries the main `keeper-manifest` package plus three
+This repository carries the main `keeper-manifest` package plus two
 optional sibling distributions. The main package lives in `keeper_manifest/`.
-The siblings are `keeper-manifest-mcp-server/`,
+The siblings are `keeper-manifest-mcp-server/` and
 `keeper-manifest-drift-watch/`; launchers in
 this CLI hand off to those packages when installed.
 
@@ -214,8 +214,7 @@ The agent broker (`keeper-manifest run`) is **fail-closed**:
 - `--max-seconds` requires `IntRange(min=1)`.
 
 The `pre-commit` verb refuses to overwrite hooks not installed by
-defends against DNS-rebinding via a Host-header allowlist (loopback by
-default). All inbound webhook integrations fail closed when their
+Keeper Manifest. All inbound webhook integrations fail closed when their
 `*_WEBHOOK_SECRET` env var is unset. See `SECURITY.md`
 for the full posture.
 
