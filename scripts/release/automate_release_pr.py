@@ -33,7 +33,7 @@ INITS = (
 )
 MANIFEST = ".release-please-manifest.json"
 ALLOWLIST = frozenset((*PYPROJECTS.values(), *INITS, MANIFEST, "uv.lock", "CHANGELOG.md"))
-VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-?rc([1-9]\d*))?")
 SHA = re.compile(r"[0-9a-f]{40}")
 TIMEOUT = 45 * 60
 WORKFLOWS = ("ci.yml", "secret-scan.yml")
@@ -52,18 +52,26 @@ def require(condition: bool, message: str) -> None:
 
 def version_tuple(value: str) -> tuple[int, ...]:
     require(isinstance(value, str) and VERSION.fullmatch(value) is not None, "invalid version")
-    return tuple(map(int, value.split(".")))
+    return tuple(map(int, VERSION.fullmatch(value).groups()[:3]))
+
+
+def release_order(value: str) -> tuple[int, ...]:
+    parts = version_tuple(value)
+    rc = VERSION.fullmatch(value)[4]
+    return (*parts, 0, int(rc)) if rc else (*parts, 1, 0)
 
 
 def window(version: str) -> str:
     major, minor, _ = version_tuple(version)
-    return f">={major}.{minor}.0,<{major}.{minor + 1}.0"
+    lower = version.replace("-rc", "rc") if "rc" in version else f"{major}.{minor}.0"
+    return f">={lower},<{major}.{minor + 1}.0"
 
 
 def normalize_project(source: str, name: str, version: str, previous: str | None = None) -> dict:
     data = tomllib.loads(source)
     project = data["project"]
     versions = {version, previous} if previous else {version}
+    versions |= {v.replace("-rc", "rc") for v in versions}
     require(project["name"] == name and project["version"] in versions, "project identity/version")
     project["version"] = "<version>"
     groups = [project.get("dependencies", [])]
@@ -85,6 +93,7 @@ def normalize_project(source: str, name: str, version: str, previous: str | None
 def normalize_lock(source: str, version: str, previous: str | None = None) -> dict:
     data = tomllib.loads(source)
     versions = {version, previous} if previous else {version}
+    versions |= {v.replace("-rc", "rc") for v in versions}
     seen = set()
     for package in data["package"]:
         name = package["name"]
@@ -112,6 +121,7 @@ def normalize_init(source: str, version: str, previous: str | None = None) -> st
     pattern = re.compile(r'(?m)^(\s*return )"([^"\n]+)"(  # x-release-please-version)$')
     matches = list(pattern.finditer(source))
     versions = {version, previous} if previous else {version}
+    versions |= {v.replace("-rc", "rc") for v in versions}
     require(len(matches) == 1 and matches[0][2] in versions, "fallback version mismatch")
     return pattern.sub(r'\1"<version>"\3', source)
 
@@ -127,7 +137,7 @@ def validate_contents(
         "manifest must contain only root version",
     )
     old, new = old_manifest["."], new_manifest["."]
-    require(version_tuple(new) > version_tuple(old), "release version must increase")
+    require(release_order(new) > release_order(old), "release version must increase")
     previous = old if partial else None
     for name, path in PYPROJECTS.items():
         require(

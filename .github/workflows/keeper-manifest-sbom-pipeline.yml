@@ -58,6 +58,7 @@ jobs:
           from pathlib import Path
 
           version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          version = version.replace("-rc", "rc")
           tag_version = re.sub(r"^(keeper-manifest-v|v)", "", os.environ["TAG"]).replace("-rc", "rc")
           if not re.fullmatch(r"\d+\.\d+\.\d+(?:rc\d+)?", version) or version != tag_version:
               raise SystemExit("Release tag does not match pyproject.toml version")

@@ -3,6 +3,7 @@
   "packages": {
     ".": {
       "release-type": "python",
+      "prerelease": true,
       "package-name": "keeper-manifest",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [

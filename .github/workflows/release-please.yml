@@ -48,11 +48,13 @@ jobs:
           RELEASE_TAG: ${{ steps.rp.outputs.tag_name }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^keeper-manifest-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "::error::Refusing missing or non-GA release tag"; exit 1;
+          [[ "$RELEASE_TAG" =~ ^keeper-manifest-v[0-9]+\.[0-9]+\.[0-9]+(-?rc[0-9]+)?$ ]] || {
+            echo "::error::Refusing missing or invalid release tag"; exit 1;
           }
-          gh workflow run publish.yml --repo "$GH_REPO" --ref "$RELEASE_TAG" \
-            -f "tag=$RELEASE_TAG" -f testpypi=false
+          if [[ ! "$RELEASE_TAG" =~ -?rc[0-9]+$ ]]; then
+            gh workflow run publish.yml --repo "$GH_REPO" --ref "$RELEASE_TAG" \
+              -f "tag=$RELEASE_TAG" -f testpypi=false
+          fi
           gh workflow run keeper-manifest-sbom-pipeline.yml --repo "$GH_REPO" \
             --ref main -f "tag=$RELEASE_TAG"
 
@@ -85,10 +87,10 @@ jobs:
           from pathlib import Path
 
           version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
-          match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:rc\d+)?", version)
+          match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-?rc\d+)?", version)
           if match is None:
               raise SystemExit(f"Invalid release version: {version}")
-          lower = f"{match[1]}.{match[2]}.0"
+          lower = version.replace("-rc", "rc") if "rc" in version else f"{match[1]}.{match[2]}.0"
           upper = f"{match[1]}.{int(match[2]) + 1}.0"
           for filename in ("pyproject.toml", "src/keeper-manifest-mcp-server/pyproject.toml", "src/keeper-manifest-drift-watch/pyproject.toml"):
               path = Path(filename)

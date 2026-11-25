@@ -762,3 +762,20 @@ def test_sync_mutation_failures_never_dispatch(github, sync_payload, monkeypatch
     assert bot.main(["--sync-payload", str(path)]) == 1
     assert_not_merged(github)
     assert not github.dispatched
+
+
+def test_rc_versions_sort_before_stable_and_use_prerelease_constraints():
+    assert bot.version_tuple("1.0.0-rc3") == (1, 0, 0)
+    assert bot.release_order("0.4.3") < bot.release_order("1.0.0-rc3")
+    assert bot.release_order("1.0.0rc2") < bot.release_order("1.0.0-rc3")
+    assert bot.release_order("1.0.0-rc3") < bot.release_order("1.0.0")
+    assert bot.window("1.0.0-rc3") == ">=1.0.0rc3,<1.1.0"
+
+
+def test_rc_lock_normalization_accepts_pep440_version():
+    source = "\n".join(
+        f'[[package]]\nname = "{name}"\nversion = "1.0.0rc3"\nsource = {{ editable = "{path}" }}'
+        for name, path in bot.WORKSPACE.items()
+    )
+    normalized = bot.normalize_lock(source, "1.0.0-rc3")
+    assert all(package["version"] == "<version>" for package in normalized["package"])

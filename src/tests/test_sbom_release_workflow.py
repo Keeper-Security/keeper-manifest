@@ -33,6 +33,7 @@ def test_release_only_triggers():
         ("v1.2.3-rc1", "1.2.3rc1", "next"),
         ("keeper-manifest-v1.2.3rc2", "1.2.3rc2", "next"),
         ("keeper-manifest-v1.2.3-rc3", "1.2.3rc3", "next"),
+        ("keeper-manifest-v1.2.3-rc3", "1.2.3-rc3", "next"),
         ("", "1.2.3", None),
         ("main", "1.2.3", None),
         ("v1.2.3-beta1", "1.2.3", None),
@@ -75,4 +76,5 @@ def test_release_version_and_track(tmp_path, tag, version, track):
             assert track is None, result.stderr
             return
     assert track is not None
-    assert output.read_text().splitlines() == [f"version=v{version}-{sha[:7]}", f"track={track}"]
+    normalized = version.replace("-rc", "rc")
+    assert output.read_text().splitlines() == [f"version=v{normalized}-{sha[:7]}", f"track={track}"]

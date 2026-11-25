@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Support release-please RC prereleases, including RC version ordering, workspace
+  dependency constraints, and SBOM-only release dispatch to NEXT.
 - Run SBOM publication only for releases or explicit release-tag dispatches;
   use package version plus release commit, routing RCs to NEXT and stable releases to PROD.
 - Restore the shared-action SBOM pipeline with separate generation, publication,

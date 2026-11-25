@@ -109,6 +109,11 @@ of cancelling an earlier in-flight release.
 
 ## RC tags are internal only
 
+For release-please RC releases, use a `Release-As: 1.0.0-rc3` commit footer
+and set the package's `prerelease` option in `release-please-config.json` to
+`true`. Restore that option to `false` before requesting a stable release.
+RC releases dispatch only the SBOM workflow (NEXT), not production PyPI.
+
 `vX.Y.Z-rcN` tags pushed by `cut_release.sh` are plain git tags - no GitHub
 Release object is created for them. Plain RC tag pushes trigger neither
 `publish.yml` nor `keeper-manifest-sbom-pipeline.yml`. The SBOM pipeline responds
