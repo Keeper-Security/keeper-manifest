@@ -9,7 +9,7 @@ targets: ["*"]
 
 # Build and test keeper-manifest
 
-This is a `uv` workspace with four packages (`keeper_manifest/` plus the
+This is a `uv` workspace with three packages (`keeper_manifest/` plus the
 siblings under `src/`), driven entirely through [Taskfile](https://taskfile.dev/)
 tasks. Never invent ad-hoc `pip`/`python -m` invocations when a task exists -
 `task --list` is the source of truth.
@@ -21,7 +21,8 @@ task install
 ```
 
 Runs `uv sync --all-extras --dev` (installs the root package plus
-`keeper-manifest-mcp-server`, `keeper-manifest-drift-watch`, and
+`keeper-manifest-mcp-server` and `keeper-manifest-drift-watch`, editable)
+and installs the `prek` git hooks
 (lint/format/mypy on commit, Conventional Commit enforcement on the message).
 
 ## The only accepted pre-commit / pre-PR gate

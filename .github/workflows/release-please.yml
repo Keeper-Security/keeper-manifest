@@ -1,16 +1,16 @@
 # Watches pushes to main, opens/updates a "chore(main): release X.Y.Z" PR from
 # Conventional Commit history, and on merge of that PR creates the GA git tag
-# + GitHub Release that triggers publish.yml and sbom.yml.
+# + GitHub Release. Explicit dispatches run publication with GITHUB_TOKEN.
 # See docs/operations/RELEASING.md for the full runbook.
 name: release-please
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -18,75 +18,65 @@ concurrency:
 
 jobs:
   release-please:
+    if: github.repository == 'Keeper-Security/keeper-manifest' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    outputs:
+      prs_created: ${{ steps.rp.outputs.prs_created }}
+      releases_created: ${{ steps.rp.outputs.releases_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
     steps:
-      # IMPORTANT: without `token:` this defaults to the ambient GITHUB_TOKEN,
-      # and GitHub Actions never lets an event authenticated by that token
-      # cascade into other workflows - the GA tag/release this action creates
-      # would never fire publish.yml or sbom.yml's `release: published`
-      # trigger (confirmed on the v0.2.0 release: no such runs were queued).
-      # RELEASE_PLEASE_TOKEN must be a PAT (classic: repo scope; fine-grained:
-      # Contents read/write + Pull requests read/write) or GitHub App token from
-      # an account/app with write access, stored as a repo or org secret. Without
-      # it, GA releases still get created and tagged correctly, but publish.yml
-      # and sbom.yml must be triggered manually via their workflow_dispatch (tag
-      # input) instead of firing automatically.
+      # GITHUB_TOKEN-created PR workflows require manual approval, and its
+      # release/push events do not cascade. Explicit workflow_dispatch below
+      # runs CI, finalization, publication, and SBOM without a PAT or App.
       - id: rp
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      - name: Verify release PR branch
-        if: steps.rp.outputs.prs_created == 'true'
+      - name: Dispatch publication and SBOM for created release
+        if: steps.rp.outputs.releases_created == 'true'
         env:
-          RP_PR_JSON: ${{ steps.rp.outputs.pr }}
-          RP_PRS_JSON: ${{ steps.rp.outputs.prs }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.rp.outputs.tag_name }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json
-          import os
+          [[ "$RELEASE_TAG" =~ ^keeper-manifest-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Refusing missing or non-GA release tag"; exit 1;
+          }
+          gh workflow run publish.yml --repo "$GH_REPO" --ref "$RELEASE_TAG" \
+            -f "tag=$RELEASE_TAG" -f testpypi=false
+          gh workflow run keeper-manifest-sbom-pipeline.yml --repo "$GH_REPO" \
+            --ref main -f "tag=$RELEASE_TAG"
 
-          expected = "release-please--branches--main--components--keeper-manifest"
-          branch = ""
-          raw_pr = os.environ.get("RP_PR_JSON", "").strip()
-          if raw_pr:
-              pr_obj = json.loads(raw_pr)
-              if isinstance(pr_obj, dict):
-                  branch = str(pr_obj.get("headBranchName") or "").strip()
-          if not branch:
-              raw_prs = os.environ.get("RP_PRS_JSON", "").strip()
-              if raw_prs:
-                  prs_list = json.loads(raw_prs)
-                  if isinstance(prs_list, list) and prs_list and isinstance(prs_list[0], dict):
-                      branch = str(prs_list[0].get("headBranchName") or "").strip()
-          if branch and branch != expected:
-              raise SystemExit(f"Unexpected release PR branch: {branch!r} != {expected!r}")
-          PY
-
+  sync-release-pr:
+    needs: release-please
+    if: github.repository == 'Keeper-Security/keeper-manifest' && github.ref == 'refs/heads/main' && needs.release-please.outputs.prs_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
       - name: Check out release PR branch
-        if: steps.rp.outputs.prs_created == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: release-please--branches--main--components--keeper-manifest
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           persist-credentials: false
 
       - name: Set up uv for release constraints
-        if: steps.rp.outputs.prs_created == 'true'
         uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
+          enable-cache: false
           python-version: "3.12"
 
       - name: Sync workspace sibling constraints and lockfile
-        if: steps.rp.outputs.prs_created == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          PR_BRANCH: release-please--branches--main--components--keeper-manifest
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -111,12 +101,7 @@ jobs:
               path.write_text(source)
           PY
           uv lock
-          if ! git diff --quiet -- pyproject.toml src/keeper-manifest-mcp-server/pyproject.toml src/keeper-manifest-drift-watch/pyproject.toml uv.lock; then
-            EXPECTED_HEAD_OID="$(git rev-parse HEAD)"
-            export EXPECTED_HEAD_OID
-            PAYLOAD_FILE="${RUNNER_TEMP}/release-please-sync-commit.json"
-            export PAYLOAD_FILE
-            python3 - <<'PY_COMMIT'
+          python3 - <<'PY_PAYLOAD'
           import base64
           import json
           import os
@@ -129,6 +114,9 @@ jobs:
               "src/keeper-manifest-drift-watch/pyproject.toml",
               "uv.lock",
           )
+          head = subprocess.run(
+              ["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+          ).stdout.strip()
           diff = subprocess.run(
               ["git", "diff", "--name-only", "--", *tracked_paths],
               check=True,
@@ -142,42 +130,44 @@ jobs:
                   "contents": base64.b64encode(Path(rel).read_bytes()).decode("ascii"),
               }
               for rel in changed
-              if Path(rel).is_file()
           ]
-          if not additions:
-              raise SystemExit("Expected modified workspace constraint/lockfile changes, found none.")
-          query = """
-          mutation($input: CreateCommitOnBranchInput!) {
-            createCommitOnBranch(input: $input) {
-              commit {
-                oid
-                url
-              }
-            }
-          }
-          """
-          payload = {
-              "query": query,
-              "variables": {
-                  "input": {
-                      "branch": {
-                          "repositoryNameWithOwner": os.environ["GH_REPO"],
-                          "branchName": os.environ["PR_BRANCH"],
-                      },
-                      "expectedHeadOid": os.environ["EXPECTED_HEAD_OID"],
-                      "message": {
-                          "headline": "chore(release): sync workspace sibling constraints and uv.lock",
-                          "body": "Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
-                      },
-                      "fileChanges": {"additions": additions},
-                  }
-              },
-          }
-          Path(os.environ["PAYLOAD_FILE"]).write_text(json.dumps(payload), encoding="utf-8")
-          PY_COMMIT
-            # Commit via GitHub GraphQL createCommitOnBranch so GitHub signs the
-            # commit (web-flow) and satisfies org Ruleset 226535 (Signed Commits).
-            commit_oid="$(gh api graphql --input "$PAYLOAD_FILE" --jq '.data.createCommitOnBranch.commit.oid')"
-            [[ "$commit_oid" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::createCommitOnBranch returned invalid OID"; exit 1; }
-            echo "Synced release PR ${PR_BRANCH} with verified commit ${commit_oid}"
-          fi
+          payload = {"expected_head_oid": head, "additions": additions}
+          path = Path(os.environ["RUNNER_TEMP"]) / "sync-release-input.json"
+          path.write_text(json.dumps(payload), encoding="utf-8")
+          PY_PAYLOAD
+
+      - name: Upload release PR sync payload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-pr-sync
+          path: ${{ runner.temp }}/sync-release-input.json
+          if-no-files-found: error
+
+  merge-release-pr:
+    needs: sync-release-pr
+    if: github.repository == 'Keeper-Security/keeper-manifest' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Check out trusted automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download release PR sync payload
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-pr-sync
+          path: ${{ runner.temp }}/release-sync
+
+      - name: Validate, test, and merge release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SYNC_PAYLOAD: ${{ runner.temp }}/release-sync/sync-release-input.json
+        run: python3 scripts/release/automate_release_pr.py --sync-payload "$SYNC_PAYLOAD"

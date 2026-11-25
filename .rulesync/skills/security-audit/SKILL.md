@@ -88,7 +88,6 @@ has a passing regression test, not just a comment claiming it does:
   `KEEPER_MANIFEST_RUN_ALLOW_PASSTHROUGH=1`.
 - The MCP server dispatches typed tool handlers only - no arbitrary OS
   command execution.
-  opt-in; bearer auth on exposed sessions.
 - Inbound webhooks fail closed when `*_WEBHOOK_SECRET` is unset.
 
 `grep` for the guarding code and its test, not just the doc claim. A
