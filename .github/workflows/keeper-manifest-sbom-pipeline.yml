@@ -93,7 +93,7 @@ jobs:
         # Resolved from Keeper-Security/github-workflows main.
         uses: Keeper-Security/github-workflows/publish-sbom@cbee5b7721e467bfa328b0ec585d37b8b983da66
         with:
-          manifest-api-key: ${{ secrets.MANIFEST_API_KEY }}
+          manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
           bom-dir: sbom-in/keeper-manifest
           component: keeper-manifest
           type: library
@@ -119,7 +119,7 @@ jobs:
         # Resolved from Keeper-Security/github-workflows main.
         uses: Keeper-Security/github-workflows/resolve-products@cbee5b7721e467bfa328b0ec585d37b8b983da66
         with:
-          manifest-api-key: ${{ secrets.MANIFEST_API_KEY }}
+          manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
           products: ${{ needs.version.outputs.track == 'prod' && 'KeeperManifest/PROD' || 'KeeperManifest/NEXT' }}
 
   # ------------------------------------------------ attach the verified SBOM to each product
@@ -138,6 +138,6 @@ jobs:
         # Resolved main includes the former fix/link-sbom-verify-name fix.
         uses: Keeper-Security/github-workflows/link-sbom@cbee5b7721e467bfa328b0ec585d37b8b983da66
         with:
-          manifest-api-key: ${{ secrets.MANIFEST_API_KEY }}
+          manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
           product-id: ${{ matrix.product.id }}
           assets: ${{ needs.publish.outputs.assets }}
