@@ -23,7 +23,7 @@ def _package_version() -> str:
         return metadata.version("keeper-manifest")
     except metadata.PackageNotFoundError:
         pass
-    return "1.0.0rc2"  # x-release-please-version
+    return "1.0.0rc3"  # x-release-please-version
 
 
 __version__ = _package_version()
