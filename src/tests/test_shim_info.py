@@ -7,6 +7,7 @@ import tomllib
 
 import pytest
 from click.testing import CliRunner
+from packaging.version import Version
 
 from keeper_manifest.cli.main import main
 from keeper_manifest.shim import (
@@ -93,7 +94,20 @@ def test_cli_shim_info_rejects_unknown_version() -> None:
     assert "unsupported output contract version" in result.output
 
 
-def test_km29_version_fallback_uses_package_version(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("project_version", "package_version"),
+    [
+        pytest.param(None, None, id="current-package"),
+        pytest.param("1.0.0", "1.0.0", id="ga"),
+        pytest.param("1.0.0-rc3", "1.0.0rc3", id="normalized-rc"),
+        pytest.param("1.0.0-rc3", "1.0.0-rc3", id="hyphenated-rc"),
+    ],
+)
+def test_km29_version_fallback_uses_package_version(
+    monkeypatch: pytest.MonkeyPatch,
+    project_version: str | None,
+    package_version: str | None,
+) -> None:
     from importlib import metadata
     from pathlib import Path
 
@@ -104,6 +118,10 @@ def test_km29_version_fallback_uses_package_version(monkeypatch: pytest.MonkeyPa
     expected_version = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"][
         "version"
     ]
+    if project_version is not None:
+        expected_version = project_version
+    if package_version is not None:
+        monkeypatch.setattr(keeper_manifest, "__version__", package_version)
     shim_pyproject_path = Path(_info.__file__).resolve().parents[2] / "pyproject.toml"
     actual_exists = Path.exists
     metadata_queries = []
@@ -122,7 +140,7 @@ def test_km29_version_fallback_uses_package_version(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(Path, "exists", exists)
     monkeypatch.setattr(metadata, "version", missing_distribution)
 
-    assert keeper_manifest.__version__ == expected_version
+    assert Version(keeper_manifest.__version__) == Version(expected_version)
     version = _info._keeper_manifest_version()
     assert pyproject_queries == [shim_pyproject_path]
     assert metadata_queries == ["keeper-manifest"]

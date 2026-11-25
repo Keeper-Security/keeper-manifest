@@ -22,12 +22,14 @@ NEW = f"{_MAJOR}.{_MINOR + 1}.0"
 SYNC_HEAD = "d" * 40
 
 
-def release_contents():
-    before = {path: Path(path).read_text() for path in bot.ALLOWLIST - {"CHANGELOG.md"}}
+def release_contents(before=None, old=OLD, new=NEW):
+    if before is None:
+        before = {path: Path(path).read_text() for path in bot.ALLOWLIST - {"CHANGELOG.md"}}
     after = {}
     for path, source in before.items():
-        source = source.replace(f'"{OLD}"', f'"{NEW}"')
-        source = source.replace(bot.window(OLD), bot.window(NEW))
+        source = source.replace(f'"{old}"', f'"{new}"')
+        source = source.replace(f'"{old.replace("-rc", "rc")}"', f'"{new.replace("-rc", "rc")}"')
+        source = source.replace(bot.window(old), bot.window(new))
         after[path] = source
     return before, after
 
@@ -779,3 +781,21 @@ def test_rc_lock_normalization_accepts_pep440_version():
     )
     normalized = bot.normalize_lock(source, "1.0.0-rc3")
     assert all(package["version"] == "<version>" for package in normalized["package"])
+
+
+@pytest.mark.parametrize("old", ["1.0.0-rc3", "1.0.0rc3"])
+def test_release_fixture_updates_normalized_rc_lock_versions(old):
+    normalized = old.replace("-rc", "rc")
+    before = {
+        bot.MANIFEST: json.dumps({".": old}),
+        "uv.lock": "\n".join(
+            f'[[package]]\nname = "{name}"\nversion = "{normalized}"\nsource = {{ editable = "{path}" }}'
+            for name, path in bot.WORKSPACE.items()
+        ),
+    }
+    for name, path in bot.PYPROJECTS.items():
+        before[path] = f'[project]\nname = "{name}"\nversion = "{old}"\n'
+    for path in bot.INITS:
+        before[path] = f'return "{old}"  # x-release-please-version\n'
+    before, after = release_contents(before, old=old, new="1.1.0")
+    bot.validate_contents(before, after)
