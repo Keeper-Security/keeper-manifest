@@ -225,6 +225,9 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
 
     publish = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
     jobs = publish["jobs"]
+    assert jobs["build"]["if"] == (
+        "github.event_name != 'release' || github.event.release.prerelease == false"
+    )
     for name in ("publish-pypi", "attach-to-release"):
         assert "!inputs.testpypi" in jobs[name]["if"]
     testpypi = jobs["publish-testpypi"]
