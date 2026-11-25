@@ -90,8 +90,8 @@ jobs:
 
       - name: Publish SBOM
         id: keeper-manifest
-        # Resolved from Keeper-Security/github-workflows main.
-        uses: Keeper-Security/github-workflows/publish-sbom@cbee5b7721e467bfa328b0ec585d37b8b983da66
+        # Bounded read retries; Keeper-Security/github-workflows PR #60.
+        uses: Keeper-Security/github-workflows/publish-sbom@44675718064616e6e77d23d275bcbbc7c767031d
         with:
           manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
           bom-dir: sbom-in/keeper-manifest
