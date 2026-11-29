@@ -634,7 +634,7 @@ for dist_name in dists:
         if direct_doc.get("dir_info", {}).get("editable"):
             raise AssertionError(f"{dist_name} is an editable install, not a built wheel")
 
-if len(set(versions.values())) != 1:
+if len(set(Version(value) for value in versions.values())) != 1:
     raise AssertionError(f"installed wheel version skew: {versions}")
 sole_ver = next(iter(versions.values()))
 if expected_ver and str(Version(sole_ver)) != expected_ver:

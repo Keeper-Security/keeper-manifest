@@ -887,3 +887,35 @@ def test_notice_covers_every_runtime_dependency() -> None:
 def test_pypi_readmes_have_no_relative_links(filename: str) -> None:
     targets = re.findall(r"\]\(([^)]+)\)", (REPO_ROOT / filename).read_text())
     assert all(target.startswith(("https://", "http://", "mailto:", "#")) for target in targets)
+
+
+@pytest.mark.parametrize(
+    ("versions", "expected", "error"),
+    [
+        (["1.0.0rc3", "1.0.0-rc3", "1.0.0-rc3"], "1.0.0rc3", None),
+        (["1.0.0rc3", "1.0.0-rc3", "1.0.0rc3"], "", None),
+        (["1.0.0", "1.0.0", "1.0.0"], "1.0.0", None),
+        (["1.0.0rc2", "1.0.0-rc3", "1.0.0rc3"], "", "version skew"),
+        (["1.0.0rc3", "1.0.0", "1.0.0rc3"], "", "version skew"),
+        (["1.0.0rc3", "1.0.0rc3", "1.0.0rc3"], "1.0.0rc4", "!= expected"),
+    ],
+)
+def test_wheel_smoke_compares_pep440_versions(versions, expected, error):
+    from packaging.version import Version
+
+    from scripts.coverage.release_artifact_audit import _SMOKE_STAGE1_CODE
+
+    # Execute the actual embedded wheel-smoke guard, not a copy of its logic.
+    start = _SMOKE_STAGE1_CODE.index("if len(set(")
+    end = _SMOKE_STAGE1_CODE.index("for sib in", start)
+    guard = _SMOKE_STAGE1_CODE[start:end]
+    namespace = {
+        "versions": dict(zip(("core", "mcp", "drift"), versions, strict=True)),
+        "expected_ver": expected,
+        "Version": Version,
+    }
+    if error:
+        with pytest.raises(AssertionError, match=error):
+            exec(guard, namespace)
+    else:
+        exec(guard, namespace)
