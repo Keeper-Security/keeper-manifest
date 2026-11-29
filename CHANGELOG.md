@@ -5,6 +5,18 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-rc3](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.2...keeper-manifest-v1.0.0-rc3) (2026-11-29)
+
+
+### Bug Fixes
+
+* **ci:** compare installed wheel versions using PEP 440 ([58255f3](https://github.com/Keeper-Security/keeper-manifest/commit/58255f3fa272b1fcc624f44a4ffbe78b20c40f64))
+* **ci:** publish release-only SBOMs with RC and stable tracks ([977297e](https://github.com/Keeper-Security/keeper-manifest/commit/977297edb6b2b9c57dc548ee0e10410344cca5d2))
+* **ci:** retry transient Manifest SBOM lookup failures ([eb7a324](https://github.com/Keeper-Security/keeper-manifest/commit/eb7a32465570d96960def6a2b0dbcee8b1d22af4))
+* **ci:** use organization Manifest token for SBOM pipeline ([#29](https://github.com/Keeper-Security/keeper-manifest/issues/29)) ([c58a0fe](https://github.com/Keeper-Security/keeper-manifest/commit/c58a0fe2041a3fcffd2024118b67069e8280f926))
+* **release:** prepare release-please RC3 prerelease ([51b4fed](https://github.com/Keeper-Security/keeper-manifest/commit/51b4fedd5992ac53f565b9f23634c4bf7ea370d6))
+* **release:** skip production publication for prereleases ([f1a3df1](https://github.com/Keeper-Security/keeper-manifest/commit/f1a3df1f04f07f19da5c3d8fe37adea8a53f7d35))
+
 ## [Unreleased]
 
 ### Changed
