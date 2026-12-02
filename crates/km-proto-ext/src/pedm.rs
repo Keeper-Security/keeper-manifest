@@ -931,7 +931,9 @@ pub struct PolicyData {
 }
 
 /// Normalize an EPM policy type slug or PascalCase string into the canonical
-/// Keeper PEDM wire value (`PrivilegeElevation`, `CommandLine`, `FileAccess`, `LeastPrivilege`).
+/// Keeper PEDM wire value (`PrivilegeElevation`, `CommandLine`, `FileAccess`,
+/// `LeastPrivilege`, `AgenticPrivilegeElevation`, `AgenticAi`, `AgenticAccess`,
+/// `KeeperUpdate`).
 pub fn normalize_policy_type(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -944,6 +946,12 @@ pub fn normalize_policy_type(raw: &str) -> String {
         "command" | "command_line" | "commandline" => "CommandLine".to_string(),
         "file_access" | "fileaccess" => "FileAccess".to_string(),
         "least_privilege" | "leastprivilege" => "LeastPrivilege".to_string(),
+        "agentic_privilege_elevation" | "agenticprivilegeelevation" => {
+            "AgenticPrivilegeElevation".to_string()
+        }
+        "agentic_ai" | "agenticai" => "AgenticAi".to_string(),
+        "agentic_access" | "agenticaccess" => "AgenticAccess".to_string(),
+        "keeper_update" | "keeperupdate" => "KeeperUpdate".to_string(),
         _ => trimmed.to_string(),
     }
 }

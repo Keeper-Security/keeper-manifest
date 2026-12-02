@@ -912,19 +912,25 @@ fn canonical_epm_policy_type_key(raw: &str) -> String {
         "command" | "commandline" => "commandline".to_string(),
         "fileaccess" => "fileaccess".to_string(),
         "leastprivilege" => "leastprivilege".to_string(),
+        "agenticprivilegeelevation" => "agenticprivilegeelevation".to_string(),
+        "agenticai" => "agenticai".to_string(),
+        "agenticaccess" => "agenticaccess".to_string(),
+        "keeperupdate" => "keeperupdate".to_string(),
         other => other.to_string(),
     }
 }
 
 fn canonical_epm_control_token(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "allow" => "ALLOW".to_string(),
-        "deny" => "DENY".to_string(),
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "allow" | "elevate" => "ALLOW".to_string(),
+        "deny" | "denied" => "DENY".to_string(),
         "audit" => "AUDIT".to_string(),
         "notify" => "NOTIFY".to_string(),
         "mfa" | "require_mfa" => "MFA".to_string(),
         "justify" | "justification" | "require_justification" => "JUSTIFY".to_string(),
         "approval" | "require_approval" => "APPROVAL".to_string(),
+        "operator_approval" | "operatorapproval" => "OPERATORAPPROVAL".to_string(),
+        "record" => "RECORD".to_string(),
         other => other.to_ascii_uppercase(),
     }
 }
@@ -1429,6 +1435,10 @@ fn build_keeper_epm_object(
                     "commandline" => "CommandLine".to_string(),
                     "fileaccess" => "FileAccess".to_string(),
                     "leastprivilege" => "LeastPrivilege".to_string(),
+                    "agenticprivilegeelevation" => "AgenticPrivilegeElevation".to_string(),
+                    "agenticai" => "AgenticAi".to_string(),
+                    "agenticaccess" => "AgenticAccess".to_string(),
+                    "keeperupdate" => "KeeperUpdate".to_string(),
                     _ => pt,
                 };
                 payload.insert("policy_type".to_string(), Value::String(canonical));

@@ -22,10 +22,12 @@
     "name": {"type": "string", "minLength": 1},
     "version": {"type": "string", "default": "1"},
     "manager": {"type": "string"},
-    "default_policies": {
-      "type": "array",
-      "default": [],
-      "items": {"type": "string"}
+    "target_mc": {
+      "description": "Optional Managed Company enterprise_id (integer), exact MC name, or 'msp'.",
+      "oneOf": [
+        {"type": "integer", "minimum": 1},
+        {"type": "string", "minLength": 1}
+      ]
     },
     "policies": {
       "type": "array",
@@ -39,33 +41,26 @@
       "minLength": 1,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
     },
-    "epm_application_rule": {
-      "type": "object",
-      "required": ["name"],
-      "additionalProperties": true,
-      "properties": {
-        "name": {"type": "string", "minLength": 1},
-        "description": {"type": "string"},
-        "effect": {"type": "string", "enum": ["audit", "deny", "elevate"]},
-        "platform": {"type": "string", "enum": ["windows", "macos", "linux", "all"]},
-        "match_path": {"type": "string"},
-        "match_hash": {"type": "string"},
-        "match_publisher": {"type": "string"},
-        "require_justification": {"type": "boolean"},
-        "notify": {"type": "boolean"}
-      }
-    },
     "epm_policy": {
       "type": "object",
       "required": ["name"],
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "uid_ref": {"$ref": "#/$defs/uid_ref"},
         "name": {"type": "string", "minLength": 1},
         "description": {"type": "string"},
         "policy_type": {
           "type": "string",
-          "enum": ["elevation", "file_access", "command", "least_privilege"],
+          "enum": [
+            "elevation",
+            "file_access",
+            "command",
+            "least_privilege",
+            "agentic_privilege_elevation",
+            "agentic_ai",
+            "agentic_access",
+            "keeper_update"
+          ],
           "default": "elevation"
         },
         "status": {
@@ -76,21 +71,29 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": ["allow", "deny", "audit", "notify", "mfa", "justify", "approval"]
+            "enum": [
+              "allow",
+              "deny",
+              "audit",
+              "notify",
+              "mfa",
+              "justify",
+              "approval",
+              "operator_approval",
+              "record"
+            ]
           }
         },
         "enable": {"type": "string", "enum": ["on", "off"]},
-        "default_policy_category": {"type": "string"},
-        "applies_to_groups": {
-          "type": "array",
-          "items": {"type": "string"}
+        "default_effect": {
+          "type": "string",
+          "enum": ["allow", "audit", "deny"],
+          "default": "audit"
         },
-        "rules": {
-          "type": "array",
-          "items": {"$ref": "#/$defs/epm_application_rule"}
-        },
-        "default_effect": {"type": "string", "enum": ["audit", "deny", "elevate"]},
-        "audit_log": {"type": "boolean"}
+        "application_patterns": {"type": "array", "items": {"type": "string"}},
+        "target_users": {"type": "array", "items": {"type": "string"}},
+        "target_groups": {"type": "array", "items": {"type": "string"}},
+        "collections": {"type": "array", "items": {"type": "string"}}
       }
     }
   }
