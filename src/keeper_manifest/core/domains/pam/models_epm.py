@@ -207,6 +207,8 @@ EpmControlLiteral: TypeAlias = Literal[
     "mfa",
     "justify",
     "approval",
+    "operator_approval",
+    "record",
 ]
 
 
@@ -218,7 +220,16 @@ class EpmPolicy(BaseModel):
     uid_ref: UidRef | None = None
     name: NonEmptyString
     description: str | None = None
-    policy_type: Literal["elevation", "file_access", "command", "least_privilege"] = "elevation"
+    policy_type: Literal[
+        "elevation",
+        "file_access",
+        "command",
+        "least_privilege",
+        "agentic_privilege_elevation",
+        "agentic_ai",
+        "agentic_access",
+        "keeper_update",
+    ] = "elevation"
     status: Literal["enforce", "monitor", "monitor_and_notify"] | None = None
     control: list[EpmControlLiteral] = Field(default_factory=lambda: list())
     enable: Literal["on", "off"] | None = None

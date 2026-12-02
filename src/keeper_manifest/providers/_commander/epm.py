@@ -16,7 +16,16 @@ from keeper_manifest.providers._commander.enterprise import _enterprise_bool
 from keeper_manifest.providers._commander.workflow import _workflow_string_list
 from keeper_manifest.providers.commander_cli import _commander_on_off
 
-_EPM_VALID_POLICY_TYPES = {"elevation", "file_access", "command", "least_privilege"}
+_EPM_VALID_POLICY_TYPES = {
+    "elevation",
+    "file_access",
+    "command",
+    "least_privilege",
+    "agentic_privilege_elevation",
+    "agentic_ai",
+    "agentic_access",
+    "keeper_update",
+}
 _EPM_POLICY_TYPE_ALIASES: dict[str, str] = {
     "elevation": "elevation",
     "privilegeelevation": "elevation",
@@ -28,11 +37,30 @@ _EPM_POLICY_TYPE_ALIASES: dict[str, str] = {
     "command_line": "command",
     "least_privilege": "least_privilege",
     "leastprivilege": "least_privilege",
+    "agentic_privilege_elevation": "agentic_privilege_elevation",
+    "agenticprivilegeelevation": "agentic_privilege_elevation",
+    "agentic_ai": "agentic_ai",
+    "agenticai": "agentic_ai",
+    "agentic_access": "agentic_access",
+    "agenticaccess": "agentic_access",
+    "keeper_update": "keeper_update",
+    "keeperupdate": "keeper_update",
 }
-_EPM_VALID_CONTROLS = {"allow", "deny", "audit", "notify", "mfa", "justify", "approval"}
+_EPM_VALID_CONTROLS = {
+    "allow",
+    "deny",
+    "audit",
+    "notify",
+    "mfa",
+    "justify",
+    "approval",
+    "operator_approval",
+    "record",
+}
 _EPM_CONTROL_ALIASES: dict[str, str] = {
     "justification": "justify",
     "denied": "deny",
+    "operatorapproval": "operator_approval",
 }
 _EPM_VALID_DEFAULT_EFFECTS = {"allow", "deny", "audit"}
 _EPM_UNSUPPORTED_POLICY_KEYS = (
@@ -74,7 +102,18 @@ def _epm_policy_target(change: Change) -> str:
 def _epm_policy_type(payload: Mapping[str, Any]) -> str:
     raw = str(payload.get("policy_type") or payload.get("type") or "elevation")
     value = _epm_canonical_policy_type(raw)
-    return value if value in _EPM_VALID_POLICY_TYPES else "elevation"
+    if value not in _EPM_VALID_POLICY_TYPES:
+        raise CapabilityError(
+            reason=f"unsupported EPM policy_type {raw!r}",
+            uid_ref=str(payload.get("uid_ref") or payload.get("name") or ""),
+            resource_type="epm_policy_rule",
+            next_action=(
+                "use supported EPM policy_type: elevation, file_access, command, "
+                "least_privilege, agentic_privilege_elevation, agentic_ai, "
+                "agentic_access, keeper_update"
+            ),
+        )
+    return value
 
 
 def _epm_controls(
@@ -113,7 +152,7 @@ def _epm_controls(
                     reason=f"unsupported EPM policy control {value!r}",
                     uid_ref=uid_ref,
                     resource_type=resource_type,
-                    next_action="use supported PEDM controls: allow, deny, audit, notify, mfa, justify, approval",
+                    next_action="use supported PEDM controls: allow, deny, audit, notify, mfa, justify, approval, operator_approval, record",
                 )
             if control not in out:
                 out.append(control)
