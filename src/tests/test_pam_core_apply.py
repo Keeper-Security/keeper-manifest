@@ -926,6 +926,10 @@ def _p3a_sec_r4_gateway_cache(tmp_path, monkeypatch, case):
     session = _p3a_sec_r4_pam_session(provider, params, tmp_path, "keeper-pam:gateways")
     uid_bytes, app_bytes = b"0123456789abcdef", b"fedcba9876543210"  # pragma: allowlist secret
     uid = utils.base64_url_encode(uid_bytes)
+    params.record_cache[utils.base64_url_encode(app_bytes)] = {
+        "version": 5,
+        "data_unencrypted": b'{"type":"app","title":"App"}',
+    }
     state = {
         "outage_reads": 0,
         "rows": [

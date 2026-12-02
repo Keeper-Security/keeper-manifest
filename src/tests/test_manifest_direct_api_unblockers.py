@@ -1218,6 +1218,8 @@ def test_gateway_ha_same_process_apply_invalidates_sdk_and_provider_caches(
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
     raw_uid = b"0123456789abcdef"
+    app_bytes = b"\x22" * 16
+    app_uid = base64.urlsafe_b64encode(app_bytes).decode("ascii").rstrip("=")
     gw_uid = base64.urlsafe_b64encode(raw_uid).decode("ascii").rstrip("=")
     backend_state = {"max_instances": 1}
 
@@ -1235,6 +1237,7 @@ def test_gateway_ha_same_process_apply_invalidates_sdk_and_provider_caches(
             ctrl.controllerUid = raw_uid
             ctrl.controllerName = "edge-prod-gw"
             ctrl.maxInstanceCount = backend_state["max_instances"]
+            ctrl.applicationUid = app_bytes
             return resp
         if endpoint == "pam/set_controller_max_instance_count":
             assert rq.controllerUid == raw_uid
@@ -1245,7 +1248,14 @@ def test_gateway_ha_same_process_apply_invalidates_sdk_and_provider_caches(
     monkeypatch.setattr(gateway_helper.api, "communicate_rest", fake_communicate_rest)
 
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = SimpleNamespace()
+    params = SimpleNamespace(
+        record_cache={
+            app_uid: {
+                "version": 5,
+                "data_unencrypted": b'{"type":"app","title":"edge-app"}',
+            }
+        }
+    )
     provider._pam_gateway_rows_cache = [{"stale": True}]  # type: ignore[attr-defined]
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda op: op())

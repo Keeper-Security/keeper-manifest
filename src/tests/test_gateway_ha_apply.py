@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
 import json
 import sys
@@ -221,6 +222,15 @@ def _km15_r3_native_gateway(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(gateway_helper, "_gateway_cache_time", 0)
     monkeypatch.setattr(handler_module, "_GATEWAY_HELPER_CACHE_OWNER", None)
 
+    app_bytes = b"\x22" * 16
+    app_uid = base64.urlsafe_b64encode(app_bytes).decode("ascii").rstrip("=")
+    app_cache = {
+        app_uid: {
+            "version": 5,
+            "data_unencrypted": b'{"type":"app","title":"edge-app"}',
+        }
+    }
+
     def rest(_params, request, endpoint, **kwargs):
         if endpoint == "pam/get_controllers":
             assert kwargs["rs_type"] is pam_pb2.PAMControllersResponse
@@ -231,6 +241,7 @@ def _km15_r3_native_gateway(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
                     controllerUid=state["uid"],
                     controllerName="edge-one",
                     maxInstanceCount=state["max_instances"],
+                    applicationUid=app_bytes,
                 )
             )
             return response
@@ -245,7 +256,12 @@ def _km15_r3_native_gateway(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         return None
 
     monkeypatch.setattr(api, "communicate_rest", rest)
-    params = types.SimpleNamespace(user="offline", session_token="synthetic", enterprise_id="T1")
+    params = types.SimpleNamespace(
+        user="offline",
+        session_token="synthetic",
+        enterprise_id="T1",
+        record_cache=dict(app_cache),
+    )
     ctx = ContextIdentity(
         principal="offline", provider="commander", tenant_id="T1", folder_uid="F1"
     )
@@ -1919,8 +1935,18 @@ def km15_r4_native_gateway(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(gateway_helper, "_gateway_cache_result", None)
     monkeypatch.setattr(gateway_helper, "_gateway_cache_time", 0)
     monkeypatch.setattr(handler_module, "_GATEWAY_HELPER_CACHE_OWNER", None)
+    app_bytes = b"\x22" * 16
+    app_uid = base64.urlsafe_b64encode(app_bytes).decode("ascii").rstrip("=")
     params = types.SimpleNamespace(
-        user="offline", session_token="synthetic-r4-token", enterprise_id="T1"
+        user="offline",
+        session_token="synthetic-r4-token",
+        enterprise_id="T1",
+        record_cache={
+            app_uid: {
+                "version": 5,
+                "data_unencrypted": b'{"type":"app","title":"edge-app"}',
+            }
+        },
     )
     context = ContextIdentity(
         principal="offline", provider="commander", tenant_id="T1", folder_uid="F1"
@@ -1938,6 +1964,9 @@ def km15_r4_native_gateway(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     def rest(_params, request, endpoint, *, rs_type=None):
         if endpoint == "pam/get_controllers":
+            for row in server.rows:
+                if not row.applicationUid:
+                    row.applicationUid = app_bytes
             response = rs_type()
             response.controllers.extend(server.rows)
             return response
@@ -2143,6 +2172,15 @@ def test_km15_r5_overlapping_native_applies_preserve_global_sdk_helper_and_later
         principal="offline", provider="commander", tenant_id="T1", folder_uid="F1"
     )
 
+    app_bytes = b"\x22" * 16
+    app_uid = base64.urlsafe_b64encode(app_bytes).decode("ascii").rstrip("=")
+    app_cache = {
+        app_uid: {
+            "version": 5,
+            "data_unencrypted": b'{"type":"app","title":"edge-app"}',
+        }
+    }
+
     def communicate_rest(_params, req, endpoint, **kw):
         gateway_helper._gateway_cache_result = None
         gateway_helper._gateway_cache_time = 0
@@ -2153,6 +2191,7 @@ def test_km15_r5_overlapping_native_applies_preserve_global_sdk_helper_and_later
                         controllerUid=uid,
                         controllerName=row["name"],
                         maxInstanceCount=row["maxInstanceCount"],
+                        applicationUid=app_bytes,
                     )
                     for uid, row in state.items()
                 ]
@@ -2173,7 +2212,10 @@ def test_km15_r5_overlapping_native_applies_preserve_global_sdk_helper_and_later
     monkeypatch.setattr(api, "communicate_rest", communicate_rest)
     handler_a = GatewayHaHandler(
         get_keeper_params=lambda: types.SimpleNamespace(
-            user="offline", session_token="syn", enterprise_id="T1"
+            user="offline",
+            session_token="syn",
+            enterprise_id="T1",
+            record_cache=dict(app_cache),
         ),
         ensure_keepercommander_version_for_apply=lambda **kw: None,
         resolve_context=lambda _p: ctx,
@@ -2189,7 +2231,12 @@ def test_km15_r5_overlapping_native_applies_preserve_global_sdk_helper_and_later
             observed["helper_during_b_pause"] = gateway_helper.set_gateway_max_instances
             b_paused_in_run_params.set()
             assert a_finished.wait(timeout=5.0), "A apply did not finish"
-        return types.SimpleNamespace(user="offline", session_token="syn", enterprise_id="T1")
+        return types.SimpleNamespace(
+            user="offline",
+            session_token="syn",
+            enterprise_id="T1",
+            record_cache=dict(app_cache),
+        )
 
     handler_b = GatewayHaHandler(
         get_keeper_params=get_b_params,
@@ -2248,7 +2295,9 @@ def test_km15_r5_overlapping_native_applies_preserve_global_sdk_helper_and_later
         nonlocal unrelated_c_exc
         try:
             PAMSetMaxInstancesCommand().execute(
-                types.SimpleNamespace(user="other", session_token="other"),
+                types.SimpleNamespace(
+                    user="other", session_token="other", record_cache=dict(app_cache)
+                ),
                 gateway="edge-c",
                 max_instances=2,
             )
@@ -2279,7 +2328,9 @@ def test_km15_r5_overlapping_native_applies_preserve_global_sdk_helper_and_later
         helper_after_both = gateway_helper.set_gateway_max_instances
         try:
             PAMSetMaxInstancesCommand().execute(
-                types.SimpleNamespace(user="ordinary", session_token="ord"),
+                types.SimpleNamespace(
+                    user="ordinary", session_token="ord", record_cache=dict(app_cache)
+                ),
                 gateway="edge-b",
                 max_instances=5,
             )
@@ -2332,6 +2383,15 @@ def test_km15_r5_native_late_selector_redirect_refuses_zero_writes_and_preserves
     reads = 0
     params_calls = 0
 
+    app_bytes = b"\x22" * 16
+    app_uid = base64.urlsafe_b64encode(app_bytes).decode("ascii").rstrip("=")
+    app_cache = {
+        app_uid: {
+            "version": 5,
+            "data_unencrypted": b'{"type":"app","title":"edge-app"}',
+        }
+    }
+
     def communicate_rest(_params, req, endpoint, **kw):
         nonlocal reads
         if endpoint == "pam/get_controllers":
@@ -2340,6 +2400,7 @@ def test_km15_r5_native_late_selector_redirect_refuses_zero_writes_and_preserves
                 controllerUid=(b"\x15" if reads == 1 else b"\x17") * 16,
                 controllerName="edge-one" if reads == 1 else "fruvfruvfruvfruvfruvfq",
                 maxInstanceCount=1,
+                applicationUid=app_bytes,
             )
             response = kw["rs_type"]()
             response.controllers.append(controller)
@@ -2354,7 +2415,12 @@ def test_km15_r5_native_late_selector_redirect_refuses_zero_writes_and_preserves
         # Expire the preflight cache immediately before the native command selects a UID.
         if params_calls == 3:
             gateway_helper.invalidate_gateway_cache()
-        return types.SimpleNamespace(user="offline", session_token="syn", enterprise_id="T1")
+        return types.SimpleNamespace(
+            user="offline",
+            session_token="syn",
+            enterprise_id="T1",
+            record_cache=dict(app_cache),
+        )
 
     monkeypatch.setattr(api, "communicate_rest", communicate_rest)
     handler = GatewayHaHandler(
