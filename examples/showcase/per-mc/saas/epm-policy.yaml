@@ -4,43 +4,41 @@
 # FAMILY SUPPORT BUCKET:
 #   epm-policy.v1 ............... Commander-backed (LIVE-capable)
 #
-# AUTH CONTEXT: MC-admin auth (Aurea). Endpoint privilege management for
-#   developer workstations - allow signed tools, elevate with justification.
+# AUTH CONTEXT: MC-admin auth (Aurea). Endpoint privilege management policies
+#   applied via Keeper Commander PEDM (policy-level controls and status).
 #
-# SANITIZED: paths/publishers illustrative.
+# SANITIZED: illustrative PEDM policy definitions.
 # =============================================================================
 schema: epm-policy.v1
 name: aurea-epm-policies
 version: "1"
 manager: keeper-manifest-showcase
 
-default_policies:
-  - allow_listed_applications
-  - audit_all_executions
-  - just_in_time_elevation
-
 policies:
-  - name: data-engineers-epm
-    description: "Data-engineer workstations - allow signed tooling, elevate installers"
-    applies_to_groups: ["data-engineers", "platform-eng"]
+  - uid_ref: epm.aurea.data-engineers-monitor
+    name: data-engineers-epm-monitor
+    description: "Data-engineer workstations - monitor privilege elevation"
+    policy_type: elevation
+    status: monitor
     default_effect: audit
-    audit_log: true
-    rules:
-      - name: allow-python
-        effect: audit
-        platform: all
-        match_publisher: "Python Software Foundation"
-        notify: false
+    enable: "on"
 
-      - name: elevate-installer
-        effect: elevate
-        platform: macos
-        match_path: "/Users/*/Downloads/*.pkg"
-        require_justification: true
-        notify: true
+  - uid_ref: epm.aurea.installer-approval
+    name: installer-elevation-approval
+    description: "Require MFA, justification, and approval for workstation elevation"
+    policy_type: elevation
+    status: enforce
+    control:
+      - mfa
+      - justify
+      - approval
+    enable: "on"
 
-      - name: deny-remote-admin-tools
-        effect: deny
-        platform: windows
-        match_path: "C:\\*\\psexec.exe"
-        notify: true
+  - uid_ref: epm.aurea.least-privilege-deny
+    name: aurea-least-privilege-deny
+    description: "Enforce least-privilege denial baseline"
+    policy_type: least_privilege
+    status: enforce
+    default_effect: deny
+    enable: "on"
+

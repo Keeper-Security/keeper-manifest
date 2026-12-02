@@ -18,12 +18,12 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
-# Pinned to Keeper-Security/kpr PR #507 (stacked on PR #499: v0.1.0-rc.27 + #495-#498 + #500-#506)
-keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", rev = "57e7bdf499dc18c15113e1082a76d6d9fcacfbd8", default-features = false, features = ["workflow-approver", "nsf"] }
-keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", rev = "57e7bdf499dc18c15113e1082a76d6d9fcacfbd8", features = ["nsf"] }
-keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", rev = "57e7bdf499dc18c15113e1082a76d6d9fcacfbd8", features = ["nsf"] }
-keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "57e7bdf499dc18c15113e1082a76d6d9fcacfbd8" }
-keeper-tunnel = { git = "https://github.com/Keeper-Security/kpr.git", rev = "57e7bdf499dc18c15113e1082a76d6d9fcacfbd8" }
+# Pinned to Keeper-Security/kpr v0.1.0-rc.32
+keeper-sdk = { git = "https://github.com/Keeper-Security/kpr.git", rev = "45a3c24af4266465e05a7e0154c66d8d76eec60b", default-features = false, features = ["workflow-approver", "nsf"] }  # pragma: allowlist secret
+keeper-core = { git = "https://github.com/Keeper-Security/kpr.git", rev = "45a3c24af4266465e05a7e0154c66d8d76eec60b", features = ["nsf"] }  # pragma: allowlist secret
+keeper-api = { git = "https://github.com/Keeper-Security/kpr.git", rev = "45a3c24af4266465e05a7e0154c66d8d76eec60b", features = ["nsf"] }  # pragma: allowlist secret
+keeper-crypto = { git = "https://github.com/Keeper-Security/kpr.git", rev = "45a3c24af4266465e05a7e0154c66d8d76eec60b" }  # pragma: allowlist secret
+keeper-tunnel = { git = "https://github.com/Keeper-Security/kpr.git", rev = "45a3c24af4266465e05a7e0154c66d8d76eec60b" }  # pragma: allowlist secret
 
 km-schema = { path = "crates/km-schema" }
 km-core = { path = "crates/km-core" }
