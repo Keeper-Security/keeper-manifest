@@ -11,7 +11,7 @@ have on disk, and the subset of Commander capabilities the SDK relies on.
 ## Target version
 
 | artefact | source | reference |
-| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records upstream source SHA `ff5baded1b53a905c0bbe4e5fcca5bde74436766` (`v18.1.11`); `keeper-manifest doctor` reports installed package version |
+| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records upstream source SHA `d765a1b4afeb495f3ca03a0283d354b62de22703` (`v18.1.12`); `keeper-manifest doctor` reports installed package version |
 | Bundled macOS `keeper` binary at `/Applications/Keeper Commander.app/Contents/Resources/app.asar/node_modules/.../keeper` | local workstation install | some operator workstations still have an older binary installed via the signed DMG |
 | Upstream repo | [`Keeper-Security/Commander`](https://github.com/Keeper-Security/Commander) | branch `release` is the canonical source-of-truth for this pin |
 
@@ -27,7 +27,7 @@ that gate even when the `keeper` binary itself is newer.
 ## Lockstep policy
 
 Keeper Manifest releases track the **Keeper Commander Python module minor line** declared in
-`pyproject.toml` (`keepercommander==18.1.11`). Each tagged Keeper Manifest release
+`pyproject.toml` (`keepercommander==18.1.12`). Each tagged Keeper Manifest release
 expects that Commander patch; mismatched installs risk silent argv drift on PAM
 verbs (`pam rotation edit`, `pam workflow create`, project import/extend flags).
 Bump procedure: upgrade Commander in a clean venv, run the verification gate plus smoke,
@@ -277,7 +277,7 @@ Status vocabulary:
 keeper --version  # verify the installed binary; `keeper-manifest doctor` reports runtime versions
 
 # 2. The Python module must match (install with pipx so CLI still works)
-python3 -m keepercommander --version  # expect 18.1.11 for this repo pin (verify with `keeper-manifest doctor`)
+python3 -m keepercommander --version  # expect 18.1.12 for this repo pin (verify with `keeper-manifest doctor`)
 
 # 3. JSON output must be wired for PAM listings
 keeper pam gateway list --format json | jq .gateways | head
