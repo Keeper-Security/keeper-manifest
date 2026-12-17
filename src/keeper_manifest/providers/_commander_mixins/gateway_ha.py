@@ -43,12 +43,14 @@ class _GatewayHaMixin:
         )
         invalidate_fn = getattr(self, "_invalidate_pam_gateway_rows_cache", None)
         ctx_fn = getattr(self, "_context_identity_for_params", None)
+        sync_fn = getattr(self, "_ensure_vault_synced", None)
         return GatewayHaHandler(
             get_keeper_params=self._get_keeper_params,
             with_keeper_session_refresh=refresh,
             ensure_keepercommander_version_for_apply=_ensure_keepercommander_version_for_apply,
             invalidate_gateway_cache=invalidate_fn if callable(invalidate_fn) else None,
             resolve_context=ctx_fn if callable(ctx_fn) else None,
+            ensure_vault_synced=sync_fn if callable(sync_fn) else None,
         )
 
     def _discover_gateway_ha_snapshot(

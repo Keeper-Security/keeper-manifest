@@ -94,12 +94,14 @@ class GatewayHaHandler:
         ),
         invalidate_gateway_cache: InvalidateGatewayCache | None = None,
         resolve_context: ResolveContextIdentity | None = None,
+        ensure_vault_synced: Callable[[Any], Any] | None = None,
     ) -> None:
         self._get_keeper_params = get_keeper_params
         self._with_keeper_session_refresh = with_keeper_session_refresh
         self._ensure_keepercommander_version_for_apply = ensure_keepercommander_version_for_apply
         self._invalidate_gateway_cache = invalidate_gateway_cache
         self._resolve_context = resolve_context
+        self._ensure_vault_synced = ensure_vault_synced
         self._last_observation: ObservedSnapshot[dict[str, Any]] | None = None
 
     @property
@@ -530,6 +532,10 @@ class GatewayHaHandler:
                         pass
                     cmd_instance = cmd_cls()
                     params = self._get_keeper_params()
+                    if self._ensure_vault_synced is not None and not getattr(
+                        params, "record_cache", None
+                    ):
+                        self._ensure_vault_synced(params)
                     bound_execute = getattr(cmd_instance, "execute", None)
                     raw_fn = getattr(bound_execute, "__func__", None)
                     if (

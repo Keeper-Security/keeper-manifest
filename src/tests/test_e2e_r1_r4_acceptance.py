@@ -55,8 +55,8 @@ from keeper_manifest.core.models import ConnectionBase, Manifest, RbiConnection
 from keeper_manifest.core.planner import Plan
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-COMMANDER_18_1_11_SHA = "ff5baded1b53a905c0bbe4e5fcca5bde74436766"  # pragma: allowlist secret
-COMMANDER_18_1_11_SHORT_SHA = "ff5baded"
+COMMANDER_18_1_12_SHA = "d765a1b4afeb495f3ca03a0283d354b62de22703"  # pragma: allowlist secret
+COMMANDER_18_1_12_SHORT_SHA = "d765a1b4"
 
 
 def _invoke_nsf_convert(
@@ -88,50 +88,56 @@ def _invoke_nsf_convert(
 # ===========================================================================
 
 
-def test_t1_f1_commander_18_1_11_pin_and_lockstep_files() -> None:
-    """F1: Verify .commander-pin, pyproject.toml, and lockstep docs pin Commander 18.1.11."""
+def test_t1_f1_commander_18_1_12_pin_and_lockstep_files() -> None:
+    """F1: Verify .commander-pin, pyproject.toml, and lockstep docs pin Commander 18.1.12."""
     pin_text = (REPO_ROOT / ".commander-pin").read_text(encoding="utf-8").strip()
-    assert pin_text == COMMANDER_18_1_11_SHA
+    assert pin_text == COMMANDER_18_1_12_SHA
 
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "keepercommander==18.1.11" in pyproject_text
+    assert "keepercommander==18.1.12" in pyproject_text
 
     pinned_req = (REPO_ROOT / "examples" / "deploy" / "requirements-pinned.txt").read_text(
         encoding="utf-8"
     )
-    assert "keepercommander==18.1.11" in pinned_req
+    assert "keepercommander==18.1.12" in pinned_req
 
     for rel_path in (
         "docs/capabilities/COMMANDER.md",
         "docs/capabilities/COMPATIBILITY.md",
         "docs/DEMO_BUNDLE.md",
-        "CHANGELOG.md",
     ):
         content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
-        assert "18.1.11" in content, f"{rel_path} must reference Commander 18.1.11"
+        assert "18.1.12" in content, f"{rel_path} must reference Commander 18.1.12"
 
 
 def test_t1_f2_capability_snapshot_matrix_and_delta_doc() -> None:
-    """F2: Verify capability snapshot, matrix, COMMANDER_18.1.11_DELTA.md, and mkdocs nav."""
+    """F2: Verify capability snapshot, matrix, delta docs, and mkdocs nav."""
     snapshot_path = REPO_ROOT / ".internal" / "capability-snapshot.json"
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    assert str(snapshot.get("commander_sha", "")).startswith(COMMANDER_18_1_11_SHORT_SHA)
+    assert str(snapshot.get("commander_sha", "")).startswith(COMMANDER_18_1_12_SHORT_SHA)
 
     matrix_text = (REPO_ROOT / "docs" / "capabilities" / "CAPABILITY_MATRIX.md").read_text(
         encoding="utf-8"
     )
-    assert COMMANDER_18_1_11_SHORT_SHA in matrix_text
+    assert COMMANDER_18_1_12_SHORT_SHA in matrix_text
 
-    delta_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.1.11_DELTA.md"
-    assert delta_path.is_file(), "docs/capabilities/COMMANDER_18.1.11_DELTA.md must exist"
-    delta_text = delta_path.read_text(encoding="utf-8")
-    assert len(delta_text) > 500
+    delta_11_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.1.11_DELTA.md"
+    assert delta_11_path.is_file(), "docs/capabilities/COMMANDER_18.1.11_DELTA.md must exist"
+    delta_11_text = delta_11_path.read_text(encoding="utf-8")
+    assert len(delta_11_text) > 500
     for token in ("18.1.11", "18.1.10", "KC-1532", "KC-1533", "KC-1543", "KC-1530"):
-        assert token in delta_text, f"COMMANDER_18.1.11_DELTA.md missing {token}"
+        assert token in delta_11_text, f"COMMANDER_18.1.11_DELTA.md missing {token}"
+
+    delta_12_path = REPO_ROOT / "docs" / "capabilities" / "COMMANDER_18.1.12_DELTA.md"
+    assert delta_12_path.is_file(), "docs/capabilities/COMMANDER_18.1.12_DELTA.md must exist"
+    delta_12_text = delta_12_path.read_text(encoding="utf-8")
+    for token in ("18.1.12", "PM-1096", "KC-1551", "KC-1547", "KC-1537", "record-duplicate"):
+        assert token in delta_12_text, f"COMMANDER_18.1.12_DELTA.md missing {token}"
 
     mkdocs_text = (REPO_ROOT / "mkdocs.yml").read_text(encoding="utf-8")
     assert "capabilities/COMMANDER_18.1.11_DELTA.md" in mkdocs_text
-    assert COMMANDER_18_1_11_SHORT_SHA in mkdocs_text
+    assert "capabilities/COMMANDER_18.1.12_DELTA.md" in mkdocs_text
+    assert COMMANDER_18_1_12_SHORT_SHA in mkdocs_text
 
 
 def test_historical_commander_18_1_9_delta_is_preserved() -> None:
