@@ -80,6 +80,8 @@ JSON shapes in enterprise discover. See
 
 18.1.11: pins `keepercommander==18.1.11` (`ff5baded1b53a905c0bbe4e5fcca5bde74436766`). Includes NSF ownership/collision defenses, PAM FILEDATA and Service Mode validation hardening, SSH rotation option-injection prevention, membership/self-share fixes, and federated KSM/login surfaces. See [Commander 18.1.11 Delta](COMMANDER_18.1.11_DELTA.md) for provider impact and integration boundaries.
 
+18.1.12: pins `keepercommander==18.1.12` (`d765a1b4afeb495f3ca03a0283d354b62de22703`), upgrading runtime `protobuf` to `6.33.6` (`>=6.33.5,<7`). Includes PAM config/USS non-clobber (`PM-1096`), `configure_resource` HTTP 500 fix (`KC-1551`), Service Mode command history fix (`KC-1547`), NSF `share-record`/revoke/team refresh fixes, KSM nested shared-folder lookup, and `record-duplicate`/`service-now-app-setup` inventory. See [Commander 18.1.12 Delta](COMMANDER_18.1.12_DELTA.md) for the 26-commit breakdown.
+
 18.1.9 (2026-11-05 recheck): pins `keepercommander==18.1.9` (`ba6c3a944ba359bbd3d8b3b261a30839f926f8ea`), wiring KC-1517 RBI `--allow-supply-user` and `--clipboard-buffer-size`, KC-1524 RDP `drive_redirection_path`, KC-1491 `pam project extend --resources-folder` / `--users-folder`, USS `--object-storage-bucket`, KC-1489 `pam action saas config --format json`, and KC-1442 `nsf-convert`. See [`COMMANDER_18.1.9_DELTA.md`](./COMMANDER_18.1.9_DELTA.md).
 
 ## Commander Service Mode

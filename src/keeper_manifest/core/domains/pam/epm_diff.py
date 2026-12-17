@@ -381,11 +381,20 @@ _EPM_POLICY_TYPE_ALIASES: dict[str, str] = {
     "command_line": "command",
     "least_privilege": "least_privilege",
     "leastprivilege": "least_privilege",
+    "agentic_privilege_elevation": "agentic_privilege_elevation",
+    "agenticprivilegeelevation": "agentic_privilege_elevation",
+    "agentic_ai": "agentic_ai",
+    "agenticai": "agentic_ai",
+    "agentic_access": "agentic_access",
+    "agenticaccess": "agentic_access",
+    "keeper_update": "keeper_update",
+    "keeperupdate": "keeper_update",
 }
 _EPM_CONTROL_ALIASES: dict[str, str] = {
     "justification": "justify",
     "elevate": "allow",
     "denied": "deny",
+    "operatorapproval": "operator_approval",
 }
 
 
