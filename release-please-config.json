@@ -4,6 +4,7 @@
     ".": {
       "release-type": "python",
       "prerelease": false,
+      "release-as": "1.0.0",
       "package-name": "keeper-manifest",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
