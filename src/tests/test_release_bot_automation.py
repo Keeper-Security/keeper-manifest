@@ -26,9 +26,21 @@ def release_contents(before=None, old=OLD, new=NEW):
     if before is None:
         before = {path: Path(path).read_text() for path in bot.ALLOWLIST - {"CHANGELOG.md"}}
     after = {}
+    old_pep440, new_pep440 = old.replace("-rc", "rc"), new.replace("-rc", "rc")
     for path, source in before.items():
-        source = source.replace(f'"{old}"', f'"{new}"')
-        source = source.replace(f'"{old.replace("-rc", "rc")}"', f'"{new.replace("-rc", "rc")}"')
+        if path == "uv.lock":
+            # Bump only workspace packages: a blind '"1.0.0"' replace would also
+            # rewrite third-party pins (e.g. requests-toolbelt 1.0.0), which the
+            # bot correctly rejects as a non-release lock edit.
+            for name in bot.WORKSPACE:
+                for version in {old, old_pep440}:
+                    source = source.replace(
+                        f'name = "{name}"\nversion = "{version}"\n',
+                        f'name = "{name}"\nversion = "{new_pep440}"\n',
+                    )
+        else:
+            source = source.replace(f'"{old}"', f'"{new}"')
+            source = source.replace(f'"{old_pep440}"', f'"{new_pep440}"')
         source = source.replace(bot.window(old), bot.window(new))
         after[path] = source
     return before, after
