@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "keeper-manifest"
-version = "1.0.0-rc3"
+version = "1.0.0"
 description = "Declarative validate → plan → apply control plane for Keeper Security tenants"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -98,7 +98,7 @@ service = [
 integrations = []
 mcp = [
     "mcp[cli]>=1.0.0,<2",
-    "keeper-manifest-mcp-server>=1.0.0rc3,<1.1.0",
+    "keeper-manifest-mcp-server>=1.0.0,<1.1.0",
 ]
 full = ["keeper-manifest[integrations,hcl,spiffe,slack,langchain,ksm,mcp]"]
 

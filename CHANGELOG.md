@@ -5,6 +5,14 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.0-rc3...keeper-manifest-v1.0.0) (2026-12-18)
+
+
+### Bug Fixes
+
+* **deps:** bump orjson to 3.13.0 to address CVE-2026-120506, CVE-2026-111182, CVE-2026-111189 ([356e939](https://github.com/Keeper-Security/keeper-manifest/commit/356e939715ffc34bfec800e28cfc1ca93380a55e))
+* **epm:** support KEPM 2.5.1.60 policy types, watchlist updates, and plaintext 1000..1999 collections ([#31](https://github.com/Keeper-Security/keeper-manifest/issues/31)) ([0dcf640](https://github.com/Keeper-Security/keeper-manifest/commit/0dcf640c46760a2f38687c19921e7594b9474084))
+
 ## [1.0.0-rc3](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.2...keeper-manifest-v1.0.0-rc3) (2026-11-29)
 
 
