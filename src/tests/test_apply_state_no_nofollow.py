@@ -36,3 +36,15 @@ def test_write_snapshot_works_without_posix_only_os_api(
     apply_state._write_state_snapshot(target, {"k": 1}, "KEEPER_TEST_STATE")
 
     assert apply_state._read_state_snapshot(target, "KEEPER_TEST_STATE") == {"k": 1}
+
+
+def test_atomic_write_text_works_without_fchmod(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: atomic_write_text must not require os.fchmod (native Windows)."""
+    from keeper_manifest.core.path_guard import atomic_write_text
+
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    target = tmp_path / "out.txt"
+    atomic_write_text(target, "hello")
+    assert target.read_text(encoding="utf-8") == "hello"

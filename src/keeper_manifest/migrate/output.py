@@ -180,7 +180,8 @@ def _write_staged_file(path: Path, content: str, *, mode: int) -> None:
         flags |= os.O_NOFOLLOW
     fd = os.open(path, flags, mode)
     try:
-        os.fchmod(fd, mode)
+        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
+            os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()

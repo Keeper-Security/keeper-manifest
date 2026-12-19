@@ -30,7 +30,8 @@ def atomic_write_text(path: Path, content: str, *, mode: int = 0o600) -> None:
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary_path = Path(temporary)
     try:
-        os.fchmod(fd, mode)
+        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
+            os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()
