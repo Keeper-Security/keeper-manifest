@@ -1700,3 +1700,67 @@ def test_apply_pam_import_or_extend_restores_pinned_folder_uid_for_identity_chec
     state["_folder_uid"] = "HIJACKED_FOLDER"
     with pytest.raises(CapabilityError, match="account/context identity changed"):
         session._assert_identity()
+
+
+def test_advance_verified_runtime_context_advances_only_when_identity_matches(tmp_path) -> None:
+    import hashlib
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.apply_state import DurableContextIdentity
+    from keeper_manifest.core.checkpoint import ApplyRunSession, RunJournal
+    from keeper_manifest.providers._commander_handlers._pam_core_apply import (
+        _advance_verified_runtime_context,
+    )
+
+    state = {"_folder_uid": "PINNED", "principal": "acct-1", "generation": 1}
+
+    def _durable():
+        return DurableContextIdentity(
+            provider="commander",
+            principal=state["principal"],
+            tenant_id="1",
+            folder_uid=state["_folder_uid"],
+            account_binding_verified=True,
+        )
+
+    def _runtime():
+        return ("commander", state["principal"], state["_folder_uid"], state["generation"])
+
+    source = tmp_path / "m.yaml"
+    source.write_text("schema: pam-environment.v1\n", encoding="utf-8")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    journal = RunJournal.open(source, digest)
+    old_runtime = _runtime()
+    session = ApplyRunSession(
+        journal,
+        None,
+        source,
+        digest,
+        _durable(),
+        "keeper-pam:resources",
+        runtime_context=old_runtime,
+        _identity_resolver=_durable,
+        _runtime_resolver=_runtime,
+    )
+    journal._runtime_contexts["op-1"] = old_runtime
+    owner = SimpleNamespace(
+        _apply_run_session=session,
+        _get_provider_attr=lambda name: state.get(name),
+        _set_folder_uid=lambda uid: state.__setitem__("_folder_uid", uid),
+        _get_keeper_params=lambda: None,
+    )
+
+    # Intentional refresh increments generation with identical principal/folder_uid -> advances.
+    state["generation"] = 2
+    state["_folder_uid"] = "TEMP_SCAFFOLD"
+    _advance_verified_runtime_context(owner, prev_folder_uid="PINNED", had_prev_folder_uid=True)
+    assert session.runtime_context == ("commander", "acct-1", "PINNED", 2)
+    assert journal._runtime_contexts["op-1"] == ("commander", "acct-1", "PINNED", 2)
+    assert state["_folder_uid"] == "TEMP_SCAFFOLD"
+
+    # Principal switch during refresh must fail closed without advancing runtime_context.
+    state["generation"] = 3
+    state["principal"] = "evil-acct"
+    with pytest.raises(CapabilityError, match="account/context identity changed"):
+        _advance_verified_runtime_context(owner, prev_folder_uid="PINNED", had_prev_folder_uid=True)
+    assert session.runtime_context == ("commander", "acct-1", "PINNED", 2)

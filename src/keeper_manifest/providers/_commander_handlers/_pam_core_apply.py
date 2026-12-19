@@ -76,6 +76,37 @@ from keeper_manifest.providers.commander_cli import (
 )
 
 
+def _advance_verified_runtime_context(
+    owner: Any,
+    *,
+    prev_folder_uid: Any = None,
+    had_prev_folder_uid: bool = False,
+) -> None:
+    """Re-bind runtime_context after an intentional scaffold session refresh."""
+    session = _pilot_session(owner)
+    if session is None or not callable(getattr(session, "_runtime_resolver", None)):
+        return
+    set_fuid = getattr(owner, "_set_folder_uid", None)
+    get_attr = getattr(owner, "_get_provider_attr", None)
+    cur_fuid = get_attr("_folder_uid") if had_prev_folder_uid and callable(get_attr) else None
+    old_runtime = session.runtime_context
+    if had_prev_folder_uid and callable(set_fuid):
+        set_fuid(prev_folder_uid)
+    try:
+        owner._get_keeper_params()
+        session._assert_identity()
+        new_runtime = session._runtime_resolver()
+    finally:
+        if had_prev_folder_uid and callable(set_fuid):
+            set_fuid(cur_fuid)
+    session.runtime_context = new_runtime
+    journal_ctxs = getattr(getattr(session, "journal", None), "_runtime_contexts", None)
+    if isinstance(journal_ctxs, dict) and old_runtime is not None:
+        for op_id, recorded in list(journal_ctxs.items()):
+            if recorded == old_runtime:
+                journal_ctxs[op_id] = new_runtime
+
+
 def _runtime_pam_core() -> Any:
     from keeper_manifest.providers._commander_handlers import pam_core
 
@@ -537,6 +568,11 @@ class _PamCoreApplyMixin:
                                 existing_users_folder_name=existing_usr or None,
                             )
                             self._invalidate_keeper_params()
+                            _advance_verified_runtime_context(
+                                self,
+                                prev_folder_uid=prev_folder_uid,
+                                had_prev_folder_uid=had_prev_folder_uid,
+                            )
                             self._set_folder_uid(scaffold["resources_uid"])
                             self._set_last_resolved_folder_uid(scaffold["resources_uid"])
                             self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
@@ -579,6 +615,11 @@ class _PamCoreApplyMixin:
                                 gateway_app_uid=gateway_row["app_uid"],
                             )
                             self._invalidate_keeper_params()
+                            _advance_verified_runtime_context(
+                                self,
+                                prev_folder_uid=prev_folder_uid,
+                                had_prev_folder_uid=had_prev_folder_uid,
+                            )
                             self._set_folder_uid(scaffold["resources_uid"])
                             self._set_last_resolved_folder_uid(scaffold["resources_uid"])
                             self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
@@ -629,6 +670,11 @@ class _PamCoreApplyMixin:
                             # alternate sessions can leave cached params stale for the
                             # graph-heavy `pam project extend` call (session_token_expired).
                             self._invalidate_keeper_params()
+                            _advance_verified_runtime_context(
+                                self,
+                                prev_folder_uid=prev_folder_uid,
+                                had_prev_folder_uid=had_prev_folder_uid,
+                            )
                             self._set_folder_uid(scaffold["resources_uid"])
                             self._set_last_resolved_folder_uid(scaffold["resources_uid"])
                             self._set_last_resolved_users_folder_uid(scaffold["users_uid"])
