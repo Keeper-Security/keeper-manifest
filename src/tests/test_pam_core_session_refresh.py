@@ -159,7 +159,7 @@ def test_validate_pam_discovery_folders_redacts_cause_on_persistent_failure(
 ) -> None:
     import keeper_manifest.providers._commander_handlers.pam_core as pam_core_mod
 
-    secret = "SUPER_SECRET_TOKEN_XYZ_9876"
+    secret = "SUPER_SECRET_TOKEN_XYZ_9876"  # pragma: allowlist secret
     params = SimpleNamespace(folder_cache={}, shared_folder_cache={})
 
     def fail_sync_down(_params: Any) -> None:
