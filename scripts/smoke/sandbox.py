@@ -70,6 +70,7 @@ def ensure_sandbox(
     sandbox_config = _sandbox_or_default(sandbox)
     _sync_down(admin_params)
     _ensure_gateway_visible(admin_params, sandbox=sandbox_config)
+    gateway_uid = _resolve_gateway_uid(admin_params, sandbox=sandbox_config)
 
     sf_uid = _find_shared_folder_uid(admin_params, sandbox_config.sf_title)
     if not sf_uid:
@@ -110,6 +111,7 @@ def ensure_sandbox(
         "sf_uid": sf_uid,
         "ksm_app_uid": existing_app["uid"],
         "gateway_name": sandbox_config.gateway_name,
+        "gateway_uid": gateway_uid,
         "shared_to_testuser": shared_to_testuser,
     }
 
@@ -197,6 +199,35 @@ def _do(admin_params, command: str) -> str:
     if isinstance(result, str) and result:
         return result
     return captured
+
+
+def _resolve_gateway_uid(admin_params: Any, *, sandbox: SandboxConfig) -> str:
+    """Resolve the unique exact ``gateway_uid`` for ``sandbox.gateway_name``."""
+    raw = _do(admin_params, "pam gateway list --format json")
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Could not parse `pam gateway list --format json` while resolving {sandbox.gateway_name!r}: {exc}"
+        ) from exc
+    items = parsed.get("gateways", []) if isinstance(parsed, dict) else parsed
+    if not isinstance(items, list):
+        raise RuntimeError(
+            f"Unexpected `pam gateway list --format json` payload while resolving {sandbox.gateway_name!r}"
+        )
+    matches = [
+        str(row.get("gateway_uid") or row.get("uid") or "").strip()
+        for row in items
+        if isinstance(row, dict)
+        and str(row.get("gateway_name") or row.get("name") or row.get("title") or "").strip()
+        == sandbox.gateway_name
+    ]
+    matches = [uid for uid in matches if uid]
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"Expected exactly 1 gateway named {sandbox.gateway_name!r}, found {len(matches)}"
+        )
+    return matches[0]
 
 
 def _ensure_gateway_visible(admin_params, *, sandbox: SandboxConfig) -> None:

@@ -1029,7 +1029,14 @@ def _pilot_project_batch(
                 except Exception:
                     owner._batch_observed_rows = None
             try:
-                for child, change, operation, result in returned:
+                # Verify same-batch pam_configuration producers first so their
+                # verified UIDs are registered in session.registry before
+                # downstream consumer rows check _relation_target(..., preflight=False).
+                ordered_returned = sorted(
+                    returned,
+                    key=lambda item: 0 if item[1].resource_type == "pam_configuration" else 1,
+                )
+                for child, change, operation, result in ordered_returned:
                     if not result.keeper_uid:
                         raise CapabilityError(
                             reason="project create has no returned stable UID; manual reconciliation required"

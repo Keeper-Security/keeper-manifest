@@ -1521,3 +1521,52 @@ def test_p3a_sec_08_scalar_only_update_mismatched_edge_returns_uncertain(
     assert session_ok.journal._data["events"][-1]["phase"] == "verified"
     accepted_readers = {"dag"} if relation == "resource" else {"controller", "controller-facade"}
     assert any(post and reader in accepted_readers for reader, _, post in state_ok["reads"])
+
+
+def test_pilot_project_batch_verifies_pam_configuration_before_consumers(
+    tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.apply_state import ApplyStateRegistry
+    from keeper_manifest.core.interfaces import ApplyOutcome
+    from keeper_manifest.providers._commander.provider_helpers import (
+        _pilot_observation,
+        _pilot_project_batch,
+    )
+    from keeper_manifest.providers._commander_handlers import pam_core as pam_module
+    from tests.test_checkpoint import _p3a_r3_bind
+
+    observed_order: list[str] = []
+    seen_cfg_in_registry: list[str] = []
+    owner = SimpleNamespace(_get_manifest_source=lambda: {}, _get_keeper_params=lambda: object())
+    session = _p3a_r3_bind(owner, tmp_path, "keeper-pam:resources")
+    session.registry = ApplyStateRegistry()
+
+    def observe(change, result, *, session):
+        observed_order.append(change.resource_type)
+        if change.resource_type == "pamMachine":
+            view = session.registry.for_scope(session.context, "keeper-pam:configs")
+            seen_cfg_in_registry.append(view.resolve_ref("lab-cfg"))
+        return _pilot_observation(session, change, result, [result], owned=True, desired=True)
+
+    owner._observe_project_row = observe
+    monkeypatch.setattr(
+        pam_module, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    cfg_change = Change(ChangeKind.CREATE, "lab-cfg", "pam_configuration", "Lab Config")
+    mac_change = Change(ChangeKind.CREATE, "lab-mac", "pamMachine", "Lab Machine")
+    # Pass consumer BEFORE producer to verify producer-first observation ordering.
+    outcomes: list[ApplyOutcome] = []
+    with _pilot_project_batch(
+        owner,
+        Plan("smoke", [mac_change, cfg_change], ["lab-cfg", "lab-mac"]),
+        [mac_change, cfg_change],
+        outcomes,
+        dry_run=False,
+    ):
+        outcomes.append(ApplyOutcome("lab-mac", "MAC_UID_00000000000001", "create"))
+        outcomes.append(ApplyOutcome("lab-cfg", "CFG_UID_00000000000001", "create"))
+
+    assert observed_order == ["pam_configuration", "pamMachine"]
+    assert seen_cfg_in_registry == ["CFG_UID_00000000000001"]
