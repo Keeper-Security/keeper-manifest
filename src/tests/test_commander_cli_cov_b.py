@@ -881,3 +881,60 @@ def test_vault_add_login_record_passes_labels_to_record_add(
 
     assert provider._vault_add_login_record({"title": "Login", "labels": True}) == "UID"
     assert seen["labels"] is True
+
+
+def test_vault_add_login_record_generate_true_requests_commander_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: ``generate: true`` login records must ask Commander for a password.
+
+    Without a ``$GEN`` password field, record-add created the record with no
+    password at all.
+    """
+    provider = _provider(monkeypatch)
+    params = _Params()
+    seen: list[dict[str, Any]] = []
+
+    def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
+        seen.append(kwargs)
+        return "UID_GEN"
+
+    _install_record_add(monkeypatch, execute=execute)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
+
+    provider._vault_add_login_record(
+        {"type": "login", "title": "Gen", "generate": True, "fields": []}
+    )
+
+    record = json.loads(seen[0]["data"])
+    assert {"type": "password", "value": ["$GEN"]} in record["fields"]
+
+
+def test_vault_add_login_record_generate_keeps_explicit_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit password (e.g. a resolved ref) must not be replaced by ``$GEN``."""
+    provider = _provider(monkeypatch)
+    params = _Params()
+    seen: list[dict[str, Any]] = []
+
+    def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
+        seen.append(kwargs)
+        return "UID_PW"
+
+    _install_record_add(monkeypatch, execute=execute)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
+
+    provider._vault_add_login_record(
+        {
+            "type": "login",
+            "title": "Pw",
+            "generate": True,
+            "fields": [{"type": "password", "value": ["hunter2"]}],
+        }
+    )
+
+    fields = json.loads(seen[0]["data"])["fields"]
+    assert fields == [{"type": "password", "value": ["hunter2"]}]
