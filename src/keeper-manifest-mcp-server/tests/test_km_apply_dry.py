@@ -171,7 +171,10 @@ def test_mcp_sanitizes_subprocess_env_and_scrubs_manifest_secrets(monkeypatch, t
     monkeypatch.setenv("KEEPER_MANIFEST_UNLOCK", "/tmp/unlock")
     monkeypatch.setenv("KEEPER_MANIFEST_PROVIDER", "commander")
     monkeypatch.setenv("KEEPER_PASSWORD", "keeper-pw")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")  # pragma: allowlist secret
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:pw@host/db")  # pragma: allowlist secret
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk-stripe-test")  # pragma: allowlist secret
+    monkeypatch.setenv("GITLAB_TOKEN", "glpat-test")  # pragma: allowlist secret
     monkeypatch.delenv("KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS", raising=False)
 
     env = _sanitized_subprocess_env()
@@ -181,6 +184,9 @@ def test_mcp_sanitizes_subprocess_env_and_scrubs_manifest_secrets(monkeypatch, t
         "KEEPER_MANIFEST_PROVIDER",
         "KEEPER_PASSWORD",
         "AWS_SECRET_ACCESS_KEY",
+        "DATABASE_URL",
+        "STRIPE_SECRET_KEY",
+        "GITLAB_TOKEN",
     ):
         assert blocked not in env
 

@@ -144,14 +144,19 @@ _SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
     "GH_",
     "AWS_",
     "AZURE_",
+    "ARM_",
     "GOOGLE_",
+    "GCP_",
     "OPENAI_",
     "ANTHROPIC_",
     "SSH_",
-)
-
-_NON_SECRET_VALUE_FIELD_TYPES: frozenset[str] = frozenset(
-    {"text", "url", "login", "email", "host", "name", "phone", "address"}
+    "SLACK_",
+    "SERVICENOW_",
+    "TF_VAR_",
+    "VAULT_",
+    "GITLAB_",
+    "DATABASE_URL",
+    "STRIPE_",
 )
 
 
@@ -574,17 +579,15 @@ def _resolve_dict(d: dict[str, Any], resolver: CredentialResolver, path: str) ->
         notation = d.pop(ref_key)
         ref = parse_ref(notation)
         field_type = str(d.get("type") or "").strip().casefold()
-        if field_type in _NON_SECRET_VALUE_FIELD_TYPES:
-            from keeper_manifest.core.redact import is_secret_key
+        from keeper_manifest.core.redact import is_secret_field_type, is_secret_key
 
+        if not is_secret_field_type(field_type):
             outer_secret_label = any(
                 isinstance(d.get(lk), str) and is_secret_key(d[lk])
                 for lk in ("label", "name", "key")
             )
             ref_secret_label = (
-                isinstance(ref, KsmRef)
-                and isinstance(ref.label, str)
-                and is_secret_key(ref.label)
+                isinstance(ref, KsmRef) and isinstance(ref.label, str) and is_secret_key(ref.label)
             )
             if not outer_secret_label and not ref_secret_label:
                 raise CapabilityError(

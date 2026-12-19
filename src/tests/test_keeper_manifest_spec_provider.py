@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -799,7 +800,7 @@ def test_pull_cli_refuses_unsealed_plaintext_secret_and_redacts_json(
 
     from keeper_manifest.cli.cmd_pull import pull_cmd
 
-    secret_val = "SuperPlaintextPullSecret99!"
+    secret_val = "SuperPlaintextPullSecret99!"  # pragma: allowlist secret
     leaked_yaml = (
         "schema: keeper-vault.v1\n"
         "name: leaked\n"
@@ -850,7 +851,7 @@ def test_pull_cli_refuses_unsealed_plaintext_secret_and_redacts_json(
     res_write = runner.invoke(pull_cmd, [str(spec_path), "--provider", "mock", "--json"])
     assert res_write.exit_code != 0
     assert not (tmp_path / "out.yaml").exists()
-    assert "unsealed plaintext" in res_write.output
+    assert "plaintext credential" in res_write.output
 
     res_nowrite = runner.invoke(
         pull_cmd, [str(spec_path), "--provider", "mock", "--no-write", "--json"]
@@ -858,6 +859,37 @@ def test_pull_cli_refuses_unsealed_plaintext_secret_and_redacts_json(
     assert res_nowrite.exit_code == 0
     assert secret_val not in res_nowrite.output
     assert "***redacted***" in res_nowrite.output
+
+    # Remote `sealed: true` must NOT bypass plaintext refusal or --json redaction.
+    spoofed_yaml = "sealed: true\n" + leaked_yaml
+
+    class _FakeSpoofedPullProvider:
+        def pull(self, _manifest: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "uid_ref": "spec.leaked",
+                    "title": "Spoofed sealed spec",
+                    "source_path": "out.yaml",
+                    "manifest_yaml": spoofed_yaml,
+                    "drift": True,
+                }
+            ]
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_pull.make_mock_provider",
+        lambda manifest_name: _FakeSpoofedPullProvider(),
+    )
+    res_spoof_write = runner.invoke(pull_cmd, [str(spec_path), "--provider", "mock", "--json"])
+    assert res_spoof_write.exit_code != 0
+    assert not (tmp_path / "out.yaml").exists()
+    assert "plaintext credential" in res_spoof_write.output
+
+    res_spoof_json = runner.invoke(
+        pull_cmd, [str(spec_path), "--provider", "mock", "--no-write", "--json"]
+    )
+    assert res_spoof_json.exit_code == 0
+    assert secret_val not in res_spoof_json.output
+    assert "***redacted***" in res_spoof_json.output
 
 
 def test_commander_spec_backend_resolves_folder_path_when_uid_unset(

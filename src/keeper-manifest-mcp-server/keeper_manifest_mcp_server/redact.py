@@ -84,7 +84,7 @@ def _should_redact_field_type(field_type: str) -> bool:
 def redact(value: Any, *, _path: str = "") -> Any:
     """Return a deep copy of *value* with every secret-like field replaced by REDACTION."""
     if isinstance(value, dict):
-        is_secret_typed = "value" in value and (
+        is_secret_typed = "value" in value and (  # pragma: allowlist secret
             _core_is_secret_typed_field(value) or _should_redact_field_type(str(value.get("type") or ""))
         )
         result: dict[Any, Any] = {}

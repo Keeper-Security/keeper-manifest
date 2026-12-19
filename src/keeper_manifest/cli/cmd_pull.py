@@ -45,7 +45,7 @@ from keeper_manifest.core.models_keeper_manifest_spec import (
 )
 from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import yaml_loads_limited
-from keeper_manifest.core.sealed import find_credential_values, is_sealed
+from keeper_manifest.core.sealed import find_credential_values
 from keeper_manifest.providers.keeper_manifest_spec_provider import (
     KeeperManifestSpecProvider,
     make_mock_provider,
@@ -78,7 +78,7 @@ def _redact_yaml_entry(row: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             sanitized["manifest_yaml"] = "***redacted***"
         else:
-            if isinstance(parsed, dict) and find_credential_values(parsed) and not is_sealed(parsed):
+            if isinstance(parsed, dict) and find_credential_values(parsed):
                 sanitized["manifest_yaml"] = "***redacted***"
             else:
                 sanitized["manifest_yaml"] = redact(raw_yaml)
@@ -179,12 +179,12 @@ def pull_cmd(
                     raise click.ClickException(
                         f"refusing pulled YAML for {row['uid_ref']}: failed YAML validation ({exc})"
                     ) from exc
-                if isinstance(parsed, dict) and not is_sealed(parsed, target):
+                if isinstance(parsed, dict):
                     findings = find_credential_values(parsed)
                     if findings:
                         raise click.ClickException(
                             f"refusing pulled YAML for {row['uid_ref']}: contains "
-                            f"{len(findings)} unsealed plaintext credential field(s); "
+                            f"{len(findings)} plaintext credential field(s); "
                             "pass --allow-plaintext-credentials to override"
                         )
             target.parent.mkdir(parents=True, exist_ok=True)

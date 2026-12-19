@@ -455,34 +455,6 @@ class _VaultFoldersMixin:
                 next_action="sync the Commander vault session and confirm the folder UID exists",
             )
 
-        if isinstance(shared_folder_cache, Mapping):
-            sf_meta = shared_folder_cache.get(target_uid)
-            if isinstance(sf_meta, Mapping):
-                owner_acct = sf_meta.get("owner_account_uid")
-                owner_user = str(sf_meta.get("owner_username") or "").strip().casefold()
-                my_user = str(getattr(params, "user", None) or "").strip().casefold()
-                my_acct = getattr(params, "account_uid", None)
-                if owner_acct and my_acct and owner_acct != my_acct:
-                    raise CapabilityError.from_command(
-                        family="keeper-vault.v1",
-                        command="rmdir -f",
-                        reason=(
-                            f"refusing forced folder delete for {target_uid!r}: "
-                            "shared folder is owned by another account"
-                        ),
-                        next_action="delete only folders owned by the logged-in account",
-                    )
-                if owner_user and my_user and owner_user != my_user:
-                    raise CapabilityError.from_command(
-                        family="keeper-vault.v1",
-                        command="rmdir -f",
-                        reason=(
-                            f"refusing forced folder delete for {target_uid!r}: "
-                            "shared folder is owned by another user"
-                        ),
-                        next_action="delete only folders owned by the logged-in account",
-                    )
-
         child_subfolders: set[str] = set()
         folder_node = folder_cache.get(target_uid)
         raw_subfolders = (
@@ -565,6 +537,41 @@ class _VaultFoldersMixin:
                 ),
                 next_action="delete or unlink all records in the folder before deleting it",
             )
+        if isinstance(shared_folder_cache, Mapping):
+            sf_meta = shared_folder_cache.get(target_uid)
+            if isinstance(sf_meta, Mapping):
+                from keeper_manifest.providers._commander_cli_helpers import (  # noqa: PLC0415
+                    _pam_shared_folder_owner_uids,
+                )
+                from keeper_manifest.providers._commander_handlers._sharing_discover import (  # noqa: PLC0415
+                    _SharingDiscoverMixin,
+                )
+
+                try:
+                    owner_uids = _pam_shared_folder_owner_uids(params)
+                except Exception as exc:  # noqa: BLE001
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="rmdir -f",
+                        reason=(
+                            f"refusing forced folder delete for {target_uid!r}: "
+                            f"shared-folder ownership cannot be verified ({type(exc).__name__}: {exc})"
+                        ),
+                        next_action="verify shared-folder ownership in a synced Commander session",
+                    ) from exc
+                if not _SharingDiscoverMixin._sharing_native_folder_owned(
+                    params, target_uid, "sharing_shared_folder", owner_uids
+                ):
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="rmdir -f",
+                        reason=(
+                            f"refusing forced folder delete for {target_uid!r}: "
+                            "shared folder ownership is unverified or owned by another account"
+                        ),
+                        next_action="delete only folders owned by the logged-in account",
+                    )
+
         return target_uid
 
     def delete_folder(self, *, path_or_uid: str) -> None:

@@ -1124,14 +1124,34 @@ def test_cor02_vault_delete_folder_refuses_non_empty_or_unverifiable(
         provider._apply_vault_plan(del_plan, dry_run=False)
     assert cmd_calls == []
 
-    # Case 4: Verified empty folder succeeds and runs rmdir -f
+    # Case 4: Verified empty owned shared folder succeeds and runs rmdir -f
+    from base64 import urlsafe_b64encode
+
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    acct_bytes = b"cor02-owner-acct"
+    acct_uid = urlsafe_b64encode(acct_bytes).rstrip(b"=").decode()
     params_empty = SimpleNamespace(
-        folder_cache={"SF_TARGET": SimpleNamespace(uid="SF_TARGET", subfolders=[])},
-        shared_folder_cache={"SF_TARGET": {"records": []}},
+        account_uid_bytes=acct_bytes,
+        root_folder=SimpleNamespace(type="/", uid=None, subfolders=["SF_TARGET"]),
+        folder_cache={
+            "SF_TARGET": SimpleNamespace(
+                uid="SF_TARGET",
+                type="shared_folder",
+                parent_uid=None,
+                subfolders=[],
+            )
+        },
+        shared_folder_cache={"SF_TARGET": {"shared_folder_uid": "SF_TARGET", "records": []}},
         subfolder_record_cache={"SF_TARGET": set()},
         record_cache={},
     )
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params_empty)
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {"SF_TARGET": acct_uid},
+    )
     outcomes = provider._apply_vault_plan(del_plan, dry_run=False)
     assert cmd_calls == [["rmdir", "-f", "SF_TARGET"]]
     assert outcomes[0].action == "delete"

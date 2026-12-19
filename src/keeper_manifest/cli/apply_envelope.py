@@ -67,6 +67,16 @@ _CONTEXT_ISOLATED_ENV_VARS: tuple[str, ...] = (
     "KEEPER_CONFIG",
     "KEEPER_MANIFEST_LOGIN_HELPER",
     "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+    "KEEPER_MANIFEST_PROFILE",
+    "KEEPER_MANIFEST_KSM_CONFIG",
+    "KEEPER_MANIFEST_KSM_CONFIG_BASE64",
+    "KEEPER_MANIFEST_KSM_CONFIG_JSON",
+    "KSM_CONFIG",
+    "KSM_CONFIG_BASE64",
+    "KEEPER_SESSION_TOKEN",
+    "KEEPER_BIOMETRIC",
+    "KEEPER_DATA_KEY",
+    "KEEPER_DEVICE_TOKEN",
     "KEEPER_EMAIL",
     "KEEPER_PASSWORD",
     "KEEPER_TOTP_SECRET",
@@ -82,26 +92,11 @@ def apply_context_env(override: ContextOverride | None) -> Iterator[None]:
     env_backup = {key: os.environ.get(key) for key in _CONTEXT_ISOLATED_ENV_VARS}
     try:
         if override.config_path is not None:
-            for key in (
-                "KEEPER_COMMANDER_CONFIG",
-                "KEEPER_MANIFEST_LOGIN_HELPER",
-                "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
-                "KEEPER_EMAIL",
-                "KEEPER_PASSWORD",
-                "KEEPER_TOTP_SECRET",
-                "KEEPER_SERVER",
-            ):
+            for key in _CONTEXT_ISOLATED_ENV_VARS:
                 os.environ.pop(key, None)
             os.environ["KEEPER_CONFIG"] = str(override.config_path)
         if override.ksm_record_uid is not None:
-            for key in (
-                "KEEPER_COMMANDER_CONFIG",
-                "KEEPER_CONFIG",
-                "KEEPER_EMAIL",
-                "KEEPER_PASSWORD",
-                "KEEPER_TOTP_SECRET",
-                "KEEPER_SERVER",
-            ):
+            for key in _CONTEXT_ISOLATED_ENV_VARS:
                 os.environ.pop(key, None)
             os.environ["KEEPER_MANIFEST_LOGIN_HELPER"] = "ksm"
             os.environ["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] = override.ksm_record_uid

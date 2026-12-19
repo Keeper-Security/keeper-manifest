@@ -610,17 +610,20 @@ def _verify_sha256sums(
     uncovered_exports = []
     artifacts_snapshot = _ARTIFACTS.get()
     if artifacts_snapshot is not None:
-        export_roots = {
-            (run_dir / dirname).resolve() for dirname in _RECORDS_EXPORT_DIR_NAMES
-        }
+        export_roots = {(run_dir / dirname).resolve() for dirname in _RECORDS_EXPORT_DIR_NAMES}
+        run_root = run_dir.resolve()
         for candidate in artifacts_snapshot.inputs:
             resolved = candidate.resolve()
             if (
                 resolved.suffix == ".json"
                 and resolved.parent in export_roots
-                and (not resolved.is_relative_to(run_dir.resolve()) or resolved not in covered)
+                and (not resolved.is_relative_to(run_root) or resolved not in covered)
             ):
-                uncovered_exports.append(str(resolved.relative_to(run_dir.resolve())))
+                uncovered_exports.append(
+                    str(resolved.relative_to(run_root))
+                    if resolved.is_relative_to(run_root)
+                    else str(resolved)
+                )
     else:
         for dirname in _RECORDS_EXPORT_DIR_NAMES:
             directory = run_dir / dirname

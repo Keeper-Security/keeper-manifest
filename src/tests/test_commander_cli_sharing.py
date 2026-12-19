@@ -151,13 +151,32 @@ def test_move_folder_uses_selector_flags(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_delete_folder_uses_forced_rmdir(monkeypatch: pytest.MonkeyPatch) -> None:
+    from base64 import urlsafe_b64encode
     from types import SimpleNamespace
 
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    acct_bytes = b"owner-account-uid"
+    acct_uid = urlsafe_b64encode(acct_bytes).rstrip(b"=").decode()
     provider, calls = _provider(monkeypatch)
     provider._keeper_params = SimpleNamespace(
-        folder_cache={"FOLDER_UID": SimpleNamespace(uid="FOLDER_UID", subfolders=[])},
+        account_uid_bytes=acct_bytes,
+        root_folder=SimpleNamespace(type="/", uid=None, subfolders=["FOLDER_UID"]),
+        folder_cache={
+            "FOLDER_UID": SimpleNamespace(
+                uid="FOLDER_UID",
+                type="shared_folder",
+                parent_uid=None,
+                subfolders=[],
+            )
+        },
         subfolder_record_cache={"FOLDER_UID": set()},
-        shared_folder_cache={"FOLDER_UID": {"records": []}},
+        shared_folder_cache={"FOLDER_UID": {"shared_folder_uid": "FOLDER_UID", "records": []}},
+    )
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {"FOLDER_UID": acct_uid},
     )
 
     provider._delete_folder(path_or_uid="FOLDER_UID")

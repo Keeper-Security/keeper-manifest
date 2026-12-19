@@ -18,7 +18,9 @@ EXIT_GENERIC = 1
 
 
 def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    return any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F or ch in ("\u0085", "\u2028", "\u2029") for ch in value
+    )
 
 
 @click.command("panic-revoke")

@@ -392,7 +392,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
         f"https://hooks.slack.com/services/{_INLINE_REDACTED}",
     ),
     (
-        re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]+:)([^/\s@?#]+)(@)"),
+        re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*:)([^/\s@?#]+)(@)"),
         lambda match: f"{match.group(1)}{_INLINE_REDACTED}{match.group(3)}",
     ),
     (
@@ -446,7 +446,10 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
         lambda match: (
             match.group(0)
             if (
-                (_extract_assignment_key(match.group(1)) and not _is_secret(_extract_assignment_key(match.group(1))))
+                (
+                    _extract_assignment_key(match.group(1))
+                    and not _is_secret(_extract_assignment_key(match.group(1)))
+                )
                 or _INLINE_REDACTED in match.group(3)
                 or match.group(3).lower() in _NON_SECRET_LITERALS
             )
@@ -508,11 +511,13 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
         REDACTED,
     ),
     (
-        re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b"),
+        re.compile(r"\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}\b"),
         REDACTED,
     ),
     (
-        re.compile(r"(?i)\b((?:Authorization:\s*)?(?:Bearer|Token|Basic)\s+)([A-Za-z0-9._~+/=-]{3,})"),
+        re.compile(
+            r"(?i)\b((?:Authorization:\s*)?(?:Bearer|Token|Basic)\s+)([A-Za-z0-9._~+/=-]{3,})"
+        ),
         _redact_auth,
     ),
     (

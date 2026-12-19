@@ -5,6 +5,7 @@ import json
 import textwrap
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from keeper_manifest.cli.main import main
@@ -353,7 +354,7 @@ def test_apply_context_env_isolates_conflicting_keeper_vars(monkeypatch, tmp_pat
             "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
         ):
             assert cleared not in os.environ
-    assert os.environ["KEEPER_PASSWORD"] == "ambient-pw"
+    assert os.environ["KEEPER_PASSWORD"] == "ambient-pw"  # pragma: allowlist secret
     assert os.environ["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] == "OLD_UID"
 
     with apply_context_env(ContextOverride(ksm_record_uid="NEW_UID")):
@@ -419,3 +420,83 @@ def test_shim_bundle_confines_manifest_output_dir(tmp_path: Path) -> None:
         _bundle_output_dir({"output_dir": "../../etc"}, None, base_dir=tmp_path)
     out = _bundle_output_dir({"output_dir": "evidence"}, None, base_dir=tmp_path)
     assert out == (tmp_path / "evidence").resolve()
+
+
+def test_credential_refs_block_new_sensitive_prefixes_and_untyped_value_ref(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core.credential_refs import (
+        CredentialResolver,
+        EnvRef,
+        _env_var_allowed,
+        _resolve_dict,
+    )
+    from keeper_manifest.core.errors import CapabilityError
+
+    for var in (
+        "ARM_CLIENT_SECRET",
+        "GCP_CREDENTIALS",
+        "SLACK_BOT_TOKEN",
+        "SERVICENOW_TOKEN",
+        "TF_VAR_db_pass",
+        "VAULT_TOKEN",
+        "GITLAB_TOKEN",
+        "DATABASE_URL",
+        "STRIPE_SECRET_KEY",
+    ):
+        assert _env_var_allowed(var) is False, f"{var} should be blocked"
+
+    monkeypatch.setenv("SAFE_TEST_VAL", "hunter2-test")  # pragma: allowlist secret
+    resolver = CredentialResolver()
+    for field_type in ("dropdown", "text", "url", ""):
+        doc = {"type": field_type, "value_env_ref": "SAFE_TEST_VAL"}
+        with pytest.raises(CapabilityError, match="non-secret field type"):
+            _resolve_dict(doc, resolver, "records[0].fields[0]")
+    assert EnvRef("SAFE_TEST_VAL").var_name == "SAFE_TEST_VAL"
+
+
+def test_panic_revoke_rejects_unicode_line_breaks(tmp_path: Path) -> None:
+    yaml_file = tmp_path / "m.yaml"
+    yaml_file.write_text("records:\n  - uid_ref: db-prod\n    title: db-prod\n", encoding="utf-8")
+    for ch in ("\u0085", "\u2028", "\u2029"):
+        res = CliRunner().invoke(
+            main, ["panic-revoke", "db-prod", "--manifest", str(yaml_file), "--reason", f"a{ch}b"]
+        )
+        assert res.exit_code != 0
+
+
+def test_apply_envelope_isolates_ksm_and_session_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from keeper_manifest.cli.apply_envelope import ContextOverride, apply_context_env
+
+    for key in (
+        "KSM_CONFIG",
+        "KSM_CONFIG_BASE64",
+        "KEEPER_MANIFEST_KSM_CONFIG",
+        "KEEPER_MANIFEST_KSM_CONFIG_BASE64",
+        "KEEPER_MANIFEST_KSM_CONFIG_JSON",
+        "KEEPER_SESSION_TOKEN",
+        "KEEPER_BIOMETRIC",
+        "KEEPER_DATA_KEY",
+        "KEEPER_DEVICE_TOKEN",
+        "KEEPER_MANIFEST_PROFILE",
+    ):
+        monkeypatch.setenv(key, "ambient-val")
+
+    with apply_context_env(ContextOverride(ksm_record_uid="REC_UID_1")):
+        for key in (
+            "KSM_CONFIG",
+            "KSM_CONFIG_BASE64",
+            "KEEPER_MANIFEST_KSM_CONFIG",
+            "KEEPER_MANIFEST_KSM_CONFIG_BASE64",
+            "KEEPER_MANIFEST_KSM_CONFIG_JSON",
+            "KEEPER_SESSION_TOKEN",
+            "KEEPER_BIOMETRIC",
+            "KEEPER_DATA_KEY",
+            "KEEPER_DEVICE_TOKEN",
+            "KEEPER_MANIFEST_PROFILE",
+        ):
+            assert key not in os.environ
+    for key in ("KSM_CONFIG", "KEEPER_SESSION_TOKEN", "KEEPER_MANIFEST_PROFILE"):
+        assert os.environ[key] == "ambient-val"

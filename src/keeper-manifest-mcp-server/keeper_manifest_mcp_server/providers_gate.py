@@ -36,21 +36,36 @@ _ALWAYS_STRIP_ENV_EXACT = frozenset(
         "KEEPER_MANIFEST_PROVIDER",
     }
 )
-_LIVE_ONLY_ENV_PREFIXES = (
-    "KEEPER_",
-    "KSM_",
-    "AWS_",
-    "AZURE_",
-    "ARM_",
-    "GOOGLE_",
-    "GCP_",
-    "GH_",
-    "GITHUB_",
-    "OPENAI_",
-    "ANTHROPIC_",
-    "SSH_",
-    "SLACK_",
-    "SERVICENOW_",
+_SAFE_SUBPROCESS_ENV_EXACT = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "TERM",
+        "VIRTUAL_ENV",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "KEEPER_MANIFEST_WORKSPACE_ROOT",
+    }
+)
+_SAFE_SUBPROCESS_ENV_PREFIXES = (
+    "LC_",
+    "PYTHON",
+    "SSL_CERT_",
+    "KEEPER_MANIFEST_MCP_",
 )
 
 
@@ -62,10 +77,14 @@ def _sanitized_subprocess_env() -> dict[str, str]:
         upper = key.upper()
         if upper in _ALWAYS_STRIP_ENV_EXACT:
             continue
-        if not allow_live and any(upper.startswith(prefix) for prefix in _LIVE_ONLY_ENV_PREFIXES):
+        if not allow_live and not (
+            upper in _SAFE_SUBPROCESS_ENV_EXACT
+            or any(upper.startswith(prefix) for prefix in _SAFE_SUBPROCESS_ENV_PREFIXES)
+        ):
             continue
         sanitized[key] = value
     return sanitized
+
 
 _CURRENT_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "keeper_manifest_mcp_cancel_event",

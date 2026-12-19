@@ -412,3 +412,43 @@ def test_delete_folder_rejects_nsf_records_and_uses_resolved_uid(
     handler._run_cmd = lambda args: calls.append(args) or ""
     handler.delete_folder(path_or_uid="glob*name")
     assert calls == [["rmdir", "-f", "REAL_UID"]]
+
+
+def test_delete_folder_shared_folder_fails_closed_when_ownership_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.subfolder import BaseFolderNode, SharedFolderNode
+
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    sf_node = SharedFolderNode()
+    sf_node.uid = "SF_UID_1"
+    sf_node.subfolders = []
+    params = SimpleNamespace(
+        user="op@example.com",
+        account_uid_bytes=b"my-acct-uid",
+        folder_cache={"SF_UID_1": sf_node},
+        shared_folder_cache={"SF_UID_1": {"shared_folder_uid": "SF_UID_1"}},
+        subfolder_record_cache={"SF_UID_1": []},
+        nested_share_folder_records={},
+    )
+    subfolder = SimpleNamespace(
+        get_folder_uids=lambda _params, _path: {"SF_UID_1"},
+        BaseFolderNode=BaseFolderNode,
+    )
+    monkeypatch.setattr(_vault_folders, "keeper_subfolder_module", lambda: subfolder)
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {"SF_UID_1": "other-owner"},
+    )
+    handler = _FakeFolderHandler(params)
+    with pytest.raises(CapabilityError, match="unverified or owned by another account"):
+        handler.delete_folder(path_or_uid="SF_UID_1")
+
+    def _boom(_params: Any) -> dict[str, str]:
+        raise RuntimeError("sync_down unavailable")
+
+    monkeypatch.setattr(_commander_cli_helpers, "_pam_shared_folder_owner_uids", _boom)
+    with pytest.raises(CapabilityError, match="ownership cannot be verified"):
+        handler.delete_folder(path_or_uid="SF_UID_1")
