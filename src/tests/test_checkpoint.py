@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 
 import pytest
@@ -251,7 +252,8 @@ def test_km15_record_outcome_preserves_prior_verified_checkpoint(
     verified = VerifiedOutcome("prior", "K1", "update", {"dry_run": False})
     assert checkpoint.record_outcome(verified) is True
     path = pathlib.Path(manifest + ".keeper-manifest-checkpoint")
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
     assert ApplyCheckpoint.load_or_create(manifest, "km15").is_applied("prior")
     before = path.read_bytes()
     result = ApplyOutcome(
@@ -439,7 +441,8 @@ def _p3a_assert_intent(source, uid_ref=None):
     assert rows, "KM16 journal exists but has no pre-mutation intent"
     if uid_ref is not None:
         assert any(e["uid_ref"] == uid_ref for e in rows)
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
     return data
 
 

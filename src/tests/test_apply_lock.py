@@ -329,7 +329,7 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lock_module.sys, "platform", "linux")
 
     def fake_proc_stat(self: pathlib.Path, *args: object, **kwargs: object) -> str:
-        if str(self) == "/proc/12345/stat":
+        if self.as_posix() == "/proc/12345/stat":
             return "12345 (python) " + " ".join(["S", *[str(i) for i in range(1, 21)]])
         raise OSError("missing")
 
@@ -337,7 +337,7 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert lock_module._process_start_stamp(12345) == "linux-starttime:19"
 
     def bad_proc_stat(self: pathlib.Path, *args: object, **kwargs: object) -> str:
-        if str(self) == "/proc/12345/stat":
+        if self.as_posix() == "/proc/12345/stat":
             return "not a proc stat"
         raise OSError("missing")
 
@@ -522,6 +522,7 @@ def test_lock_waiters_contend_on_single_stable_inode(tmp_path: pathlib.Path) -> 
     assert set(observed_inodes) == {inodes[0]}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows prevents unlinking an open locked file")
 def test_lock_detects_external_replace_after_flock(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

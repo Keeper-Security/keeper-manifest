@@ -236,26 +236,34 @@ def _resolve_intent(uid_ref: str | None, intents: LockIntentMap) -> LockIntent |
 
 
 def _env_flag_grants_bypass(manifest_path: str | None, env: Mapping[str, str]) -> bool:
-    """``KEEPER_MANIFEST_UNLOCK`` is a ``:``-separated allowlist of paths.
+    """``KEEPER_MANIFEST_UNLOCK`` is an ``os.pathsep``-separated allowlist of paths.
 
-    Bypass applies only when the *current* manifest path matches one of the
-    listed paths. Empty / unset env var → never bypass. The intent is to keep
-    break-glass tightly scoped: an operator declaring an emergency for one
-    manifest does not implicitly disarm every other locked manifest.
+    Uses ``:`` on POSIX and ``;`` on Windows so drive-letter paths (e.g.
+    ``C:\\path\\manifest.yaml``) are not split on ``:``. Bypass applies only
+    when the *current* manifest path matches one of the listed paths. Empty /
+    unset env var → never bypass. The intent is to keep break-glass tightly
+    scoped: an operator declaring an emergency for one manifest does not
+    implicitly disarm every other locked manifest.
     """
     raw = env.get("KEEPER_MANIFEST_UNLOCK", "")
     if not raw or not manifest_path:
         return False
-    allowed = {entry.strip() for entry in raw.split(":") if entry.strip()}
+    allowed = {entry.strip() for entry in raw.split(os.pathsep) if entry.strip()}
     if not allowed:
         return False
     if manifest_path in allowed:
         return True
     try:
-        normalized = os.path.normpath(manifest_path)
+        normalized = os.path.normcase(os.path.normpath(manifest_path))
     except (TypeError, ValueError):
         return False
-    return normalized in allowed
+    for entry in allowed:
+        try:
+            if normalized == os.path.normcase(os.path.normpath(entry)):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def check_plan_against_locks(
