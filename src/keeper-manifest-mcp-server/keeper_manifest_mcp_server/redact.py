@@ -121,6 +121,60 @@ def redacted_json(value: Any) -> str:
     return json.dumps(redact(value), indent=2, sort_keys=True)
 
 
+def extract_manifest_secrets(path: Any) -> tuple[str, ...]:
+    """Best-effort extraction of structured secret strings from a manifest file."""
+    from pathlib import Path
+
+    from keeper_manifest.core.redact import extract_structured_secrets
+    from keeper_manifest.core.resource_limits import yaml_loads_limited
+
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+        doc = yaml_loads_limited(
+            raw,
+            max_bytes=4 * 1024 * 1024,
+            max_depth=64,
+            label="MCP manifest",
+            byte_limit_name="MCP_MANIFEST_MAX_BYTES",
+            depth_limit_name="MCP_MANIFEST_MAX_DEPTH",
+        )
+    except Exception:
+        return ()
+    return tuple(sorted(extract_structured_secrets(doc)))
+
+
+def scrub_text_with_secrets(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
+    """Scrub diagnostic text using both regex redaction and known manifest secrets."""
+    from keeper_manifest.core.redact import scrub_diagnostic_context
+
+    if not extra_secrets:
+        return redact_text(text)
+    scrubbed = scrub_diagnostic_context(text, extra_secrets=extra_secrets)
+    return _to_mcp_redaction(str(scrubbed))
+
+
+def _replace_core_sentinel(value: Any) -> Any:
+    if isinstance(value, str):
+        return _to_mcp_redaction(value)
+    if isinstance(value, dict):
+        return {k: _replace_core_sentinel(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_replace_core_sentinel(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_replace_core_sentinel(item) for item in value)
+    return value
+
+
+def scrub_value_with_secrets(value: Any, extra_secrets: tuple[str, ...] = ()) -> Any:
+    """Scrub structured values using MCP redaction plus known manifest secrets."""
+    from keeper_manifest.core.redact import scrub_diagnostic_context
+
+    redacted = redact(value)
+    if not extra_secrets:
+        return redacted
+    return _replace_core_sentinel(scrub_diagnostic_context(redacted, extra_secrets=extra_secrets))
+
+
 def redacted_yaml(value: Any) -> str:
     """Dump a redacted YAML document."""
     import yaml

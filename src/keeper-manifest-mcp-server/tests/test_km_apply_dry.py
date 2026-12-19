@@ -153,3 +153,54 @@ def test_km_apply_dry_allows_live_provider_with_opt_in(monkeypatch, tmp_path):
     provider_index = captured["cmd"].index("--provider") + 1
     assert captured["cmd"][provider_index] == "commander"
     assert result["provider"] == "commander"
+
+
+def test_mcp_sanitizes_subprocess_env_and_scrubs_manifest_secrets(monkeypatch, tmp_path):
+    from keeper_manifest_mcp_server.providers_gate import _sanitized_subprocess_env
+
+    km_validate = importlib.import_module("keeper_manifest_mcp_server.tools.km_validate")
+
+    canary = "km-mcp-canary-secret-42"  # pragma: allowlist secret
+    manifest = tmp_path / "secret.yaml"
+    manifest.write_text(
+        f"schema: keeper-vault.v1\nrecords:\n  - uid_ref: db\n    type: login\n    title: DB\n    password: {canary}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_SECRET", "mcp-secret")
+    monkeypatch.setenv("KEEPER_MANIFEST_UNLOCK", "/tmp/unlock")
+    monkeypatch.setenv("KEEPER_MANIFEST_PROVIDER", "commander")
+    monkeypatch.setenv("KEEPER_PASSWORD", "keeper-pw")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")
+    monkeypatch.delenv("KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS", raising=False)
+
+    env = _sanitized_subprocess_env()
+    for blocked in (
+        "KEEPER_MANIFEST_MCP_SECRET",
+        "KEEPER_MANIFEST_UNLOCK",
+        "KEEPER_MANIFEST_PROVIDER",
+        "KEEPER_PASSWORD",
+        "AWS_SECRET_ACCESS_KEY",
+    ):
+        assert blocked not in env
+
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env")
+        return SimpleNamespace(returncode=1, stdout=f"echoed {canary}", stderr=f"err {canary}")
+
+    monkeypatch.setattr(km_validate.subprocess, "run", fake_run)
+    res = km_validate.km_validate(str(manifest))
+    assert "--provider" in captured["cmd"] and "mock" in captured["cmd"]
+    assert isinstance(captured["env"], dict) and "KEEPER_PASSWORD" not in captured["env"]
+    assert canary not in res["stdout"]
+    assert canary not in res["stderr"]
+
+    apply_mod = importlib.import_module("keeper_manifest_mcp_server.tools.km_apply_dry")
+    monkeypatch.setattr(apply_mod.subprocess, "run", fake_run)
+    apply_res = apply_mod.km_apply_dry(str(manifest), provider="mock")
+    assert "--json" in captured["cmd"]
+    assert canary not in apply_res["proposed_changes"]
+    assert canary not in apply_res["stderr"]

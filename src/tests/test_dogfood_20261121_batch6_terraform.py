@@ -409,3 +409,31 @@ def test_tf12_examples_and_interop_docs_reference_real_provider_types() -> None:
     assert "commander_managed_company" in interop
     assert "ephemeral" in interop
     assert "terraform import" in interop
+
+
+def test_terraform_provider_offline_plan_skips_subprocess_even_when_initialized(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from keeper_manifest.core.models_terraform import TerraformIntegrationManifestV1
+    from keeper_manifest.providers.terraform_provider import TerraformProvider
+
+    (tmp_path / ".terraform").mkdir()
+    manifest = TerraformIntegrationManifestV1.model_validate(
+        {
+            "schema": "keeper-terraform.v1",
+            "resource_mappings": [
+                {
+                    "keeper_manifest_family": "keeper-vault.v1",
+                    "tf_resource_type": "secretsmanager_login",
+                    "direction": "keeper_manifest_source",
+                }
+            ],
+        }
+    )
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("terraform subprocess must not run when offline=True")
+
+    monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", boom)
+    plan = TerraformProvider(workdir=tmp_path).plan(manifest, offline=True)
+    assert plan.creates

@@ -29,6 +29,43 @@ _DEFAULT_MAX_CONCURRENT_SUBPROCESSES = 4
 _DEFAULT_CONCURRENCY_WAIT_SECONDS = 60.0
 _STREAM_CHUNK_BYTES = 65_536
 _STDLIB_SUBPROCESS_RUN = subprocess.run
+_ALWAYS_STRIP_ENV_EXACT = frozenset(
+    {
+        "KEEPER_MANIFEST_MCP_SECRET",
+        "KEEPER_MANIFEST_UNLOCK",
+        "KEEPER_MANIFEST_PROVIDER",
+    }
+)
+_LIVE_ONLY_ENV_PREFIXES = (
+    "KEEPER_",
+    "KSM_",
+    "AWS_",
+    "AZURE_",
+    "ARM_",
+    "GOOGLE_",
+    "GCP_",
+    "GH_",
+    "GITHUB_",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "SSH_",
+    "SLACK_",
+    "SERVICENOW_",
+)
+
+
+def _sanitized_subprocess_env() -> dict[str, str]:
+    """Return a minimal sanitized environment for MCP child CLI processes."""
+    allow_live = os.environ.get(_LIVE_PROVIDER_OPT_IN, "") in _LIVE_PROVIDER_TRUE_VALUES
+    sanitized: dict[str, str] = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper in _ALWAYS_STRIP_ENV_EXACT:
+            continue
+        if not allow_live and any(upper.startswith(prefix) for prefix in _LIVE_ONLY_ENV_PREFIXES):
+            continue
+        sanitized[key] = value
+    return sanitized
 
 _CURRENT_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "keeper_manifest_mcp_cancel_event",
@@ -200,6 +237,7 @@ def run_cli_bounded(
                     stdout=stdout_file,
                     stderr=stderr_file,
                     stdin=subprocess.DEVNULL,
+                    env=_sanitized_subprocess_env(),
                     timeout=eff_timeout,
                     check=False,
                 )
@@ -235,6 +273,7 @@ def run_cli_bounded(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=_sanitized_subprocess_env(),
                 start_new_session=True,
             )
             try:
