@@ -658,7 +658,7 @@ print(json.dumps({
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     payload = json.loads(proc.stdout.strip())
     assert payload == {
-        "version_tuple": [18, 1, 12],
+        "version_tuple": [18, 2, 0],
         "sdk_installed": True,
         "pam_cnapp": True,
         "proto_ok": True,
