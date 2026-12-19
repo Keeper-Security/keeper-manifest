@@ -1037,9 +1037,15 @@ class _PamCoreGatewayMixin:
     def validate_pam_discovery_folders(self, folder_uids: list[str]) -> tuple[Any, frozenset[str]]:
         """Read-only native preflight of every selected folder and descendant."""
         try:
-            params = self._get_keeper_params()
             api = getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)()
-            api.sync_down(params)
+            refresh = getattr(self, "_with_keeper_session_refresh", None)
+
+            def _sync_fresh_params() -> Any:
+                fresh = self._get_keeper_params()
+                api.sync_down(fresh)
+                return fresh
+
+            params = refresh(_sync_fresh_params) if callable(refresh) else _sync_fresh_params()
         except Exception as exc:
             raise CapabilityError(
                 reason="PAM discovery native folder authority unavailable"

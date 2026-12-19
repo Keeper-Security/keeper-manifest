@@ -708,6 +708,43 @@ def test_plan_diff_discovery_validates_manifest_folder_uids_before_reading(monke
     provider._run_cmd.assert_not_called()
 
 
+def test_validate_pam_discovery_folders_refreshes_on_expired_session(monkeypatch) -> None:
+    provider, params = _discovery_provider(monkeypatch)
+    stale_params = SimpleNamespace(folder_cache={})
+    sync_calls: list[object] = []
+    invalidated: list[str] = []
+
+    def fake_sync(p):
+        sync_calls.append(p)
+        if p is stale_params:
+            raise RuntimeError("session_token_expired")
+
+    state = {"params": stale_params}
+
+    def get_params():
+        return state["params"]
+
+    def with_refresh(fn):
+        try:
+            return fn()
+        except RuntimeError:
+            invalidated.append("refreshed")
+            state["params"] = params
+            return fn()
+
+    provider._get_keeper_params = get_params
+    provider._with_keeper_session_refresh = with_refresh
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.pam_core.keeper_api_module",
+        lambda: SimpleNamespace(sync_down=fake_sync),
+    )
+    resolved_params, seen = provider._pam_core_handler().validate_pam_discovery_folders(["res"])
+    assert resolved_params is params
+    assert "res" in seen
+    assert invalidated == ["refreshed"]
+    assert sync_calls == [stale_params, params]
+
+
 @pytest.mark.parametrize("level", ["root", "project", "res", "usr"])
 @pytest.mark.parametrize("cached", [False, True])
 def test_plan_diff_discovery_refuses_ambiguous_native_scaffold_without_creating(
