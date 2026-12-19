@@ -1570,3 +1570,130 @@ def test_pilot_project_batch_verifies_pam_configuration_before_consumers(
 
     assert observed_order == ["pam_configuration", "pamMachine"]
     assert seen_cfg_in_registry == ["CFG_UID_00000000000001"]
+
+
+def test_apply_pam_import_or_extend_restores_pinned_folder_uid_for_identity_check(
+    tmp_path, monkeypatch
+) -> None:
+    """Scaffold folder selection must not mutate provider._folder_uid across _assert_identity."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from keeper_manifest.core.apply_state import DurableContextIdentity
+    from keeper_manifest.core.checkpoint import ApplyRunSession, RunJournal
+    from keeper_manifest.providers._commander_handlers._pam_core_apply import _PamCoreApplyMixin
+
+    state = {"_folder_uid": "PINNED_INITIAL_FOLDER"}
+    handler = _PamCoreApplyMixin()
+    handler._get_provider_attr = lambda name: state.get(name)
+    handler._set_folder_uid = lambda uid: state.__setitem__("_folder_uid", uid)
+    handler._set_last_resolved_folder_uid = Mock()
+    handler._set_resolved_resources_folder_uid = Mock()
+    handler._set_last_resolved_users_folder_uid = Mock()
+    handler._get_last_resolved_folder_uid = lambda: "SCAFFOLD_RES_UID"
+    handler._get_last_resolved_users_folder_uid = lambda: "SCAFFOLD_USR_UID"
+    handler._get_manifest_source = lambda: {
+        "pam_configurations": [{"mode": "reference_existing", "keeper_uid": "cfg"}]
+    }
+    handler._to_pam_import_json = lambda _src: {}
+    handler._all_gateways_reference_existing = lambda: False
+    handler._rotation_apply_is_enabled = lambda: False
+    handler._resolve_pam_config_by_keeper_uid = lambda _uid: {
+        "config_name": "cfg",
+        "existing_resources_folder_uid": "SCAFFOLD_RES_UID",
+        "existing_users_folder_uid": "SCAFFOLD_USR_UID",
+    }
+    handler._pam_apply_manifest_shared_folder_permissions = Mock()
+    handler._utc_timestamp = lambda: "2026-12-19T00:00:00Z"
+    params = SimpleNamespace(
+        account_uid_bytes=b"owner",
+        user="owner@example.test",
+        folder_cache={
+            "SCAFFOLD_RES_UID": SimpleNamespace(
+                uid="SCAFFOLD_RES_UID", type="shared_folder", parent_uid="", subfolders=[]
+            ),
+            "SCAFFOLD_USR_UID": SimpleNamespace(
+                uid="SCAFFOLD_USR_UID", type="shared_folder", parent_uid="", subfolders=[]
+            ),
+        },
+        shared_folder_cache={
+            "SCAFFOLD_RES_UID": {
+                "shared_folder_uid": "SCAFFOLD_RES_UID",
+                "owner_account_uid": "b3duZXI",
+                "users": [],
+                "teams": [],
+            },
+            "SCAFFOLD_USR_UID": {
+                "shared_folder_uid": "SCAFFOLD_USR_UID",
+                "owner_account_uid": "b3duZXI",
+                "users": [],
+                "teams": [],
+            },
+        },
+    )
+    handler._get_keeper_params = lambda: params
+    handler._get_cached_keeper_params = lambda: params
+    handler._apply_rotation_settings = lambda *_a: []
+    handler._apply_rotation_scripts = lambda *_a: []
+    handler._apply_resource_attachments = lambda *_a: []
+    handler._apply_pam_user_saas_plugins = lambda *_a: []
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.pam_core.keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers._pam_core_apply._pam_shared_folder_owner_uids",
+        lambda _p, _a=None: {"SCAFFOLD_RES_UID": "b3duZXI", "SCAFFOLD_USR_UID": "b3duZXI"},
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.pam_core.tempfile.mkdtemp",
+        lambda **kw: str(tmp_path),
+    )
+    seen_during_cmd: list[str] = []
+    handler._run_cmd = lambda _cmd: seen_during_cmd.append(state["_folder_uid"]) or "ok"
+
+    def _resolve_identity():
+        return DurableContextIdentity(
+            provider="commander",
+            principal="b3duZXI",
+            tenant_id="1",
+            folder_uid=state["_folder_uid"],
+            account_binding_verified=True,
+        )
+
+    import hashlib
+
+    source = tmp_path / "m.yaml"
+    source.write_text("schema: pam-environment.v1\n", encoding="utf-8")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    journal = RunJournal.open(source, digest)
+    session = ApplyRunSession(
+        journal,
+        None,
+        source,
+        digest,
+        _resolve_identity(),
+        "keeper-pam:resources",
+        _identity_resolver=_resolve_identity,
+    )
+
+    def _discover_after():
+        session._assert_identity()
+        return []
+
+    handler._discover = _discover_after
+    change = Change(ChangeKind.CREATE, "machine", "pam_machine", "Machine")
+    handler._apply_pam_import_or_extend(
+        Plan("Project", [change], ["machine"]),
+        [change],
+        dry_run=False,
+        checkpoint=None,
+        outcomes=[],
+    )
+    assert seen_during_cmd == ["SCAFFOLD_RES_UID"]
+    assert state["_folder_uid"] == "PINNED_INITIAL_FOLDER"
+
+    # Strictness preserved: unexpected folder_uid drift still raises.
+    state["_folder_uid"] = "HIJACKED_FOLDER"
+    with pytest.raises(CapabilityError, match="account/context identity changed"):
+        session._assert_identity()

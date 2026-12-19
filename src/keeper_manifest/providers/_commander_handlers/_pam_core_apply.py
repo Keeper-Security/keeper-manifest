@@ -420,6 +420,12 @@ class _PamCoreApplyMixin:
             if has_pam_configuration_create
             else None
         )
+        had_prev_folder_uid = False
+        prev_folder_uid: Any = None
+        get_attr = getattr(self, "_get_provider_attr", None)
+        if callable(get_attr):
+            prev_folder_uid = get_attr("_folder_uid")
+            had_prev_folder_uid = True
         secure_dir = _runtime_pam_core().tempfile.mkdtemp(prefix=".km-pam-")
         with _runtime_pam_core().tempfile.NamedTemporaryFile(
             mode="w", suffix=".json", delete=False, dir=secure_dir
@@ -847,6 +853,8 @@ class _PamCoreApplyMixin:
                     )
                 )
         finally:
+            if had_prev_folder_uid and callable(getattr(self, "_set_folder_uid", None)):
+                self._set_folder_uid(prev_folder_uid)
             temp_path.unlink(missing_ok=True)
             shutil.rmtree(secure_dir, ignore_errors=True)
 
