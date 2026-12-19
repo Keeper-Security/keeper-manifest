@@ -963,6 +963,36 @@ def test_vault_add_login_record_generate_true_requests_commander_password(
     assert record["fields"] == []
 
 
+def test_vault_add_login_record_field_level_generate_sets_kwarg_and_strips_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Field-level ``generate: true`` triggers Commander ``generate=True`` without leaking metadata."""
+    provider = _provider(monkeypatch)
+    params = _Params()
+    seen: list[dict[str, Any]] = []
+
+    def execute(params_arg: object, kwargs: dict[str, Any]) -> object:
+        seen.append(kwargs)
+        return "UID_FIELD_GEN"
+
+    _install_record_add(monkeypatch, execute=execute)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
+
+    provider._vault_add_login_record(
+        {
+            "type": "login",
+            "title": "FieldGen",
+            "fields": [{"type": "password", "label": "Password", "generate": True}],
+        }
+    )
+
+    record = json.loads(seen[0]["data"])
+    assert seen[0].get("generate") is True
+    assert "$GEN" not in seen[0]["data"]
+    assert "generate" not in record["fields"][0]
+
+
 def test_vault_add_login_record_generate_keeps_explicit_password(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

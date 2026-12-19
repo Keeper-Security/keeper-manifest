@@ -1079,7 +1079,9 @@ class _PamCoreGatewayMixin:
             else {}
         )
         for uid in seen:
-            _assert_pam_discovery_folder(params, uid, owner_uids=owner_uids)
+            _assert_pam_discovery_folder(
+                params, uid, owner_uids=owner_uids, allow_shared_members=True
+            )
         for uid in dict.fromkeys(folder_uids):
             kind = folders[uid].type
             LOGGER.info(

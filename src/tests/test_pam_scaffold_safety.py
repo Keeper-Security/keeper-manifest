@@ -466,6 +466,7 @@ def test_explicit_folder_uids_do_not_bypass_apply_ownership_checks(monkeypatch, 
     handler._all_gateways_reference_existing = lambda: False
     handler._get_keeper_params = lambda: params
     handler._resolve_pam_config_by_keeper_uid = lambda uid: {
+        "config_name": "cfg",
         "existing_resources_folder_uid": "res",
         "existing_users_folder_uid": (
             "res" if unsafe == "same_uid" else "" if unsafe == "partial" else "usr"
@@ -478,6 +479,27 @@ def test_explicit_folder_uids_do_not_bypass_apply_ownership_checks(monkeypatch, 
         lambda **kw: str(tmp_path),
     )
     change = Change(ChangeKind.CREATE, "machine", "pam_machine", "Machine")
+    if unsafe == "shared":
+        # Explicitly UID-pinned, server-owner-verified PAM folders allow shared members.
+        handler._set_last_resolved_folder_uid = Mock()
+        handler._set_resolved_resources_folder_uid = Mock()
+        handler._set_last_resolved_users_folder_uid = Mock()
+        handler._get_last_resolved_folder_uid = lambda: "res"
+        handler._get_last_resolved_users_folder_uid = lambda: "usr"
+        handler._run_cmd = Mock(return_value="ok")
+        handler._discover = Mock(side_effect=CapabilityError(reason="post-apply stop"))
+        handler._pam_apply_manifest_shared_folder_permissions = Mock()
+        with pytest.raises(CapabilityError, match="post-apply stop"):
+            handler._apply_pam_import_or_extend(
+                Plan("Project", [change], ["machine"]),
+                [change],
+                dry_run=False,
+                checkpoint=None,
+                outcomes=[],
+            )
+        handler._set_folder_uid.assert_called_once_with("res")
+        handler._run_cmd.assert_called_once()
+        return
     with pytest.raises((OwnershipError, CapabilityError)):
         handler._apply_pam_import_or_extend(
             Plan("Project", [change], ["machine"]),
@@ -650,6 +672,9 @@ def test_plan_diff_folder_selection_revalidates_cached_and_reference_uids(
             "existing_resources_folder_uid": "res",
             "existing_users_folder_uid": "usr",
         }
+    if unsafe == "shared":
+        assert provider._maybe_resolve_project_resources_folder("Project") == "res"
+        return
     with pytest.raises((OwnershipError, CapabilityError)):
         provider._maybe_resolve_project_resources_folder("Project")
     assert provider._folder_uid is None
@@ -673,6 +698,11 @@ def test_plan_diff_discovery_validates_manifest_folder_uids_before_reading(monke
     else:
         del params.shared_folder_cache["extra"]
     provider._manifest_source["shared_folders"] = {"resources": {"keeper_uid": "extra"}}
+    if unsafe == "shared":
+        params.server_owner_uids["extra"] = "b3duZXI"
+        provider.discover()
+        provider._run_cmd.assert_called()
+        return
     with pytest.raises((OwnershipError, CapabilityError)):
         provider.discover()
     provider._run_cmd.assert_not_called()

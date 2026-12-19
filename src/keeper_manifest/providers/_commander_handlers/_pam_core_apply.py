@@ -503,7 +503,10 @@ class _PamCoreApplyMixin:
                             owner_uids = _pam_shared_folder_owner_uids(params, api)
                             for uid in (existing_res_uid, existing_usr_uid):
                                 _assert_pam_scaffold_shared_folder(
-                                    params, uid, owner_uids=owner_uids
+                                    params,
+                                    uid,
+                                    owner_uids=owner_uids,
+                                    allow_shared_members=True,
                                 )
                             for uid in (existing_res_uid, existing_usr_uid):
                                 LOGGER.info(

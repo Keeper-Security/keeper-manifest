@@ -530,9 +530,13 @@ def _pam_shared_folder_owner_uids(params: Any, api: Any = None) -> dict[str, str
 
 
 def _assert_pam_scaffold_shared_folder(
-    params: Any, uid: str, *, owner_uids: Mapping[str, str] | None = None
+    params: Any,
+    uid: str,
+    *,
+    owner_uids: Mapping[str, str] | None = None,
+    allow_shared_members: bool = False,
 ) -> None:
-    """Require an owned, non-user/team-shared classic shared folder.
+    """Require an owned classic shared folder (optionally permitting shared members).
 
     Manage permission is not ownership. Listing flags do not carry owner or
     membership authority. Cached owner UID AND username may be synthesized;
@@ -566,13 +570,8 @@ def _assert_pam_scaffold_shared_folder(
     owner_name = str(cached.get("owner_username") or "").casefold()
     # sync_down omits these keys for zero grants (and removes them on CLEAR).
     users, teams = cached.get("users", []), cached.get("teams", [])
-    if (
-        not owned
-        or (owner_uid and owner_uid != account_uid)
-        or (owner_name and owner_name != username)
-        or not isinstance(users, list)
-        or not isinstance(teams, list)
-        or teams
+    has_disallowed_sharing = not allow_shared_members and (
+        bool(teams)
         or any(
             not isinstance(user, Mapping)
             or not username
@@ -580,6 +579,14 @@ def _assert_pam_scaffold_shared_folder(
             or (user.get("account_uid") and user["account_uid"] != account_uid)
             for user in users
         )
+    )
+    if (
+        not owned
+        or (owner_uid and owner_uid != account_uid)
+        or (owner_name and owner_name != username)
+        or not isinstance(users, list)
+        or not isinstance(teams, list)
+        or has_disallowed_sharing
     ):
         raise OwnershipError(
             reason="PAM scaffold folder is foreign, shared, or ownership is unproven"
@@ -604,7 +611,11 @@ def _assert_pam_scaffold_shared_folder(
 
 
 def _assert_pam_discovery_folder(
-    params: Any, uid: str, *, owner_uids: Mapping[str, str] | None = None
+    params: Any,
+    uid: str,
+    *,
+    owner_uids: Mapping[str, str] | None = None,
+    allow_shared_members: bool = False,
 ) -> None:
     """Prove a read scope and its ancestry, including cached path ambiguity."""
     folders = getattr(params, "folder_cache", None)
@@ -626,12 +637,22 @@ def _assert_pam_discovery_folder(
             raise CapabilityError(reason="PAM discovery folder identity or ancestry unavailable")
         seen.add(uid)
         if kind == "shared_folder":
-            _assert_pam_scaffold_shared_folder(params, uid, owner_uids=owner_uids)
+            _assert_pam_scaffold_shared_folder(
+                params,
+                uid,
+                owner_uids=owner_uids,
+                allow_shared_members=allow_shared_members,
+            )
         shared_uid = getattr(node, "shared_folder_uid", None)
         if kind == "shared_folder_folder":
             if not isinstance(shared_uid, str) or not shared_uid:
                 raise CapabilityError(reason="PAM discovery shared-folder root unavailable")
-            _assert_pam_scaffold_shared_folder(params, shared_uid, owner_uids=owner_uids)
+            _assert_pam_scaffold_shared_folder(
+                params,
+                shared_uid,
+                owner_uids=owner_uids,
+                allow_shared_members=allow_shared_members,
+            )
         raw_parent = getattr(node, "parent_uid", unknown_parent)
         if raw_parent is not None and not isinstance(raw_parent, str):
             raise CapabilityError(reason="PAM discovery parent identity unavailable")

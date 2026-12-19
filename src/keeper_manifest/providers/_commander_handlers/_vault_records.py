@@ -56,6 +56,29 @@ def _has_explicit_password(fields: list[Any]) -> bool:
     return False
 
 
+def _has_field_generate(fields: list[Any]) -> bool:
+    """True when any password field requests field-level ``generate: true``."""
+    for field in fields:
+        if (
+            isinstance(field, Mapping)
+            and str(field.get("type") or "").strip().casefold() == "password"
+            and bool(field.get("generate"))
+        ):
+            return True
+    return False
+
+
+def _strip_field_generate(fields: list[Any]) -> list[Any]:
+    """Return a copy of *fields* without manifest-only ``generate`` metadata keys."""
+    cleaned: list[Any] = []
+    for field in fields:
+        if isinstance(field, Mapping) and "generate" in field:
+            cleaned.append({k: v for k, v in field.items() if k != "generate"})
+        else:
+            cleaned.append(field)
+    return cleaned
+
+
 _INSTALL_COMMANDER_NEXT_ACTION = (
     "install Commander Python package in the same interpreter as the SDK"
 )
@@ -393,11 +416,13 @@ class _VaultRecordsMixin:
             ) from exc
 
         fields = list(after.get("fields") or [])
-        should_generate = bool(after.get("generate")) and not _has_explicit_password(fields)
+        should_generate = (
+            bool(after.get("generate")) or _has_field_generate(fields)
+        ) and not _has_explicit_password(fields)
         record_data: dict[str, Any] = {
             "type": commander_vault_record_type(after.get("type") or "login"),
             "title": str(after.get("title") or ""),
-            "fields": fields,
+            "fields": _strip_field_generate(fields),
             "custom": list(after.get("custom") or []),
         }
         notes = after.get("notes")

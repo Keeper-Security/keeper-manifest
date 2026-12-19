@@ -126,6 +126,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `name` when resolving managed companies, and clear `mc_params_dict`,
   `current_mc_id`, and PAM config row caches on session invalidation and
   failed-switch retry.
+- Trigger Commander `RecordAddCommand(generate=True)` for field-level
+  `fields[].generate: true` (stripping the manifest-only key from serialized
+  data), and allow shared users/teams on explicitly UID-pinned,
+  server-owner-verified PAM shared folders while keeping name-based scaffold
+  checks strict.
 
 ## [0.4.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.1...keeper-manifest-v0.4.2) (2026-11-24)
 
