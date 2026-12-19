@@ -11,11 +11,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from keepercommander.params import RecordOwner
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.enterprise.enterprise_diff import compute_enterprise_diff
 from keeper_manifest.core.domains.enterprise.models_enterprise import load_enterprise_manifest
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.enterprise import (
     _apply_enterprise_ownership_markers,
@@ -293,6 +295,7 @@ def test_py11_enterprise_ownership_sidecar_enables_allow_delete(
             "teams": [{"team_uid": "TEAM_7001", "name": "Platform"}],
         },
         record_cache={},
+        record_owner_cache={},
     )
 
     class _TypedRecord:
@@ -310,6 +313,8 @@ def test_py11_enterprise_ownership_sidecar_enables_allow_delete(
     api_mod.sync_down = lambda _p: None  # type: ignore[attr-defined]
 
     def fake_add(p: Any, rec: Any) -> None:
+        rec.record_uid = "ENT_SIDECAR_UID"
+        p.record_owner_cache[rec.record_uid] = RecordOwner(True, "self-account")
         p.record_cache["ENT_SIDECAR_UID"] = {
             "data_unencrypted": json.dumps({"title": rec.title, "notes": rec.notes})
         }
@@ -359,7 +364,11 @@ def test_py11_enterprise_ownership_sidecar_enables_allow_delete(
     handler._sync_enterprise_ownership_sidecar(
         Plan("dogfood-ent", changes, [c.uid_ref for c in changes]),
         ctx,
-        [],
+        [
+            ApplyOutcome("node.eng", "5001", "create"),
+            ApplyOutcome("role.dev", "6001", "create"),
+            ApplyOutcome("team.platform", "TEAM_7001", "create"),
+        ],
     )
 
     loaded = _load_enterprise_ownership_index(params, "dogfood-ent")

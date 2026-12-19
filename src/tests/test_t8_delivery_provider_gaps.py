@@ -80,7 +80,14 @@ def test_vault_sharing_plan_orders_rows_groups_live_records_and_sets_delete_flag
             keeper_uid="FOLDER_UID",
             title="/Root",
             resource_type="sharing_folder",
-            payload={"uid_ref": "folder.root", "path": "/Root", "color": "red"},
+            # This row represents provider discovery of a natively owned
+            # personal folder; its marker alone does not establish ownership.
+            payload={
+                "uid_ref": "folder.root",
+                "path": "/Root",
+                "color": "red",
+                "_native_owner_verified": True,
+            },
             marker=marker,
         ),
         LiveRecord(
@@ -258,8 +265,8 @@ def test_terraform_plan_apply_dry_run_and_change_parser(
     monkeypatch.setattr("keeper_manifest.providers.terraform_provider.subprocess.run", fake_run)
     outcomes = provider.apply(plan, dry_run=True)
 
-    assert calls == [["terraform", "plan"]]
-    assert (tmp_path / GENERATED_TF).exists()
+    assert calls == []
+    assert not (tmp_path / GENERATED_TF).exists()
     assert outcomes == [
         ApplyOutcome(
             uid_ref="keeper-vault.v1:keeper_record",

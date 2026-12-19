@@ -80,7 +80,12 @@ def _team_update_execute_kwargs(
     team_name: str,
     payload_after: dict[str, Any],
 ) -> dict[str, Any]:
-    team_id = str(change.keeper_uid or (change.before or {}).get("name") or team_name)
+    team_id = str(change.keeper_uid or "").strip()
+    if not team_id:
+        raise CapabilityError(
+            reason="enterprise team update requires a planned native UID",
+            uid_ref=change.uid_ref,
+        )
     upd_kwargs: dict[str, Any] = {"team": [team_id], "force": True}
     new_name = payload_after.get("name")
     if new_name and new_name != (change.before or {}).get("name"):
@@ -91,6 +96,43 @@ def _team_update_execute_kwargs(
     if "node_uid_ref" in payload_after:
         upd_kwargs["node"] = _strip_node_ref(str(payload_after["node_uid_ref"]))
     return upd_kwargs
+
+
+def _verify_enterprise_team_target(enterprise: Any, team_uid: str, *, uid_ref: str | None) -> None:
+    """Preflight Commander's shared UID/name lookup against a fresh native snapshot."""
+    if not team_uid or not isinstance(enterprise, Mapping):
+        raise CapabilityError(
+            reason="enterprise team mutation requires an exact native UID and readback",
+            uid_ref=uid_ref,
+        )
+    active = enterprise.get("teams")
+    queued = enterprise.get("queued_teams", [])
+    if (
+        not isinstance(active, list)
+        or not isinstance(queued, list)
+        or any(not isinstance(row, Mapping) for row in [*active, *queued])
+    ):
+        raise CapabilityError(
+            reason="enterprise team native UID readback is unavailable",
+            uid_ref=uid_ref,
+        )
+    rows = [*active, *queued]
+    if sum(str(row.get("team_uid") or "") == team_uid for row in rows) != 1:
+        raise CapabilityError(
+            reason="enterprise team native UID is missing or ambiguous",
+            uid_ref=uid_ref,
+        )
+    # Pinned Commander adds both UID and lowercased name to one lookup. A
+    # second team's name can shadow even an exact UID, depending on row order.
+    if any(
+        str(row.get("team_uid") or "") != team_uid
+        and str(row.get("name") or "").casefold() == team_uid.casefold()
+        for row in rows
+    ):
+        raise CapabilityError(
+            reason="enterprise team native UID is ambiguous with another team name",
+            uid_ref=uid_ref,
+        )
 
 
 def _raise_if_scim_role_legacy_enforcement_flags(

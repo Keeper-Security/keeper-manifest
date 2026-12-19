@@ -10,12 +10,14 @@ Tests verify that apply_ksm_plan:
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 from collections.abc import Callable
 from typing import Any
 
 import pytest
+from keepercommander.params import RecordOwner
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
@@ -24,6 +26,8 @@ from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers import commander_cli
 from keeper_manifest.providers._commander_mixins.ksm import _KsmMixin
 
+APP_UID = "AAAAAAAAAAAAAAAAAAAAAA"
+
 
 class _FakeMcParams:
     """MC-scoped params stand-in."""
@@ -31,12 +35,20 @@ class _FakeMcParams:
     sync_calls: int = 0
     enterprise: dict = {}
 
+    def __init__(self) -> None:
+        self.record_cache: dict[str, dict[str, Any]] = {}
+        self.record_owner_cache: dict[str, RecordOwner] = {}
+
 
 class _FakeMspParams:
     """MSP-parent params stand-in."""
 
     sync_calls: int = 0
     enterprise: dict = {}
+
+    def __init__(self) -> None:
+        self.record_cache: dict[str, dict[str, Any]] = {}
+        self.record_owner_cache: dict[str, RecordOwner] = {}
 
 
 class _Provider(_KsmMixin):
@@ -75,7 +87,7 @@ class _Provider(_KsmMixin):
         return None
 
 
-def _make_ksm_command(fake_app_uid: str = "APP-UID-123") -> type:
+def _make_ksm_command(fake_app_uid: str = APP_UID) -> type:
     """Create a fake KSMCommand class that records add_new_v5_app calls."""
 
     class FakeKsmCommand:
@@ -91,9 +103,23 @@ def _make_ksm_command(fake_app_uid: str = "APP-UID-123") -> type:
             cls.add_calls = []
 
         @classmethod
-        def add_new_v5_app(cls, params: Any, name: str) -> dict[str, Any]:
+        def add_new_v5_app(
+            cls, params: Any, name: str, *, format_type: str = "table"
+        ) -> dict[str, Any]:
+            assert format_type == "json"
             cls.add_calls.append({"params_id": id(params), "name": name})
+            params.record_cache[fake_app_uid] = {
+                "record_uid": fake_app_uid,
+                "version": 5,
+                "data_unencrypted": json.dumps({"type": "app", "title": name}).encode(),
+                "record_key_unencrypted": b"native-app-key",
+            }
+            params.record_owner_cache[fake_app_uid] = RecordOwner(True, b"current-account")
             return {"app_uid": fake_app_uid, "uid": fake_app_uid}
+
+        @staticmethod
+        def get_app_record(params: Any, app_uid: str) -> dict[str, Any] | None:
+            return params.record_cache.get(app_uid)
 
     return FakeKsmCommand
 
@@ -106,7 +132,7 @@ def _install_fake_ksm(monkeypatch: Any, ksm_command: type) -> None:
     ksm_mod = types.ModuleType("keepercommander.commands.ksm")
     setattr(keepercommander_mod, "__path__", [])
     setattr(commands_mod, "__path__", [])
-    api_mod.sync_down = lambda params: None
+    api_mod.sync_down = lambda params: setattr(params, "sync_calls", params.sync_calls + 1)
     setattr(keepercommander_mod, "api", api_mod)
     setattr(keepercommander_mod, "commands", commands_mod)
     setattr(commands_mod, "ksm", ksm_mod)
@@ -186,7 +212,7 @@ def test_apply_ksm_with_target_mc_integer_calls_mc_context(monkeypatch: Any) -> 
     assert provider.get_params_calls == 0  # MSP params NOT used directly
     assert len(outcomes) == 1
     assert outcomes[0].action == "create"
-    assert outcomes[0].keeper_uid == "APP-UID-123"
+    assert outcomes[0].keeper_uid == APP_UID
 
 
 def test_apply_ksm_with_target_mc_string_calls_mc_context(monkeypatch: Any) -> None:
@@ -284,7 +310,7 @@ def test_apply_ksm_dry_run_with_target_mc_skips_mc_context(monkeypatch: Any) -> 
 
 
 def test_apply_ksm_mc_context_duplicate_check_uses_only_target_session(monkeypatch: Any) -> None:
-    """App inventory may be queried after entering the correct MC session."""
+    """Fresh native inventory is checked inside MC, never through parent CLI."""
     FakeKsmCommand = _make_ksm_command()
     FakeKsmCommand.reset()
     _install_fake_ksm(monkeypatch, FakeKsmCommand)
@@ -305,8 +331,9 @@ def test_apply_ksm_mc_context_duplicate_check_uses_only_target_session(monkeypat
 
     provider.apply_ksm_plan(plan, manifest=manifest)
 
-    assert FakeKsmCommand.native_calls
-    assert all(params is provider._mc_params for params, args in FakeKsmCommand.native_calls)
+    assert provider._mc_params.sync_calls == 2
+    assert provider._msp_params.sync_calls == 0
+    assert FakeKsmCommand.add_calls[0]["params_id"] == id(provider._mc_params)
     assert not queried_params
 
 
@@ -314,6 +341,7 @@ def test_apply_ksm_mc_context_duplicate_check_uses_only_target_session(monkeypat
 def test_target_mc_token_uses_params_bound_native_command_never_parent_transport(
     monkeypatch, service_mode
 ):
+    """No token write runs through either target-MC or parent CLI transport."""
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
@@ -344,11 +372,9 @@ def test_target_mc_token_uses_params_bound_native_command_never_parent_transport
         "Token",
         after={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA"},
     )
-    outcomes = provider.apply_ksm_plan(
-        Plan("mine", [change]), manifest=_manifest(target_mc="customer")
-    )
-    assert calls and all(params is target for params, args in calls)
-    assert outcomes[0].action == "create"
+    with pytest.raises(CapabilityError, match="no verified UID-bound native mutation route"):
+        provider.apply_ksm_plan(Plan("mine", [change]), manifest=_manifest(target_mc="customer"))
+    assert calls == []
     assert provider._get_keeper_params() is parent
 
 

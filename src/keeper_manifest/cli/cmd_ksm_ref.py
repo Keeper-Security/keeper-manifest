@@ -380,8 +380,8 @@ def ksm_ref_scan(manifest: str, emit_json: bool, show_linked: bool) -> None:
     is_flag=True,
     default=False,
     help=(
-        "Automatically match unlinked credential fields to KSM records by title similarity. "
-        "Only applies mappings with confidence ≥ 0.7.  Use with --dry-run to review first."
+        "Suggest unique exact-title KSM records in a dry-run only. "
+        "Write reviewed mappings with explicit --uid-ref/--ksm-uid pairs."
     ),
 )
 def ksm_ref_inject(
@@ -411,7 +411,7 @@ def ksm_ref_inject(
         keeper-manifest ksm-ref inject pam-env.yaml --interactive
 
     \b
-    Auto-match by title similarity (review with --dry-run first):
+    Auto-match unique exact titles (review only; explicitly pin UIDs to write):
         keeper-manifest ksm-ref inject pam-env.yaml --auto-match --dry-run
     """
     if uid_refs and len(uid_refs) != len(ksm_uids):
@@ -420,6 +420,12 @@ def ksm_ref_inject(
     if ksm_fields and len(ksm_fields) != len(ksm_uids):
         _err_console.print(
             "[red]--ksm-field count must match --ksm-uid count (or omit entirely).[/red]"
+        )
+        sys.exit(EXIT_GENERIC)
+    if auto_match and not dry_run:
+        _err_console.print(
+            "[red]--auto-match is dry-run only.[/red] Review the suggested UIDs, then "
+            "write with explicit --uid-ref and --ksm-uid pairs."
         )
         sys.exit(EXIT_GENERIC)
 
@@ -451,7 +457,7 @@ def ksm_ref_inject(
         if interactive:
             explicit_mappings.extend(_interactive_match(unlinked, ksm_records))
         elif auto_match:
-            explicit_mappings.extend(_auto_match(unlinked, ksm_records, min_score=0.7))
+            explicit_mappings.extend(_auto_match(unlinked, ksm_records))
 
     if not explicit_mappings:
         _console.print(
@@ -482,19 +488,16 @@ def ksm_ref_inject(
         )
         applied.append(f"  {uid_ref_val} → [green]{notation}[/green]")
 
-    # Render the updated YAML
-    out_yaml = yaml.dump(updated, default_flow_style=False, sort_keys=False, allow_unicode=True)
-
     dest = Path(output_path) if output_path else manifest_path
 
     if dry_run:
         _console.print(f"\n[bold]Dry-run - would update[/bold] [cyan]{dest}[/cyan]:\n")
         for line in applied:
             _console.print(line)
-        _console.print(f"\n[dim]--- YAML diff would be written to {dest} ---[/dim]")
-        _console.print(out_yaml, highlight=False)
+        _console.print("[dim]Manifest body omitted to avoid exposing unrelated secrets.[/dim]")
         sys.exit(EXIT_OK)
 
+    out_yaml = yaml.dump(updated, default_flow_style=False, sort_keys=False, allow_unicode=True)
     dest.write_text(out_yaml, encoding="utf-8")
     _console.print(f"\n[bold green]✓ Updated[/bold green] [cyan]{dest}[/cyan]:")
     for line in applied:
@@ -532,28 +535,28 @@ def _pattern_style(pattern: str) -> tuple[str, str]:
 def _auto_match(
     unlinked: list[ManifestCredentialField],
     ksm_records: list[dict],
-    min_score: float = 0.7,
 ) -> list[tuple[str, str, str]]:
     mappings = []
     for field in unlinked:
-        best_score = 0.0
-        best_rec = None
-        for rec in ksm_records:
-            s = score_title_match(field.title, rec["title"])
-            if s > best_score:
-                best_score = s
-                best_rec = rec
-        if best_rec and best_score >= min_score:
+        exact_by_uid = {
+            rec["uid"]: rec
+            for rec in ksm_records
+            if rec.get("uid")
+            and isinstance(rec.get("title"), str)
+            and rec["title"].casefold() == field.title.casefold()
+        }
+        if len(exact_by_uid) == 1:
+            best_rec = next(iter(exact_by_uid.values()))
             _console.print(
                 f"[dim]Auto-match[/dim] [cyan]{field.uid_ref}[/cyan] "
                 f"→ [green]{best_rec['uid'][:8]}... {best_rec['title']!r}[/green] "
-                f"(score {best_score:.0%})"
+                "(unique exact title; review only)"
             )
             mappings.append((field.uid_ref, best_rec["uid"], "password"))
         else:
             _console.print(
-                f"[yellow]No match[/yellow] for [cyan]{field.uid_ref}[/cyan] "
-                f"(title: {field.title!r}, best: {best_score:.0%}) - skipped"
+                f"[yellow]No unique exact-title match[/yellow] for [cyan]{field.uid_ref}[/cyan] "
+                f"(title: {field.title!r}, matches: {len(exact_by_uid)}) - skipped"
             )
     return mappings
 

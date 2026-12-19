@@ -390,6 +390,20 @@ def _classify_desired(
         )
 
     marker = live.marker or {}
+    # Commander discovery supplies native owner evidence independently of the
+    # editable marker. Other providers need not expose this Commander metadata.
+    if (
+        "_vault_owner_verified" in live.payload
+        and live.payload["_vault_owner_verified"] is not True
+    ):
+        return Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=uid_ref or None,
+            resource_type=resource_type,
+            title=title,
+            keeper_uid=live.keeper_uid,
+            reason="native record ownership is unverified; marker/adopt is not proof",
+        )
     conflict = _classify_foreign_marker_conflict(
         uid_ref=uid_ref,
         resource_type=resource_type,
@@ -513,6 +527,21 @@ def _classify_orphans(
                     title=live.title,
                     keeper_uid=live.keeper_uid,
                     reason="reference_existing anchor - not managed by keeper-manifest",
+                )
+            )
+            continue
+        if (
+            "_vault_owner_verified" in live.payload
+            and live.payload["_vault_owner_verified"] is not True
+        ):
+            out.append(
+                Change(
+                    kind=ChangeKind.CONFLICT,
+                    uid_ref=marker.get("uid_ref"),
+                    resource_type=live.resource_type,
+                    title=live.title,
+                    keeper_uid=live.keeper_uid,
+                    reason="native record ownership is unverified; marker is not proof",
                 )
             )
             continue

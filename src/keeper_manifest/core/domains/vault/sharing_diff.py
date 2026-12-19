@@ -102,6 +102,30 @@ class _LiveSharedFolder:
     name: str | None
 
 
+def _folder_native_ownership_conflict(
+    live: _LiveFolder | _LiveSharedFolder,
+    *,
+    uid_ref: str | None,
+    title: str,
+    resource_type: str,
+    manifest_name: str,
+) -> Change | None:
+    # Provider-normalized evidence only, never marker or desired/manifest data.
+    # Apply must independently refresh native ownership; mappings are forgeable.
+    if live.payload.get("_native_owner_verified") is True:
+        return None
+    return Change(
+        kind=ChangeKind.CONFLICT,
+        uid_ref=uid_ref,
+        resource_type=resource_type,
+        title=title,
+        keeper_uid=live.keeper_uid,
+        before=live.payload,
+        reason="folder native ownership is unverified; marker is not proof",
+        manifest_name=manifest_name,
+    )
+
+
 @dataclass(frozen=True)
 class _LiveRecordShare:
     index: int
@@ -171,7 +195,7 @@ def _desired_folder_payload(
     manifest_name: str,
 ) -> dict[str, Any]:
     return _with_encoded_marker(
-        payload,
+        {key: value for key, value in payload.items() if key != "_native_owner_verified"},
         uid_ref=str(payload["uid_ref"]),
         manifest_name=manifest_name,
         resource_type=_SHARING_FOLDER_RESOURCE,
@@ -207,10 +231,16 @@ def _index_live_folders(
 ) -> tuple[dict[str, _LiveFolder], dict[str, _LiveFolder], list[_LiveFolder]]:
     by_uid_ref: dict[str, _LiveFolder] = {}
     by_path: dict[str, _LiveFolder] = {}
+    marker_uid_refs: set[str] = set()
     indexed: list[_LiveFolder] = []
     for index, live_folder in enumerate(live_folders):
         payload = _folder_payload(live_folder)
         marker = _folder_marker(live_folder)
+        marker_uid_ref = _folder_uid_ref({}, marker)
+        if marker_uid_ref:
+            if marker_uid_ref in marker_uid_refs:
+                raise ValueError(f"duplicate live folder uid_ref marker: {marker_uid_ref}")
+            marker_uid_refs.add(marker_uid_ref)
         uid_ref = _folder_uid_ref(payload, marker)
         path = _folder_path(payload)
         row = _LiveFolder(
@@ -223,9 +253,13 @@ def _index_live_folders(
             path=path,
         )
         indexed.append(row)
-        if uid_ref and uid_ref not in by_uid_ref:
+        if uid_ref:
+            if uid_ref in by_uid_ref:
+                raise ValueError(f"duplicate live folder uid_ref: {uid_ref}")
             by_uid_ref[uid_ref] = row
-        if path and path not in by_path:
+        if path:
+            if path in by_path:
+                raise ValueError(f"duplicate live folder path: {path}")
             by_path[path] = row
     return by_uid_ref, by_path, indexed
 
@@ -291,6 +325,17 @@ def _compute_folders_changes(
             )
             continue
 
+        conflict = _folder_native_ownership_conflict(
+            live,
+            uid_ref=uid_ref,
+            title=title,
+            resource_type=_SHARING_FOLDER_RESOURCE,
+            manifest_name=manifest_name,
+        )
+        if conflict is not None:
+            changes.append(conflict)
+            continue
+
         diff_fields = _folder_diff_fields(live.payload, desired_payload)
         if diff_fields:
             changes.append(
@@ -328,6 +373,16 @@ def _compute_folders_changes(
                     manifest_name=manifest_name,
                 )
             )
+            continue
+        conflict = _folder_native_ownership_conflict(
+            live,
+            uid_ref=orphan_uid_ref,
+            title=title,
+            resource_type=_SHARING_FOLDER_RESOURCE,
+            manifest_name=manifest_name,
+        )
+        if conflict is not None:
+            changes.append(conflict)
             continue
         if allow_delete:
             changes.append(
@@ -467,7 +522,7 @@ def _desired_shared_folder_payload(
     manifest_name: str,
 ) -> dict[str, Any]:
     return _with_encoded_marker(
-        payload,
+        {key: value for key, value in payload.items() if key != "_native_owner_verified"},
         uid_ref=str(payload["uid_ref"]),
         manifest_name=manifest_name,
         resource_type=_SHARED_FOLDER_RESOURCE,
@@ -505,6 +560,7 @@ def _index_live_shared_folders(
 ) -> tuple[dict[str, _LiveSharedFolder], dict[str, _LiveSharedFolder], list[_LiveSharedFolder]]:
     by_uid_ref: dict[str, _LiveSharedFolder] = {}
     by_name: dict[str, _LiveSharedFolder] = {}
+    marker_uid_refs: set[str] = set()
     indexed: list[_LiveSharedFolder] = []
     for index, live_shared_folder in enumerate(live_shared_folders):
         payload = _shared_folder_payload(
@@ -523,6 +579,11 @@ def _index_live_shared_folders(
             )
         )
         marker = _folder_marker(live_shared_folder)
+        marker_uid_ref = _folder_uid_ref({}, marker)
+        if marker_uid_ref:
+            if marker_uid_ref in marker_uid_refs:
+                raise ValueError(f"duplicate live shared_folder uid_ref marker: {marker_uid_ref}")
+            marker_uid_refs.add(marker_uid_ref)
         uid_ref = _folder_uid_ref(payload, marker)
         name = _shared_folder_name(payload)
         row = _LiveSharedFolder(
@@ -535,9 +596,13 @@ def _index_live_shared_folders(
             name=name,
         )
         indexed.append(row)
-        if uid_ref and uid_ref not in by_uid_ref:
+        if uid_ref:
+            if uid_ref in by_uid_ref:
+                raise ValueError(f"duplicate live shared_folder uid_ref: {uid_ref}")
             by_uid_ref[uid_ref] = row
-        if name and name not in by_name:
+        if name:
+            if name in by_name:
+                raise ValueError(f"duplicate live shared_folder name: {name}")
             by_name[name] = row
     return by_uid_ref, by_name, indexed
 
@@ -596,6 +661,17 @@ def _compute_shared_folders_changes(
             )
             continue
 
+        conflict = _folder_native_ownership_conflict(
+            live,
+            uid_ref=uid_ref,
+            title=title,
+            resource_type=_SHARED_FOLDER_RESOURCE,
+            manifest_name=manifest_name,
+        )
+        if conflict is not None:
+            changes.append(conflict)
+            continue
+
         diff_fields = _shared_folder_diff_fields(live.payload, desired_payload)
         if diff_fields:
             changes.append(
@@ -634,6 +710,16 @@ def _compute_shared_folders_changes(
                     manifest_name=manifest_name,
                 )
             )
+            continue
+        conflict = _folder_native_ownership_conflict(
+            live,
+            uid_ref=orphan_uid_ref,
+            title=title,
+            resource_type=_SHARED_FOLDER_RESOURCE,
+            manifest_name=manifest_name,
+        )
+        if conflict is not None:
+            changes.append(conflict)
             continue
         if allow_delete:
             changes.append(

@@ -2213,6 +2213,13 @@ def test_t5_wb5_enterprise_issue_14_symbolic_node_uid_ref_resolution(
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: object())
     monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", lambda self, op: op())
+    # Symbolic command routing is independent of sidecar persistence; these
+    # command-only params deliberately contain no native vault snapshot.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.EnterpriseHandler"
+        "._sync_enterprise_ownership_sidecar",
+        lambda *args: None,
+    )
 
     outcomes = prov.apply_enterprise_plan(plan, manifest_obj, dry_run=False)
     assert any(o.uid_ref == "user.seclead" and o.action == "create" for o in outcomes)

@@ -1,4 +1,6 @@
 # Minimal keeper-privileged-access.v1 for offline smoke (validate + mock plan).
+# The membership intentionally conflicts in an empty mock inventory; a live
+# write requires unique native group ID proof in its PAM configuration.
 schema: keeper-privileged-access.v1
 
 users:

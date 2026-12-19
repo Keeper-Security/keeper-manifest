@@ -295,45 +295,45 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
                 assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
 
 
-@pytest.mark.parametrize(
-    "version,expected",
-    [
-        ("1.0.0", "keeper-manifest==1.0.0"),
-        ("", "keeper-manifest==1.0.0"),
-        ("1.0.1rc2", "keeper-manifest==1.0.1rc2"),
-        (
-            "keeper-manifest-v1.0.0",
-            "git+https://github.com/Keeper-Security/keeper-manifest.git@keeper-manifest-v1.0.0",
-        ),
-    ],
-)
-def test_composite_action_installs_exact_pypi_or_git_version(tmp_path, version, expected) -> None:
+def test_composite_action_installs_only_from_hash_locked_requirements(tmp_path) -> None:
     import os
     import subprocess
 
     import yaml
 
     action = yaml.safe_load((ROOT / ".github/actions/keeper-manifest/action.yml").read_text())
-    assert action["inputs"]["keeper-manifest-version"]["default"] == "1.0.0"
-    install = next(
-        s["run"] for s in action["runs"]["steps"] if s.get("name") == "Install Keeper Manifest"
+    assert action["inputs"]["requirements-lock-path"]["default"] == (
+        "keeper-manifest-requirements.lock"
     )
-    for command, body in (
-        ("pip", 'printf "%s\\n" "$@" > "$INSTALL_LOG"'),
-        ("keeper-manifest", ":"),
-    ):
-        path = tmp_path / command
-        path.write_text("#!/bin/bash\n" + body + "\n")
-        path.chmod(0o755)
+    install = next(
+        s["run"]
+        for s in action["runs"]["steps"]
+        if s.get("name") == "Install reviewed Keeper Manifest release"
+    )
     log = tmp_path / "install.log"
+    path = tmp_path / "pip"
+    path.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{log}"\n')
+    path.chmod(0o755)
+    lock = tmp_path / "keeper-manifest-requirements.lock"
     env = {
-        **os.environ,
         "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-        "INSTALL_LOG": str(log),
-        "INPUT_KEEPER_MANIFEST_VERSION": version,
+        "HOME": str(tmp_path),
+        "REQUIREMENTS_LOCK_PATH": str(lock),
     }
-    subprocess.run(["bash", "-e", "-c", install], env=env, check=True)
-    assert log.read_text().splitlines() == ["install", "--quiet", expected]
+    missing = subprocess.run(["bash", "-e", "-c", install], env=env, capture_output=True, text=True)
+    assert missing.returncode != 0
+    assert not log.exists()
+    lock.write_text("keeper-manifest==1.0.0 --hash=sha256:placeholder\n")
+    installed = subprocess.run(
+        ["bash", "-e", "-c", install], env=env, capture_output=True, text=True
+    )
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert log.read_text().splitlines() == [
+        "install",
+        "--require-hashes",
+        "-r",
+        str(lock),
+    ]
 
 
 @pytest.mark.parametrize("version", ["0.3.0", "1.0.0", "1.0.1"])

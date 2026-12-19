@@ -10,16 +10,22 @@ callables so class- or instance-level monkeypatches on
 from __future__ import annotations
 
 import importlib
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.vault._diff_helpers import (
+    _extract_live_marker,
+    _owned_by_current_manifest,
+)
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import (
     outcome,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander_handlers._integrations_discover import (
     _IntegrationsDiscoverMixin,
 )
@@ -33,6 +39,7 @@ from keeper_manifest.providers._commander_handlers._integrations_helpers import 
     _automator_edit_kwargs,
     _basic_outcome,
     _boolish,
+    _consistent_uid,
     _discover_command_rows,
     _event_types_from_readback,
     _expiry_days_to_expires,
@@ -50,6 +57,7 @@ from keeper_manifest.providers._commander_handlers._integrations_helpers import 
     _normalise_scim_row,
     _payload_for,
     _plan_changes,
+    _quiet_sdk_output,
     _resolve_sso_metadata_path,
     _result_id,
     _role_action_from_readback,
@@ -82,6 +90,7 @@ _SSO_CLOUD_CONFIG_MODULE = "keepercommander.commands.sso_cloud.config_commands"
 _SSO_CLOUD_METADATA_MODULE = "keepercommander.commands.sso_cloud.metadata_commands"
 _SSO_CLOUD_MIXIN_MODULE = "keepercommander.commands.sso_cloud.mixin"
 _EMAIL_CONFIG_MODULE = "keepercommander.commands.email_commands"
+LOGGER = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Type aliases for injected callables
@@ -123,6 +132,25 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
     # ------------------------------------------------------------------
     # Discover
     # ------------------------------------------------------------------
+
+    def discover_events_configuration(self, manifest_source: Any) -> dict[str, Any]:
+        # The mixin also calls SDK detail readers outside command.execute.
+        try:
+            with _quiet_sdk_output():
+                return super().discover_events_configuration(manifest_source)
+        except (Exception, SystemExit) as exc:
+            raise CapabilityError(
+                reason=f"Commander discovery command for events failed: {type(exc).__name__}"
+            ) from None
+
+    def discover_identity_configuration(self, manifest_source: Any) -> dict[str, Any]:
+        try:
+            with _quiet_sdk_output():
+                return super().discover_identity_configuration(manifest_source)
+        except (Exception, SystemExit) as exc:
+            raise CapabilityError(
+                reason=f"Commander discovery command for identity failed: {type(exc).__name__}"
+            ) from None
 
     def apply_events_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply event routes via audit-alert and API keys via Enterprise Public API."""
@@ -181,13 +209,226 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
     # Private apply helpers
     # ------------------------------------------------------------------
 
+    def _alert_snapshot(self, change: Change) -> list[Mapping[str, Any]]:
+        """Read native IDs without Commander's numeric-name lookup ambiguity."""
+
+        def read() -> Any:
+            mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+            return mod.AuditSettingMixin.load_settings(self._get_keeper_params(), reload=True)
+
+        try:
+            with _quiet_sdk_output():
+                settings = self._with_keeper_session_refresh(read)
+            rows = settings.get("AuditAlertFilter") if isinstance(settings, Mapping) else None
+            if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
+                raise ValueError("incomplete alert snapshot")
+            ids = [self._native_alert_id(row) for row in rows]
+            if len(set(ids)) != len(ids):
+                raise ValueError("duplicate alert ID")
+            return list(rows)
+        except (Exception, SystemExit):
+            raise CapabilityError.from_command(
+                command="AuditSettingMixin.load_settings",
+                reason="audit-alert apply requires Commander native alert ID readback",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect existing alerts and re-plan; no recipient was attached",
+            ) from None
+
+    @staticmethod
+    def _native_alert_id(row: Mapping[str, Any]) -> str:
+        if row.get("id") in (None, ""):
+            raise CapabilityError(reason="audit alert requires a physical native ID")
+        target = _consistent_uid(row, "id", "alert_id", "keeper_uid")
+        if target is None or not target.isdecimal() or int(target) <= 0:
+            raise CapabilityError(reason="audit alert requires a physical native ID")
+        return target
+
+    def _prepare_alert_create(self, change: Change, name: str) -> set[str]:
+        rows = self._alert_snapshot(change)
+        if any(str(row.get("name") or "").casefold() == name.casefold() for row in rows):
+            raise CapabilityError(
+                reason="audit alert create name already exists", uid_ref=change.uid_ref
+            )
+        return {self._native_alert_id(row) for row in rows}
+
+    def _created_alert_id(self, change: Change, name: str, prior_ids: set[str]) -> str:
+        matches = [
+            row
+            for row in self._alert_snapshot(change)
+            if str(row.get("name") or "").casefold() == name.casefold()
+        ]
+        if len(matches) == 1:
+            target = self._native_alert_id(matches[0])
+            if target not in prior_ids:
+                return target
+        raise CapabilityError.from_command(
+            reason="created audit alert native ID is missing or ambiguous; recipients not attached",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="inspect the possibly created alert and re-plan before retrying",
+        )
+
+    def _validate_alert_update(
+        self, change: Change, target: str, *, dry_run: bool, params: Any = None
+    ) -> None:
+        if change.kind not in (ChangeKind.UPDATE, ChangeKind.DELETE) or dry_run:
+            return
+        planned_id = (
+            change.keeper_uid
+            or _consistent_uid(change.before or {}, "keeper_uid", "id", "alert_id")
+            or _consistent_uid(change.after or {}, "keeper_uid", "id", "alert_id")
+        )
+        if (
+            planned_id != target
+            or not target.isdecimal()
+            or int(target) <= 0
+            or not change.manifest_name
+        ):
+            raise CapabilityError(
+                reason=f"audit alert {change.kind.value} requires a physical UID and manifest identity",
+                uid_ref=change.uid_ref,
+            )
+        try:
+            mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+
+            def read() -> Any:
+                current = self._get_keeper_params() if params is None else params
+                if params is not None:
+                    # Refresh and resolve on exactly the params passed to execute.
+                    settings = mod.AuditSettingMixin.load_settings(current, reload=True)
+                    rows = (
+                        settings.get("AuditAlertFilter") if isinstance(settings, Mapping) else None
+                    )
+                    if not isinstance(rows, list):
+                        raise ValueError("native alert snapshot unavailable")
+                    ids = [self._native_alert_id(row) for row in rows]
+                    if len(set(ids)) != len(ids) or ids.count(target) != 1:
+                        raise ValueError("native alert identity missing or ambiguous")
+                return mod.AuditSettingMixin.get_alert_configuration(current, target)
+
+            with _quiet_sdk_output():
+                alert = read() if params is not None else self._with_keeper_session_refresh(read)
+        except (Exception, SystemExit):
+            raise CapabilityError(
+                reason=f"audit alert {change.kind.value} identity readback failed",
+                uid_ref=change.uid_ref,
+            ) from None
+        if not isinstance(alert, Mapping) or self._native_alert_id(alert) != target:
+            raise CapabilityError(reason="audit alert UID mismatch", uid_ref=change.uid_ref)
+        marker = _extract_live_marker(alert) or {}
+        if not marker:
+            raise CapabilityError.from_command(
+                reason=(
+                    f"audit alert {change.kind.value} unsupported: "
+                    "no persisted manifest ownership marker"
+                ),
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action=(
+                    "Commander alert CREATE does not persist manifest markers; "
+                    "use a provider with a supported ownership-marker surface"
+                ),
+            )
+        if (
+            not _owned_by_current_manifest(
+                marker,
+                uid_ref=change.uid_ref,
+                manifest_name=change.manifest_name,
+                resource_type=change.resource_type,
+            )
+            or marker.get("uid_ref") != change.uid_ref
+            or marker.get("resource_type") != change.resource_type
+        ):
+            raise CapabilityError(reason="audit alert ownership mismatch", uid_ref=change.uid_ref)
+        known_secrets = extract_structured_secrets([change.before, change.after, alert])
+        for payload in (change.before, change.after, alert):
+            auth_header = (payload or {}).get("auth_header")
+            if isinstance(auth_header, str):
+                known_secrets.add(auth_header)
+        safe_owner = redact_command_output(
+            None,
+            change.manifest_name,
+            extra_secrets=known_secrets,
+        )
+        LOGGER.info(
+            "integration target verified uid=%s type=%s owner_manifest=%r owner_verified=true",
+            target,
+            change.resource_type,
+            safe_owner,
+        )
+
+    def _recipient_configuration(self, change: Change, target: str) -> Mapping[str, Any]:
+        try:
+            with _quiet_sdk_output():
+                mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+                result = self._with_keeper_session_refresh(
+                    lambda: mod.AuditSettingMixin.get_alert_configuration(
+                        self._get_keeper_params(), target
+                    )
+                )
+            if not isinstance(result, Mapping) or self._native_alert_id(result) != target:
+                raise ValueError("native alert UID mismatch")
+            return result
+        except (Exception, SystemExit):
+            raise CapabilityError(
+                reason="audit alert recipient readback failed", uid_ref=change.uid_ref
+            ) from None
+
+    def _new_alert_session_guard(self) -> Callable[[Any], None]:
+        """Bind ephemeral CREATE provenance; it is not persisted ownership."""
+        original = self._get_keeper_params()
+        fields = ("session_token", "account_uid_bytes", "user")
+        identity = tuple(getattr(original, field, None) for field in fields)
+
+        def check(params: Any) -> None:
+            if (
+                params is not original
+                or tuple(getattr(params, field, None) for field in fields) != identity
+            ):
+                raise CapabilityError(reason="new audit alert session changed; inspect and re-plan")
+
+        return check
+
+    def _new_alert_recipient_guard(
+        self, change: Change, target: str, name: str, session_guard: Callable[[Any], None]
+    ) -> Callable[[Any], None]:
+        def check(params: Any) -> None:
+            session_guard(params)
+            mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+            settings = mod.AuditSettingMixin.load_settings(params, reload=True)
+            rows = settings.get("AuditAlertFilter") if isinstance(settings, Mapping) else None
+            if not isinstance(rows, list):
+                raise CapabilityError(reason="new audit alert native snapshot unavailable")
+            matches = [row for row in rows if self._native_alert_id(row) == target]
+            if len(matches) != 1 or str(matches[0].get("name") or "").casefold() != name.casefold():
+                raise CapabilityError(
+                    reason="new audit alert identity changed; inspect and re-plan"
+                )
+            marker = _extract_live_marker(matches[0])
+            if marker and (
+                not change.manifest_name
+                or not _owned_by_current_manifest(
+                    marker,
+                    uid_ref=change.uid_ref,
+                    manifest_name=change.manifest_name,
+                    resource_type=change.resource_type,
+                )
+                or marker.get("uid_ref") != change.uid_ref
+                or marker.get("resource_type") != change.resource_type
+            ):
+                raise CapabilityError(
+                    reason="new audit alert ownership changed; inspect and re-plan"
+                )
+
+        return check
+
     def _email_recipient_updates(
         self, change: Change, payload: Mapping[str, Any], alert_name: str
     ) -> list[dict[str, Any]]:
         if change.kind is not ChangeKind.UPDATE or "notify_emails" not in payload:
             return []
-        mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
-        alert = mod.AuditSettingMixin.get_alert_configuration(self._get_keeper_params(), alert_name)
+        alert = self._recipient_configuration(change, alert_name)
         current = {
             str(row.get("email")): row
             for row in alert.get("recipients", [])
@@ -212,8 +453,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             change.after or {}
         ):
             return []
-        mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
-        alert = mod.AuditSettingMixin.get_alert_configuration(self._get_keeper_params(), target)
+        alert = self._recipient_configuration(change, target)
         matches = [
             row
             for row in alert.get("recipients", [])
@@ -236,6 +476,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
     def _apply_event_route(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         payload = _payload_for(change)
         alert_name = _alert_name(change, payload)
+        self._validate_alert_update(change, alert_name, dry_run=dry_run)
         if change.kind is ChangeKind.DELETE:
             kwargs = {"target": alert_name, "force": True}
             if dry_run:
@@ -265,6 +506,14 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 "audit_alert_add" if change.kind is ChangeKind.CREATE else "audit_alert_edit",
                 kwargs,
             )
+        prior_ids = (
+            self._prepare_alert_create(change, alert_name)
+            if change.kind is ChangeKind.CREATE
+            else set()
+        )
+        session_guard = (
+            self._new_alert_session_guard() if change.kind is ChangeKind.CREATE else None
+        )
         self._run_command(
             module_name=_AUDIT_ALERTS_MODULE,
             command_name=command_name,
@@ -272,10 +521,13 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             change=change,
             failure_label="keeper-integrations-events.v1 audit-alert apply",
             next_action="upgrade keepercommander to a version that ships audit-alert commands",
+            before_execute=session_guard,
         )
         if change.kind is ChangeKind.CREATE:
+            created_id = self._created_alert_id(change, alert_name, prior_ids)
+            assert session_guard is not None
             recip_kwargs = {
-                "target": alert_name,
+                "target": created_id,
                 "action": "add",
                 "name": alert_name,
                 "webhook": str(payload.get("webhook_url") or ""),
@@ -288,6 +540,9 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 change=change,
                 failure_label="keeper-integrations-events.v1 recipient add",
                 next_action="upgrade keepercommander to a version that ships audit-alert commands",
+                before_execute=self._new_alert_recipient_guard(
+                    change, created_id, alert_name, session_guard
+                ),
             )
         for recip_kwargs in recipient_updates:
             self._run_command(
@@ -299,12 +554,16 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 next_action="verify the alert recipient configuration",
             )
         return _applied(
-            change, "create" if change.kind is ChangeKind.CREATE else "update", alert_name, kwargs
+            change,
+            "create" if change.kind is ChangeKind.CREATE else "update",
+            created_id if change.kind is ChangeKind.CREATE else alert_name,
+            kwargs,
         )
 
     def _apply_events_audit_alert(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         payload = _payload_for(change)
         alert_name = _alert_name(change, payload)
+        self._validate_alert_update(change, alert_name, dry_run=dry_run)
         if change.kind is ChangeKind.DELETE:
             kwargs = {"target": alert_name, "force": True}
             if dry_run:
@@ -345,13 +604,20 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         command_name = "AuditAlertAdd" if change.kind is ChangeKind.CREATE else "AuditAlertEdit"
         if command_name == "AuditAlertEdit":
             kwargs["target"] = alert_name
-            kwargs.pop("name", None)
         if dry_run:
             return _would(
                 change,
                 "audit_alert_add" if change.kind is ChangeKind.CREATE else "audit_alert_edit",
                 kwargs,
             )
+        prior_ids = (
+            self._prepare_alert_create(change, alert_name)
+            if change.kind is ChangeKind.CREATE
+            else set()
+        )
+        session_guard = (
+            self._new_alert_session_guard() if change.kind is ChangeKind.CREATE else None
+        )
         self._run_command(
             module_name=_AUDIT_ALERTS_MODULE,
             command_name=command_name,
@@ -359,11 +625,14 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             change=change,
             failure_label="keeper-integrations-events.v1 audit-alert apply",
             next_action="upgrade keepercommander to a version that ships audit-alert commands",
+            before_execute=session_guard,
         )
         if change.kind is ChangeKind.CREATE:
+            created_id = self._created_alert_id(change, alert_name, prior_ids)
+            assert session_guard is not None
             for email in payload.get("notify_emails") or []:
                 recip_kwargs = {
-                    "target": alert_name,
+                    "target": created_id,
                     "action": "add",
                     "name": str(email),
                     "email": str(email),
@@ -375,6 +644,9 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                     change=change,
                     failure_label="keeper-integrations-events.v1 recipient add",
                     next_action="upgrade keepercommander to a version that ships audit-alert commands",
+                    before_execute=self._new_alert_recipient_guard(
+                        change, created_id, alert_name, session_guard
+                    ),
                 )
         for recip_kwargs in recipient_updates:
             self._run_command(
@@ -386,7 +658,10 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 next_action="verify the alert recipient configuration",
             )
         return _applied(
-            change, "create" if change.kind is ChangeKind.CREATE else "update", alert_name, kwargs
+            change,
+            "create" if change.kind is ChangeKind.CREATE else "update",
+            created_id if change.kind is ChangeKind.CREATE else alert_name,
+            kwargs,
         )
 
     def _apply_identity_domain(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
@@ -796,18 +1071,26 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         try:
             module = importlib.import_module(_SSO_CLOUD_MIXIN_MODULE)
             mixin = module.SsoCloudMixin()
-        except (ImportError, AttributeError) as exc:
+        except (ImportError, AttributeError):
             raise CapabilityError.from_command(
                 family="integrations-identity.v1",
                 command="SsoCloudMixin",
                 reason="keeper-integrations-identity.v1 sso-cloud lookup requires keepercommander sso-cloud",
                 next_action="upgrade keepercommander to a version that ships sso-cloud commands",
-            ) from exc
+            ) from None
 
         def _run() -> Any:
             return mixin.find_sso_service(self._get_keeper_params(), name)
 
-        svc = self._with_keeper_session_refresh(_run)
+        try:
+            with _quiet_sdk_output():
+                svc = self._with_keeper_session_refresh(_run)
+        except (Exception, SystemExit) as exc:
+            raise CapabilityError.from_command(
+                command="SsoCloudMixin.find_sso_service",
+                reason=f"sso-cloud identity readback failed: {type(exc).__name__}",
+                next_action="inspect SSO configuration and re-plan",
+            ) from None
         sp_id = svc.get("sso_service_provider_id") if isinstance(svc, Mapping) else None
         return "" if sp_id in (None, "") else str(sp_id)
 
@@ -862,8 +1145,35 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         change: Change,
         failure_label: str,
         next_action: str,
+        before_execute: Callable[[Any], None] | None = None,
     ) -> Any:
         """Instance method - delegates to module-level function using self as provider."""
+
+        def preflight(params: Any) -> None:
+            if module_name == _SCIM_MODULE and command_name in {
+                "ScimEditCommand",
+                "ScimDeleteCommand",
+            }:
+                self._validate_scim_target(params, str(kwargs["target"]))
+            if module_name == _AUDIT_ALERTS_MODULE:
+                if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
+                    self._validate_alert_update(
+                        change, str(kwargs["target"]), dry_run=False, params=params
+                    )
+                elif command_name == "AuditAlertAdd":
+                    mod = importlib.import_module(_AUDIT_ALERTS_MODULE)
+                    settings = mod.AuditSettingMixin.load_settings(params, reload=True)
+                    rows = (
+                        settings.get("AuditAlertFilter") if isinstance(settings, Mapping) else None
+                    )
+                    if not isinstance(rows, list) or any(
+                        str(row.get("name") or "").casefold() == str(kwargs["name"]).casefold()
+                        for row in rows
+                    ):
+                        raise CapabilityError(reason="audit alert create identity is not unique")
+            if before_execute is not None:
+                before_execute(params)
+
         return _run_command(
             self,
             module_name=module_name,
@@ -872,7 +1182,38 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             change=change,
             failure_label=failure_label,
             next_action=next_action,
+            before_execute=preflight,
         )
+
+    @staticmethod
+    def _validate_scim_target(params: Any, target: str) -> None:
+        """Reject Commander's numeric node-ID alias before each native mutation."""
+        mod = importlib.import_module(_SCIM_MODULE)
+        refresh = getattr(mod.api, "qe", None)
+        if not callable(refresh):
+            raise CapabilityError(
+                reason="SCIM mutation requires an error-propagating native enterprise refresh API"
+            )
+        # api.query_enterprise suppresses errors and can leave stale/partial data.
+        # The underlying pinned loader propagates errors; clearing enterprise
+        # makes it restart pagination rather than reuse an incremental snapshot.
+        params.enterprise = None
+        refresh(params, tree_key=None)
+        enterprise = getattr(params, "enterprise", None)
+        rows = enterprise.get("scims") if isinstance(enterprise, Mapping) else None
+        if not target.isdecimal() or int(target) <= 0 or not isinstance(rows, list):
+            raise CapabilityError(reason="SCIM mutation requires native scim_id readback")
+        matches = [
+            row
+            for row in rows
+            if isinstance(row, Mapping)
+            and type(row.get("scim_id")) is int
+            and row["scim_id"] == int(target)
+        ]
+        if len(matches) != 1 or mod.find_scim(params, target) is not matches[0]:
+            raise CapabilityError(
+                reason="SCIM native scim_id is missing or resolves to a node alias"
+            )
 
 
 __all__ = [

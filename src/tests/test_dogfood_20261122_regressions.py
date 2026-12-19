@@ -539,9 +539,13 @@ def test_py_07_auth_as_user_retries_sync_down_after_session_refresh(
 # ── PY-11 (cold discover_enterprise hydrates record_cache for sidecar) ──────
 
 
+@pytest.mark.parametrize("owner", [True, False, None])
 def test_py_11_discover_enterprise_syncs_empty_record_cache_for_sidecar(
     monkeypatch: pytest.MonkeyPatch,
+    owner: bool | None,
 ) -> None:
+    from keepercommander.params import RecordOwner
+
     sync_called = {"n": 0}
     sidecar_payload = {
         "title": "km_sidecar_index::enterprise::358221::02_py11_cycle",
@@ -567,11 +571,14 @@ def test_py_11_discover_enterprise_syncs_empty_record_cache_for_sidecar(
         session_token="live-tok",
         enterprise={"enterprise_id": 358221},
         record_cache={},
+        record_owner_cache={},
     )
 
     def fake_sync_down(p: Any) -> None:
         sync_called["n"] += 1
         p.record_cache["SIDECAR1"] = {"data_unencrypted": json.dumps(sidecar_payload)}
+        if owner is not None:
+            p.record_owner_cache["SIDECAR1"] = RecordOwner(owner, "self-account")
 
     import keepercommander.api as real_kc_api
 
@@ -592,7 +599,10 @@ def test_py_11_discover_enterprise_syncs_empty_record_cache_for_sidecar(
     live = prov.discover_enterprise()
     assert sync_called["n"] == 1
     eng = next(n for n in live["nodes"] if n["name"] == "Engineering")
-    assert eng["marker"]["manifest"] == "02_py11_cycle"
+    if owner is True:
+        assert eng["marker"]["manifest"] == "02_py11_cycle"
+    else:
+        assert "marker" not in eng
 
     # Cold --allow-delete against empty manifest must plan DELETE (not SKIP) for owned node
     empty_manifest = load_enterprise_manifest({"schema": "keeper-enterprise.v1", "nodes": []})
@@ -600,7 +610,7 @@ def test_py_11_discover_enterprise_syncs_empty_record_cache_for_sidecar(
         empty_manifest, live, manifest_name="02_py11_cycle", allow_delete=True
     )
     eng_change = next(c for c in changes if c.keeper_uid == "1002")
-    assert eng_change.kind is ChangeKind.DELETE
+    assert eng_change.kind is (ChangeKind.DELETE if owner is True else ChangeKind.SKIP)
 
 
 # ── PY-15 (vault-health ignores own sharing markers) ────────────────────────
@@ -807,6 +817,7 @@ def test_py_11_plan_context_wires_manifest_name_stem_and_explicit_name_for_cold_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from click.testing import CliRunner
+    from keepercommander.params import RecordOwner
 
     from keeper_manifest.cli.main import main
     from keeper_manifest.providers import commander_cli as cc_mod
@@ -848,6 +859,7 @@ def test_py_11_plan_context_wires_manifest_name_stem_and_explicit_name_for_cold_
             session_token="live-tok",
             enterprise={"nodes": [{"node_id": 1001}]},
             record_cache={"SIDECAR1": {"data_unencrypted": json.dumps(sidecar_payload)}},
+            record_owner_cache={"SIDECAR1": RecordOwner(True, "self-account")},
         )
 
     def _fake_ent_info(_self: Any, args: list[str], **_kw: Any) -> str:
@@ -1055,6 +1067,8 @@ def test_py_11_apply_enterprise_deletes_roles_before_parent_node_even_when_node_
     )
 
     handler = _make_enterprise_handler()
+    # Ordering-only command stubs do not supply a native sidecar write transport.
+    monkeypatch.setattr(handler, "_sync_enterprise_ownership_sidecar", lambda *args: None)
     node_del = Change(
         kind=ChangeKind.DELETE,
         uid_ref="node.1002",

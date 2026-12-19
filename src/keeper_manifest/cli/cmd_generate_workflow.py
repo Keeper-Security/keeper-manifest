@@ -2,36 +2,72 @@
 
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path
 
 import click
 
 _GITHUB_WORKFLOW = """name: Keeper Manifest Drift Check
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
 jobs:
   drift-check:
+    if: ${{ github.ref_protected && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with: {python-version: '3.11'}
       - name: Install keeper-manifest
-        run: pip install keeper-manifest
+        run: |
+          test -f keeper-manifest-requirements.lock || { echo "Hash-locked requirements required"; exit 1; }
+          pip install --require-hashes -r keeper-manifest-requirements.lock
+      - name: Materialize scoped KSM config
+        env:
+          KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
+        run: |
+          test -n "$KSM_CONFIG" || { echo "Scoped KSM config required"; exit 1; }
+          umask 077
+          printf '%s' "$KSM_CONFIG" > "$RUNNER_TEMP/km-ksm-config.json"
+          echo "KEEPER_MANIFEST_KSM_CONFIG=$RUNNER_TEMP/km-ksm-config.json" >> "$GITHUB_ENV"
       - name: Check for drift
         env:
-          KEEPER_CONFIG: ${{ secrets.KEEPER_CONFIG }}
-        run: keeper-manifest ci-check --provider commander
+          KEEPER_MANIFEST_LOGIN_HELPER: ksm
+          KEEPER_MANIFEST_KSM_CREDS_RECORD_UID: ${{ secrets.KEEPER_MANIFEST_KSM_CREDS_RECORD_UID }}
+          KEEPER_DECLARATIVE_FOLDER: ${{ secrets.KEEPER_DECLARATIVE_FOLDER }}
+        run: |
+          test -n "$KEEPER_DECLARATIVE_FOLDER" || { echo "Pinned folder UID required"; exit 1; }
+          test -f "$KEEPER_MANIFEST_KSM_CONFIG" && test -n "$KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" || { echo "Scoped KSM credentials required"; exit 1; }
+          keeper-manifest ci-check __MANIFEST__ --provider commander
+      - name: Remove scoped KSM config
+        if: always()
+        run: rm -f "$RUNNER_TEMP/km-ksm-config.json"
 """
 
 _GITLAB_WORKFLOW = """keeper-drift-check:
   stage: test
   image: python:3.11
-  script:
-    - pip install keeper-manifest
-    - keeper-manifest ci-check --provider commander
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
   variables:
-    KEEPER_CONFIG: $KEEPER_CONFIG
+    KEEPER_MANIFEST_LOGIN_HELPER: ksm
+  script:
+    - |
+      test -f keeper-manifest-requirements.lock || { echo "Hash-locked requirements required"; exit 1; }
+      pip install --require-hashes -r keeper-manifest-requirements.lock
+    - |
+      test -n "$KEEPER_DECLARATIVE_FOLDER" || { echo "Pinned folder UID required"; exit 1; }
+      test -n "$KSM_CONFIG" && test -n "$KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" || { echo "Scoped KSM credentials required"; exit 1; }
+      umask 077
+      export KEEPER_MANIFEST_KSM_CONFIG="$(mktemp)"
+      printf '%s' "$KSM_CONFIG" > "$KEEPER_MANIFEST_KSM_CONFIG"
+      trap 'rm -f "$KEEPER_MANIFEST_KSM_CONFIG"' EXIT
+      keeper-manifest ci-check __MANIFEST__ --provider commander
 """
 
 _CIRCLECI_WORKFLOW = """version: 2.1
@@ -43,14 +79,27 @@ jobs:
       - checkout
       - run:
           name: Install keeper-manifest
-          command: pip install keeper-manifest
+          command: |
+            test -f keeper-manifest-requirements.lock || { echo "Hash-locked requirements required"; exit 1; }
+            pip install --require-hashes -r keeper-manifest-requirements.lock
       - run:
           name: Check for drift
-          command: keeper-manifest ci-check --provider commander
+          command: |
+            test -n "$KEEPER_DECLARATIVE_FOLDER" || { echo "Pinned folder UID required"; exit 1; }
+            test -n "$KSM_CONFIG" && test -n "$KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" || { echo "Scoped KSM credentials required"; exit 1; }
+            umask 077
+            export KEEPER_MANIFEST_KSM_CONFIG="$HOME/.km-ksm-config.json"
+            printf '%s' "$KSM_CONFIG" > "$KEEPER_MANIFEST_KSM_CONFIG"
+            trap 'rm -f "$KEEPER_MANIFEST_KSM_CONFIG"' EXIT
+            export KEEPER_MANIFEST_LOGIN_HELPER=ksm
+            keeper-manifest ci-check __MANIFEST__ --provider commander
 workflows:
   keeper-manifest:
     jobs:
-      - keeper-drift-check
+      - keeper-drift-check:
+          filters:
+            branches:
+              only: main
 """
 
 
@@ -68,10 +117,26 @@ workflows:
     default=None,
     help="Write to a specific path instead of the platform default.",
 )
+@click.option(
+    "--manifest",
+    "manifest_path",
+    type=click.Path(path_type=Path),
+    required=True,
+    help="Repo-relative manifest path to check (required).",
+)
 @click.option("--dry-run", is_flag=True, help="Print workflow content without writing a file.")
-def generate_workflow(platform: str, output_path: Path | None, dry_run: bool) -> None:
+def generate_workflow(
+    platform: str, output_path: Path | None, manifest_path: Path, dry_run: bool
+) -> None:
     """Generate a CI workflow file for Keeper Manifest drift checks."""
-    content = _workflow_content(platform)
+    if (
+        manifest_path.is_absolute()
+        or str(manifest_path).startswith("-")
+        or ".." in manifest_path.parts
+        or not re.fullmatch(r"[A-Za-z0-9_./-]+", str(manifest_path))
+    ):
+        raise click.ClickException("--manifest must be a safe repo-relative path without '..'")
+    content = _workflow_content(platform).replace("__MANIFEST__", shlex.quote(str(manifest_path)))
     target = output_path or _default_output_path(platform)
 
     if dry_run:

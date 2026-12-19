@@ -53,7 +53,9 @@ def _to_live_folders(records: list[LiveRecord]) -> list[dict[str, Any]]:
             "keeper_uid": record.keeper_uid,
             "resource_type": record.resource_type,
             "title": record.title,
-            "payload": dict(record.payload),
+            # MockProvider models a provider-owned synthetic vault, not raw
+            # Commander sidecars. Model its discovery proof at this boundary.
+            "payload": {**record.payload, "_native_owner_verified": True},
             "marker": dict(record.marker) if record.marker else None,
         }
         for record in records

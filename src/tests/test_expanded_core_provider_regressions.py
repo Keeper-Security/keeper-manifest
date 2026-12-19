@@ -10,6 +10,7 @@ import pytest
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import redact
 from keeper_manifest.providers._commander_handlers._enterprise_helpers import _EnterpriseApplyCtx
@@ -442,11 +443,17 @@ def test_events_recipient_update_removes_old_and_adds_new(monkeypatch):
     calls = []
     handler = IntegrationsHandler.__new__(IntegrationsHandler)
     handler._get_keeper_params = lambda: object()
+    handler._with_keeper_session_refresh = lambda fn: fn()
     handler._run_command = lambda **kw: calls.append((kw["command_name"], kw["kwargs"]))
     original = module.importlib.import_module
     settings = SimpleNamespace(
         get_alert_configuration=lambda p, t: {
-            "recipients": [{"id": 7, "name": "old@example.test", "email": "old@example.test"}]
+            "id": 3,
+            "name": "Alert",
+            "marker": encode_marker(
+                uid_ref="alert", manifest="events", resource_type="events_audit_alert"
+            ),
+            "recipients": [{"id": 7, "name": "old@example.test", "email": "old@example.test"}],
         }
     )
     monkeypatch.setattr(
@@ -463,6 +470,8 @@ def test_events_recipient_update_removes_old_and_adds_new(monkeypatch):
         "alert",
         "events_audit_alert",
         "Alert",
+        keeper_uid="3",
+        manifest_name="events",
         before={"notify_emails": ["old@example.test"]},
         after={"notify_emails": ["new@example.test"]},
     )
@@ -565,6 +574,7 @@ def test_team_membership_reconciles_actual_ids_after_new_entities_exist(monkeypa
         False,
         set(),
         set(),
+        created_team_uids={"team.logical": "TEAM_NATIVE"},
     )
     change = Change(
         ChangeKind.CREATE,
@@ -602,6 +612,9 @@ def test_event_route_reads_actual_webhook_and_updates_existing_recipient(monkeyp
     actual = {
         "name": "Alert",
         "id": 3,
+        "marker": encode_marker(
+            uid_ref="route", manifest="events", resource_type="events_event_route"
+        ),
         "recipients": [
             {
                 "id": 7,
@@ -621,6 +634,7 @@ def test_event_route_reads_actual_webhook_and_updates_existing_recipient(monkeyp
     assert observed["webhook_url"] == "https://old.example/hook"
     handler = IntegrationsHandler.__new__(IntegrationsHandler)
     handler._get_keeper_params = lambda: object()
+    handler._with_keeper_session_refresh = lambda fn: fn()
     calls = []
     handler._run_command = lambda **kw: calls.append((kw["command_name"], kw["kwargs"]))
     original = module.importlib.import_module
@@ -641,6 +655,7 @@ def test_event_route_reads_actual_webhook_and_updates_existing_recipient(monkeyp
         "events_event_route",
         "Alert",
         keeper_uid="3",
+        manifest_name="events",
         before={"webhook_url": "https://old.example/hook"},
         after={"webhook_url": "https://desired.example/hook"},
     )
@@ -761,7 +776,8 @@ def test_enterprise_update_native_failed_batch_is_not_success(monkeypatch):
     import keeper_manifest.providers._commander_handlers.enterprise as module
 
     api = SimpleNamespace(
-        execute_batch=lambda p, requests: [{"result": "failed", "message": "Permission denied"}]
+        execute_batch=lambda p, requests: [{"result": "failed", "message": "Permission denied"}],
+        query_enterprise=lambda _p: None,
     )
 
     class Command:
@@ -773,7 +789,13 @@ def test_enterprise_update_native_failed_batch_is_not_success(monkeypatch):
     handler = EnterpriseHandler.__new__(EnterpriseHandler)
     handler._ensure_keepercommander_version_for_apply = lambda: None
     handler._with_keeper_session_refresh = lambda fn: fn()
-    ctx = _EnterpriseApplyCtx(None, lambda: object(), False, set(), set())
+    ctx = _EnterpriseApplyCtx(
+        None,
+        lambda: SimpleNamespace(enterprise={"teams": [{"team_uid": "UID", "name": "Team"}]}),
+        False,
+        set(),
+        set(),
+    )
     change = Change(
         ChangeKind.UPDATE,
         "ref",

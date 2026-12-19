@@ -25,31 +25,29 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 jobs:
   plan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - id: keeper-manifest-plan
         uses: ./.github/actions/keeper-manifest-plan
         with:
           manifest_path: examples/use-cases/pam-administrator/acme-pam-baseline.yaml
           provider: mock
           allow_delete: "false"
-          post_comment: "true"
+          post_comment: "false"
 ```
 
 Point `uses:` at your fork or pinned SHA instead of `@main` when you need deterministic CI.
 
 ## What's supported today
 
-- Composite **plan** Action: validates, runs `keeper-manifest plan --json`, exposes outputs such as plan cleanliness and change counts, optional PR comment. Exit code **2** (changes present) is treated as success for the gate; failures surface conflicts and CLI errors (`CAPABILITY_STATUS` families still govern what the plan can legally describe).
-- Composite **drift** Action: scheduled `keeper-manifest plan` against a configured live provider (`commander`, `service`, or other supported provider), opens one GitHub Issue per manifest with a marker to avoid duplicates.
+- Composite **plan** Action: runs mock `keeper-manifest plan --json`, exposes safe counts, and defaults PR commenting off so an untrusted PR job needs only `contents: read`. Do not combine PR source execution with a write-scoped token. Exit code **2** (changes present) is treated as success for the gate; failures surface conflicts and CLI errors (`CAPABILITY_STATUS` families still govern what the plan can legally describe).
+- Composite **drift** Action: protected-default-branch schedule only, scoped KSM Commander plan, one GitHub Issue per manifest keyed by a path fingerprint; posts numeric counts, not raw plan fields or diagnostics.
 - Example workflow `.github/workflows/keeper-manifest-example.yml` shows scheduling behind a repo variable so copied repos do not open issues until wired.
-- Service provider path: configure `KEEPER_SERVICE_URL` and `KEEPER_SERVICE_API_KEY`. Commander paths: either KSM (`KSM_CONFIG`, `KEEPER_DECLARATIVE_FOLDER`, `KEEPER_MANIFEST_LOGIN_HELPER=ksm`) or interactive-style env vars (`KEEPER_EMAIL`, `KEEPER_PASSWORD`, `KEEPER_TOTP_SECRET`).
+- The reusable PR-plan composite is mock-only and rejects inherited Keeper credentials. The credentialed Commander drift example uses only scoped KSM (`KSM_CONFIG`, `KEEPER_MANIFEST_KSM_CREDS_RECORD_UID`, `KEEPER_DECLARATIVE_FOLDER`, `KEEPER_MANIFEST_LOGIN_HELPER=ksm`) and a reviewed hash-locked requirements file on a protected scheduled default-branch run. Do not pass long-lived `KEEPER_PASSWORD`/TOTP secrets to PR or manually selectable workflows.
 
 ## What's still upstream
 
@@ -64,16 +62,35 @@ All declared composite paths ship in-repo; gaps are whichever **families** in yo
 ## Try it
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 - uses: ./.github/actions/keeper-manifest-plan
   with:
     manifest_path: manifests/acme-baseline.yaml
     provider: mock
 ```
 
-Offline: `provider: mock`. Live drift: mirror `.github/workflows/keeper-manifest-example.yml` and supply Commander or service credentials via secrets.
+Offline: `provider: mock`. Live drift: mirror `.github/workflows/keeper-manifest-example.yml` with scoped KSM and a protected scheduled default branch.
 
 ## Where to go next
+
+For a generated live drift workflow, use
+`keeper-manifest generate-workflow --platform github --manifest manifests/vault.yaml`.
+The generated job runs only when `main` has branch protection or a ruleset
+(`github.ref_protected`), never on PR code. Configure the repository secrets
+`KSM_CONFIG` (a least-privilege KSM client config),
+`KEEPER_MANIFEST_KSM_CREDS_RECORD_UID` (the explicit Commander credentials
+record UID), and `KEEPER_DECLARATIVE_FOLDER` (the verified folder UID). The job
+fails if any is unset. Keep live credentials out of PR-triggered jobs; run
+PR validation with the mock provider instead.
+Before enabling the credentialed job, commit a reviewed
+`keeper-manifest-requirements.lock` with an exact Keeper Manifest release and
+hashes for every transitive dependency (for example, compile a
+`keeper-manifest==1.0.0` input with `uv pip compile --python-version 3.11
+--generate-hashes`). The generated workflow installs with `pip
+--require-hashes`, failing closed if the lock is missing or incomplete.
+The older reusable `.github/actions/keeper-manifest` composite is now
+offline-only (`validate`, `plan`, `diff` with `--provider mock`); it does not
+accept Commander passwords or run live applies.
 
 - **Persona walkthrough:** [`docs/use-cases/ksm-owner.md`](../use-cases/ksm-owner.md), [`docs/use-cases/pam-administrator.md`](../use-cases/pam-administrator.md)
 - **Related family briefs:** [`docs/families/`](../families/) (scoped to families in your manifest)

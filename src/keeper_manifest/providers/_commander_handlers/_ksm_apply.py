@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import json
+import logging
+import re
+from collections.abc import Callable, Mapping
+from contextlib import redirect_stderr, redirect_stdout
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -15,7 +22,6 @@ from keeper_manifest.core.outcome_helpers import (
 )
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.ksm import (
-    _ksm_app_record_uid,
     _ksm_change_bool,
     _ksm_change_name,
     _ksm_client_app_uid,
@@ -35,7 +41,6 @@ from keeper_manifest.providers.commander_cli import (
     _KSM_CLIENT_RESOURCE_TYPE,
     _KSM_CREATE_ONLY_UNSUPPORTED_REASON,
     _KSM_RECORD_SHARE_RESOURCE_TYPE,
-    ConflictError,
     _ref_leaf,
 )
 from keeper_manifest.secrets.ksm import ksm_client_add_kwargs, ksm_client_token_summary
@@ -56,6 +61,46 @@ def _ksm_command() -> Any:
 
 def _commander_api_or_none() -> Any:
     return _runtime()._commander_api_or_none()
+
+
+def _require_ksm_uid(uid: str) -> str:
+    """Reject names and noncanonical encodings before invoking an SDK resolver."""
+    if (
+        not isinstance(uid, str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]{22}", uid)
+        or base64.urlsafe_b64encode(base64.urlsafe_b64decode(uid + "==")).decode().rstrip("=")
+        != uid
+    ):
+        raise CapabilityError(
+            reason="KSM mutation requires an exact canonical application UID; names are not accepted",
+            next_action="refresh the plan and pin the native application UID",
+        )
+    return uid
+
+
+def _ksm_safe_sdk_call(command: str, operation: Callable[[], Any]) -> Any:
+    root = logging.getLogger()
+    previous_handlers = root.handlers[:]
+    with io.StringIO() as output:
+        capture = logging.StreamHandler(output)
+        root.handlers = [capture]
+        try:
+            with redirect_stdout(output), redirect_stderr(output):
+                try:
+                    return operation()
+                except (Exception, SystemExit) as exc:
+                    raise CapabilityError.from_command(
+                        family="keeper-ksm.v1",
+                        command=command,
+                        reason=(
+                            "KSM native ownership/UID preflight or mutation failed "
+                            f"({type(exc).__name__}); SDK diagnostics suppressed"
+                        ),
+                        next_action="inspect native application ownership and state; re-plan before retrying",
+                    ) from None
+        finally:
+            root.handlers = previous_handlers
+            capture.close()
 
 
 class _KsmApplyMixin:
@@ -91,6 +136,56 @@ class _KsmApplyMixin:
     _with_mc_context: Any
     _app_rows: Any
 
+    @staticmethod
+    def _assert_owned_ksm_app(params: Any, cmd: Any, app_uid: str) -> None:
+        _require_ksm_uid(app_uid)
+        owners = getattr(params, "record_owner_cache", None)
+        owner = owners.get(app_uid) if isinstance(owners, Mapping) else None
+        records = getattr(params, "record_cache", None)
+        record = records.get(app_uid) if isinstance(records, Mapping) else None
+        if (
+            getattr(owner, "owner", None) is not True
+            or not isinstance(record, Mapping)
+            or record.get("version") != 5
+            or record.get("record_uid") != app_uid
+            or not callable(getattr(cmd, "get_app_record", None))
+            or cmd.get_app_record(params, app_uid) is not record
+        ):
+            raise CapabilityError(
+                reason="KSM native application ownership or exact UID identity is unverified",
+                next_action="use a native application owned by the signed-in account; markers are not proof",
+            )
+
+    def _run_owned_ksm_mutation(
+        self, app_uid: str, command: str, operation: Callable[[Any, Any, Any], Any]
+    ) -> Any:
+        """Sync and authorize inside each retry, then use that exact native session.
+
+        Once SDK mutation starts, response loss is uncertain: do not replay it
+        after reauthentication. Never expose SDK tables, tokens or diagnostics.
+        """
+        _require_ksm_uid(app_uid)
+        started = False
+
+        def run_once() -> Any:
+            nonlocal started
+            if started:
+                raise CapabilityError(
+                    reason="KSM mutation result is uncertain; automatic replay refused",
+                    next_action="inspect native state and re-plan before retrying",
+                )
+            params = self._get_keeper_params()
+            api, cmd = _runtime().keeper_api_module(), _ksm_command()
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            started = True
+            try:
+                return operation(cmd, params, api)
+            finally:
+                self._set_app_rows_cache(None)
+
+        return _ksm_safe_sdk_call(command, lambda: self._with_keeper_session_refresh(run_once))
+
     def apply_ksm_plan(
         self,
         plan: Plan,
@@ -121,6 +216,36 @@ class _KsmApplyMixin:
         dry_run: bool,
         target_mc: str | int | None,
     ) -> list[ApplyOutcome]:
+        # A caller can bypass typed manifest validation and construct a Plan.
+        # Reject its ambiguous app rows before an earlier row can write.
+        names: set[str] = set()
+        uids: set[str] = set()
+        refs: set[str] = set()
+        for change in changes:
+            if change.resource_type != _KSM_APP_RESOURCE_TYPE:
+                continue
+            name = _ksm_change_name(change).casefold()
+            uid, ref = change.keeper_uid, change.uid_ref
+            has_desired_name = change.kind in {
+                ChangeKind.CREATE,
+                ChangeKind.UPDATE,
+                ChangeKind.NOOP,
+            }
+            if (
+                (has_desired_name and name in names)
+                or (uid and uid in uids)
+                or (ref and ref in refs)
+            ):
+                raise CapabilityError(
+                    reason="KSM plan contains duplicate application names, UIDs or references",
+                    next_action="rebuild a plan with unique native application identities",
+                )
+            if has_desired_name:
+                names.add(name)
+            if uid:
+                uids.add(uid)
+            if ref:
+                refs.add(ref)
         outcomes: list[ApplyOutcome] = []
         app_uid_by_uid_ref = _ksm_seed_app_uid_map_from_plan(changes)
         for change in changes:
@@ -377,7 +502,7 @@ class _KsmApplyMixin:
         name: str,
         dry_run: bool,
     ) -> ApplyOutcome:
-        app_uid_or_name = change.keeper_uid or name
+        app_uid = change.keeper_uid or ""
         if dry_run:
             return outcome(
                 change,
@@ -386,7 +511,7 @@ class _KsmApplyMixin:
             )
 
         def _delete_app() -> None:
-            self.ksm_app_remove(app_uid_or_name, purge=False, force=True)
+            self.ksm_app_remove(app_uid, purge=False, force=True)
             if change.keeper_uid:
                 self._persist_ksm_sidecar_marker(change.keeper_uid, None)
 
@@ -407,7 +532,7 @@ class _KsmApplyMixin:
     ) -> ApplyOutcome:
         # Metadata update (name change) - delegate to KSMCommand.update_app.
         new_name = str(change.after.get("name") or "").strip()
-        app_uid_or_name = change.keeper_uid or name
+        app_uid = change.keeper_uid or ""
         if not new_name:
             raise CapabilityError.from_command(
                 family="keeper-ksm.v1",
@@ -418,16 +543,15 @@ class _KsmApplyMixin:
             )
         try:
             rename_command = _ksm_command()
-        except CapabilityError as exc:
+        except CapabilityError:
             raise CapabilityError.from_command(
                 family="keeper-ksm.v1",
                 command="KSMCommand",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
+                reason="Commander KSMCommand is unavailable",
                 uid_ref=change.uid_ref or name,
                 resource_type=change.resource_type,
                 next_action="upgrade keepercommander",
-            ) from exc
+            ) from None
         if dry_run:
             return outcome(change, "update", {"dry_run": True, "new_name": new_name})
         if not hasattr(rename_command, "update_app"):
@@ -440,18 +564,29 @@ class _KsmApplyMixin:
                 next_action="need KSMCommand.update_app(params, app_name_or_uid, new_name)",
             )
 
-        def _run_update_app(
-            rename_command: Any = rename_command,
-            app_uid_or_name: str = app_uid_or_name,
-            new_name: str = new_name,
-        ) -> None:
-            params = self._get_keeper_params()
-            rename_command.update_app(params, app_uid_or_name, new_name)
+        def _run_update_app(cmd: Any, params: Any, api: Any) -> None:
+            # SDK title lookup can collapse duplicate matches. Check all native
+            # cached app titles, but never use a title to select the target.
+            for uid, record in params.record_cache.items():
+                if uid == app_uid or record.get("version") != 5:
+                    continue
+                data = json.loads(record.get("data_unencrypted", b"{}"))
+                if (
+                    data.get("type") == "app"
+                    and str(data.get("title", "")).casefold() == new_name.casefold()
+                ):
+                    raise CapabilityError(
+                        reason="KSM application rename would collide with an existing title",
+                        next_action="choose a unique application title",
+                    )
+            cmd.update_app(params, app_uid, new_name)
 
         try:
             self._run_in_mc_if_needed(
                 self._resolve_target_mc(),
-                lambda: self._with_keeper_session_refresh(_run_update_app),
+                lambda: self._run_owned_ksm_mutation(
+                    app_uid, "KSMCommand.update_app", _run_update_app
+                ),
             )
         except CapabilityError:
             raise
@@ -459,12 +594,11 @@ class _KsmApplyMixin:
             raise CapabilityError.from_command(
                 family="keeper-ksm.v1",
                 command="KSMCommand.update_app",
-                exc=exc,
-                reason=f"KSM app rename failed: {type(exc).__name__}: {exc}",
+                reason=f"KSM app rename failed ({type(exc).__name__}); diagnostics suppressed",
                 uid_ref=change.uid_ref or name,
                 resource_type=change.resource_type,
                 next_action="verify the app exists and the new name is unique",
-            ) from exc
+            ) from None
         self._set_app_rows_cache(None)
         return outcome(change, "update", {"dry_run": False, "new_name": new_name})
 
@@ -740,21 +874,25 @@ class _KsmApplyMixin:
     ) -> list[ApplyOutcome]:
         if dry_run:
             return [outcome(change, "create", {"dry_run": True, "marker_written": False})]
+        if change.after.get("owner_user_uid_ref"):
+            raise CapabilityError(
+                reason="KSM post-create owner sharing has no verified same-session native route",
+                next_action="omit owner_user_uid_ref and manage app user sharing in Keeper Vault",
+            )
         try:
             ksm_command = _ksm_command()
-        except CapabilityError as exc:
+        except CapabilityError:
             raise CapabilityError.from_command(
                 family="keeper-ksm.v1",
                 command="KSMCommand",
-                exc=exc,
-                reason=f"Commander KSMCommand is unavailable: {exc}",
+                reason="Commander KSMCommand is unavailable",
                 uid_ref=change.uid_ref or name,
                 resource_type=change.resource_type,
                 next_action=(
                     "upgrade keepercommander to a version that provides "
                     "keepercommander.commands.ksm.KSMCommand"
                 ),
-            ) from exc
+            ) from None
         commander_api = _commander_api_or_none()
         if target_mc is not None:
             app_uid = self._ksm_create_app_in_mc(
@@ -814,10 +952,6 @@ class _KsmApplyMixin:
                 keeper_uid=app_uid,
             )
         ]
-        # Y₃.3 gap-D partial-live wire: post-create owner share.
-        owner_ref = str(change.after.get("owner_user_uid_ref") or "").strip()
-        if owner_ref:
-            results.append(self.apply_ksm_app_owner_share(app_uid, owner_ref, dry_run=dry_run))
         return results
 
     def _ksm_create_app_in_mc(
@@ -830,7 +964,7 @@ class _KsmApplyMixin:
         commander_api: Any,
     ) -> str:
         # MC-scope create: run inside _with_mc_context so the app lands in the MC tenant.
-        # Skip MSP-parent duplicate check: ksm_app_rows() lists MSP-parent apps, not MC apps.
+        # Duplicate detection uses the MC's freshly synced native cache, not the parent inventory.
         parent_params = self._parent_params_or_none()
 
         def _mc_create(
@@ -841,29 +975,30 @@ class _KsmApplyMixin:
             name: str = name,
         ) -> str:
             assert_isolated_mc_ksm_session(target_mc, parent_params, mc_params)
-            return self._ksm_run_add_new_v5_app(
-                mc_params,
-                name,
-                ksm_command=ksm_command,
-                commander_api=commander_api,
-                change=change,
-                failure_reason=f"KSM app create returned no UID for {name!r} in MC {target_mc!r}",
+            return _ksm_safe_sdk_call(
+                "KSMCommand.add_new_v5_app",
+                lambda: self._ksm_run_add_new_v5_app(
+                    mc_params,
+                    name,
+                    ksm_command=ksm_command,
+                    commander_api=commander_api,
+                    change=change,
+                ),
             )
 
         try:
-            return self._with_mc_context(target_mc, _mc_create)
+            return _require_ksm_uid(self._with_mc_context(target_mc, _mc_create))
         except CapabilityError:
             raise
         except Exception as exc:
             raise CapabilityError.from_command(
                 family="keeper-ksm.v1",
                 command="KSMCommand.add_new_v5_app",
-                exc=exc,
-                reason=f"KSM app create in MC {target_mc!r} failed: {type(exc).__name__}: {exc}",
+                reason=f"KSM app create failed ({type(exc).__name__}); diagnostics suppressed",
                 uid_ref=change.uid_ref or name,
                 resource_type=change.resource_type,
                 next_action="verify MC session is valid and KSM app-create permissions exist in the MC",
-            ) from exc
+            ) from None
 
     def _ksm_create_app_in_session(
         self,
@@ -873,24 +1008,6 @@ class _KsmApplyMixin:
         ksm_command: Any,
         commander_api: Any,
     ) -> str:
-        duplicate = next(
-            (
-                row
-                for row in self._app_rows()
-                if str(row.get("app_title", "")).casefold() == name.casefold()
-            ),
-            None,
-        )
-        if duplicate is not None:
-            raise ConflictError(
-                reason=f"KSM application {name!r} already exists; refusing create",
-                uid_ref=change.uid_ref or name,
-                resource_type=change.resource_type,
-                live_identifier=str(duplicate.get("app_uid") or duplicate.get("app_title") or name),
-                next_action="refresh plan from live KSM state or rename the application",
-                context={"live": duplicate},
-            )
-
         def _run_create(
             ksm_command: Any = ksm_command,
             commander_api: Any = commander_api,
@@ -904,23 +1021,26 @@ class _KsmApplyMixin:
                 ksm_command=ksm_command,
                 commander_api=commander_api,
                 change=change,
-                failure_reason=f"Commander KSMCommand created no resolvable app UID for {name!r}",
             )
 
         try:
-            return self._with_keeper_session_refresh(_run_create)
+            return _require_ksm_uid(
+                _ksm_safe_sdk_call(
+                    "KSMCommand.add_new_v5_app",
+                    lambda: self._with_keeper_session_refresh(_run_create),
+                )
+            )
         except CapabilityError:
             raise
         except Exception as exc:
             raise CapabilityError.from_command(
                 family="keeper-ksm.v1",
                 command="KSMCommand.add_new_v5_app",
-                exc=exc,
-                reason=f"KSM application create failed: {type(exc).__name__}: {exc}",
+                reason=f"KSM application create failed ({type(exc).__name__}); diagnostics suppressed",
                 uid_ref=change.uid_ref or name,
                 resource_type=change.resource_type,
                 next_action="verify Keeper Secrets Manager application create permissions",
-            ) from exc
+            ) from None
 
     def _ksm_run_add_new_v5_app(
         self,
@@ -930,7 +1050,6 @@ class _KsmApplyMixin:
         ksm_command: Any,
         commander_api: Any,
         change: Change,
-        failure_reason: str,
     ) -> str:
         if not hasattr(ksm_command, "add_new_v5_app"):
             raise CapabilityError.from_command(
@@ -941,19 +1060,44 @@ class _KsmApplyMixin:
                 resource_type=change.resource_type,
                 next_action="need KSMCommand.add_new_v5_app(params, name)",
             )
-        result = ksm_command.add_new_v5_app(params, name)
-        if commander_api is not None and hasattr(commander_api, "sync_down"):
-            commander_api.sync_down(params)
-        uid = _ksm_create_result_uid(result)
-        if not uid and hasattr(ksm_command, "get_app_record"):
-            uid = _ksm_app_record_uid(ksm_command.get_app_record(params, name))
-        if not uid:
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.add_new_v5_app",
-                reason=failure_reason,
-                uid_ref=change.uid_ref or _ksm_change_name(change),
-                resource_type=change.resource_type,
-                next_action="inspect Commander KSM app-create output and retry after cleanup",
+        if commander_api is None or not callable(getattr(commander_api, "sync_down", None)):
+            raise CapabilityError(
+                reason="KSM application create requires authoritative native sync",
+                next_action="use the pinned native Commander transport",
             )
-        return uid
+        commander_api.sync_down(params)
+        records = getattr(params, "record_cache", None)
+        if not isinstance(records, Mapping):
+            raise CapabilityError(
+                reason="KSM application inventory is unavailable",
+                next_action="refresh native vault state before creating an application",
+            )
+        for record in records.values():
+            if record.get("version") != 5:
+                continue
+            data = json.loads(record.get("data_unencrypted", b"{}"))
+            if (
+                data.get("type") == "app"
+                and str(data.get("title", "")).casefold() == name.casefold()
+            ):
+                raise CapabilityError(
+                    reason="KSM application title already exists; create cannot adopt it",
+                    next_action="pin and verify an existing owned app, or choose a unique title",
+                )
+
+        def create() -> str:
+            # JSON mode returns the generated native UID; title lookup is not
+            # evidence that this invocation created a particular application.
+            result = ksm_command.add_new_v5_app(params, name, format_type="json")
+            uid = _ksm_create_result_uid(result)
+            if not uid:
+                raise CapabilityError(
+                    reason="KSM create returned no native UID; name adoption refused",
+                    next_action="inspect native state and re-plan; do not replay the create",
+                )
+            _require_ksm_uid(uid)
+            commander_api.sync_down(params)
+            self._assert_owned_ksm_app(params, ksm_command, uid)
+            return uid
+
+        return _require_ksm_uid(_ksm_safe_sdk_call("KSMCommand.add_new_v5_app", create))

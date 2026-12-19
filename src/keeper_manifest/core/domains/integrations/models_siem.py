@@ -31,6 +31,17 @@ SiemSinkType: TypeAlias = Literal["splunk", "datadog", "elk", "webhook", "s3"]
 SiemSeverity: TypeAlias = Literal["low", "medium", "high", "critical"]
 SiemRecipientType: TypeAlias = Literal["webhook", "email", "phone"]
 SiemCertErrors: TypeAlias = Literal["ignore", "enforce"]
+NativeAlertId: TypeAlias = Annotated[int, Field(strict=True, gt=0)]
+
+
+def normalise_native_alert_id(value: Any) -> int | None:
+    """Read a native numeric ID, never an alertUid, name, boolean, or float."""
+    if type(value) is int:
+        return value if value > 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        number = int(value)
+        return number if number > 0 else None
+    return None
 
 
 class _SiemModel(BaseModel):
@@ -58,10 +69,17 @@ class SiemSink(_SiemModel):
     name: NonEmptyString
     type: SiemSinkType
     endpoint: NonEmptyString
+    native_alert_id: NativeAlertId | None = None
     token: VaultRecordRef | None = None
     filter: SiemFilter | None = None
     batch_size: int = Field(default=500, ge=1)
     flush_interval_sec: int = Field(default=30, ge=1)
+
+    @model_validator(mode="after")
+    def _pin_requires_webhook(self) -> SiemSink:
+        if self.native_alert_id is not None and self.type != "webhook":
+            raise ValueError("native_alert_id is only supported for webhook sinks")
+        return self
 
 
 class SiemRoute(_SiemModel):
@@ -110,6 +128,7 @@ class SiemAlertRule(_SiemModel):
 
     uid_ref: UidRef
     name: NonEmptyString
+    native_alert_id: NativeAlertId | None = None
     frequency: NonEmptyString = "1:event"
     audit_events: list[NonEmptyString] = Field(default_factory=lambda: list())
     active: bool = True
@@ -136,7 +155,15 @@ class SiemManifestV1(_SiemModel):
         if dup_uid_refs:
             raise ValueError(f"duplicate uid_ref values: {sorted(set(dup_uid_refs))}")
 
-        dup_alert_names = _duplicates([a.name for a in self.alerts])
+        native_resources: list[SiemAlertRule | SiemSink] = [
+            *self.alerts,
+            *(s for s in self.sinks if s.type == "webhook"),
+        ]
+        pins = [str(r.native_alert_id) for r in native_resources if r.native_alert_id is not None]
+        duplicate_pins = _duplicates(pins)
+        if duplicate_pins:
+            raise ValueError(f"duplicate native_alert_id pins: {duplicate_pins}")
+        dup_alert_names = _duplicates([a.name.casefold() for a in native_resources])
         if dup_alert_names:
             raise ValueError(f"duplicate alert names: {dup_alert_names}")
         sink_uid_refs = {sink.uid_ref for sink in self.sinks}

@@ -53,6 +53,7 @@ class FolderNotFoundError(CapabilityError):
 class _VaultFoldersMixin:
     """Folder discovery/mutation and marker write methods for VaultHandler."""
 
+    _assert_vault_record_owner: Any
     _ensure_folder_exists: Any
     _ensure_operator_project_folder: Any
     _folder_parent_path: Any
@@ -90,16 +91,8 @@ class _VaultFoldersMixin:
         for folder_uid in candidates:
             if folder_uid and folder_uid not in folder_uids:
                 folder_uids.append(folder_uid)
-        if not folder_uids:
-            # Empty-state bootstrap: on a fresh MC neither the env var nor the
-            # legacy PAM-Environments scaffold gives us a folder. Fall back to
-            # discovering or auto-creating the operator-side project folder by
-            # name (default ``keeper-manifest``); see
-            # ``ensure_operator_project_folder`` for the WARN log contract and
-            # ``KEEPER_MANIFEST_PROJECT_FOLDER_NAME`` env override.
-            auto_uid = self._ensure_operator_project_folder()
-            if auto_uid:
-                folder_uids.append(auto_uid)
+        # Discovery (including plan/diff/ci-check) is read-only. Only an
+        # explicit apply path may provision the operator project folder.
         return folder_uids
 
     def _operator_folder_is_shared_in(self, uid: str) -> bool:
@@ -650,6 +643,7 @@ class _VaultFoldersMixin:
         def write_once() -> None:
             params = self._get_keeper_params()
             api.sync_down(params)
+            self._assert_vault_record_owner(params, keeper_uid)
             record = vault.KeeperRecord.load(params, keeper_uid)
             # `ApplicationRecord` is the v5 KSM app class. We tolerate older
             # keepercommander shims that don't expose it (no isinstance attempt).
@@ -686,6 +680,7 @@ class _VaultFoldersMixin:
 
             record_management.update_record(params, record)
             api.sync_down(params)
+            self._assert_vault_record_owner(params, keeper_uid)
             marker_written[0] = True
 
         try:
@@ -748,6 +743,8 @@ class _VaultFoldersMixin:
         def write_batch_once() -> None:
             params = self._get_keeper_params()
             api.sync_down(params)
+            for keeper_uid, _marker in items:
+                self._assert_vault_record_owner(params, keeper_uid)
             application_record_cls = getattr(vault, "ApplicationRecord", None)
             attach_sec = getattr(record_management, "attach_security_data", None)
             sync_cached = getattr(record_management, "_sync_cached_record", None)
@@ -842,6 +839,8 @@ class _VaultFoldersMixin:
 
             if pending_updates:
                 api.sync_down(params)
+                for keeper_uid, _marker in items:
+                    self._assert_vault_record_owner(params, keeper_uid)
 
         try:
             self._with_keeper_session_refresh(write_batch_once)

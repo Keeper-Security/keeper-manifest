@@ -8,9 +8,76 @@ severity (CRITICAL → HIGH → MEDIUM).
 from __future__ import annotations
 
 import json
+import re
 import sys
+from pathlib import Path
 
 import pytest
+
+
+def test_live_smoke_secret_checks_do_not_print_matching_evidence() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "live-smoke.yml"
+    ).read_text(encoding="utf-8")
+    checks = workflow.split("- name: post-run secret-leak grep", 1)[1].split(
+        "- name: upload sanitized evidence", 1
+    )[0]
+    grep_commands = re.findall(r"^\s*if grep ([^\n]+) evidence/ ?;", checks, re.MULTILINE)
+    assert len(grep_commands) == 4
+    assert all("-q" in flags or bool(re.search(r"-[A-Za-z]*q", flags)) for flags in grep_commands)
+    assert checks.count('elif [ "$?" -ne 1 ]; then') == len(grep_commands)
+
+
+def test_live_smoke_secrets_cannot_run_from_a_manually_selected_ref() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "live-smoke.yml"
+    ).read_text(encoding="utf-8")
+    assert "schedule:" in workflow
+    assert "workflow_dispatch:" not in workflow
+    assert "pull_request_target:" not in workflow
+    assert "github.ref_protected" in workflow
+
+
+def test_live_smoke_uses_scoped_ksm_login_not_commander_config_repo_secret() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2] / ".github" / "workflows" / "live-smoke.yml"
+    ).read_text(encoding="utf-8")
+    assert "KEEPER_CONFIG_B64" not in workflow
+    assert "KEEPER_LIVE_BOOTSTRAP_LOGIN_HELPER: ksm" in workflow
+    assert "KEEPER_MANIFEST_KSM_CONFIG=" in workflow
+    assert "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID:" in workflow
+    assert "umask 077" in workflow
+    assert "ksm-bootstrap.json" in workflow
+
+
+def test_example_live_drift_job_uses_scheduled_scoped_credentials_only() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2]
+        / ".github"
+        / "workflows"
+        / "keeper-manifest-example.yml"
+    ).read_text(encoding="utf-8")
+    assert "workflow_dispatch:" not in workflow
+    assert "secrets.KEEPER_PASSWORD" not in workflow
+    assert "secrets.KEEPER_TOTP_SECRET" not in workflow
+    assert "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID" in workflow
+    assert "KEEPER_DECLARATIVE_FOLDER" in workflow
+    assert "github.ref_protected" in workflow
+
+
+def test_pr_plan_workflow_does_not_echo_raw_manifest_plan() -> None:
+    workflow = (
+        Path(__file__).resolve().parents[2]
+        / ".github"
+        / "workflows"
+        / "keeper-manifest-plan-on-pr.yml"
+    ).read_text(encoding="utf-8")
+    assert "cat plan.json" not in workflow
+    assert "jq -r '.summary" not in workflow
+    assert "umask 077" in workflow
+    assert "type(value) is not int" in workflow
+    assert "plan-summary=$SUMMARY" in workflow
+
 
 # ---------------------------------------------------------------------------
 # CRITICAL: secret-scanner webhook must fail closed without HMAC env var

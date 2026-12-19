@@ -1,217 +1,187 @@
 name: keeper-manifest-plan
-description: Run keeper-manifest validate + plan as a pull-request check and optionally post the plan.
-
+description: Offline mock review with safe counts.
 inputs:
   manifest_path:
-    description: Path to the declarative manifest to validate and plan.
+    description: Path to the declarative manifest.
     required: true
+  requirements_lock_path:
+    description: Reviewed hash-locked requirements including keeper-manifest and all dependencies.
+    required: false
+    default: keeper-manifest-requirements.lock
   provider:
-    description: "Provider used by keeper-manifest plan: mock, service, or commander."
+    description: Offline mock provider only.
     required: false
     default: mock
   allow_delete:
-    description: Pass --allow-delete to keeper-manifest plan.
+    description: Include mock deletes in the plan.
     required: false
-    default: "false"
+    default: 'false'
   post_comment:
-    description: Post or update a pull-request comment with the plan table.
+    description: Post safe numeric counts to the pull request.
     required: false
-    default: "true"
-
+    default: 'false'
 outputs:
   plan_clean:
-    description: "true when keeper-manifest plan exits cleanly with no create/update/delete/conflict rows."
+    description: Validated numeric counts or safe status only.
     value: ${{ steps.plan.outputs.plan_clean }}
   conflict_count:
-    description: Number of plan conflict rows.
+    description: Validated numeric counts or safe status only.
     value: ${{ steps.plan.outputs.conflict_count }}
   change_count:
-    description: Number of create, update, delete, and conflict rows.
+    description: Validated numeric counts or safe status only.
     value: ${{ steps.plan.outputs.change_count }}
-
 runs:
   using: composite
   steps:
-    - name: Checkout
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Set up Python
-      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-      with:
-        python-version: "3.12"
-
-    - name: Install keeper-manifest
-      shell: bash
-      run: |
-        set -euo pipefail
-        python -m pip install --upgrade pip
-        if [ -f pyproject.toml ] && grep -q 'name = "keeper-manifest"' pyproject.toml; then
-          python -m pip install -e ".[ksm]"
-        else
-          python -m pip install "keeper-manifest[ksm]==0.1.0"
-        fi
-
-    - name: Materialize KSM config secret
-      shell: bash
-      run: |
-        set -euo pipefail
-        for env_name in KEEPER_MANIFEST_KSM_CONFIG KSM_CONFIG; do
-          env_value="${!env_name-}"
-          [ -n "$env_value" ] || continue
-          first_char="$(printf '%s' "$env_value" | sed -n 's/^[[:space:]]*//;s/^\(.\).*$/\1/p' | head -n 1)"
-          if [ "$first_char" = "{" ]; then
-            cfg="$RUNNER_TEMP/keeper-manifest-ksm-config.json"
-            umask 077
-            printf '%s' "$env_value" > "$cfg"
-            {
-              echo "KEEPER_MANIFEST_KSM_CONFIG=$cfg"
-              echo "KSM_CONFIG=$cfg"
-            } >> "$GITHUB_ENV"
-            break
-          fi
-        done
-
-    - name: Validate manifest
-      shell: bash
+    - name: Enforce offline review boundary
       env:
-        INPUT_MANIFEST_PATH: ${{ inputs.manifest_path }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
+      shell: bash
       run: |
         set -euo pipefail
-        keeper-manifest validate "$INPUT_MANIFEST_PATH"
-
+        [ "$INPUT_PROVIDER" = mock ] || { echo "::error::PR review action is mock-only"; exit 1; }
+        for env_name in ${!KEEPER_@} KSM_CONFIG; do
+          [ -z "${!env_name-}" ] || { echo "::error::Offline review must not receive Keeper credentials or configuration"; exit 1; }
+        done
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Set up Python
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+      with:
+        python-version: '3.12'
+    - name: Set up locked offline installer
+      uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d
+      with:
+        enable-cache: false
+    - name: Install reviewed keeper-manifest
+      env:
+        REQUIREMENTS_LOCK_PATH: ${{ inputs.requirements_lock_path }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        umask 077
+        install_log="$(mktemp)"
+        trap 'rm -f "$install_log"' EXIT
+        if [ -f "$REQUIREMENTS_LOCK_PATH" ]; then
+          if ! env -i PATH="$PATH" HOME="$HOME" PIP_CONFIG_FILE=/dev/null python -m pip install --isolated --require-hashes --only-binary=:all: -r "$REQUIREMENTS_LOCK_PATH" > "$install_log" 2>&1; then
+            echo "::error::Reviewed hash-locked dependency installation failed"
+            exit 1
+          fi
+        elif [ -f pyproject.toml ] && [ -f uv.lock ]; then
+          if ! env -i PATH="$PATH" HOME="$HOME" uv sync --locked --no-dev > "$install_log" 2>&1; then
+            echo "::error::Locked offline dependency installation failed"
+            exit 1
+          fi
+          printf '%s/.venv/bin\n' "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
+        else
+          echo "::error::Reviewed dependency lock required"
+          exit 1
+        fi
     - name: Run keeper-manifest plan
       id: plan
-      shell: bash
       env:
         INPUT_MANIFEST_PATH: ${{ inputs.manifest_path }}
         INPUT_PROVIDER: ${{ inputs.provider }}
         INPUT_ALLOW_DELETE: ${{ inputs.allow_delete }}
+      shell: bash
       run: |
         set -euo pipefail
-        case "$INPUT_PROVIDER" in
-          mock|service|commander) ;;
-          *)
-            echo "::error::provider must be one of: mock, service, commander"
-            exit 1
-            ;;
-        esac
-
-        plan_json="$RUNNER_TEMP/keeper-manifest-plan.json"
-        plan_stderr="$RUNNER_TEMP/keeper-manifest-plan.stderr"
-        plan_cmd=(keeper-manifest plan "$INPUT_MANIFEST_PATH" --json --provider "$INPUT_PROVIDER")
-        if [ "$INPUT_ALLOW_DELETE" = "true" ]; then
-          plan_cmd+=(--allow-delete)
-        fi
-
+        umask 077
+        plan_json="$(mktemp)"
+        plan_stderr="$(mktemp)"
+        trap 'rm -f "$plan_json" "$plan_stderr"' EXIT
+        [ "$INPUT_PROVIDER" = mock ] || { echo "::error::PR review action is mock-only"; exit 1; }
+        plan_cmd=(keeper-manifest --provider mock plan "$INPUT_MANIFEST_PATH" --json)
+        if [ "$INPUT_ALLOW_DELETE" = true ]; then plan_cmd+=(--allow-delete); fi
         set +e
         "${plan_cmd[@]}" > "$plan_json" 2> "$plan_stderr"
         plan_exit=$?
         set -e
+        case "$plan_exit" in
+          0|2|4) ;;
+          *) echo "::error::Plan failed; details suppressed"; exit 1 ;;
+        esac
 
-        if ! jq empty "$plan_json" >/dev/null 2>&1; then
-          echo "::error::keeper-manifest plan did not emit JSON (exit $plan_exit)"
-          sed -n '1,120p' "$plan_stderr"
-          exit "$plan_exit"
-        fi
-
-        create_count="$(jq -r '.summary.create // 0' "$plan_json")"
-        update_count="$(jq -r '.summary.update // 0' "$plan_json")"
-        delete_count="$(jq -r '.summary.delete // 0' "$plan_json")"
-        conflict_count="$(jq -r '.summary.conflict // 0' "$plan_json")"
+        counts="$(python3 - "$plan_json" <<'PYCOUNTS'
+        import json
+        import sys
+        try:
+            with open(sys.argv[1], encoding="utf-8") as stream:
+                data = json.load(stream)
+            summary = data["summary"]
+            values = [summary[key] for key in ("create", "update", "delete", "conflict")]
+            if any(type(value) is not int or not 0 <= value <= 1000000000 for value in values):
+                raise ValueError()
+            print(" ".join(map(str, values)))
+        except (OSError, ValueError, KeyError, TypeError):
+            sys.exit(1)
+        PYCOUNTS
+        )" || { echo "::error::Plan output missing or invalid; details suppressed"; exit 1; }
+        read -r create_count update_count delete_count conflict_count <<< "$counts"
         change_count=$((create_count + update_count + delete_count + conflict_count))
-        if [ "$plan_exit" -eq 0 ] && [ "$change_count" -eq 0 ]; then
-          plan_clean=true
-        else
-          plan_clean=false
-        fi
-
+        plan_clean=false
+        if [ "$plan_exit" -eq 0 ] && [ "$change_count" -eq 0 ]; then plan_clean=true; fi
         plan_md="$RUNNER_TEMP/keeper-manifest-plan.md"
-        marker="<!-- keeper-manifest-plan:$INPUT_MANIFEST_PATH -->"
         {
-          echo "$marker"
-          echo "### keeper-manifest plan"
-          echo
-          echo "| manifest | provider | clean | create | update | delete | conflicts |"
-          echo "|---|---:|---:|---:|---:|---:|---:|"
-          echo "| \`$INPUT_MANIFEST_PATH\` | \`$INPUT_PROVIDER\` | $plan_clean | $create_count | $update_count | $delete_count | $conflict_count |"
-          echo
-          echo "| kind | uid_ref | resource_type | title | keeper_uid | reason |"
-          echo "|---|---|---|---|---|---|"
-          jq -r '
-            def cell:
-              if . == null or . == "" then "-"
-              else tostring | gsub("\\|"; "\\|") | gsub("\r?\n"; " ")
-              end;
-            (.changes // []) as $changes
-            | if ($changes | length) == 0 then
-                "| noop | - | - | - | - | - |"
-              else
-                $changes[]
-                | "| \(.kind | cell) | \(.uid_ref | cell) | \(.resource_type | cell) | \(.title | cell) | \(.keeper_uid | cell) | \(.reason | cell) |"
-              end
-          ' "$plan_json"
+          echo '<!-- keeper-manifest-plan -->'
+          echo '### Keeper Manifest plan: numeric summary only'
+          echo '| create | update | delete | conflicts |'
+          echo '|---:|---:|---:|---:|'
+          echo "| $create_count | $update_count | $delete_count | $conflict_count |"
         } > "$plan_md"
-
         {
           echo "plan_clean=$plan_clean"
           echo "conflict_count=$conflict_count"
           echo "change_count=$change_count"
-          echo "plan_json=$plan_json"
           echo "plan_markdown=$plan_md"
           echo "plan_exit=$plan_exit"
         } >> "$GITHUB_OUTPUT"
-
-        if [ "$plan_exit" -ne 0 ] && [ "$plan_exit" -ne 2 ]; then
-          if [ "$plan_exit" -ne 4 ]; then
-            echo "::error::keeper-manifest plan failed with exit $plan_exit"
-            sed -n '1,120p' "$plan_stderr"
-            exit "$plan_exit"
-          fi
-        fi
-
     - name: Post PR comment
-      if: ${{ inputs.post_comment == 'true' }}
-      shell: bash
+      if: ${{ inputs.post_comment == 'true' && github.event_name == 'pull_request' }}
       env:
         GH_TOKEN: ${{ github.token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-        INPUT_MANIFEST_PATH: ${{ inputs.manifest_path }}
         PLAN_MARKDOWN: ${{ steps.plan.outputs.plan_markdown }}
+      shell: bash
       run: |
         set -euo pipefail
-        if [ -z "${PR_NUMBER:-}" ]; then
-          echo "Not a pull_request event; skip keeper-manifest plan comment."
+        [ -n "${PR_NUMBER:-}" ] || exit 0
+        [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid pull request identity"; exit 1; }
+        umask 077
+        comments_json="$(mktemp)"
+        payload="$(mktemp)"
+        trap 'rm -f "$comments_json" "$payload"' EXIT
+        if ! gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" > "$comments_json" 2>/dev/null; then
+          echo "::warning::Could not list PR comments; details suppressed"
           exit 0
         fi
-
-        marker="<!-- keeper-manifest-plan:$INPUT_MANIFEST_PATH -->"
-        comments_json="$RUNNER_TEMP/keeper-manifest-plan-comments.json"
-        if ! gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" > "$comments_json"; then
-          echo "::warning::could not list PR comments; skip keeper-manifest plan comment"
-          exit 0
+        if ! jq -e 'type == "array" and all(.[]; type == "object")' "$comments_json" >/dev/null 2>&1; then
+          echo "::error::Invalid comment response; details suppressed"; exit 1
         fi
-        comment_id="$(jq -r --arg marker "$marker" '.[] | select(.body | contains($marker)) | .id' "$comments_json" | tail -n 1)"
-        payload="$RUNNER_TEMP/keeper-manifest-plan-comment-payload.json"
-        jq -n --rawfile body "$PLAN_MARKDOWN" '{body: $body}' > "$payload"
-
-        if [ -n "$comment_id" ] && [ "$comment_id" != "null" ]; then
-          if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" --input "$payload" >/dev/null; then
-            echo "::warning::could not update keeper-manifest plan PR comment"
-          fi
+        comment_id="$(jq -er '[.[] | select(.user.login == "github-actions[bot]") | select((.body // "") | contains("<!-- keeper-manifest-plan -->")) | .id] | last // empty' "$comments_json" 2>/dev/null || true)"
+        if ! jq -n --rawfile body "$PLAN_MARKDOWN" '{body: $body}' > "$payload" 2>/dev/null; then
+          echo "::error::Safe report unavailable"; exit 1
+        fi
+        if [[ "$comment_id" =~ ^[1-9][0-9]*$ ]]; then
+          endpoint="repos/$GITHUB_REPOSITORY/issues/comments/$comment_id"
+          method=PATCH
         else
-          if ! gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --input "$payload" >/dev/null; then
-            echo "::warning::could not create keeper-manifest plan PR comment"
-          fi
+          endpoint="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          method=POST
         fi
-
+        if ! gh api -X "$method" "$endpoint" --input "$payload" >/dev/null 2>&1; then
+          echo "::warning::Could not publish safe plan summary; details suppressed"
+        fi
     - name: Fail on conflicts
       if: ${{ steps.plan.outputs.conflict_count != '0' || steps.plan.outputs.plan_exit == '4' }}
       shell: bash
-      env:
-        # Via env rather than `${{ }}` inside run:. It is a jq-extracted integer
-        # today, but keeping step outputs out of the shell source removes the
-        # expression-injection sink entirely.
-        CONFLICT_COUNT: ${{ steps.plan.outputs.conflict_count }}
       run: |
-        echo "::error::keeper-manifest plan has ${CONFLICT_COUNT} conflict(s)"
+        echo "::error::Plan conflicts require review; details suppressed"
         exit 4
+    - name: Remove temporary action files
+      if: ${{ always() }}
+      shell: bash
+      run: |
+        rm -f -- "$RUNNER_TEMP/keeper-manifest-plan.md"

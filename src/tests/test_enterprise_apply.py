@@ -10,10 +10,22 @@ from keeper_manifest.core import build_plan
 from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.enterprise_diff import compute_enterprise_diff
 from keeper_manifest.core.enterprise_graph import build_enterprise_graph, enterprise_apply_order
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.models_enterprise import EnterpriseManifestV1
 from keeper_manifest.providers import commander_cli
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from keeper_manifest.providers.mock import MockProvider
+
+
+@pytest.fixture(autouse=True)
+def _command_wire_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These command stubs have no native vault transport. Dedicated sidecar
+    # safety tests exercise ownership and persistence without this isolation.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.EnterpriseHandler"
+        "._sync_enterprise_ownership_sidecar",
+        lambda *args: None,
+    )
 
 
 def _manifest() -> EnterpriseManifestV1:
@@ -52,7 +64,9 @@ def test_enterprise_mock_apply_succeeds() -> None:
     assert all(o.action != "conflict" for o in out)
 
 
-def test_enterprise_commander_apply_team_create_wired(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enterprise_commander_apply_team_create_requires_native_readback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     manifest = _manifest()
     changes = compute_enterprise_diff(manifest, None, manifest_name="lab")
     team_change = next(c for c in changes if c.resource_type == "enterprise_team")
@@ -68,11 +82,9 @@ def test_enterprise_commander_apply_team_create_wired(monkeypatch: pytest.Monkey
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(CommanderCliProvider, "_with_keeper_session_refresh", fake_refresh)
 
-    outcomes = prov.apply_enterprise_plan(plan, manifest, dry_run=False)
-
+    with pytest.raises(CapabilityError, match="exact native UID readback"):
+        prov.apply_enterprise_plan(plan, manifest, dry_run=False)
     assert refresh_calls
-    assert [out.action for out in outcomes] == ["create"]
-    assert outcomes[0].details == {"team_name": "Alpha"}
 
 
 def _update_change(resource_type: str, before: dict, after: dict) -> object:

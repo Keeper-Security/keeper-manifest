@@ -78,6 +78,7 @@ class _PamCoreDiscoverMixin:
     _synthetic_reference_configuration_record: Any
     _with_keeper_session_refresh: Any
     _with_mc_context: Any
+    validate_pam_discovery_folders: Any
 
     @staticmethod
     @contextlib.contextmanager
@@ -115,11 +116,20 @@ class _PamCoreDiscoverMixin:
                     next_action="pass --folder-uid (or KEEPER_DECLARATIVE_FOLDER), or call apply_plan() first",
                 )
 
+            source = _manifest_source_dict(self._get_manifest_source())
+            pam_scope = (
+                self.validate_pam_discovery_folders(folder_uids)
+                if source and not _manifest_source_is_vault(source)
+                else None
+            )
+            pam_params, verified_folder_uids = pam_scope if pam_scope is not None else (None, ())
             records: list[LiveRecord] = []
             seen_uids: set[str] = set()
             active_params_fast = self._get_cached_keeper_params() or self._get_provider_attr(
                 "_last_in_process_params"
             )
+            if pam_params is not None:
+                active_params_fast = pam_params
             in_memory_records: list[LiveRecord] | None = None
             if (
                 active_params_fast is not None
@@ -134,7 +144,7 @@ class _PamCoreDiscoverMixin:
                     sync_down_coalesced,
                 )
 
-                if _is_live_commander_params(active_params_fast):
+                if pam_params is None and _is_live_commander_params(active_params_fast):
                     ctx_fn = self._get_provider_attr("_context_identity_for_params")
                     ctx = ctx_fn(active_params_fast) if callable(ctx_fn) else None
                     try:
@@ -177,6 +187,10 @@ class _PamCoreDiscoverMixin:
                         if entry_type in _SUBFOLDER_ENTRY_TYPES:
                             if entry_uid:
                                 sub_uid = str(entry_uid)
+                                if pam_params is not None and sub_uid not in verified_folder_uids:
+                                    raise CapabilityError(
+                                        reason="PAM discovery child identity is outside verified scope"
+                                    )
                                 if sub_uid not in visited_folders:
                                     folder_queue.append(sub_uid)
                             continue

@@ -1029,7 +1029,7 @@ def test_cor14_siem_maps_supported_frequency_and_include_events(
 
     class FakeList:
         def execute(self, params: Any, **kwargs: Any) -> str:
-            return "[]"
+            return '[{"id": 42, "name": "wh-ok"}]' if add_calls else "[]"
 
     class FakeAdd:
         def execute(self, params: Any, **kwargs: Any) -> None:
@@ -1047,6 +1047,8 @@ def test_cor14_siem_maps_supported_frequency_and_include_events(
     assert add_calls[0]["frequency"] == "2:hour"
     assert add_calls[0]["audit_event"] == ["login_failed", "role_change"]
     assert outcomes[0].action == "created"
+    assert outcomes[0].keeper_uid == "42"
+    assert fake_mod.AuditAlertRecipients.return_value.execute.call_args.kwargs["target"] == "42"
 
 
 # ---------------------------------------------------------------------------

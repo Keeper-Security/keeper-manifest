@@ -435,6 +435,41 @@ def _enterprise_sidecar_title(params: Any, manifest_name: str) -> str:
     return f"km_sidecar_index::enterprise::{eid}::{mname}"
 
 
+def _enterprise_sidecar_record(
+    params: Any, manifest_name: str
+) -> tuple[str, Mapping[str, Any]] | None:
+    """Select one sidecar only when native sync metadata proves its ownership."""
+    import json
+
+    from keeper_manifest.core.errors import CapabilityError
+
+    record_cache = getattr(params, "record_cache", None)
+    if not isinstance(record_cache, Mapping):
+        raise CapabilityError("Enterprise sidecar requires a native vault snapshot")
+    title = _enterprise_sidecar_title(params, manifest_name)
+    matches: list[tuple[str, Mapping[str, Any]]] = []
+    for uid, rec in record_cache.items():
+        if not isinstance(rec, Mapping):
+            continue
+        raw = rec.get("data_unencrypted")
+        try:
+            data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+        except (ValueError, TypeError):
+            continue
+        if isinstance(data, Mapping) and data.get("title") == title:
+            matches.append((str(uid), data))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise CapabilityError("Enterprise sidecar title is ambiguous; inspect vault and re-plan")
+    uid, data = matches[0]
+    owners = getattr(params, "record_owner_cache", None)
+    owner = owners.get(uid) if isinstance(owners, Mapping) else None
+    if not uid or getattr(owner, "owner", None) is not True:
+        raise CapabilityError("Enterprise sidecar native record ownership is unproven")
+    return uid, data
+
+
 def _load_enterprise_ownership_index(
     params: Any, manifest_name: str
 ) -> dict[str, dict[str, dict[str, Any]]]:
@@ -447,39 +482,26 @@ def _load_enterprise_ownership_index(
         "teams": {},
         "users": {},
     }
-    record_cache = getattr(params, "record_cache", None)
-    if not isinstance(record_cache, Mapping):
+    selected = _enterprise_sidecar_record(params, manifest_name)
+    if selected is None:
         return empty
-    title = _enterprise_sidecar_title(params, manifest_name)
-    for rec in record_cache.values():
-        if not isinstance(rec, Mapping):
-            continue
-        raw = rec.get("data_unencrypted")
-        if not raw:
-            continue
-        try:
-            data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
-        except Exception:  # noqa: BLE001
-            continue
-        if not isinstance(data, Mapping) or data.get("title") != title:
-            continue
-        notes = data.get("notes")
-        if not isinstance(notes, str) or not notes.strip():
-            continue
-        try:
-            parsed = json.loads(notes)
-        except Exception:  # noqa: BLE001
-            continue
-        managed = parsed.get("managed") if isinstance(parsed, Mapping) else None
-        if isinstance(managed, Mapping):
-            out: dict[str, dict[str, dict[str, Any]]] = {k: {} for k in empty}
-            for block in out:
-                block_entries = managed.get(block)
-                if isinstance(block_entries, Mapping):
-                    out[block] = {
-                        str(k): dict(v) for k, v in block_entries.items() if isinstance(v, Mapping)
-                    }
-            return out
+    notes = selected[1].get("notes")
+    if not isinstance(notes, str) or not notes.strip():
+        return empty
+    try:
+        parsed = json.loads(notes)
+    except (ValueError, TypeError):
+        return empty
+    managed = parsed.get("managed") if isinstance(parsed, Mapping) else None
+    if isinstance(managed, Mapping):
+        out: dict[str, dict[str, dict[str, Any]]] = {k: {} for k in empty}
+        for block in out:
+            block_entries = managed.get(block)
+            if isinstance(block_entries, Mapping):
+                out[block] = {
+                    str(k): dict(v) for k, v in block_entries.items() if isinstance(v, Mapping)
+                }
+        return out
     return empty
 
 
@@ -512,48 +534,31 @@ def _save_enterprise_ownership_index(
     except Exception:  # noqa: BLE001
         return False
 
-    record_cache = getattr(params, "record_cache", None)
-    existing_uid: str | None = None
-    if isinstance(record_cache, Mapping):
-        for uid, rec in record_cache.items():
-            if not isinstance(rec, Mapping):
-                continue
-            raw = rec.get("data_unencrypted")
-            if not raw:
-                continue
-            try:
-                data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
-            except Exception:  # noqa: BLE001
-                continue
-            if isinstance(data, Mapping) and data.get("title") == title:
-                existing_uid = str(uid)
-                break
-
     try:
-        if (
-            existing_uid
-            and hasattr(vault, "KeeperRecord")
-            and hasattr(record_management, "update_record")
-        ):
+        # Keep native ownership validation and the write on the same params, without
+        # a command wrapper that could refresh/retry after the check.
+        kc_api.sync_down(params)
+        selected = _enterprise_sidecar_record(params, manifest_name)
+        if selected is not None:
+            existing_uid = selected[0]
             rec_obj = vault.KeeperRecord.load(params, existing_uid)
-            if rec_obj is not None:
-                rec_obj.notes = payload
-                record_management.update_record(params, rec_obj)
-                if hasattr(kc_api, "sync_down"):
-                    kc_api.sync_down(params)
-                return True
-        if hasattr(vault, "TypedRecord") and hasattr(record_management, "add_record_to_folder"):
+            if rec_obj is None or rec_obj.record_uid != existing_uid:
+                return False
+            rec_obj.notes = payload
+            record_management.update_record(params, rec_obj)
+            written_uid = existing_uid
+        else:
             note_rec = vault.TypedRecord()
             note_rec.type_name = "general"
             note_rec.title = title
             note_rec.notes = payload
             record_management.add_record_to_folder(params, note_rec)
-            if hasattr(kc_api, "sync_down"):
-                kc_api.sync_down(params)
-            return True
+            written_uid = note_rec.record_uid
+        kc_api.sync_down(params)
+        readback = _enterprise_sidecar_record(params, manifest_name)
+        return bool(written_uid and readback is not None and readback[0] == written_uid)
     except Exception:  # noqa: BLE001
         return False
-    return False
 
 
 def _apply_enterprise_ownership_markers(
@@ -568,23 +573,18 @@ def _apply_enterprise_ownership_markers(
         if not entries:
             continue
         by_id: dict[str, dict[str, Any]] = {}
-        by_name: dict[str, dict[str, Any]] = {}
         for key, entry in entries.items():
             marker = entry.get("marker")
             if not isinstance(marker, Mapping):
                 continue
-            eid = str(entry.get("keeper_uid") or key).strip()
-            if eid:
+            eid = str(entry.get("keeper_uid") or "").strip()
+            if eid and eid == key:
                 by_id[eid] = dict(marker)
-            ename = str(entry.get("name") or entry.get("email") or "").strip().casefold()
-            if ename:
-                by_name[ename] = dict(marker)
         for row in provisional.get(block) or []:
             if not isinstance(row, dict) or row.get("marker"):
                 continue
             kuid = str(row.get("keeper_uid") or "").strip()
-            name_val = str(row.get("name") or row.get("email") or "").strip().casefold()
-            matched = by_id.get(kuid) or (by_name.get(name_val) if name_val else None)
+            matched = by_id.get(kuid)
             if matched is not None:
                 marker_copy = dict(matched)
                 if row.get("uid_ref"):
@@ -602,6 +602,7 @@ def _sync_enterprise_ownership_sidecar_index(
 ) -> None:
     """Persist managed enterprise node/role/team/user ownership in admin-vault sidecar."""
     from keeper_manifest.core.diff import ChangeKind
+    from keeper_manifest.core.errors import CapabilityError
     from keeper_manifest.core.metadata import encode_marker
 
     mutated = [
@@ -633,33 +634,16 @@ def _sync_enterprise_ownership_sidecar_index(
         "enterprise_team": ("teams", "team_uid"),
         "enterprise_user": ("users", "enterprise_user_id"),
     }
-    outcome_uids = {o.uid_ref: o.keeper_uid for o in outcomes if o.uid_ref and o.keeper_uid}
-
     for change in mutated:
         block, id_field = rt_to_block[change.resource_type]
         block_map = managed.setdefault(block, {})
         if change.kind is ChangeKind.DELETE:
             target_id = str(change.keeper_uid or "").strip()
-            target_name = (
-                str(
-                    (change.before or {}).get("name")
-                    or (change.before or {}).get("email")
-                    or change.title
-                    or ""
-                )
-                .strip()
-                .casefold()
-            )
+            if not target_id:
+                raise CapabilityError("Enterprise sidecar delete requires an exact native UID")
             for k in list(block_map):
                 entry = block_map[k]
-                if (
-                    target_id
-                    and (k == target_id or str(entry.get("keeper_uid") or "") == target_id)
-                ) or (
-                    target_name
-                    and str(entry.get("name") or entry.get("email") or "").strip().casefold()
-                    == target_name
-                ):
+                if k == target_id and str(entry.get("keeper_uid") or "") == target_id:
                     block_map.pop(k, None)
             continue
 
@@ -671,44 +655,48 @@ def _sync_enterprise_ownership_sidecar_index(
             or change.title
             or ""
         ).strip()
-        kuid = str(
-            change.keeper_uid
-            or outcome_uids.get(change.uid_ref or "", "")
-            or ctx.created_team_uids.get(str(change.uid_ref or ""), "")
-            or ""
-        ).strip()
-        if not kuid and display_name:
-            for row in enterprise.get(block) or []:
-                if not isinstance(row, Mapping):
-                    continue
-                row_label = str(
-                    row.get("username")
-                    if block == "users"
-                    else (row.get("data") or {}).get("displayname") or row.get("name") or ""
-                ).strip()
-                if (
-                    row_label.casefold() == display_name.casefold()
-                    and row.get(id_field) is not None
-                ):
-                    kuid = str(row[id_field])
-                    break
-        entry_key = kuid or str(change.uid_ref or display_name)
-        if not entry_key:
-            continue
+        matching_outcomes = [
+            o for o in outcomes if o.uid_ref == change.uid_ref and o.action == change.kind.value
+        ]
+        kuid = str(change.keeper_uid or "").strip()
+        if change.kind is ChangeKind.CREATE:
+            if (
+                len(matching_outcomes) != 1
+                or not matching_outcomes[0].accepted
+                or not matching_outcomes[0].observed
+                or not matching_outcomes[0].keeper_uid
+            ):
+                raise CapabilityError("Enterprise sidecar create requires one native outcome UID")
+            outcome_uid = str(matching_outcomes[0].keeper_uid).strip()
+            if kuid and kuid != outcome_uid:
+                raise CapabilityError("Enterprise sidecar create native UID disagrees with plan")
+            kuid = outcome_uid
+        matches = [
+            row
+            for row in enterprise.get(block) or []
+            if isinstance(row, Mapping) and kuid and str(row.get(id_field)) == kuid
+        ]
+        if not kuid or len(matches) != 1:
+            raise CapabilityError(
+                "Enterprise sidecar requires unambiguous exact native UID readback"
+            )
         marker = encode_marker(
-            uid_ref=str(change.uid_ref or entry_key),
+            uid_ref=str(change.uid_ref or kuid),
             manifest=manifest_name,
             resource_type=change.resource_type,
             last_applied_at="",
         )
-        block_map[entry_key] = {
-            "uid_ref": str(change.uid_ref or entry_key),
+        block_map[kuid] = {
+            "uid_ref": str(change.uid_ref or kuid),
             "keeper_uid": kuid,
             "name": display_name,
             "marker": marker,
         }
 
-    _save_enterprise_ownership_index(params, manifest_name, managed)
+    if not _save_enterprise_ownership_index(params, manifest_name, managed):
+        raise CapabilityError(
+            "Enterprise sidecar persistence was not verified; inspect vault before re-planning"
+        )
 
 
 def _verify_created_team_uid(
@@ -722,21 +710,15 @@ def _verify_created_team_uid(
 ) -> str:
     from keeper_manifest.core.errors import CapabilityError
 
-    resolved = str(change.keeper_uid or "").strip()
-    if isinstance(create_result, str) and create_result.strip():
-        resolved = create_result.strip()
+    resolved = create_result.strip() if isinstance(create_result, str) else ""
     ent_after = getattr(params_after, "enterprise", None) if params_after is not None else None
     if isinstance(ent_after, Mapping) and isinstance(ent_after.get("teams"), list):
         matched_teams = [
             row
             for row in ent_after["teams"]
-            if isinstance(row, Mapping)
-            and (
-                (resolved and str(row.get("team_uid")) == resolved)
-                or str(row.get("name") or "").strip().casefold() == team_name.casefold()
-            )
+            if isinstance(row, Mapping) and resolved and str(row.get("team_uid")) == resolved
         ]
-        if not matched_teams:
+        if len(matched_teams) != 1:
             err_hint = captured_stderr.strip() or "Commander returned without creating the team"
             raise CapabilityError.from_command(
                 family=rt,
@@ -746,20 +728,16 @@ def _verify_created_team_uid(
                     f"enterprise teams: {err_hint}"
                 ),
                 uid_ref=change.uid_ref or "",
-                next_action="inspect Commander stderr/node name and retry",
+                next_action="inspect enterprise state before re-planning; no name-based adoption",
             )
-        return str(matched_teams[0].get("team_uid") or resolved)
-    if captured_stderr.strip() and any(
-        tok in captured_stderr.lower() for tok in ("error", "failed", "cannot", "not found")
-    ):
-        raise CapabilityError.from_command(
-            family=rt,
-            command="enterprise-team",
-            reason=f"Enterprise team create failed for {team_name!r}: {captured_stderr.strip()}",
-            uid_ref=change.uid_ref or "",
-            next_action="inspect Commander stderr and retry",
-        )
-    return resolved
+        return resolved
+    raise CapabilityError.from_command(
+        family=rt,
+        command="enterprise-team",
+        reason="Enterprise team create did not materialize with exact native UID readback",
+        uid_ref=change.uid_ref or "",
+        next_action="inspect enterprise state before re-planning; no name-based adoption",
+    )
 
 
 def _discover_device_approval_state(params: Any, api_mod: Any) -> dict[str, Any]:

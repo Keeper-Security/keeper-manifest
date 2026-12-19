@@ -7,12 +7,14 @@ import types
 from typing import Any
 
 import pytest
+from keepercommander.commands.register import ShareFolderCommand
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers import commander_cli as commander_cli_mod
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
+from tests.sharing_native_fixtures import add_owned_folder, install_owner_reader, native_params
 
 RESOURCE_TYPE = "shared_folder"
 
@@ -115,6 +117,24 @@ def _install_folder_add(
     monkeypatch.setitem(sys.modules, "keepercommander.commands.folder", fake_folder)
 
 
+def _bind_owned_membership_target(
+    monkeypatch: pytest.MonkeyPatch, provider: CommanderCliProvider
+) -> list[dict[str, Any]]:
+    params = native_params()
+    add_owned_folder(params, "SF_UID", "Ops Shared", shared=True)
+    install_owner_reader(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
+    calls: list[dict[str, Any]] = []
+
+    def native_write(_command: ShareFolderCommand, active: Any, **parsed: Any) -> None:
+        assert active is params
+        calls.append(parsed)
+
+    monkeypatch.setattr(ShareFolderCommand, "execute", native_write)
+    return calls
+
+
 def test_commander_apply_creates_shared_folder_with_folder_add_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -157,11 +177,11 @@ def test_commander_apply_updates_shared_folder_membership(
 ) -> None:
     _disable_apply_version_gate(monkeypatch)
     provider = _provider(monkeypatch)
-    calls: list[list[str]] = []
+    calls = _bind_owned_membership_target(monkeypatch, provider)
     monkeypatch.setattr(
         CommanderCliProvider,
         "_run_cmd",
-        lambda self, args: calls.append(args) or "",
+        lambda self, args: pytest.fail(f"unexpected generic sharing command: {args}"),
     )
 
     outcomes = provider.apply_plan(
@@ -178,21 +198,12 @@ def test_commander_apply_updates_shared_folder_membership(
     assert outcomes[0].action == "update"
     assert outcomes[0].keeper_uid == "SF_UID"
     assert outcomes[0].details["members_granted"] == 1
-    assert calls == [
-        [
-            "share-folder",
-            "-a",
-            "grant",
-            "-e",
-            "alice@example.com",
-            "-f",
-            "-p",
-            "on",
-            "-o",
-            "on",
-            "SF_UID",
-        ]
-    ]
+    assert len(calls) == 1
+    assert calls[0]["action"] == "grant"
+    assert calls[0]["user"] == ["alice@example.com"]
+    assert calls[0]["folder"] == ["SF_UID"]
+    assert calls[0]["manage_records"] == "on"
+    assert calls[0]["manage_users"] == "on"
 
 
 @pytest.mark.parametrize(
@@ -212,11 +223,11 @@ def test_commander_apply_updates_shared_folder_member_permission_field(
 ) -> None:
     _disable_apply_version_gate(monkeypatch)
     provider = _provider(monkeypatch)
-    calls: list[list[str]] = []
+    calls = _bind_owned_membership_target(monkeypatch, provider)
     monkeypatch.setattr(
         CommanderCliProvider,
         "_run_cmd",
-        lambda self, args: calls.append(args) or "",
+        lambda self, args: pytest.fail(f"unexpected generic sharing command: {args}"),
     )
 
     outcomes = provider.apply_plan(
@@ -234,21 +245,12 @@ def test_commander_apply_updates_shared_folder_member_permission_field(
 
     assert outcomes[0].action == "update"
     assert outcomes[0].details["members_granted"] == 1
-    assert calls == [
-        [
-            "share-folder",
-            "-a",
-            "grant",
-            "-e",
-            "alice@example.com",
-            "-f",
-            "-p",
-            manage_records,
-            "-o",
-            manage_users,
-            "SF_UID",
-        ]
-    ]
+    assert len(calls) == 1
+    assert calls[0]["action"] == "grant"
+    assert calls[0]["user"] == ["alice@example.com"]
+    assert calls[0]["folder"] == ["SF_UID"]
+    assert calls[0]["manage_records"] == manage_records
+    assert calls[0]["manage_users"] == manage_users
 
 
 def test_commander_apply_blocks_shared_folder_member_removal_without_allow_delete(

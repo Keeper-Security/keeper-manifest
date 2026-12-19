@@ -145,6 +145,10 @@ class KsmManifestV1(_KsmModel):
         if dup_refs:
             raise ValueError(f"duplicate uid_ref values: {sorted(set(dup_refs))}")
 
+        dup_app_names = _duplicates([app.name.casefold() for app in self.apps])
+        if dup_app_names:
+            raise ValueError(f"duplicate application name values: {sorted(set(dup_app_names))}")
+
         share_keys = [share_key(share) for share in self.record_shares]
         dup_shares = _duplicates(share_keys)
         if dup_shares:

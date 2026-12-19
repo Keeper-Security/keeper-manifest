@@ -64,15 +64,16 @@ def test_resolve_uid_ref_parses_fields(monkeypatch) -> None:
     monkeypatch.delenv("KEEPER_CREDENTIAL", raising=False)
     fake_output = json.dumps(
         {
+            "record_uid": "AAAAAAAAAAAAAAAAAAAAAA",
             "fields": [
                 {"type": "password", "label": "Password", "value": ["s3cr3t"]},
                 {"type": "login", "label": "Login", "value": ["admin"]},
-            ]
+            ],
         }
     )
     with patch("subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stdout=fake_output, stderr="")
-        result = _resolve_uid_ref("res.db")
+        result = _resolve_uid_ref("AAAAAAAAAAAAAAAAAAAAAA")
     assert result is not None
     assert result.get("password") == "s3cr3t"
     assert result.get("login") == "admin"
@@ -195,7 +196,7 @@ def test_resolve_via_commander_malformed_json_returns_none(monkeypatch: pytest.M
     monkeypatch.delenv("KEEPER_CREDENTIAL", raising=False)
     with patch("keeper_manifest.integrations.eso_bridge.subprocess.run") as run:
         run.return_value = MagicMock(returncode=0, stdout="not-json", stderr="")
-        assert _resolve_via_commander("rid") is None
+        assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is None
 
 
 def test_resolve_via_commander_timeout_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,7 +215,7 @@ def test_resolve_via_commander_timeout_returns_none(monkeypatch: pytest.MonkeyPa
         raise subprocess.TimeoutExpired(cmd=["keeper", "get"], timeout=_COMMANDER_TIMEOUT_SECONDS)
 
     with patch("keeper_manifest.integrations.eso_bridge.subprocess.run", side_effect=timeout_run):
-        assert _resolve_via_commander("rid") is None
+        assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is None
 
 
 def test_resolve_via_commander_accepts_at_json_byte_cap(
@@ -222,12 +223,17 @@ def test_resolve_via_commander_accepts_at_json_byte_cap(
 ) -> None:
     from keeper_manifest.integrations.eso_bridge import _resolve_via_commander
 
-    payload = json.dumps({"fields": [{"type": "password", "value": ["secret"]}]})
+    payload = json.dumps(
+        {
+            "record_uid": "AAAAAAAAAAAAAAAAAAAAAA",
+            "fields": [{"type": "password", "value": ["secret"]}],
+        }
+    )
     monkeypatch.setenv("KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_BYTES", str(len(payload)))
     with patch("keeper_manifest.integrations.eso_bridge.subprocess.run") as run:
         run.return_value = MagicMock(returncode=0, stdout=payload, stderr="")
 
-        assert _resolve_via_commander("rid") == {"password": "secret"}
+        assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") == {"password": "secret"}
 
 
 def test_resolve_via_commander_rejects_just_over_json_byte_cap(
@@ -235,12 +241,17 @@ def test_resolve_via_commander_rejects_just_over_json_byte_cap(
 ) -> None:
     from keeper_manifest.integrations.eso_bridge import _resolve_via_commander
 
-    payload = json.dumps({"fields": [{"type": "password", "value": ["secret"]}]})
+    payload = json.dumps(
+        {
+            "record_uid": "AAAAAAAAAAAAAAAAAAAAAA",
+            "fields": [{"type": "password", "value": ["secret"]}],
+        }
+    )
     monkeypatch.setenv("KEEPER_MANIFEST_ESO_BRIDGE_MAX_RECORD_JSON_BYTES", str(len(payload) - 1))
     with patch("keeper_manifest.integrations.eso_bridge.subprocess.run") as run:
         run.return_value = MagicMock(returncode=0, stdout=payload, stderr="")
 
-        assert _resolve_via_commander("rid") is None
+        assert _resolve_via_commander("AAAAAAAAAAAAAAAAAAAAAA") is None
 
 
 def test_resolve_via_ksm_with_config_file_returns_fields(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -784,7 +795,7 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
             monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
             started2 = time.monotonic()
             st2, _, body2 = _http_request(
-                port, "GET", "/secrets/UID22CHARACTERS0000002", timeout=2.8
+                port, "GET", "/secrets/EEEEEEEEEEEEEEEEEEEEEA", timeout=2.8
             )
             elapsed2 = time.monotonic() - started2
             assert st2 == 504, (
@@ -821,16 +832,17 @@ def test_km25_commander_v2_v3_and_ksm_fields_with_strict_missing_field_404(
 
     v2_full = json.dumps(
         {
-            "record_uid": "rec-v2",
+            "record_uid": "AAAAAAAAAAAAAAAAAAAAAA",
             "login": "db-admin",
             "password": secret_pw,
             "login_url": "https://vault.internal",
             "custom_fields": [{"name": "Api_Token", "value": "tok-v2"}],
         }
     )
-    v2_pw_only = json.dumps({"record_uid": "rec-pw-only", "password": secret_pw})
+    v2_pw_only = json.dumps({"record_uid": "BBBBBBBBBBBBBBBBBBBBBQ", "password": secret_pw})
     v3_record = json.dumps(
         {
+            "record_uid": "CCCCCCCCCCCCCCCCCCCCCA",
             "fields": [
                 {"type": "login", "value": ["v3-user"]},
                 {"type": "password", "value": [secret_pw]},
@@ -842,9 +854,9 @@ def test_km25_commander_v2_v3_and_ksm_fields_with_strict_missing_field_404(
     def _fake_cmd_run(cmd: list[str], **_kwargs: object) -> MagicMock:
         uid = cmd[-1]
         mapping = {
-            "rec-v2": v2_full,
-            "rec-pw-only": v2_pw_only,
-            "rec-v3": v3_record,
+            "AAAAAAAAAAAAAAAAAAAAAA": v2_full,
+            "BBBBBBBBBBBBBBBBBBBBBQ": v2_pw_only,
+            "CCCCCCCCCCCCCCCCCCCCCA": v3_record,
         }
         if uid not in mapping:
             return MagicMock(returncode=1, stdout="", stderr="not found")
@@ -854,36 +866,47 @@ def test_km25_commander_v2_v3_and_ksm_fields_with_strict_missing_field_404(
 
     with _start_live_bridge(monkeypatch) as (_host, port):
         # Commander v2 whole-record default password, username alias, custom_fields, and ?field= query.
-        assert _http_request(port, "GET", "/secrets/rec-v2")[::2] == (200, {"value": secret_pw})
-        assert _http_request(port, "GET", "/secrets/rec-v2/username")[::2] == (
+        assert _http_request(port, "GET", "/secrets/AAAAAAAAAAAAAAAAAAAAAA")[::2] == (
+            200,
+            {"value": secret_pw},
+        )
+        assert _http_request(port, "GET", "/secrets/AAAAAAAAAAAAAAAAAAAAAA/username")[::2] == (
             200,
             {"value": "db-admin"},
         )
-        assert _http_request(port, "GET", "/secrets/rec-v2?field=username")[::2] == (
+        assert _http_request(port, "GET", "/secrets/AAAAAAAAAAAAAAAAAAAAAA?field=username")[
+            ::2
+        ] == (
             200,
             {"value": "db-admin"},
         )
-        assert _http_request(port, "GET", "/secrets/rec-v2?field=api_token")[::2] == (
+        assert _http_request(port, "GET", "/secrets/AAAAAAAAAAAAAAAAAAAAAA?field=api_token")[
+            ::2
+        ] == (
             200,
             {"value": "tok-v2"},
         )
 
         # Commander v3 fields + custom labels via path and ?field= query.
-        assert _http_request(port, "GET", "/secrets/rec-v3/login")[::2] == (
+        assert _http_request(port, "GET", "/secrets/CCCCCCCCCCCCCCCCCCCCCA/login")[::2] == (
             200,
             {"value": "v3-user"},
         )
-        assert _http_request(port, "GET", "/secrets/rec-v3?field=env_key")[::2] == (
+        assert _http_request(port, "GET", "/secrets/CCCCCCCCCCCCCCCCCCCCCA?field=env_key")[::2] == (
             200,
             {"value": "prod-east"},
         )
 
         # Missing explicit field via /<field> or ?field=<name> MUST return 404 (never password fallback).
-        st_u1, _, body_u1 = _http_request(port, "GET", "/secrets/rec-pw-only/username")
+        st_u1, _, body_u1 = _http_request(port, "GET", "/secrets/BBBBBBBBBBBBBBBBBBBBBQ/username")
         assert st_u1 == 404 and secret_pw not in json.dumps(body_u1)
-        st_u2, _, body_u2 = _http_request(port, "GET", "/secrets/rec-pw-only?field=username")
+        st_u2, _, body_u2 = _http_request(
+            port, "GET", "/secrets/BBBBBBBBBBBBBBBBBBBBBQ?field=username"
+        )
         assert st_u2 == 404 and secret_pw not in json.dumps(body_u2)
-        st_m, _, body_m = _http_request(port, "GET", "/secrets/rec-v3?field=nonexistent")
+        st_m, _, body_m = _http_request(
+            port, "GET", "/secrets/CCCCCCCCCCCCCCCCCCCCCA?field=nonexistent"
+        )
         assert st_m == 404 and secret_pw not in json.dumps(body_m)
 
     assert secret_pw not in caplog.text
@@ -946,7 +969,7 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
     def _fake_cmd_run(cmd: list[str], **_kwargs: object) -> MagicMock:
         uid = cmd[-1]
         cmd_calls.append(uid)
-        if uid == "uid-cmd-ok":
+        if uid == "DDDDDDDDDDDDDDDDDDDDDQ":
             return MagicMock(
                 returncode=0,
                 stdout=json.dumps({"record_uid": uid, "password": "cmd-fallback-value"}),
@@ -986,12 +1009,12 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         #    (200 on Commander hit, 404 on Commander miss rather than stale 502).
         monkeypatch.setenv("FAKE_KSM_502_MODE", "raise")
         monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
-        st_fb_ok, _, body_fb_ok = _http_request(port, "GET", "/secrets/uid-cmd-ok")
+        st_fb_ok, _, body_fb_ok = _http_request(port, "GET", "/secrets/DDDDDDDDDDDDDDDDDDDDDQ")
         assert st_fb_ok == 200
         assert body_fb_ok == {"value": "cmd-fallback-value"}
-        st_fb_miss, _, _ = _http_request(port, "GET", "/secrets/uid-cmd-miss")
+        st_fb_miss, _, _ = _http_request(port, "GET", "/secrets/FFFFFFFFFFFFFFFFFFFFFQ")
         assert st_fb_miss == 404
-        assert cmd_calls == ["uid-cmd-ok", "uid-cmd-miss"]
+        assert cmd_calls == ["DDDDDDDDDDDDDDDDDDDDDQ", "FFFFFFFFFFFFFFFFFFFFFQ"]
 
         # 5. In-process KSM failure (`__file__` absent) without fallback opt-in -> 502.
         monkeypatch.delenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", raising=False)
@@ -1144,3 +1167,127 @@ def test_km25_prefetch_401_and_403_do_not_read_backend_credential_env_vars(
             )
 
     assert scoped_tok not in caplog.text
+
+
+@pytest.mark.parametrize("returned_uid", [None, "", "BBBBBBBBBBBBBBBBBBBBBQ", 42, True])
+def test_commander_rejects_wrong_native_record_before_extracting_fields(
+    returned_uid: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    requested_uid = "AAAAAAAAAAAAAAAAAAAAAA"
+    payload = {
+        "record_uid": returned_uid,
+        "password": "wrong-record-secret-canary",  # pragma: allowlist secret
+    }
+    with (
+        patch.object(
+            eso_bridge.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout=json.dumps(payload), stderr=""),
+        ),
+        patch.object(eso_bridge, "_extract_record_fields") as extract,
+    ):
+        assert eso_bridge._resolve_via_commander(requested_uid) is None
+    extract.assert_not_called()
+    assert "wrong-record-secret-canary" not in caplog.text
+
+
+def test_commander_rejects_logical_title_without_subprocess() -> None:
+    with patch.object(eso_bridge.subprocess, "run") as run:
+        assert eso_bridge._resolve_via_commander("database_password") is None
+    run.assert_not_called()
+
+
+def test_commander_accepts_exact_native_record_uid() -> None:
+    uid = "AAAAAAAAAAAAAAAAAAAAAA"
+    payload = {"record_uid": uid, "fields": [{"type": "password", "value": ["expected"]}]}
+    with patch.object(
+        eso_bridge.subprocess,
+        "run",
+        return_value=MagicMock(returncode=0, stdout=json.dumps(payload), stderr=""),
+    ):
+        assert eso_bridge._resolve_via_commander(uid) == {
+            "password": "expected",  # pragma: allowlist secret
+        }
+
+
+@pytest.mark.parametrize("foreign", [True, False])
+def test_commander_sdk_projection_cannot_forge_native_identity(
+    monkeypatch: pytest.MonkeyPatch, foreign: bool
+) -> None:
+    """Run the actual SDK get/title fallback with attacker-controlled typed JSON."""
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    from keepercommander import api, vault
+    from keepercommander.commands.record import RecordGetUidCommand
+    from keepercommander.params import KeeperParams
+
+    requested = "AAAAAAAAAAAAAAAAAAAAAA"
+    actual = "BBBBBBBBBBBBBBBBBBBBBQ" if foreign else requested
+    params = KeeperParams()
+    params.available_team_cache = []
+    params.record_cache[actual] = {
+        "record_uid": actual,
+        "record_key_unencrypted": b"x" * 32,
+        "version": 3,
+        "revision": 1,
+        "data_unencrypted": json.dumps(
+            {
+                "title": requested,
+                "type": "login",
+                "record_uid": requested,  # Editable typed data must not overwrite native identity.
+                "fields": [{"type": "password", "value": ["sdk-secret-canary"]}],
+                "custom": [{"type": "text", "label": "Env_Key", "value": ["prod"]}],
+            }
+        ).encode(),
+    }
+    monkeypatch.setattr(api, "get_record_shares", lambda *_a, **_kw: None)
+    monkeypatch.setattr(api, "get_share_admins_for_record", lambda *_a, **_kw: None)
+    monkeypatch.setattr(api, "resolve_record_view_path", lambda *_a, **_kw: True)
+    monkeypatch.setattr(RecordGetUidCommand, "_resolve_path_target", staticmethod(lambda *_a: None))
+    # Native cache loading and SDK JSON rendering remain real; there is no network.
+    assert vault.KeeperRecord.load(params, actual).record_uid == actual
+
+    def run_sdk(cmd: list[str], **_kwargs: object) -> MagicMock:
+        parsed = vars(RecordGetUidCommand().get_parser().parse_args(cmd[2:]))
+        output = StringIO()
+        with redirect_stdout(output):
+            RecordGetUidCommand().execute(params, **parsed)
+        return MagicMock(returncode=0, stdout=output.getvalue(), stderr="")
+
+    monkeypatch.setattr(eso_bridge.subprocess, "run", run_sdk)
+    result = eso_bridge._resolve_via_commander(requested)
+    if foreign:
+        assert result is None
+    else:
+        assert result is not None
+        assert result["password"] == "sdk-secret-canary"  # pragma: allowlist secret
+        assert result["text:env_key"] == "prod"
+
+
+@pytest.mark.parametrize("returned_uid", [None, "BBBBBBBBBBBBBBBBBBBBBQ", "AAAAAAAAAAAAAAAAAAAAAA"])
+def test_commander_native_identity_checked_on_owned_subprocess(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, returned_uid: str | None
+) -> None:
+    import stat
+
+    uid = "AAAAAAAAAAAAAAAAAAAAAA"
+    keeper = tmp_path / "keeper"
+    argv_file = tmp_path / "argv.json"
+    payload = {
+        "record_uid": returned_uid,
+        "password": "subprocess-canary",  # pragma: allowlist secret
+    }
+    keeper.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, sys\n"
+        f"pathlib.Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        f"print({json.dumps(payload)!r})\n",
+        encoding="utf-8",
+    )
+    keeper.chmod(keeper.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(eso_bridge.shutil, "which", lambda *_a, **_kw: str(keeper))
+    result = eso_bridge._resolve_via_commander(uid)
+    expected = {"password": "subprocess-canary"}  # pragma: allowlist secret
+    assert result == (expected if returned_uid == uid else None)
+    assert json.loads(argv_file.read_text()) == ["get", "--format", "json", "--legacy", "--", uid]

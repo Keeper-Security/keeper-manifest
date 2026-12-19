@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from keeper_manifest.core import outcome_helpers
 from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
 from keeper_manifest.core.outcome_helpers import assert_outcomes_postconditions
@@ -45,6 +45,8 @@ from keeper_manifest.providers._commander_mixins._shared import (
 from keeper_manifest.providers.commander_cli import (
     LOGGER,
     _manifest_source_dict,
+    _manifest_source_is_sharing,
+    _manifest_source_is_vault,
 )
 
 _ORIGINAL_ASSERT_OUTCOMES_POSTCONDITIONS = assert_outcomes_postconditions
@@ -512,10 +514,17 @@ class _PamCoreMixin:
         return result
 
     def _maybe_resolve_project_resources_folder(self, project_name: str) -> str | None:
-        """Best-effort resolve of the PAM project resources folder UID."""
+        """Read-only resolution; cached/explicit identities still need native proof."""
+        if _manifest_source_is_vault(self._manifest_source) or _manifest_source_is_sharing(
+            self._manifest_source
+        ):
+            return None
         cached_uid = getattr(self, "_resolved_resources_folder_uid", None)
         if cached_uid or self.last_resolved_folder_uid:
             resources_uid = cached_uid or self.last_resolved_folder_uid
+            self._validate_pam_discovery_folders(
+                [uid for uid in (resources_uid, self.last_resolved_users_folder_uid) if uid]
+            )
             self._folder_uid = resources_uid
             self.last_resolved_folder_uid = resources_uid
             self._resolved_resources_folder_uid = resources_uid
@@ -529,27 +538,25 @@ class _PamCoreMixin:
         # after a successful apply. BUG-33 fix: resolve via the existing config folder.
         ref_cfgs = _reference_existing_pam_configs(self._manifest_source)
         if ref_cfgs:
-            try:
-                ref_cfg_info = self._resolve_pam_config_by_keeper_uid(ref_cfgs[0]["keeper_uid"])
-                existing_res_uid = ref_cfg_info.get("existing_resources_folder_uid") or ""
-                existing_usr_uid = ref_cfg_info.get("existing_users_folder_uid") or ""
-                if existing_res_uid:
-                    self._folder_uid = existing_res_uid
-                    self.last_resolved_folder_uid = existing_res_uid
-                    self._resolved_resources_folder_uid = existing_res_uid
-                    if existing_usr_uid:
-                        self.last_resolved_users_folder_uid = existing_usr_uid
-                    return existing_res_uid
-                existing_res = ref_cfg_info.get("existing_resources_folder_title") or ""
-                if existing_res:
-                    base_name = existing_res.replace(" - Resources", "").strip()
-                    try:
-                        scaffold = self._resolve_project_scaffold_folders(base_name)
-                        return scaffold["resources_uid"]
-                    except CapabilityError:
-                        pass
-            except CapabilityError:
-                pass
+            if len(ref_cfgs) != 1:
+                raise OwnershipError(reason="ambiguous PAM discovery reference configuration")
+            ref_cfg_info = self._resolve_pam_config_by_keeper_uid(ref_cfgs[0]["keeper_uid"])
+            existing_res_uid = ref_cfg_info.get("existing_resources_folder_uid") or ""
+            existing_usr_uid = ref_cfg_info.get("existing_users_folder_uid") or ""
+            if existing_res_uid:
+                self._validate_pam_discovery_folders(
+                    [uid for uid in (existing_res_uid, existing_usr_uid) if uid]
+                )
+                self._folder_uid = existing_res_uid
+                self.last_resolved_folder_uid = existing_res_uid
+                self._resolved_resources_folder_uid = existing_res_uid
+                self.last_resolved_users_folder_uid = existing_usr_uid or None
+                return existing_res_uid
+            existing_res = ref_cfg_info.get("existing_resources_folder_title") or ""
+            if not existing_res:
+                raise CapabilityError(reason="PAM discovery reference resources folder unavailable")
+            base_name = existing_res.removesuffix(" - Resources").strip()
+            return self._resolve_project_resources_folder(base_name)
         try:
             return self._resolve_project_resources_folder(project_name)
         except CapabilityError:
@@ -962,6 +969,9 @@ class _PamCoreMixin:
     def _resolve_project_resources_folder(self, project_name: str) -> str:
         """Resolve and cache the resources shared folder UID for a PAM project."""
         return self._resolve_project_scaffold_folders(project_name)["resources_uid"]
+
+    def _validate_pam_discovery_folders(self, folder_uids: list[str]) -> Any:
+        return self._pam_core_handler().validate_pam_discovery_folders(folder_uids)
 
     # ------------------------------------------------------------------
     # Delegating methods (Commander-touching logic lives in the handler)

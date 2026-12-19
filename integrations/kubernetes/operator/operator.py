@@ -7,6 +7,14 @@ Production deployment: run as a Pod in keeper-system namespace.
 Requires: kopf, kubernetes Python clients, keeper-manifest on PATH.
 Install: pip install kopf kubernetes
 
+Before reconciliation, annotate both referenced ConfigMap and Secret with
+`keeper.io/pamenvironment-uid: <metadata.uid of the PamEnvironment>`, and
+annotate the Secret with `keeper.io/manifest-configmap-uid: <ConfigMap metadata.uid>`.
+The operator refuses unbound references, even for dry-run, so a principal
+who can create a CR cannot borrow credentials from an unrelated Secret.
+Only trusted deployment automation with access to the Secret should set
+or change the binding annotation.
+
 Run locally (for dev):
   kopf run integrations/kubernetes/operator/operator.py --namespace=keeper-system
 """
@@ -44,6 +52,8 @@ DEFAULT_OPERATOR_COMMAND_TIMEOUT_SECONDS = 300
 DEFAULT_OPERATOR_MAX_STDOUT_BYTES = 5 * 1024 * 1024
 DEFAULT_OPERATOR_MAX_JSON_DEPTH = 64
 DEFAULT_OPERATOR_MAX_MANIFEST_BYTES = 20 * 1024 * 1024
+_CR_BINDING_ANNOTATION = "keeper.io/pamenvironment-uid"
+_MANIFEST_BINDING_ANNOTATION = "keeper.io/manifest-configmap-uid"
 
 
 def _operator_command_timeout_seconds() -> int:
@@ -76,22 +86,42 @@ def _require_kopf() -> None:
         raise ImportError("kopf and kubernetes packages required. pip install kopf kubernetes")
 
 
-def _read_configmap(namespace: str, name: str) -> str:
+def _require_cr_binding(resource: Any, cr_uid: str) -> None:
+    """Only read references explicitly bound to the server-issued CR identity."""
+    metadata = getattr(resource, "metadata", None)
+    annotations = getattr(metadata, "annotations", None)
+    if (
+        not cr_uid
+        or not isinstance(annotations, Mapping)
+        or annotations.get(_CR_BINDING_ANNOTATION) != cr_uid
+    ):
+        raise RuntimeError("referenced ConfigMap/Secret is not bound to this PamEnvironment UID")
+
+
+def _read_configmap(namespace: str, name: str, cr_uid: str) -> tuple[str, str]:
     """Read Keeper Manifest manifest YAML from a ConfigMap data key 'manifest.yaml'."""
     _require_kopf()
     kubernetes.config.load_incluster_config()
     v1 = kubernetes.client.CoreV1Api()
     cm = v1.read_namespaced_config_map(name, namespace)
+    _require_cr_binding(cm, cr_uid)
+    cm_uid = getattr(getattr(cm, "metadata", None), "uid", None)
+    if not isinstance(cm_uid, str) or not cm_uid:
+        raise RuntimeError("referenced ConfigMap has no server-issued UID")
     data = cm.data or {}
-    return data.get("manifest.yaml", "")
+    return data.get("manifest.yaml", ""), cm_uid
 
 
-def _read_credentials(namespace: str, name: str) -> dict[str, str]:
+def _read_credentials(namespace: str, name: str, cr_uid: str, configmap_uid: str) -> dict[str, str]:
     """Read Keeper credentials from a Secret."""
     _require_kopf()
     kubernetes.config.load_incluster_config()
     v1 = kubernetes.client.CoreV1Api()
     secret = v1.read_namespaced_secret(name, namespace)
+    _require_cr_binding(secret, cr_uid)
+    annotations = secret.metadata.annotations
+    if annotations.get(_MANIFEST_BINDING_ANNOTATION) != configmap_uid:
+        raise RuntimeError("referenced Secret is not bound to this ConfigMap UID")
     result = {}
     for key, val in (secret.data or {}).items():
         result[key] = base64.b64decode(val).decode()
@@ -232,7 +262,7 @@ def _run_keeper_manifest_apply(
         manifest_path = f.name
 
     try:
-        cmd = ["keeper-manifest", "plan", manifest_path, "--json"]
+        cmd = ["keeper-manifest", "plan", manifest_path, "--provider", "commander", "--json"]
         try:
             result = subprocess.run(
                 cmd,
@@ -280,7 +310,14 @@ def _run_keeper_manifest_apply(
 
         try:
             apply_result = subprocess.run(
-                ["keeper-manifest", "apply", manifest_path, "--auto-approve"],
+                [
+                    "keeper-manifest",
+                    "apply",
+                    manifest_path,
+                    "--provider",
+                    "commander",
+                    "--auto-approve",
+                ],
                 env=env,
                 timeout=_operator_command_timeout_seconds(),
                 check=False,
@@ -356,14 +393,20 @@ if _KOPF_AVAILABLE and kopf is not None:
     @kopf.on.create("keeper.io", "v1", "pamenvironments")  # type: ignore[misc]
     @kopf.on.update("keeper.io", "v1", "pamenvironments")  # type: ignore[misc]
     @kopf.timer("keeper.io", "v1", "pamenvironments", interval=300.0)  # type: ignore[misc]
-    def reconcile(spec: dict[str, Any], namespace: str, name: str, **_: Any) -> dict[str, Any]:
+    def reconcile(
+        spec: dict[str, Any], namespace: str, name: str, uid: str, **_: Any
+    ) -> dict[str, Any]:
         """Reconcile a PamEnvironment CRD by running keeper-manifest apply."""
         manifest_ref = spec.get("manifestRef", {})
         creds_ref = spec.get("credentialsRef", {})
         dry_run = bool(spec.get("dryRun", True))
 
-        manifest_yaml = _read_configmap(namespace, manifest_ref.get("configMapName", ""))
-        credentials = _read_credentials(namespace, creds_ref.get("secretName", ""))
+        manifest_yaml, configmap_uid = _read_configmap(
+            namespace, manifest_ref.get("configMapName", ""), uid
+        )
+        credentials = _read_credentials(
+            namespace, creds_ref.get("secretName", ""), uid, configmap_uid
+        )
 
         result = _run_keeper_manifest_apply(manifest_yaml, credentials, dry_run)
         if not result.get("ok", False):

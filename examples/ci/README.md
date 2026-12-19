@@ -7,20 +7,32 @@ Demonstrates keeper-manifest's CI/CD native integration capabilities.
 Generate with:
 
 ```bash
-keeper-manifest generate-workflow --platform github --output .github/workflows/keeper-manifest.yml
+keeper-manifest generate-workflow --platform github \
+  --manifest manifests/prod-pam.yaml \
+  --output .github/workflows/keeper-manifest.yml
 ```
 
-The output file (`github-actions.yml` below) shows the complete workflow with:
-- Manifest validation on every push
-- Plan preview on pull requests
-- Drift detection on schedule
+The output file (`github-actions.yml` below) shows a credentialed drift check
+on `main` only when GitHub reports a protected ref. It does not run on pull requests or
+manually selected refs. Configure scoped `KSM_CONFIG`,
+`KEEPER_MANIFEST_KSM_CREDS_RECORD_UID`, and a reviewed
+`KEEPER_DECLARATIVE_FOLDER` UID as secrets.
+
+Before enabling the job, commit `keeper-manifest-requirements.lock` containing
+an exact Keeper Manifest release **and all transitive dependencies with hashes**.
+For example, write `keeper-manifest==1.0.0` to `keeper-manifest.in`, then run
+`uv pip compile --python-version 3.11 --generate-hashes keeper-manifest.in -o keeper-manifest-requirements.lock`.
+Review and refresh the lock when upgrading; the generated job fails closed if
+the lock is absent or incomplete. Keep PR validation on the mock provider in a
+separate uncredentialed job.
 
 ## GitLab CI pipeline
 
 Generate with:
 
 ```bash
-keeper-manifest generate-workflow --platform gitlab --output .gitlab-ci.yml
+keeper-manifest generate-workflow --platform gitlab \
+  --manifest manifests/prod-pam.yaml --output .gitlab-ci.yml
 ```
 
 ## Exit codes for CI gates

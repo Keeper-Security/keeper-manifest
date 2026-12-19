@@ -319,6 +319,11 @@ def test_discover_populates_rotation_settings_on_nested_pam_user(
     monkeypatch.setattr(CommanderCliProvider, "_run_cmd", fake_run)
     provider = CommanderCliProvider(folder_uid="folder-uid", manifest_source=_manifest())
     provider._manifest_name = None
+    from tests.test_pam_scaffold_safety import _install_pam_discovery_scope, _node
+
+    _install_pam_discovery_scope(
+        monkeypatch, provider, [_node("folder-uid", "Personal PAM records")]
+    )
 
     records = provider.discover()
 

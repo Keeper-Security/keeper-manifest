@@ -1,17 +1,15 @@
 name: live-smoke
 
-# Manual trigger plus weekly schedule (Mondays 06:00 UTC) to detect upstream
+# Weekly schedule (Mondays 06:00 UTC) to detect upstream
 # Commander drift. Runs the live-tenant smoke loop against the repo-secret-
-# provided KSM record. Skipped on PRs and on push so a malicious contributor
-# can't trigger a live mutation. Scheduled runs skip when live creds are unset.
-#
-# To run:
-#   gh workflow run live-smoke -f schema_family=pam-environment
+# provided KSM record. PRs, pushes, and manually selected refs cannot trigger
+# this credentialed run. Scheduled runs skip when live creds are unset. Use a
+# protected default branch so unreviewed workflow edits cannot access secrets.
 #
 # Required repo secrets (configure under Settings → Secrets):
-#   KEEPER_LIVE_KSM_RECORD_UID   UID of the bootstrap config record
-#   KEEPER_CONFIG_B64            base64-encoded commander config.json
-#                                (workflow decodes to $KEEPER_CONFIG path)
+#   KEEPER_LIVE_KSM_RECORD_UID   explicit admin credential record UID
+#   KSM_CONFIG                   least-privilege KSM client config granting
+#                                access only to that record
 #
 # Per docs/adr/v2-roadmap-decisions.md Q4 the resulting transcript artefact gets
 # wired into a schema family's `x-keeper-live-proof.evidence` to graduate
@@ -20,16 +18,6 @@ name: live-smoke
 on:
   schedule:
     - cron: "0 6 * * 1"
-  workflow_dispatch:
-    inputs:
-      schema_family:
-        description: "schema family being proven (e.g. pam-environment)"
-        required: true
-        default: "pam-environment"
-      schema_version:
-        description: "schema version"
-        required: true
-        default: "v1"
 
 permissions:
   contents: read
@@ -43,6 +31,7 @@ jobs:
   # Probe credentials in a cheap job and gate the live smoke on its output.
   check-creds:
     name: check live credentials
+    if: ${{ github.ref_protected && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     outputs:
       ready: ${{ steps.check.outputs.ready }}
@@ -50,31 +39,29 @@ jobs:
       - id: check
         env:
           KEEPER_LIVE_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_KSM_RECORD_UID }}
-          KEEPER_CONFIG_B64: ${{ secrets.KEEPER_CONFIG_B64 }}
+          KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
         run: |
-          if [ -n "$KEEPER_LIVE_KSM_RECORD_UID" ] && [ -n "$KEEPER_CONFIG_B64" ]; then
+          if [ -n "$KEEPER_LIVE_KSM_RECORD_UID" ] && [ -n "$KSM_CONFIG" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-              echo "::error::Required secrets KEEPER_LIVE_KSM_RECORD_UID / KEEPER_CONFIG_B64 are unset"
-              exit 1
-            fi
             echo "::notice::Skipping scheduled live-smoke; live credentials unset"
           fi
 
   live-smoke:
     needs: check-creds
-    # workflow_dispatch inputs are unset on schedule; fall back to defaults below.
     if: needs.check-creds.outputs.ready == 'true'
-    name: live smoke (${{ github.event.inputs.schema_family || 'pam-environment' }}.${{ github.event.inputs.schema_version || 'v1' }})
+    name: live smoke (pam-environment.v1)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       KEEPER_LIVE_TENANT: "1"
       KEEPER_LIVE_KSM_RECORD_UID: ${{ secrets.KEEPER_LIVE_KSM_RECORD_UID }}
-      SCHEMA_FAMILY: ${{ github.event.inputs.schema_family || 'pam-environment' }}
-      SCHEMA_VERSION: ${{ github.event.inputs.schema_version || 'v1' }}
+      KEEPER_LIVE_BOOTSTRAP_LOGIN_HELPER: ksm
+      KEEPER_MANIFEST_LOGIN_HELPER: ksm
+      KEEPER_MANIFEST_KSM_CREDS_RECORD_UID: ${{ secrets.KEEPER_LIVE_KSM_RECORD_UID }}
+      SCHEMA_FAMILY: pam-environment
+      SCHEMA_VERSION: v1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
@@ -83,15 +70,17 @@ jobs:
           python-version: "3.11"
       - name: install
         run: uv sync --extra dev
-      - name: materialise KEEPER_CONFIG
+      - name: materialise scoped KSM config
         env:
-          KEEPER_CONFIG_B64: ${{ secrets.KEEPER_CONFIG_B64 }}
+          KSM_CONFIG: ${{ secrets.KSM_CONFIG }}
         run: |
+          umask 077
           mkdir -p .live-smoke
-          printf '%s' "$KEEPER_CONFIG_B64" | base64 -d > .live-smoke/config.json
-          echo "KEEPER_CONFIG=$PWD/.live-smoke/config.json" >> "$GITHUB_ENV"
+          printf '%s' "$KSM_CONFIG" > .live-smoke/ksm-bootstrap.json
+          echo "KEEPER_MANIFEST_KSM_CONFIG=$PWD/.live-smoke/ksm-bootstrap.json" >> "$GITHUB_ENV"
       - name: smoke manifest
         run: |
+          mkdir -p .live-smoke
           cat > .live-smoke/manifest.yml <<'YAML'
           schema: pam-environment.v1
           identity:
@@ -108,26 +97,38 @@ jobs:
             --schema-version "$SCHEMA_VERSION"
       - name: post-run secret-leak grep (belt + braces)
         run: |
-          if grep -RIE 'BEGIN (RSA )?PRIVATE KEY' evidence/; then
+          if grep -RIEq 'BEGIN (RSA )?PRIVATE KEY' evidence/; then
             echo "::error::PEM block found in evidence file"
             exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
+            exit 1
           fi
-          if grep -REn '\b[A-Fa-f0-9]{40,}\b' evidence/ ; then
+          if grep -REq '\b[A-Fa-f0-9]{40,}\b' evidence/ ; then
             echo "::error::long hex run found in evidence - possible leaked key"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
             exit 1
           fi
           # Every credential shape actually in play here is base64/base64url, not
-          # hex: the KSM config decoded from KEEPER_CONFIG_B64, KSM appKey/clientKey,
+          # hex: the scoped KSM config, KSM appKey/clientKey,
           # one-time tokens, and JWT-SVIDs all passed the hex-only check above
           # unchanged. This matters more once the repo is public, because Actions
           # artifacts on a public repo are downloadable by anyone.
-          if grep -REn '[A-Za-z0-9+/_-]{40,}={0,2}' evidence/ ; then
+          if grep -REq '[A-Za-z0-9+/_-]{40,}={0,2}' evidence/ ; then
             echo "::error::long base64/base64url run found in evidence - possible leaked secret"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
             exit 1
           fi
           # Raw KSM config keys must never be serialized into evidence.
-          if grep -REn '"(appKey|clientKey|privateKey|clientId|serverPublicKeyId)"' evidence/ ; then
+          if grep -REq '"(appKey|clientKey|privateKey|clientId|serverPublicKeyId)"' evidence/ ; then
             echo "::error::KSM config key found in evidence - possible leaked config"
+            exit 1
+          elif [ "$?" -ne 1 ]; then
+            echo "::error::Evidence scan failed"
             exit 1
           fi
       - name: upload sanitized evidence

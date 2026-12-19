@@ -234,6 +234,12 @@ def _plan(*changes: Change) -> Plan:
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
+    # Marker/external command routing tests do not model sidecar vault IO.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.EnterpriseHandler"
+        "._sync_enterprise_ownership_sidecar",
+        lambda *args: None,
+    )
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: object())

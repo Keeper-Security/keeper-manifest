@@ -9,6 +9,8 @@
 #   zero-standing-privilege governance.
 #
 # SANITIZED: principals illustrative; provider=aws for the cloud control plane.
+# Membership mock-plan intentionally conflicts until live discovery proves an
+# exact native group ID in this user's PAM configuration.
 # =============================================================================
 schema: keeper-privileged-access.v1
 

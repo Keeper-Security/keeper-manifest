@@ -15,6 +15,7 @@ from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import (
     CapabilityError,
     CollisionError,
+    OwnershipError,
 )
 from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
 from keeper_manifest.core.metadata import encode_marker
@@ -31,9 +32,11 @@ from keeper_manifest.providers._commander.provider_helpers import (
     _pilot_session,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
+    _assert_pam_scaffold_shared_folder,
     _field_drift,
     _has_existing,
     _normalize_subfolder_path,
+    _pam_shared_folder_owner_uids,
     _payload_for_extend,
     _reference_existing_pam_configs,
     _secret_str_unmask_default,
@@ -121,6 +124,7 @@ class _PamCoreApplyMixin:
     _manifest_source_is_nhi: Any
     _observe_journal_row: Any
     _pam_apply_manifest_shared_folder_permissions: Any
+    _pam_scaffold_folders: Any
     _project_relationships: Any
     _relationship_plan: Any
     _resolve_pam_config_by_keeper_uid: Any
@@ -365,6 +369,44 @@ class _PamCoreApplyMixin:
             else {}
         )
         payload = self._to_pam_import_json(self._get_manifest_source())
+        src = self._get_manifest_source()
+        shared_folders = src.get("shared_folders") if isinstance(src, Mapping) else None
+        res_sf = shared_folders.get("resources") if isinstance(shared_folders, Mapping) else None
+        usr_sf = shared_folders.get("users") if isinstance(shared_folders, Mapping) else None
+        src_resources = (src.get("resources") or []) if isinstance(src, Mapping) else []
+        src_users = (src.get("users") or []) if isinstance(src, Mapping) else []
+        has_res_subfolder = bool(
+            isinstance(res_sf, Mapping) and _normalize_subfolder_path(res_sf.get("subfolder_path"))
+        ) or any(
+            isinstance(r, Mapping) and bool(_normalize_subfolder_path(r.get("subfolder_path")))
+            for r in src_resources
+        )
+        has_usr_subfolder = (
+            bool(
+                isinstance(usr_sf, Mapping)
+                and _normalize_subfolder_path(usr_sf.get("subfolder_path"))
+            )
+            or any(
+                isinstance(u, Mapping) and bool(_normalize_subfolder_path(u.get("subfolder_path")))
+                for u in src_users
+            )
+            or any(
+                isinstance(u, Mapping) and bool(_normalize_subfolder_path(u.get("subfolder_path")))
+                for r in src_resources
+                if isinstance(r, Mapping)
+                for u in (r.get("users") or [])
+            )
+        )
+        if not dry_run and (has_res_subfolder or has_usr_subfolder):
+            # The pinned Commander import/extend API routes folder_path by
+            # KSM-app shared-folder *name* (last match wins) and its UID
+            # overrides discard nested folder_path. Neither mode can bind a
+            # nested destination to the verified scaffold UID. Refuse before
+            # creating a config/scaffold or handing it a mutating command.
+            raise CapabilityError(
+                reason="PAM nested subfolder routing cannot be bound to a verified UID",
+                next_action="remove subfolder_path until Commander supports UID-bound nested routing",
+            )
         has_pam_configuration_create = any(
             change.resource_type == "pam_configuration" and change.kind is ChangeKind.CREATE
             for change in pam_creates_updates
@@ -444,7 +486,31 @@ class _PamCoreApplyMixin:
                     res_folder = existing_res or f"{plan.manifest_name} - Resources"
                     usr_folder = existing_usr or f"{plan.manifest_name} - Users"
                     if not dry_run:
+                        if bool(existing_res_uid) != bool(existing_usr_uid):
+                            raise OwnershipError(
+                                reason="PAM scaffold has an incomplete explicit folder UID binding"
+                            )
                         if existing_res_uid and existing_usr_uid:
+                            # A configured UID bypasses name lookup, not ownership.
+                            # Prove both before caching either or importing records.
+                            params = self._get_keeper_params()
+                            api = _runtime_pam_core().keeper_api_module()
+                            api.sync_down(params)
+                            if existing_res_uid == existing_usr_uid:
+                                raise OwnershipError(
+                                    reason="PAM scaffold resources and users must be distinct"
+                                )
+                            owner_uids = _pam_shared_folder_owner_uids(params, api)
+                            for uid in (existing_res_uid, existing_usr_uid):
+                                _assert_pam_scaffold_shared_folder(
+                                    params, uid, owner_uids=owner_uids
+                                )
+                            for uid in (existing_res_uid, existing_usr_uid):
+                                LOGGER.info(
+                                    "PAM selected folder_uid=%r type=shared_folder "
+                                    "owner_proof=server_ownerAccountUid",
+                                    uid,
+                                )
                             self._set_folder_uid(existing_res_uid)
                             self._set_last_resolved_folder_uid(existing_res_uid)
                             self._set_resolved_resources_folder_uid(existing_res_uid)
@@ -586,6 +652,16 @@ class _PamCoreApplyMixin:
         try:
             extend_folder_args: list[str] = []
             if cmd[:3] == ["pam", "project", "import"]:
+                if not dry_run:
+                    # Native import creates/reuses the same named tree. Refuse
+                    # unsafe existing folders before handing it any mutations.
+                    self._pam_scaffold_folders(
+                        plan.manifest_name,
+                        resources_name=f"{plan.manifest_name} - Resources",
+                        users_name=f"{plan.manifest_name} - Users",
+                        create=False,
+                        allow_missing=True,
+                    )
                 cmd += ["--file", str(temp_path)]
                 cmd += ["--name", plan.manifest_name]
             else:
@@ -595,16 +671,6 @@ class _PamCoreApplyMixin:
                 )
 
                 if supports_pam_project_extend_folders():
-                    src = self._get_manifest_source()
-                    shared_folders = src.get("shared_folders") if isinstance(src, Mapping) else None
-                    res_sf = (
-                        shared_folders.get("resources")
-                        if isinstance(shared_folders, Mapping)
-                        else None
-                    )
-                    usr_sf = (
-                        shared_folders.get("users") if isinstance(shared_folders, Mapping) else None
-                    )
                     res_uid_ref = (
                         str(res_sf.get("uid_ref") or "") if isinstance(res_sf, Mapping) else ""
                     )
@@ -631,39 +697,8 @@ class _PamCoreApplyMixin:
                         or (usr_uid_ref if _VAULT_UID_22_RE.fullmatch(usr_uid_ref) else None)
                         or self._get_last_resolved_users_folder_uid()
                     )
-                    # Commander's `--resources-folder` / `--users-folder` strips every
-                    # per-record `folder_path` for that role (`_drop_folder_paths`).
-                    # Omit the CLI override for a role whenever any entry declares a
-                    # `subfolder_path`, letting per-record `folder_path` route records
-                    # into their nested subfolders (P3).
-                    src_resources = (src.get("resources") or []) if isinstance(src, Mapping) else []
-                    src_users = (src.get("users") or []) if isinstance(src, Mapping) else []
-                    has_res_subfolder = bool(
-                        isinstance(res_sf, Mapping)
-                        and _normalize_subfolder_path(res_sf.get("subfolder_path"))
-                    ) or any(
-                        isinstance(r, Mapping)
-                        and bool(_normalize_subfolder_path(r.get("subfolder_path")))
-                        for r in src_resources
-                    )
-                    has_usr_subfolder = (
-                        bool(
-                            isinstance(usr_sf, Mapping)
-                            and _normalize_subfolder_path(usr_sf.get("subfolder_path"))
-                        )
-                        or any(
-                            isinstance(u, Mapping)
-                            and bool(_normalize_subfolder_path(u.get("subfolder_path")))
-                            for u in src_users
-                        )
-                        or any(
-                            isinstance(u, Mapping)
-                            and bool(_normalize_subfolder_path(u.get("subfolder_path")))
-                            for r in src_resources
-                            if isinstance(r, Mapping)
-                            for u in (r.get("users") or [])
-                        )
-                    )
+                    # UID overrides strip folder_path; only preview uses
+                    # name-based nested paths, never a live mutation.
                     if ext_res_folder and not has_res_subfolder:
                         extend_folder_args += ["--resources-folder", str(ext_res_folder)]
                     if ext_usr_folder and not has_usr_subfolder:

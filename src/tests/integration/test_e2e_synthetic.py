@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,7 +29,7 @@ from keeper_manifest.cli.cmd_adopt import (
     _verify_manifest_csv_sidecar,
 )
 from keeper_manifest.cli.main import main
-from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
+from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, decode_marker
 from keeper_manifest.core.vault_models import load_vault_manifest
 
 DEMO_RUN_DIR = Path(os.environ.get("KEEPER_MANIFEST_DEMO_RUN_DIR", ""))
@@ -159,6 +160,51 @@ def _load_output_manifest(path: Path) -> dict[str, Any]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
+def _install_owned_adoption_targets(
+    monkeypatch: pytest.MonkeyPatch, run_dir: Path, on_update: Any
+) -> None:
+    """Keep native ownership and TypedRecord checks active; mock only transport."""
+    from keepercommander import api, record_management, vault
+
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    payload = json.loads((run_dir / "records_import.json").read_text(encoding="utf-8"))
+    records = {}
+    for item in payload["records"]:
+        record = vault.TypedRecord()
+        record.record_uid = item["uid"]
+        record.title = item["title"]
+        record.type_name = item["$type"]
+        records[record.record_uid] = record
+    params = SimpleNamespace(
+        record_owner_cache={uid: SimpleNamespace(owner=True) for uid in records}
+    )
+
+    def update_record(active: Any, record: Any) -> None:
+        assert active is params
+        assert records[record.record_uid] is record
+        marker_fields = [field for field in record.custom if field.label == MARKER_FIELD_LABEL]
+        assert len(marker_fields) == 1
+        marker = decode_marker(marker_fields[0].value[0])
+        assert marker is not None
+        on_update(record.record_uid, marker)
+
+    def load_record(active: Any, uid: str) -> Any:
+        assert active is params
+        return records[uid]
+
+    def sync_down(active: Any) -> None:
+        assert active is params
+
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: params)
+    monkeypatch.setattr(
+        CommanderCliProvider, "_with_keeper_session_refresh", lambda self, operation: operation()
+    )
+    monkeypatch.setattr(api, "sync_down", sync_down)
+    monkeypatch.setattr(vault.KeeperRecord, "load", load_record)
+    monkeypatch.setattr(record_management, "update_record", update_record)
+
+
 def test_full_pipeline_demo_run_dir_imports_and_verifies(tmp_path: Path) -> None:
     run_dir = _copy_demo_run_dir(tmp_path)
     output = tmp_path / "adoption.yaml"
@@ -186,13 +232,10 @@ def test_full_import_happy_path_with_synthetic_commander_mock(
     run_dir = _copy_demo_run_dir(tmp_path)
     written: list[tuple[str, dict[str, Any]]] = []
 
-    def fake_write_marker(_self: object, keeper_uid: str, marker: dict[str, Any]) -> None:
+    def fake_write_marker(keeper_uid: str, marker: dict[str, Any]) -> None:
         written.append((keeper_uid, marker))
 
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.CommanderCliProvider._write_marker",
-        fake_write_marker,
-    )
+    _install_owned_adoption_targets(monkeypatch, run_dir, fake_write_marker)
 
     result = CliRunner().invoke(
         main,
@@ -313,14 +356,12 @@ def test_resume_after_partial_marker_failure_can_rerun(
     run_dir = _copy_demo_run_dir(tmp_path)
     attempts: list[str] = []
 
-    def flaky_write(_self: object, keeper_uid: str, _marker: dict[str, Any]) -> None:
+    def flaky_write(keeper_uid: str, _marker: dict[str, Any]) -> None:
         attempts.append(keeper_uid)
         if len(attempts) == 1:
             raise RuntimeError("simulated partial failure")
 
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.CommanderCliProvider._write_marker", flaky_write
-    )
+    _install_owned_adoption_targets(monkeypatch, run_dir, flaky_write)
 
     first = CliRunner().invoke(
         main,
@@ -332,12 +373,10 @@ def test_resume_after_partial_marker_failure_can_rerun(
     assert "simulated partial failure" not in first.output
     assert "error" in first.output.lower()
 
-    def ok_write(_self: object, keeper_uid: str, _marker: dict[str, Any]) -> None:
+    def ok_write(keeper_uid: str, _marker: dict[str, Any]) -> None:
         attempts.append(keeper_uid)
 
-    monkeypatch.setattr(
-        "keeper_manifest.providers.commander_cli.CommanderCliProvider._write_marker", ok_write
-    )
+    _install_owned_adoption_targets(monkeypatch, run_dir, ok_write)
     second = CliRunner().invoke(
         main,
         ["adopt", str(run_dir), "--auto-approve", "--allow-unsigned-artifacts"],

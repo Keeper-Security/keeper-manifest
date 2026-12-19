@@ -565,11 +565,11 @@ _SAFE_ESO_UID_CHAR_MAP: dict[str, str] = {ch: ch for ch in _SAFE_ESO_UID_CHARS}
 
 
 def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
-    """Fetch a Keeper record via Commander CLI subprocess."""
+    """Fetch a native UID via Commander, rejecting any title/path resolution."""
     if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
         logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
         return None
-    if re.fullmatch(r"[A-Za-z0-9_.:@][A-Za-z0-9_.:@-]{0,255}", uid_ref) is None:
+    if re.fullmatch(r"[A-Za-z0-9_-]{21}[AQgw]", uid_ref) is None:
         logger.warning("Refusing invalid uid_ref for Commander get: '%s'", _sanitize_log(uid_ref))
         return None
     safe_uid = "".join(_SAFE_ESO_UID_CHAR_MAP[ch] for ch in uid_ref)
@@ -585,7 +585,9 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
         eff_timeout = float(_COMMANDER_TIMEOUT_SECONDS)
 
     env = os.environ.copy()
-    cmd = ["keeper", "get", "--format", "json", "--", safe_uid]
+    # Typed JSON output merges editable record data over record_uid in the SDK.
+    # Legacy projection builds identity separately instead of merging that data.
+    cmd = ["keeper", "get", "--format", "json", "--legacy", "--", safe_uid]
     if subprocess.run is not _STDLIB_SUBPROCESS_RUN:
         try:
             result = subprocess.run(
@@ -615,7 +617,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
             return None
         try:
             proc = subprocess.Popen(
-                [keeper_exe, "get", "--format", "json", "--", safe_uid],
+                [keeper_exe, *cmd[1:]],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -657,6 +659,11 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
         return None
     try:
         data = _load_record_json(stdout_data, label="Commander record JSON")
+        # Commander get also resolves titles/paths. Only its native top-level
+        # record_uid is identity evidence; editable fields/markers are not.
+        if not isinstance(data, dict) or data.get("record_uid") != uid_ref:
+            logger.warning("Commander record UID verification failed")
+            return None
         fields = _extract_record_fields(data)
         return fields
     except (json.JSONDecodeError, KeyError, ResourceLimitError, ValueError):
@@ -665,7 +672,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
 
 def _resolve_uid_ref(uid_ref: str) -> dict[str, str] | None:
     """
-    Resolve a uid_ref (Keeper record UID or title) to a field map.
+    Resolve a Keeper record UID to a field map (no Commander title lookup).
     Auto-detects KSM or Commander based on available env vars.
     KSM: set KSM_CONFIG_FILE or KEEPER_CREDENTIAL.
     Commander: set KEEPER_EMAIL + KEEPER_PASSWORD + KEEPER_TOTP_SECRET.

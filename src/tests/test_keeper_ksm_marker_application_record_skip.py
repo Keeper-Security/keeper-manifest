@@ -22,8 +22,8 @@ in tenant on marker failure.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -51,12 +51,16 @@ class _FakeFieldNs:
 def _install_keepercommander_stubs(
     monkeypatch: pytest.MonkeyPatch,
     *,
+    record_uid: str,
     record_returned: Any,
     update_record_calls: list[Any],
+    native_owner: bool | None = True,
 ) -> None:
     """Install minimal keepercommander stubs that return ``record_returned`` from KeeperRecord.load."""
     import sys
     import types
+
+    from keepercommander.params import RecordOwner
 
     keepercommander_mod = types.ModuleType("keepercommander")
     api_mod = types.ModuleType("keepercommander.api")
@@ -65,7 +69,15 @@ def _install_keepercommander_stubs(
 
     setattr(keepercommander_mod, "__path__", [])
 
-    api_mod.sync_down = lambda params: None  # type: ignore[attr-defined]
+    def _sync_down(params: Any) -> None:
+        # Simulate server-derived metadata, independent of the record/marker.
+        params.record_owner_cache = (
+            {record_uid: RecordOwner(owner=native_owner, account_uid="current-account")}
+            if native_owner is not None
+            else {}
+        )
+
+    api_mod.sync_down = _sync_down  # type: ignore[attr-defined]
 
     def _update_record(params: Any, record: Any) -> None:
         update_record_calls.append(record)
@@ -116,13 +128,14 @@ def test_write_marker_skips_application_record_returns_false(
     update_calls: list[Any] = []
     _install_keepercommander_stubs(
         monkeypatch,
+        record_uid="APP-UID-FAKE",
         record_returned=_ApplicationRecordStub(),
         update_record_calls=update_calls,
     )
 
     from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
 
-    provider = _ProviderForMarkerTest(MagicMock())
+    provider = _ProviderForMarkerTest(SimpleNamespace(record_owner_cache={}))
     bound_method = _VaultMixin._write_marker.__get__(provider, _ProviderForMarkerTest)
 
     with caplog.at_level(logging.WARNING):
@@ -145,13 +158,14 @@ def test_write_marker_persists_typed_record_returns_true(
     typed_record = _TypedRecordStub()
     _install_keepercommander_stubs(
         monkeypatch,
+        record_uid="REC-UID-FAKE",
         record_returned=typed_record,
         update_record_calls=update_calls,
     )
 
     from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
 
-    provider = _ProviderForMarkerTest(MagicMock())
+    provider = _ProviderForMarkerTest(SimpleNamespace(record_owner_cache={}))
     bound_method = _VaultMixin._write_marker.__get__(provider, _ProviderForMarkerTest)
 
     result = bound_method("REC-UID-FAKE", {"manifest_name": "test"})
@@ -175,6 +189,7 @@ def test_write_marker_raises_for_unknown_record_class(
     update_calls: list[Any] = []
     _install_keepercommander_stubs(
         monkeypatch,
+        record_uid="UID-UNKNOWN",
         record_returned=_UnknownRecord(),
         update_record_calls=update_calls,
     )
@@ -182,10 +197,43 @@ def test_write_marker_raises_for_unknown_record_class(
     from keeper_manifest.core.errors import CapabilityError
     from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
 
-    provider = _ProviderForMarkerTest(MagicMock())
+    provider = _ProviderForMarkerTest(SimpleNamespace(record_owner_cache={}))
     bound_method = _VaultMixin._write_marker.__get__(provider, _ProviderForMarkerTest)
 
     with pytest.raises(CapabilityError) as excinfo:
         bound_method("UID-UNKNOWN", {"manifest_name": "test"})
     assert "not a TypedRecord" in excinfo.value.reason
     assert update_calls == []
+
+
+@pytest.mark.parametrize("record_class", [_ApplicationRecordStub, _TypedRecordStub, object])
+@pytest.mark.parametrize("native_owner", [False, None])
+def test_write_marker_requires_native_owner_before_record_type_behavior(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    record_class: Any,
+    native_owner: bool | None,
+) -> None:
+    """A record class or marker cannot replace positive native ownership proof."""
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
+
+    record = record_class()
+    update_calls: list[Any] = []
+    _install_keepercommander_stubs(
+        monkeypatch,
+        record_uid="UNVERIFIED-UID",
+        record_returned=record,
+        update_record_calls=update_calls,
+        native_owner=native_owner,
+    )
+    provider = _ProviderForMarkerTest(SimpleNamespace(record_owner_cache={}))
+    bound_method = _VaultMixin._write_marker.__get__(provider, _ProviderForMarkerTest)
+
+    with pytest.raises(CapabilityError, match="native ownership is unverified"):
+        bound_method("UNVERIFIED-UID", {"manifest_name": "test", "owner": True})
+
+    assert update_calls == []
+    assert not caplog.records
+    if isinstance(record, _TypedRecordStub):
+        assert record.custom == []

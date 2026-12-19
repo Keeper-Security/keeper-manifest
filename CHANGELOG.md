@@ -27,6 +27,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Fail closed on ambiguous name-based targets across spec, PAM, vault, SIEM,
+  integrations, KSM bootstrap, and adoption paths. Require native ownership
+  where Commander exposes authoritative proof; bind SIEM alert writes to the
+  planned native numeric ID (Commander does not expose per-alert owner proof).
+- Keep discovery and Terraform dry-runs non-mutating; refuse generated-file
+  symlinks and duplicate Kubernetes ExternalSecret keys.
+- Stop live-smoke secret checks from echoing matching evidence and redact SIEM
+  endpoint URLs in apply output. Run live-smoke only from the scheduled default
+  branch with scoped KSM login rather than a stored Commander config; the
+  credentialed drift example likewise avoids manual refs and password secrets.
+- Require a unique exact title and dry-run for KSM auto-match suggestions;
+  generated drift workflows now require an explicit manifest, scoped KSM
+  credentials, a pinned folder UID, and a hash-locked dependency file on the
+  protected branch. Reject CLI-option-shaped manifest paths and pin generated
+  GitHub Actions by commit.
+- Bind Kubernetes operator credentials to both the PamEnvironment and its
+  specific ConfigMap UID before plan or apply. Select Commander explicitly
+  for live reconciliation; require a native UID in generated ExternalSecrets
+  and verify the bridge's UID readback before exposing values.
+- Refuse live PAM import/extend with nested `subfolder_path`: the pinned
+  Commander route cannot bind those destinations to a verified folder UID.
+  Reject later raw-sync ownership resets instead of trusting stale proof.
+- Make the reusable GitHub composite offline-only: no password/TOTP inputs,
+  live apply, unpinned install, or raw plan output in CI logs and summaries.
+- Restrict the PR-plan composite to uncredentialed mock planning and the drift
+  composite to protected scheduled refs with scoped KSM pins; install reviewed
+  dependencies and publish numeric-only reports keyed by a path fingerprint.
+- Keep the repository's PR example read-only by default and stop printing the
+  raw mock plan in its CI logs; validate bounded numeric summary output.
+- Reject duplicate or foreign email configuration names and all explicit
+  email folder destinations until native ownership can be proven; recheck
+  exact record ownership before secret resolution and mutation.
+- Refuse duplicate KSM application names and native IDs in discovery rather
+  than attaching client rows to whichever same-named application appeared last.
+- Verify exact SCIM endpoint identity, capture SDK logging and diagnostics
+  before they can expose provisioning tokens, and recheck alert identity and
+  ownership within every mutation attempt.
+- Require a uniquely owned enterprise ownership sidecar and exact native
+  enterprise UIDs; never transfer a marker by matching entity name.
+- Refuse enterprise team updates and membership writes without an exact native
+  team UID; reject Commander UID/name and member-ID/name lookup collisions
+  before mutation.
+- Revalidate sharing folder ownership within UID-bound create, update, delete,
+  and supported ACL attempts. Expiring ACL changes and expiration clears now
+  refuse until Commander exposes a safe same-session route.
+- Require native-owned exact KSM app IDs for app, client, and share mutations;
+  refuse token creation, client editing, and owner-sharing routes without
+  same-session identity proof.
+- Scope privileged-access identity to its PAM configuration, reject duplicate
+  name matches, and require native IDs for membership writes. Live user
+  provision/deprovision now refuses pending authoritative SDK inventory.
+
 ### Changed
 
 - Support release-please RC prereleases, including RC version ordering, workspace

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import os
 import time
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from keeper_manifest.secrets.ksm import KsmSecretStore
 KSMCommand = None
 RecordAddCommand = None
 commander_api = None
+LOGGER = logging.getLogger(__name__)
 
 
 def _ksm_command_cls() -> Any:
@@ -273,11 +275,41 @@ def _create_or_reuse_app(*, params: Any, app_name: str, partial: dict[str, Any])
     ksm_command = _ksm_command_cls()
 
     _sync_down(params=params, partial=partial)
-    existing = ksm_command.get_app_record(params, app_name)
-    if existing:
-        uid = existing.get("record_uid")
-        if uid:
-            return str(uid)
+    app_candidates = getattr(ksm_command, "_app_record_candidates", None)
+    if callable(app_candidates):
+        matching_uids = {str(uid) for uid, *_ in app_candidates(params, app_name) if uid}
+    else:
+        matching_uids = {
+            str(entry.get("record_uid") or uid)
+            for uid, entry in (getattr(params, "record_cache", {}) or {}).items()
+            if isinstance(entry, dict)
+            and entry.get("version") == 5
+            and _record_data(entry).get("title", "").casefold() == app_name.casefold()
+        }
+    if len(matching_uids) > 1:
+        raise CapabilityError(
+            reason=f"multiple KSM applications match {app_name!r}",
+            next_action="choose a unique application name and retry bootstrap",
+            context=dict(partial),
+        )
+    if matching_uids:
+        uid = next(iter(matching_uids))
+        if not _record_is_owned(params, uid):
+            raise CapabilityError(
+                reason=f"KSM application {app_name!r} is not proven owned by this account",
+                next_action="use an application owned by the logged-in account",
+                context=dict(partial),
+            )
+        LOGGER.info("KSM bootstrap selected uid=%s type=app owner=current-account", uid)
+        return uid
+    # Commander may resolve an app from an inventory this cache cannot inspect.
+    # Never treat that as proof the name is available or belongs to this account.
+    if ksm_command.get_app_record(params, app_name):
+        raise CapabilityError(
+            reason=f"KSM application {app_name!r} cannot be ownership-verified",
+            next_action="inspect application ownership in Keeper and use a unique name",
+            context=dict(partial),
+        )
 
     try:
         result = _quiet_call(
@@ -297,17 +329,14 @@ def _create_or_reuse_app(*, params: Any, app_name: str, partial: dict[str, Any])
 
     app_uid = _app_uid_from_create_result(result)
     if not app_uid:
-        _sync_down(params=params, partial=partial)
-        created = ksm_command.get_app_record(params, app_name)
-        app_uid = str(created.get("record_uid")) if created and created.get("record_uid") else ""
-    if not app_uid:
         raise CapabilityError(
-            reason=f"KSM application {app_name!r} was not created and could not be found",
-            next_action="verify Commander KSM app create support for this tenant",
+            reason=f"KSM application {app_name!r} create did not return an application UID",
+            next_action="inspect the new application in Keeper; never resolve a created app by name",
             context=dict(partial),
         )
 
     _sync_down(params=params, partial={**partial, "app_uid": app_uid})
+    LOGGER.info("KSM bootstrap created uid=%s type=app owner=current-account", app_uid)
     return app_uid
 
 
@@ -597,13 +626,38 @@ def _record_cache_entry(params: Any, uid: str) -> Any | None:
 
 
 def _find_record_uid_by_title(params: Any, title: str) -> str | None:
+    matches: set[str] = set()
     for entry in (getattr(params, "record_cache", {}) or {}).values():
         if not isinstance(entry, dict) or entry.get("version") == 5:
             continue
         data = _record_data(entry)
         if data.get("title") == title:
-            return str(entry.get("record_uid") or "")
-    return None
+            uid = str(entry.get("record_uid") or "")
+            if uid:
+                matches.add(uid)
+    if len(matches) > 1:
+        raise CapabilityError(
+            reason=f"multiple records match bootstrap title {title!r}",
+            next_action="use a unique bus directory title before sharing records",
+        )
+    match_uid = next(iter(matches), None)
+    if match_uid and not _record_is_owned(params, match_uid):
+        raise CapabilityError(
+            reason=f"bootstrap record {title!r} is not proven owned by this account",
+            next_action="use a record owned by the logged-in account",
+        )
+    if match_uid:
+        LOGGER.info(
+            "KSM bootstrap selected uid=%s type=encryptedNotes owner=current-account", match_uid
+        )
+    return match_uid
+
+
+def _record_is_owned(params: Any, uid: str) -> bool:
+    """An app/record title is not ownership proof; require server cache evidence."""
+    owner_cache = getattr(params, "record_owner_cache", {}) or {}
+    owner_info = owner_cache.get(uid) if isinstance(owner_cache, dict) else None
+    return getattr(owner_info, "owner", None) is True
 
 
 def _record_data(entry: dict[str, Any]) -> dict[str, Any]:

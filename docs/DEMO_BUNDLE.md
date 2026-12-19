@@ -115,7 +115,9 @@ keeper-manifest apply "$MANIFEST" --provider mock --dry-run
 keeper-manifest fmt examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest lint examples/use-cases/pam-administrator/acme-pam-baseline.yaml
 keeper-manifest ci-check examples/use-cases/pam-administrator/
-keeper-manifest generate-workflow --output /tmp/keeper-manifest-ci.yml
+keeper-manifest generate-workflow --platform github \
+  --manifest examples/use-cases/pam-administrator/acme-pam-baseline.yaml \
+  --output /tmp/keeper-manifest-ci.yml
 keeper-manifest plan examples/use-cases/pam-administrator/acme-pam-baseline.yaml --provider mock --explain
 ```
 

@@ -73,6 +73,7 @@ def _live_shared_folder(
         "keeper_uid": f"live-{uid_ref}",
         "uid_ref": uid_ref,
         "name": name,
+        "_native_owner_verified": True,
         "default_manage_records": default_manage_records,
         "default_manage_users": default_manage_users,
         "default_can_edit": default_can_edit,
@@ -227,3 +228,78 @@ def test_shared_folders_only_diffed_when_live_shared_folders_passed() -> None:
 
     assert len(changes) == 1
     assert changes[0].resource_type == "sharing_shared_folder"
+
+
+@pytest.mark.parametrize("collision", ["name", "uid_ref"])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("orphan", [False, True])
+def test_shared_folders_duplicate_live_identity_raises(collision, reverse, orphan):
+    """A copied marker or name must not select one folder and delete the other."""
+    from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, serialize_marker
+
+    rows = [
+        _live_shared_folder(),
+        _live_shared_folder(
+            uid_ref="sf.other" if collision == "name" else "sf.prod",
+            name="/Shared/Prod" if collision == "name" else "/Shared/Other",
+        ),
+    ]
+    for index, row in enumerate(rows):
+        row["keeper_uid"] = f"SHARED{index}"
+        row.pop("uid_ref")
+        row["custom"] = [
+            {"label": MARKER_FIELD_LABEL, "value": [serialize_marker(row.pop("marker"))]}
+        ]
+    if reverse:
+        rows.reverse()
+    manifest = _manifest() if orphan else _manifest(_shared_folder(defaults={"can_edit": False}))
+
+    with pytest.raises(ValueError, match=f"duplicate live shared_folder {collision}"):
+        compute_sharing_diff(manifest, live_shared_folders=rows, allow_delete=True)
+
+
+def test_shared_folders_duplicate_unmanaged_name_raises():
+    rows = [_live_shared_folder(uid_ref=ref) for ref in ("sf.one", "sf.two")]
+    for row in rows:
+        row.pop("marker")
+        row.pop("uid_ref")
+    with pytest.raises(ValueError, match="duplicate live shared_folder name"):
+        compute_sharing_diff(_manifest(_shared_folder()), live_shared_folders=rows)
+
+
+def test_shared_folders_duplicate_markers_not_hidden_by_payload_refs():
+    rows = [
+        _live_shared_folder(uid_ref="sf.one", name="/One", marker=_marker()),
+        _live_shared_folder(uid_ref="sf.two", name="/Two", marker=_marker()),
+    ]
+    with pytest.raises(ValueError, match="duplicate live shared_folder uid_ref"):
+        compute_sharing_diff(_manifest(), live_shared_folders=rows, allow_delete=True)
+
+
+@pytest.mark.parametrize("proof", ["missing", None, False, "true", 1])
+@pytest.mark.parametrize("orphan", [False, True])
+def test_shared_folders_sole_forged_marker_requires_native_owner(proof, orphan):
+    live = _live_shared_folder()
+    live.pop("_native_owner_verified")
+    live["marker"]["_native_owner_verified"] = True
+    live["owner"] = "foreign@example.invalid"
+    live["can_edit"] = True
+    if proof != "missing":
+        live["_native_owner_verified"] = proof
+    manifest = _manifest() if orphan else _manifest(_shared_folder(defaults={"can_edit": False}))
+
+    changes = compute_sharing_diff(manifest, live_shared_folders=[live], allow_delete=True)
+
+    assert len(changes) == 1
+    assert changes[0].kind is ChangeKind.CONFLICT
+    assert "native ownership" in changes[0].reason
+
+
+def test_shared_folder_desired_payload_cannot_carry_native_proof():
+    from keeper_manifest.core.domains.vault.sharing_diff import _desired_shared_folder_payload
+
+    desired = {**_shared_folder(), "_native_owner_verified": True}
+    after = _desired_shared_folder_payload(desired, manifest_name="vault-sharing")
+    assert "_native_owner_verified" not in after
+    assert "_native_owner_verified" not in after["marker"]
+    assert desired["_native_owner_verified"] is True

@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from click.testing import CliRunner
 
 from keeper_manifest.core.credential_refs import (
     CREDENTIAL_REF_KEYS,
@@ -37,6 +38,63 @@ from keeper_manifest.core.errors import CapabilityError
 
 _KM20_A = "AbCdEfGhIjKlMnOpQrStUv"
 _KM20_B = "ZyXwVuTsRqPoNmLkJiHgFe"
+
+
+def test_ksm_auto_match_does_not_select_duplicate_or_fuzzy_titles() -> None:
+    from keeper_manifest.cli.cmd_ksm_ref import _auto_match
+    from keeper_manifest.core.credential_refs import ManifestCredentialField
+
+    field = ManifestCredentialField(
+        "records[0]", "db", "DB Root Password", "empty", "password_ksm_ref"
+    )
+    duplicate = [
+        {"uid": "AttackerRecordUid", "title": field.title},
+        {"uid": "OwnerRecordUid", "title": field.title},
+    ]
+    assert _auto_match([field], duplicate) == []
+    assert _auto_match([field], list(reversed(duplicate))) == []
+    assert _auto_match([field], [{"uid": "OtherUid", "title": "DB Root Password extra"}]) == []
+    assert _auto_match([field], [{"uid": "OtherUid", "title": "DB-Root Password"}]) == []
+    assert _auto_match([field], [{"uid": "UniqueUid", "title": field.title}]) == [
+        ("db", "UniqueUid", "password")
+    ]
+
+
+def test_ksm_auto_match_requires_dry_run_before_explicit_uid_write(tmp_path: Path) -> None:
+    from keeper_manifest.cli.cmd_ksm_ref import ksm_ref_group
+
+    manifest = tmp_path / "manifest.yaml"
+    content = "schema: keeper-vault.v1\nrecords: [{uid_ref: db, type: login, title: DB Root Password, password: ''}]\n"
+    manifest.write_text(content, encoding="utf-8")
+    result = CliRunner().invoke(ksm_ref_group, ["inject", str(manifest), "--auto-match"])
+    assert result.exit_code != 0
+    assert "dry-run" in result.output
+    assert manifest.read_text(encoding="utf-8") == content
+
+
+def test_ksm_inject_dry_run_never_prints_manifest_secrets(tmp_path: Path) -> None:
+    from keeper_manifest.cli.cmd_ksm_ref import ksm_ref_group
+
+    manifest = tmp_path / "manifest.yaml"
+    canary = "dry-run-canary-credential"  # pragma: allowlist secret
+    manifest.write_text(
+        f"schema: keeper-vault.v1\nnotes: {canary}\nrecords:\n  - uid_ref: db\n    type: login\n    title: DB\n    password: {canary}\n",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        ksm_ref_group,
+        [
+            "inject",
+            str(manifest),
+            "--uid-ref",
+            "db",
+            "--ksm-uid",
+            "UniqueRecordUid",
+            "--dry-run",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert canary not in result.output
 
 
 def _km20_records(revision="first"):

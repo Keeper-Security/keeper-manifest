@@ -72,10 +72,24 @@ def test_py04_discover_ksm_state_wraps_with_mc_context() -> None:
 
 
 def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    """PY-04: Every KSM CRUD mutation wraps execution in _with_mc_context when target_mc is set."""
+    """PY-04: Stubbed dispatcher calls stay MC-scoped; native authorization is tested separately."""
+    from keepercommander.params import RecordOwner
+
+    app_uid = "AAAAAAAAAAAAAAAAAAAAAA"
     mc_calls: list[Any] = []
     seen_tags: list[tuple[str, str]] = []
-    handler = _make_handler(target_mc="dogfood-20261121-py", mc_calls=mc_calls)
+    mc_params = SimpleNamespace(tag="target-mc", record_cache={}, record_owner_cache={})
+    mc_params.record_cache[app_uid] = {
+        "record_uid": app_uid,
+        "version": 5,
+        "data_unencrypted": json.dumps({"type": "app", "title": "App 1"}).encode(),
+    }
+    mc_params.record_owner_cache[app_uid] = RecordOwner(True, b"current-account")
+    handler = _make_handler(target_mc="dogfood-20261121-py", mc_calls=mc_calls, mc_params=mc_params)
+    api = SimpleNamespace(sync_down=lambda _params: None)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.ksm.keeper_api_module", lambda: api
+    )
 
     # Wire stubbed low-level KSM calls that record which params were active.
     monkeypatch.setattr(
@@ -127,12 +141,25 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
     class _FakeKsmCmd:
         @staticmethod
         def update_app(params: Any, app_uid_or_name: str, new_name: str) -> None:
+            assert params.record_cache.get(app_uid_or_name)
             seen_tags.append(("app_update", params.tag))
 
         @staticmethod
-        def add_new_v5_app(params: Any, name: str) -> dict[str, str]:
+        def get_app_record(params: Any, uid: str) -> Any:
+            return params.record_cache.get(uid)
+
+        @staticmethod
+        def add_new_v5_app(params: Any, name: str, *, format_type: str = "table") -> dict[str, str]:
+            assert format_type == "json"
             seen_tags.append(("app_create", params.tag))
-            return {"app_uid": "AbCdEfGhIjKlMnOpQrStUv"}
+            created_uid = "BBBBBBBBBBBBBBBBBBBBBA"
+            params.record_cache[created_uid] = {
+                "record_uid": created_uid,
+                "version": 5,
+                "data_unencrypted": json.dumps({"type": "app", "title": name}).encode(),
+            }
+            params.record_owner_cache[created_uid] = RecordOwner(True, b"current-account")
+            return {"app_uid": created_uid}
 
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.ksm._ksm_command",
@@ -140,7 +167,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
     )
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.ksm._commander_api_or_none",
-        lambda: None,
+        lambda: api,
     )
 
     plan = Plan("dogfood-ksm", [], [])
@@ -163,7 +190,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="client.a",
             resource_type="ksm_client",
             title="Client A",
-            keeper_uid="APP1|CID1",
+            keeper_uid=f"{app_uid}|CID1",
             before={"name": "Client A"},
             after={"name": "Client B"},
         ),
@@ -177,7 +204,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             resource_type="ksm_client",
             title="Client A",
             keeper_uid="APP1|CID1",
-            before={"app_uid_ref": "APP1", "client_id": "CID1"},
+            before={"app_uid_ref": app_uid, "client_id": "CID1"},
         ),
         name="Client A",
         dry_run=False,
@@ -204,7 +231,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="share.1",
             resource_type="ksm_record_share",
             title="Share 1",
-            keeper_uid="APP1|REC1",
+            keeper_uid=f"{app_uid}|REC1",
             before={"editable": False},
             after={"editable": True},
         ),
@@ -217,8 +244,8 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="share.1",
             resource_type="ksm_record_share",
             title="Share 1",
-            keeper_uid="APP1|REC1",
-            before={"app_uid_ref": "APP1", "record_uid_ref": "REC1"},
+            keeper_uid=f"{app_uid}|REC1",
+            before={"app_uid_ref": app_uid, "record_uid_ref": "REC1"},
         ),
         name="Share 1",
         dry_run=False,
@@ -229,7 +256,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="app.1",
             resource_type="ksm_app",
             title="App 1",
-            keeper_uid="APP1",
+            keeper_uid=app_uid,
             before={"name": "App 1"},
             after={"name": "App 1 Renamed"},
         ),
@@ -242,7 +269,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="app.1",
             resource_type="ksm_app",
             title="App 1",
-            keeper_uid="APP1",
+            keeper_uid=app_uid,
             before={"name": "App 1"},
         ),
         name="App 1",
@@ -282,8 +309,11 @@ def test_py14_ksm_sidecar_marker_written_and_scopes_warnings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """PY-14: Fallback sidecar marker sets marker_written=True and surfaces scopes/allowed_ips warnings."""
+    from keepercommander.params import RecordOwner
+
+    app_uid = "AAAAAAAAAAAAAAAAAAAAAA"
     stored_notes: dict[str, Any] = {}
-    params = SimpleNamespace(record_cache={})
+    params = SimpleNamespace(record_cache={}, record_owner_cache={})
 
     class _TypedRecord:
         def __init__(self) -> None:
@@ -312,16 +342,28 @@ def test_py14_ksm_sidecar_marker_written_and_scopes_warnings(
 
     class _FakeKsmCmd:
         @staticmethod
-        def add_new_v5_app(_params: Any, _name: str) -> dict[str, str]:
-            return {"app_uid": "ZyXwVuTsRqPoNmLkJiHgFe"}
+        def get_app_record(p: Any, uid: str) -> Any:
+            return p.record_cache.get(uid)
 
+        @staticmethod
+        def add_new_v5_app(p: Any, name: str, *, format_type: str) -> dict[str, str]:
+            assert format_type == "json"
+            p.record_cache[app_uid] = {
+                "record_uid": app_uid,
+                "version": 5,
+                "data_unencrypted": json.dumps({"type": "app", "title": name}).encode(),
+            }
+            p.record_owner_cache[app_uid] = RecordOwner(True, b"current-account")
+            return {"app_uid": app_uid}
+
+    api = SimpleNamespace(sync_down=lambda _params: None)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.ksm._ksm_command",
         lambda: _FakeKsmCmd,
     )
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_handlers.ksm._commander_api_or_none",
-        lambda: None,
+        lambda: api,
     )
 
     mc_calls: list[Any] = []
@@ -356,7 +398,7 @@ def test_py14_ksm_sidecar_marker_written_and_scopes_warnings(
 
     # Fresh cache readback via ksm_app_marker finds sidecar marker
     handler._ksm_sidecar_markers_cache = None
-    marker = handler.ksm_app_marker("ZyXwVuTsRqPoNmLkJiHgFe")
+    marker = handler.ksm_app_marker(app_uid)
     assert marker is not None
     assert marker["uid_ref"] == "app.api"
     assert marker["manifest"] == "dogfood-ksm"

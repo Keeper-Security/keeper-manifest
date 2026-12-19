@@ -125,25 +125,14 @@ def test_synthetic_reference_config_missing_resolved_folder_returns_none(
 def test_reference_scaffold_requires_both_project_shared_folders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Covers commander_cli.py line 1291."""
-    provider = _provider(monkeypatch)
-    monkeypatch.setattr(CommanderCliProvider, "_ensure_folder_exists", lambda self, path: None)
-    monkeypatch.setattr(
-        CommanderCliProvider,
-        "_ensure_shared_folder_exists",
-        lambda self, path: None,
-    )
-    monkeypatch.setattr(
-        CommanderCliProvider,
-        "_run_cmd",
-        lambda self, args: json.dumps([{"name": "Project - Resources", "uid": "resources-uid"}]),
-    )
+    """A mkdir without a proven native folder result must not grant access."""
+    from tests.test_pam_scaffold_safety import _scaffold
 
-    with pytest.raises(CapabilityError, match="did not return the shared folders"):
-        provider._ensure_reference_project_scaffold(
-            project_name="Project",
-            gateway_app_uid="app-uid",
-        )
+    handler, params = _scaffold(monkeypatch)
+    del params.folder_cache["usr"]
+    with pytest.raises(CapabilityError, match="creation did not return a proven folder"):
+        handler.ensure_reference_project_scaffold(project_name="Project", gateway_app_uid="app")
+    handler._share_folder_to_ksm_app.assert_not_called()
 
 
 def test_share_folder_to_ksm_app_ignores_already_shared_and_reraises_other(
@@ -324,7 +313,9 @@ def test_write_marker_reports_import_error_and_non_typed_record(
 
     monkeypatch.setattr(builtins, "__import__", original_import)
     _install_marker_modules(monkeypatch, record=object())
-    provider._keeper_params = object()
+    provider._keeper_params = types.SimpleNamespace(
+        record_owner_cache={"record-uid": types.SimpleNamespace(owner=True)}
+    )
 
     with pytest.raises(CapabilityError, match="not a TypedRecord"):
         provider._write_marker("record-uid", marker)
@@ -337,7 +328,9 @@ def test_write_marker_updates_existing_marker_field(monkeypatch: pytest.MonkeyPa
     updates: list[tuple[object, object]] = []
     _install_marker_modules(monkeypatch, record=record, updates=updates)
     provider = _provider(monkeypatch)
-    provider._keeper_params = object()
+    provider._keeper_params = types.SimpleNamespace(
+        record_owner_cache={"record-uid": types.SimpleNamespace(owner=True)}
+    )
     marker = encode_marker(uid_ref="res", manifest="Project", resource_type="pamMachine")
 
     provider._write_marker("record-uid", marker)
@@ -376,24 +369,17 @@ def test_write_marker_propagates_capability_error_and_wraps_generic_error(
 def test_project_scaffold_resolution_reports_missing_project_and_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Covers commander_cli.py lines 1773 and 1785."""
-    provider = _provider(monkeypatch)
-    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", lambda self, args: json.dumps([]))
+    from tests.test_pam_scaffold_safety import _scaffold
 
-    with pytest.raises(CapabilityError, match="project folder 'Project'"):
-        provider._resolve_project_scaffold_folders("Project")
-
-    calls: list[list[str]] = []
-
-    def fake_run(_self: CommanderCliProvider, args: list[str]) -> str:
-        calls.append(args)
-        if len(calls) == 1:
-            return json.dumps([{"name": "Project", "uid": "project-uid"}])
-        return json.dumps([])
-
-    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", fake_run)
-    with pytest.raises(CapabilityError, match="resources folder 'Project - Resources'"):
-        provider._resolve_project_scaffold_folders("Project")
+    handler, params = _scaffold(monkeypatch)
+    project = params.folder_cache.pop("project")
+    with pytest.raises(CapabilityError, match="folder 'Project' is missing"):
+        handler.resolve_project_scaffold_folders("Project")
+    params.folder_cache["project"] = project
+    del params.folder_cache["res"]
+    with pytest.raises(CapabilityError, match="folder 'Project - Resources' is missing"):
+        handler.resolve_project_scaffold_folders("Project")
+    handler._set_folder_uid.assert_not_called()
 
 
 def test_is_silent_failure_returns_false_for_non_silent_command() -> None:

@@ -61,7 +61,9 @@ def _make_journal_session(
     return manifest, journal, session
 
 
-def test_py12_vault_observe_database_credentials_create_and_login_update(tmp_path: Path) -> None:
+def test_py12_vault_observe_database_credentials_create_and_login_update(
+    tmp_path: Path, monkeypatch
+) -> None:
     """PY-12: databaseCredentials CREATE and login/generalNote partial UPDATE pass readback."""
     _manifest, _journal, session = _make_journal_session(tmp_path)
 
@@ -111,7 +113,16 @@ def test_py12_vault_observe_database_credentials_create_and_login_update(tmp_pat
     handler._apply_run_session = session  # type: ignore[attr-defined]
     handler._journal_manifest_name = "vault-test"  # type: ignore[attr-defined]
     handler._get_folder_uid = lambda: "FLD1"  # type: ignore[method-assign]
-    handler._get_keeper_params = lambda: SimpleNamespace()  # type: ignore[method-assign]
+    from keeper_manifest.providers._commander_handlers import _vault_apply
+
+    params = SimpleNamespace(
+        record_cache={},
+        record_owner_cache={row.keeper_uid: SimpleNamespace(owner=True) for row in live_rows},
+    )
+    monkeypatch.setattr(
+        _vault_apply, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    handler._get_keeper_params = lambda: params  # type: ignore[method-assign]
     handler.discover_marker_records = lambda: live_rows  # type: ignore[method-assign]
 
     # 1. databaseCredentials CREATE with int port 5432 & generate: true password

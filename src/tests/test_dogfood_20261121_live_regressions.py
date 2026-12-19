@@ -200,9 +200,20 @@ def test_with_mc_context_reentrant_by_name_after_enterprise_mutated(
     assert fake_msp_mod.current_mc_id is None
 
 
-def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted() -> None:
+def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """PY-13 companion: sole-owner self-removal is skipped only when parent shared_folder is deleted in same plan."""
-    owner_state = types.SimpleNamespace()
+    from keepercommander.commands.folder import FolderRemoveCommand
+
+    from keeper_manifest.core.metadata import encode_marker
+    from tests.sharing_native_fixtures import add_owned_folder, install_owner_reader, native_params
+
+    install_owner_reader(monkeypatch)
+    params = native_params()
+    add_owned_folder(params, "SF1", "Team SF", shared=True)
+    params.subfolder_record_cache = {"SF1": set()}
+    owner_state = types.SimpleNamespace(_get_keeper_params=lambda: params)
     sole_owner_err = CapabilityError(
         reason=(
             "in-process keeper share-folder -a remove -e admin@example.com -f SF1 failed: "
@@ -213,7 +224,41 @@ def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted() -> Non
     deleted_folders: list[str] = []
     deleted_sidecars: list[tuple[str, str]] = []
 
+    def native_delete(_command, active, **parsed):
+        assert active is params and parsed["pattern"] == ["SF1"]
+        deleted_folders.append("SF1")
+        params.folder_cache.pop("SF1")
+        params.shared_folder_cache.pop("SF1")
+        params.subfolder_record_cache.pop("SF1")
+        params.root_folder.subfolders.remove("SF1")
+
+    monkeypatch.setattr(FolderRemoveCommand, "execute", native_delete)
+
     def _make_handler() -> SharingHandler:
+        sidecars = [
+            LiveRecord(
+                keeper_uid="SF1",
+                title="Team SF",
+                resource_type="sharing_shared_folder",
+                folder_uid="PRJ_UID",
+                payload={"uid_ref": "sf.team", "keeper_uid": "SF1", "path": "Team SF"},
+                marker=encode_marker(
+                    uid_ref="sf.team",
+                    manifest="sharing_test",
+                    resource_type="sharing_shared_folder",
+                ),
+            )
+        ]
+
+        def remove_sidecar(uid_ref: str, resource_type: str) -> None:
+            deleted_sidecars.append((uid_ref, resource_type))
+            sidecars[:] = [
+                row
+                for row in sidecars
+                if (row.marker or {}).get("uid_ref") != uid_ref
+                or row.resource_type != resource_type
+            ]
+
         return SharingHandler(
             run_cmd=lambda args: "",
             get_folder_uid=lambda: "PRJ_UID",
@@ -227,12 +272,13 @@ def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted() -> Non
             create_shared_folder=lambda **kw: "SF1",
             delete_folder=lambda *, path_or_uid: deleted_folders.append(path_or_uid),
             discover_marker_records=lambda: [],
+            discover_sharing_sidecars_route=lambda: list(sidecars),
             vault_add_login_record=lambda after: "R1",
             write_marker=lambda uid, m: None,
             batch_commands_scope=lambda: MagicMock(),
             ensure_keepercommander_version_for_apply=lambda: None,
             revoke_folder_grantee_route=lambda **kw: (_ for _ in ()).throw(sole_owner_err),
-            sharing_delete_sidecar_route=lambda uid_ref, rt: deleted_sidecars.append((uid_ref, rt)),
+            sharing_delete_sidecar_route=remove_sidecar,
             sharing_sidecar_for_route=lambda uid_ref, rt: None,
             discover_sharing_sidecars_cached_route=lambda: [],
         )
@@ -270,6 +316,8 @@ def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted() -> Non
     assert ("sf.team", "sharing_shared_folder") in deleted_sidecars
 
     # Case 2: Only ACL deleted (parent SF kept) -> must still raise CapabilityError.
+    add_owned_folder(params, "SF1", "Team SF", shared=True)
+    params.subfolder_record_cache["SF1"] = set()
     plan_acl_only = Plan(manifest_name="sharing_test", changes=[acl_del])
     with pytest.raises(CapabilityError, match="no other participant"):
         _make_handler().apply_sharing_plan(plan_acl_only, dry_run=False)

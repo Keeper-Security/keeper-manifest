@@ -151,9 +151,21 @@ from the SDK - the upstream API is not stable across Commander patch releases. T
 
 | Variable | Purpose |
 |---|---|
-| `KEEPER_MANIFEST_SPECS_FOLDER` | Keeper folder UID where spec records live. Distinct from `KEEPER_DECLARATIVE_FOLDER` so the secrets app and the spec app can be permissioned independently. |
-| `KEEPER_MANIFEST_SPECS_FOLDER_NAME` | Folder path or name resolved via Commander when no UID is pinned. Default: `keeper-manifest-specs`. Showcase demo uses `/2026 Keeper Manifest Demo/Engineering Secrets` as a second-chance fallback when the default name is missing. |
+| `KEEPER_MANIFEST_SPECS_FOLDER` | Explicit Keeper folder UID pin defining the spec-storage security boundary: discovery and existing-record mutations stay within that verified folder. Supply a UID, not a folder name. Distinct from `KEEPER_DECLARATIVE_FOLDER` so the secrets app and the spec app can be permissioned independently. |
+| `KEEPER_MANIFEST_SPECS_FOLDER_NAME` | Folder path or name used only when no UID is pinned. Default: `/keeper-manifest-specs` at the vault root, independent of Commander's current folder. Each path component must match a unique personal folder name (case-insensitive); missing or ambiguous matches fail closed. No showcase/demo fallback or implicit UID lookup. |
 | `KEEPER_MANIFEST_SPECS_KSM_CONFIG` | Path to the KSM config the spec-storage app uses. Distinct from the secrets-vault KSM config. |
+
+A UID pin does not bypass ownership checks. The target folder and every
+ancestor must be verified personal folders all the way to the vault root.
+Shared or unknown ancestors, missing ancestry metadata, and cycles are
+rejected. Spec records must be owned by the authenticated account; an
+editable manifest ownership marker alone is not proof of vault ownership.
+Shared-folder scopes remain unsupported because Commander may synthesize
+their owner metadata.
+
+For explicitly configured paths, a leading `/` selects the vault root;
+relative paths start at Commander's current folder. Prefer a verified UID
+pin to avoid name-resolution ambiguity.
 
 ## KSM application isolation
 

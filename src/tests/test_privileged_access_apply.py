@@ -1,7 +1,7 @@
 """Tests for apply_privileged_access_plan in _WorkflowEpmMixin.
 
 Covers:
-1. privileged_user CREATE with pam_config_uid → PAMAccessUserProvisionCommand called with correct kwargs
+1. privileged_user CREATE refuses unsupported authoritative identity route
 2. privileged_user CREATE without pam_config_uid → action="noop"
 3. privileged_group CREATE → action="noop" (no Commander verb)
 4. privileged_group_membership CREATE → PAMAccessGroupAddUserCommand called with correct kwargs
@@ -22,6 +22,7 @@ import pytest
 
 import keeper_manifest.providers._commander_mixins.workflow_epm as workflow_epm
 from keeper_manifest.core import Change, ChangeKind, build_plan
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.models_privileged_access import PrivilegedAccessManifestV1
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.privileged_access_diff import compute_privileged_access_diff
@@ -144,6 +145,8 @@ def _install_fake_pam_module(monkeypatch: pytest.MonkeyPatch) -> None:
         fake_module,
     )
     monkeypatch.setattr(workflow_epm, "_ensure_keepercommander_version_for_apply", lambda: None)
+    _FakeUserListCommand.reset()
+    _FakeGroupListCommand.reset()
 
 
 def _build_cli_plan(
@@ -161,11 +164,11 @@ def _build_cli_plan(
 
 
 # ---------------------------------------------------------------------------
-# Test 1: privileged_user CREATE with pam_config_uid → provision called
+# Test 1: privileged_user CREATE refuses unsupported name-only provisioning
 # ---------------------------------------------------------------------------
 
 
-def test_privileged_user_create_calls_provision_command(
+def test_privileged_user_create_refuses_name_only_provisioning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_fake_pam_module(monkeypatch)
@@ -191,16 +194,9 @@ def test_privileged_user_create_calls_provision_command(
         ["alice"],
     )
 
-    outcomes = provider.apply_privileged_access_plan(plan, dry_run=False)
-
-    assert len(outcomes) == 1
-    assert outcomes[0].action == "create"
-    assert outcomes[0].uid_ref == "alice"
-    assert len(_FakeProvisionCommand.calls) == 1
-    kw = _FakeProvisionCommand.calls[0]["kwargs"]
-    assert kw["config_uid"] == "CFG_UID_123"
-    assert kw["username"] == "alice@example.com"
-    assert kw["save_record"] is True
+    with pytest.raises(CapabilityError, match="authoritative user inventory"):
+        provider.apply_privileged_access_plan(plan, dry_run=False)
+    assert _FakeProvisionCommand.calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -275,6 +271,15 @@ def test_privileged_group_membership_create_calls_group_add_command(
 ) -> None:
     _install_fake_pam_module(monkeypatch)
     _FakeGroupAddCommand.reset()
+    _FakeGroupListCommand.reset(
+        [
+            {
+                "id": "native-admins",
+                "name": "Admins",
+                "users": [{"id": "native-alice", "username": "alice@example.com"}],
+            }
+        ]
+    )
 
     provider = _Provider()
     plan = build_plan(
@@ -292,6 +297,7 @@ def test_privileged_group_membership_create_calls_group_add_command(
                     "group_uid_ref": "keeper-privileged-access:groups:admins",
                     "_resolved_principal": "alice@example.com",
                     "_resolved_group_name": "Admins",
+                    "_resolved_group_id": "native-admins",
                     "_pam_config_uid": "CFG_UID_456",
                 },
             )
@@ -306,8 +312,8 @@ def test_privileged_group_membership_create_calls_group_add_command(
     assert len(_FakeGroupAddCommand.calls) == 1
     kw = _FakeGroupAddCommand.calls[0]["kwargs"]
     assert kw["config_uid"] == "CFG_UID_456"
-    assert kw["username"] == "alice@example.com"
-    assert kw["group_id"] == "Admins"
+    assert kw["username"] == "native-alice"
+    assert kw["group_id"] == "native-admins"
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +404,10 @@ def test_discover_privileged_access_parses_user_and_group_json(
     )
 
     assert _FakeUserListCommand.calls == [
-        {"params": provider._params, "kwargs": {"config_uid": "CFG_UID_123"}}
+        {
+            "params": provider._params,
+            "kwargs": {"config_uid": "CFG_UID_123", "output_format": "json"},
+        }
     ]
     assert _FakeGroupListCommand.calls == [
         {
