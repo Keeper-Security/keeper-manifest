@@ -60,9 +60,20 @@ def _select_prebuilt_plan(
                     reason="supplied plan manifest identity does not match"
                 )
             result = prebuilt
+        prebuilt_plan_obj = result.to_plan() if isinstance(result, PreparedPlan) else result
+        if not options.allow_delete and (
+            getattr(prebuilt_plan_obj, "allow_delete", False) or prebuilt_plan_obj.deletes
+        ):
+            raise runtime.CapabilityError(
+                reason=(
+                    "supplied plan authorizes DELETE operations, "
+                    "which requires --allow-delete"
+                ),
+                next_action="re-run with --allow-delete or rebuild the plan without deletes",
+            )
         runtime._enforce_lock_gate(
             ctx,
-            result.to_plan() if isinstance(result, PreparedPlan) else result,
+            prebuilt_plan_obj,
             Path(ctx.obj.get("_prebuilt_manifest_path", ".")),
         )
         return result
@@ -638,6 +649,7 @@ def apply_envelope_manifest(
         raise runtime.CapabilityError(reason="supplied plans require a single manifest context")
     overrides = runtime._resolve_envelope_overrides(ctx, options)
     runtime._ensure_envelope_overrides(envelope, overrides, provider_name)
+    envelope_lock_intents = dict(ctx.obj.get("_merged_lock_intents") or {})
     entries: list[Any] = []
     cleanup_dirs: list[Path] = []
     cleanup_files: list[Path] = []
@@ -665,6 +677,11 @@ def apply_envelope_manifest(
                     resolved_path = context_manifest_path
                 if state_from is not None and context.name == "vault":
                     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, resolved_path)
+                if envelope_lock_intents:
+                    ctx.obj["_merged_lock_intents"] = {
+                        **envelope_lock_intents,
+                        **dict(ctx.obj.get("_merged_lock_intents") or {}),
+                    }
                 plan_obj = runtime._build_plan(
                     ctx, resolved_path, allow_delete=options.allow_delete
                 )

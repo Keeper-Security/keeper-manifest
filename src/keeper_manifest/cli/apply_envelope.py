@@ -62,22 +62,47 @@ def ordered_contexts(contexts: list[ApplyEnvelopeContext]) -> list[ApplyEnvelope
     return sorted(contexts, key=lambda ctx: order.get(ctx.name, 99))
 
 
+_CONTEXT_ISOLATED_ENV_VARS: tuple[str, ...] = (
+    "KEEPER_COMMANDER_CONFIG",
+    "KEEPER_CONFIG",
+    "KEEPER_MANIFEST_LOGIN_HELPER",
+    "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+    "KEEPER_EMAIL",
+    "KEEPER_PASSWORD",
+    "KEEPER_TOTP_SECRET",
+    "KEEPER_SERVER",
+)
+
+
 @contextmanager
 def apply_context_env(override: ContextOverride | None) -> Iterator[None]:
     if override is None:
         yield
         return
-    env_backup = {
-        "KEEPER_CONFIG": os.environ.get("KEEPER_CONFIG"),
-        "KEEPER_MANIFEST_LOGIN_HELPER": os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER"),
-        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID": os.environ.get(
-            "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"
-        ),
-    }
+    env_backup = {key: os.environ.get(key) for key in _CONTEXT_ISOLATED_ENV_VARS}
     try:
         if override.config_path is not None:
+            for key in (
+                "KEEPER_COMMANDER_CONFIG",
+                "KEEPER_MANIFEST_LOGIN_HELPER",
+                "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+                "KEEPER_EMAIL",
+                "KEEPER_PASSWORD",
+                "KEEPER_TOTP_SECRET",
+                "KEEPER_SERVER",
+            ):
+                os.environ.pop(key, None)
             os.environ["KEEPER_CONFIG"] = str(override.config_path)
         if override.ksm_record_uid is not None:
+            for key in (
+                "KEEPER_COMMANDER_CONFIG",
+                "KEEPER_CONFIG",
+                "KEEPER_EMAIL",
+                "KEEPER_PASSWORD",
+                "KEEPER_TOTP_SECRET",
+                "KEEPER_SERVER",
+            ):
+                os.environ.pop(key, None)
             os.environ["KEEPER_MANIFEST_LOGIN_HELPER"] = "ksm"
             os.environ["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] = override.ksm_record_uid
         yield

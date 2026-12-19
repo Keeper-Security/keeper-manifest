@@ -53,7 +53,9 @@ def _read_state_snapshot(
         cap, depth = limits.get("max_bytes", cap), limits.get("max_depth", depth)
     try:
         # O_NOFOLLOW / O_NONBLOCK are POSIX-only; on native Windows they do not
-        # exist, so fall back to 0 (the link check still runs via fstat below).
+        # exist, so reject symlinks pre-open and fall back to 0 (fstat runs below).
+        if not hasattr(os, "O_NOFOLLOW") and path.is_symlink():
+            raise ValueError("persistent state requires a regular single-link file")
         flags = (
             os.O_RDONLY
             | getattr(os, "O_NOFOLLOW", 0)

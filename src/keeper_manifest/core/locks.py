@@ -199,22 +199,31 @@ def extract_lock_intents(manifest: Mapping[str, Any]) -> tuple[dict[str, Any], L
     intents: LockIntentMap = {}
 
     raw_manifest_lock = cleaned.pop(_LOCK_KEY, None)
-    if isinstance(raw_manifest_lock, Mapping):
+    if raw_manifest_lock is not None:
+        if not isinstance(raw_manifest_lock, Mapping):
+            raise SchemaError(
+                reason=f"manifest-level lock must be a mapping (got {type(raw_manifest_lock).__name__})",
+                next_action="specify lock as a YAML mapping with optional mode/reason/unlock keys",
+            )
         intents[None] = LockIntent.from_dict(raw_manifest_lock, source="manifest")
 
     for value in cleaned.values():
         if not isinstance(value, list) or not value:
             continue
-        if not isinstance(value[0], Mapping) or "uid_ref" not in value[0]:
-            continue
         for item in value:
             if not isinstance(item, dict):
                 continue
             raw_item_lock = item.pop(_LOCK_KEY, None)
-            if isinstance(raw_item_lock, Mapping):
-                uid = item.get("uid_ref")
-                if isinstance(uid, str) and uid:
-                    intents[uid] = LockIntent.from_dict(raw_item_lock, source="resource")
+            if raw_item_lock is None:
+                continue
+            if not isinstance(raw_item_lock, Mapping):
+                raise SchemaError(
+                    reason=f"resource lock must be a mapping (got {type(raw_item_lock).__name__})",
+                    next_action="specify lock as a YAML mapping with optional mode/reason/unlock keys",
+                )
+            uid = item.get("uid_ref")
+            if isinstance(uid, str) and uid:
+                intents[uid] = LockIntent.from_dict(raw_item_lock, source="resource")
 
     return cleaned, intents
 

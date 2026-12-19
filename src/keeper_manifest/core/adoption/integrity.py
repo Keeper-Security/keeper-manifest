@@ -356,6 +356,24 @@ def _read_text_artifact(path: Path) -> str:
         return cast(str, fh.read())
 
 
+def _artifact_present(path: Path) -> bool:
+    artifacts = _ARTIFACTS.get()
+    if artifacts is not None:
+        abs_path = Path(os.path.abspath(path))
+        canonical = artifacts.logical_paths.get(abs_path)
+        if canonical is not None and canonical in artifacts.inputs:
+            return True
+        if abs_path in artifacts.inputs:
+            return True
+        try:
+            if path.resolve() in artifacts.inputs:
+                return True
+        except OSError:
+            pass
+        return False
+    return path.exists()
+
+
 def _read_bytes_artifact(path: Path) -> bytes:
     with _safe_open(path, "rb", encoding=None) as fh:
         return cast(bytes, fh.read())
@@ -530,7 +548,7 @@ def _verify_manifest_csv_sidecar(run_dir: Path, console: Console, verbose: bool)
     """Check manifest.csv.sha256 sidecar (migration tool v1.1+). Returns True if ok or absent."""
     sidecar = run_dir / "manifest.csv.sha256"
     csv_path = run_dir / "manifest.csv"
-    if not sidecar.exists():
+    if not _artifact_present(sidecar):
         if verbose:
             console.print(
                 "[dim]manifest.csv.sha256 sidecar absent - pre-v1.1 migration tool, skipping sidecar check[/dim]"
@@ -590,13 +608,27 @@ def _verify_sha256sums(
         return False
     covered = {path.resolve() for _hash, _name, path in entries}
     uncovered_exports = []
-    for dirname in _RECORDS_EXPORT_DIR_NAMES:
-        directory = run_dir / dirname
-        if directory.is_dir():
-            for path in directory.glob("*.json"):
-                resolved = path.resolve()
-                if not resolved.is_relative_to(run_dir.resolve()) or resolved not in covered:
-                    uncovered_exports.append(str(path.relative_to(run_dir)))
+    artifacts_snapshot = _ARTIFACTS.get()
+    if artifacts_snapshot is not None:
+        export_roots = {
+            (run_dir / dirname).resolve() for dirname in _RECORDS_EXPORT_DIR_NAMES
+        }
+        for candidate in artifacts_snapshot.inputs:
+            resolved = candidate.resolve()
+            if (
+                resolved.suffix == ".json"
+                and resolved.parent in export_roots
+                and (not resolved.is_relative_to(run_dir.resolve()) or resolved not in covered)
+            ):
+                uncovered_exports.append(str(resolved.relative_to(run_dir.resolve())))
+    else:
+        for dirname in _RECORDS_EXPORT_DIR_NAMES:
+            directory = run_dir / dirname
+            if directory.is_dir():
+                for path in directory.glob("*.json"):
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(run_dir.resolve()) or resolved not in covered:
+                        uncovered_exports.append(str(path.relative_to(run_dir)))
     if uncovered_exports:
         console.print(
             "[red]sha256 fail:[/] per-record exports missing checksum coverage: "

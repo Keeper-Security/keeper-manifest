@@ -325,3 +325,97 @@ def test_p3a_envelope_replans_initially_clean_downstream_after_upstream_write(
     assert len(writes) == 1
     assert fresh_downstream, "initially clean downstream skipped fresh post-upstream planning"
     assert result.exit_code != 0
+
+
+def test_apply_context_env_isolates_conflicting_keeper_vars(monkeypatch, tmp_path: Path) -> None:
+    import os
+
+    from keeper_manifest.cli.apply_envelope import ContextOverride, apply_context_env
+
+    monkeypatch.setenv("KEEPER_COMMANDER_CONFIG", "/ambient/commander.json")
+    monkeypatch.setenv("KEEPER_EMAIL", "ambient@example.com")
+    monkeypatch.setenv("KEEPER_PASSWORD", "ambient-pw")
+    monkeypatch.setenv("KEEPER_TOTP_SECRET", "JBSWY3DPEHPK3PXP")
+    monkeypatch.setenv("KEEPER_SERVER", "eu.keepersecurity.eu")
+    monkeypatch.setenv("KEEPER_MANIFEST_LOGIN_HELPER", "ksm")
+    monkeypatch.setenv("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", "OLD_UID")
+
+    cfg = tmp_path / "vault.json"
+    with apply_context_env(ContextOverride(config_path=cfg)):
+        assert os.environ["KEEPER_CONFIG"] == str(cfg)
+        for cleared in (
+            "KEEPER_COMMANDER_CONFIG",
+            "KEEPER_EMAIL",
+            "KEEPER_PASSWORD",
+            "KEEPER_TOTP_SECRET",
+            "KEEPER_SERVER",
+            "KEEPER_MANIFEST_LOGIN_HELPER",
+            "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+        ):
+            assert cleared not in os.environ
+    assert os.environ["KEEPER_PASSWORD"] == "ambient-pw"
+    assert os.environ["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] == "OLD_UID"
+
+    with apply_context_env(ContextOverride(ksm_record_uid="NEW_UID")):
+        assert os.environ["KEEPER_MANIFEST_LOGIN_HELPER"] == "ksm"
+        assert os.environ["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] == "NEW_UID"
+        assert "KEEPER_CONFIG" not in os.environ
+        assert "KEEPER_PASSWORD" not in os.environ
+    assert os.environ["KEEPER_COMMANDER_CONFIG"] == "/ambient/commander.json"
+
+
+def test_extract_lock_intents_rejects_non_mapping_and_finds_late_uid_ref() -> None:
+    import pytest
+
+    from keeper_manifest.core.errors import SchemaError
+    from keeper_manifest.core.locks import extract_lock_intents
+
+    with pytest.raises(SchemaError, match="mapping"):
+        extract_lock_intents({"lock": "enabled"})
+
+    with pytest.raises(SchemaError, match="mapping"):
+        extract_lock_intents({"records": [{"uid_ref": "a", "lock": True}]})
+
+    cleaned, intents = extract_lock_intents(
+        {
+            "records": [
+                {"title": "no-uid-first"},
+                {"uid_ref": "late-one", "lock": {"mode": "enforce", "reason": "prod"}},
+            ]
+        }
+    )
+    assert "late-one" in intents
+    assert "lock" not in cleaned["records"][1]
+
+
+def test_panic_revoke_rejects_control_chars_json_and_partial_match(tmp_path: Path) -> None:
+    yaml_file = tmp_path / "m.yaml"
+    yaml_file.write_text("records:\n  - uid_ref: db-prod-2\n    title: db-prod\n", encoding="utf-8")
+
+    res_nl = CliRunner().invoke(
+        main, ["panic-revoke", "db-prod", "--manifest", str(yaml_file), "--reason", "bad\nline"]
+    )
+    assert res_nl.exit_code != 0
+
+    res_partial = CliRunner().invoke(
+        main, ["panic-revoke", "db-prod", "--manifest", str(yaml_file), "--reason", "leaked"]
+    )
+    assert res_partial.exit_code != 0
+
+    json_file = tmp_path / "m.json"
+    json_file.write_text('{"records": []}', encoding="utf-8")
+    res_json = CliRunner().invoke(
+        main, ["panic-revoke", "db", "--manifest", str(json_file), "--reason", "leaked"]
+    )
+    assert res_json.exit_code != 0
+
+
+def test_shim_bundle_confines_manifest_output_dir(tmp_path: Path) -> None:
+    import pytest
+
+    from keeper_manifest.shim._bundle import _bundle_output_dir
+
+    with pytest.raises(ValueError):
+        _bundle_output_dir({"output_dir": "../../etc"}, None, base_dir=tmp_path)
+    out = _bundle_output_dir({"output_dir": "evidence"}, None, base_dir=tmp_path)
+    assert out == (tmp_path / "evidence").resolve()
