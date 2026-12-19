@@ -377,6 +377,18 @@ def _classify_desired(
             payload=payload,
         )
 
+    if getattr(live, "owned", None) is False:
+        # Ownership is checked before the marker: a forged marker on a record the
+        # logged-in user does not own must not let us adopt or update it.
+        return Change(
+            kind=ChangeKind.CONFLICT,
+            uid_ref=uid_ref or None,
+            resource_type=resource_type,
+            title=title,
+            keeper_uid=live.keeper_uid,
+            reason="record is not owned by the logged-in user; refusing to adopt or update it",
+        )
+
     marker = live.marker or {}
     conflict = _classify_foreign_marker_conflict(
         uid_ref=uid_ref,

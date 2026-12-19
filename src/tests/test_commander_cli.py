@@ -1747,7 +1747,9 @@ def test_discover_requires_folder_uid(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
-    monkeypatch.setattr(CommanderCliProvider, "_ensure_operator_project_folder", lambda self: None)
+    monkeypatch.setattr(
+        CommanderCliProvider, "_ensure_operator_project_folder", lambda self, **_kw: None
+    )
     provider = CommanderCliProvider(folder_uid=None)
 
     with pytest.raises(CapabilityError) as exc_info:

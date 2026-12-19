@@ -248,7 +248,9 @@ def test_vault_apply_requires_folder_uid(monkeypatch: pytest.MonkeyPatch) -> Non
     """
     _disable_apply_version_gate(monkeypatch)
     provider = _provider(monkeypatch, folder_uid=None)
-    monkeypatch.setattr(CommanderCliProvider, "_ensure_operator_project_folder", lambda self: None)
+    monkeypatch.setattr(
+        CommanderCliProvider, "_ensure_operator_project_folder", lambda self, **_kw: None
+    )
 
     with pytest.raises(CapabilityError, match="requires a shared folder uid") as exc_info:
         provider.apply_plan(_plan())

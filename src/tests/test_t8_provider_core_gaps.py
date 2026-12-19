@@ -305,7 +305,7 @@ def test_sharing_record_share_only_applies_without_sidecar_folder(
     monkeypatch.setattr(
         provider,
         "_ensure_operator_project_folder",
-        lambda: (_ for _ in ()).throw(CapabilityError("folder unavailable")),
+        lambda **_kw: (_ for _ in ()).throw(CapabilityError("folder unavailable")),
     )
     monkeypatch.setattr(provider, "_sharing_resolve_record_ref", lambda _ref: "REC_UID")
     monkeypatch.setattr(

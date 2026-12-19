@@ -38,6 +38,18 @@ _INSTALL_COMMANDER_NEXT_ACTION = (
 )
 
 
+class FolderNameAmbiguousError(CapabilityError):
+    """More than one folder with the operator's name is visible; refuse to pick one."""
+
+
+class FolderNotOwnedError(CapabilityError):
+    """The name resolves to a shared folder, not one the logged-in user owns as a user folder."""
+
+
+class FolderNotFoundError(CapabilityError):
+    """No folder with the requested name is visible at vault root."""
+
+
 class _VaultFoldersMixin:
     """Folder discovery/mutation and marker write methods for VaultHandler."""
 
@@ -90,64 +102,97 @@ class _VaultFoldersMixin:
                 folder_uids.append(auto_uid)
         return folder_uids
 
-    def ensure_operator_project_folder(self) -> str | None:
-        """Discover or auto-create the operator-side project folder.
+    def _operator_folder_is_shared_in(self, uid: str) -> bool:
+        """True unless ``uid`` is a known user folder of the logged-in user.
 
-               Closes the empty-state bootstrap gap: vault, PAM, ai-token-broker, and
-               workflow providers used to hard-fail when neither ``--folder-uid`` nor
-               ``KEEPER_DECLARATIVE_FOLDER`` was set. They now look up a configurable
-               folder by name at vault root and auto-create it on first apply when
-               missing.
+        Fails closed: a UID missing from the folder tree, or listed as a shared folder,
+        is treated as not owned by the operator.
+        """
+        params = self._get_keeper_params()
+        if uid in (getattr(params, "shared_folder_cache", None) or {}):
+            return True
+        node = (getattr(params, "folder_cache", None) or {}).get(uid)
+        if node is None:
+            return True
+        user_type = keeper_subfolder_module().BaseFolderNode.UserFolderType
+        return getattr(node, "type", None) != user_type
 
-               Behaviour:
+    def _log_folder_choice(self, uid: str, source: str) -> None:
+        """Log which folder a plan/apply is writing into, with its type and owner."""
+        try:
+            params = self._get_keeper_params()
+        except CapabilityError:
+            # No session: the UID is still known, but its type and owner cannot be verified.
+            LOGGER.warning(
+                "keeper-manifest working folder (%s): uid=%s type=unknown owner=unknown",
+                source,
+                uid,
+            )
+            return
+        shared = self._operator_folder_is_shared_in(uid)
+        if shared:
+            shared_rec = (getattr(params, "shared_folder_cache", None) or {}).get(uid) or {}
+            owner = shared_rec.get("owner_account_uid") or "unknown"
+            kind = "shared folder"
+        else:
+            owner = getattr(params, "user", None) or "you"
+            kind = "user folder"
+        LOGGER.warning(
+            "keeper-manifest working folder (%s): uid=%s type=%s owner=%s",
+            source,
+            uid,
+            kind,
+            owner,
+        )
 
-               - If the provider ``_folder_uid`` is already set (env var, constructor
-                 arg, or a prior resolve), return it unchanged - no Commander I/O.
-               - Else, look up the folder named ``KEEPER_MANIFEST_PROJECT_FOLDER_NAME``
-                 (default ``keeper-manifest``) at vault root via
-                 ``_resolve_folder_uid_by_path``. If it resolves, cache and return
-                 the UID; no mutation.
-               - If it doesn't resolve, ``mkdir -uf`` the folder at vault root,
-                 re-resolve to capture the new UID, log a WARN advising the operator
-                 to pin the UID via ``KEEPER_DECLARATIVE_FOLDER`` (so subsequent
-                 runs are stable and don't depend on name-lookup heuristics), and
-                 return the new UID.
+    def ensure_operator_project_folder(self, *, live: bool = False) -> str | None:
+        """Return the operator's working folder UID, failing closed when it is unsafe.
 
-               The folder is created at vault root, NOT inside any managed company
-        - it's the operator-side staging surface.
+        - A pinned UID (``--folder-uid`` / ``KEEPER_DECLARATIVE_FOLDER``) is used as given.
+          Its type and owner are logged on every plan and apply.
+        - ``live=True`` (apply) never selects a folder by name. With no pin it refuses,
+          so the operator runs ``plan`` first, reads the UID it prints, and pins it.
+        - ``live=False`` (plan/discover) looks up ``KEEPER_MANIFEST_PROJECT_FOLDER_NAME``
+          (default ``keeper-manifest``) at vault root. It refuses when more than one folder
+          matches, when the match is a shared folder, or when it is not a user folder the
+          logged-in user owns. It never creates a folder.
         """
         existing_uid = self._get_folder_uid()
         if existing_uid:
+            self._log_folder_choice(existing_uid, "pinned")
             return existing_uid
 
         name = os.environ.get("KEEPER_MANIFEST_PROJECT_FOLDER_NAME", "keeper-manifest")
+        if live:
+            raise CapabilityError(
+                reason=(
+                    "apply refuses to choose a working folder by name; "
+                    f"no folder UID is pinned (name lookup would pick {name!r})"
+                ),
+                next_action=(
+                    "run `plan` to see the folder UID it resolves, then set "
+                    "KEEPER_DECLARATIVE_FOLDER=<uid> or pass --folder-uid"
+                ),
+            )
         try:
             uid: str | None = self._resolve_folder_uid_by_path(name)
-        except CapabilityError:
-            uid = None
-
+        except FolderNotFoundError:
+            LOGGER.info(
+                "keeper-manifest working folder: no folder named %r at vault root; "
+                "apply will require KEEPER_DECLARATIVE_FOLDER=<uid>",
+                name,
+            )
+            return None
         if uid:
             self._set_folder_uid(uid)
-            return uid
-
-        # Auto-create at vault root. ``mkdir -uf`` is the user-folder variant
-        # used elsewhere in this module; matches the existing folder helpers.
-        self._run_cmd(["mkdir", "-uf", name])
-        new_uid = self._resolve_folder_uid_by_path(name)
-        self._set_folder_uid(new_uid)
-        # WARN log contract - operators rely on this string to pin the UID:
-        #   "keeper-manifest provider auto-created operator project folder
-        #    '<name>' uid=<uid> (export KEEPER_DECLARATIVE_FOLDER=<uid> to pin)"
-        # Pinning makes subsequent runs deterministic and avoids the name
-        # lookup if the operator later renames the folder.
-        LOGGER.warning(
-            "keeper-manifest provider auto-created operator project folder "
-            "'%s' uid=%s (export KEEPER_DECLARATIVE_FOLDER=%s to pin)",
-            name,
-            new_uid,
-            new_uid,
-        )
-        return new_uid
+            self._log_folder_choice(uid, f"found by name {name!r}")
+            LOGGER.warning(
+                "keeper-manifest working folder (found by name %r): pin it with "
+                "KEEPER_DECLARATIVE_FOLDER=%s before apply",
+                name,
+                uid,
+            )
+        return uid
 
     def ensure_folder_exists(self, path: str) -> None:
         parent_path = self._folder_parent_path(path)
@@ -480,7 +525,7 @@ class _VaultFoldersMixin:
         self._run_cmd(["rmdir", "-f", path_or_uid])
 
     def resolve_folder_uid_by_path(self, path: str) -> str:
-        def resolve_once() -> str | None:
+        def resolve_once() -> list[str]:
             from keeper_manifest.providers._commander_pace import (  # noqa: PLC0415
                 sync_down_coalesced,
             )
@@ -488,11 +533,10 @@ class _VaultFoldersMixin:
             get_folder_uids = keeper_subfolder_module().get_folder_uids
             params = self._get_keeper_params()
             sync_down_coalesced(params)
-            uids = sorted(uid for uid in get_folder_uids(params, path) if uid)
-            return str(uids[0]) if uids else None
+            return sorted(uid for uid in get_folder_uids(params, path) if uid)
 
         try:
-            uid = self._with_keeper_session_refresh(resolve_once)
+            matches = self._with_keeper_session_refresh(resolve_once)
         except Exception as exc:
             raise CapabilityError.from_command(
                 family="keeper-vault.v1",
@@ -501,14 +545,33 @@ class _VaultFoldersMixin:
                 reason=f"could not resolve folder path {path!r}: {type(exc).__name__}: {exc}",
                 next_action="inspect the Commander folder tree and retry",
             ) from exc
-        if uid:
-            return uid
-        raise CapabilityError.from_command(
-            family="keeper-vault.v1",
-            command="ls --format json",
-            reason=f"Commander did not return folder UID for {path!r} after create",
-            next_action="inspect `keeper ls -f --format json` and retry",
-        )
+        if len(matches) > 1:
+            # Several folders share this name. Picking one by sort order lets a
+            # folder another account shared in (with the same name) win silently.
+            raise FolderNameAmbiguousError(
+                reason=(
+                    f"{len(matches)} folders named {path!r} are visible at vault root; "
+                    "refusing to choose one"
+                ),
+                next_action=(
+                    "rename or remove the extra folders, or pin the target with "
+                    "KEEPER_DECLARATIVE_FOLDER=<uid>"
+                ),
+            )
+        if not matches:
+            raise FolderNotFoundError(
+                reason=f"no folder named {path!r} is visible at vault root",
+                next_action="pin the target with KEEPER_DECLARATIVE_FOLDER=<uid>",
+            )
+        uid = str(matches[0])
+        if self._operator_folder_is_shared_in(uid):
+            # Only a user folder is provably the logged-in user's own. A shared folder
+            # can be owned by another account, so writing secrets into it is refused.
+            raise FolderNotOwnedError(
+                reason=f"folder {path!r} (uid={uid}) is a shared folder, not one you own",
+                next_action="pin your own folder with KEEPER_DECLARATIVE_FOLDER=<uid>",
+            )
+        return uid
 
     def ensure_shared_folder_exists(self, path: str) -> None:
         try:
@@ -648,7 +711,7 @@ class _VaultFoldersMixin:
 
         Cuts O(N) per-record ``sync_down`` + ``update_record`` calls down to
         ``ceil(N / chunk_size)`` protobuf requests plus one initial and one final
-        ``sync_down``. Falls back to :meth:`write_marker` for 0–1 items or when
+        ``sync_down``. Falls back to :meth:`write_marker` for 0-1 items or when
         the Commander protobuf batch primitives are unavailable.
         """
         if not items:

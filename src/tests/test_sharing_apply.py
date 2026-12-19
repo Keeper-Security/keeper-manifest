@@ -126,7 +126,7 @@ def test_p3a_sharing_intent_precedes_folder_bootstrap(tmp_path, monkeypatch):
     provider, source = _p3a_sharing(tmp_path, monkeypatch)
     provider._folder_uid = None
 
-    def bootstrap():
+    def bootstrap(**_kw):
         _p3a_assert_intent(source)
         raise KeyboardInterrupt("synthetic project folder bootstrap stop")
 
@@ -819,7 +819,7 @@ def test_p3a_ag06_sharing_bootstrap_response_loss_retains_uncertainty(tmp_path, 
     provider._folder_uid = None
     effects = []
 
-    def bootstrap():
+    def bootstrap(**_kw):
         _p3a_assert_intent(source)
         effects.append("possible-bootstrap")
         raise KeyboardInterrupt("synthetic sharing bootstrap response loss")
@@ -2520,7 +2520,7 @@ def test_p3a_sec_08_folder_uid_none_non_create_bootstrap_validates_before_sessio
     assert not res_d["apply"]["returned"] and res_d["apply"]["exception"] == "CapabilityError"
     assert res_d["phases"] == [] and res_d["effects"] == [] and res_d["folder_exists"]
 
-    # 4. Valid owned UPDATE with _folder_uid=None: resolves existing META, binds full 4-flag after, verifies!
+    # 4. Live UPDATE with _folder_uid=None: refuses to resolve the folder by name.
     (sub_ok := tmp_path / "valid_update").mkdir()
     case_ok = make_unscoped_case(sub_ok)
     case_ok.provider._manifest_source = {
@@ -2529,15 +2529,10 @@ def test_p3a_sec_08_folder_uid_none_non_create_bootstrap_validates_before_sessio
             {"uid_ref": "sf", "path": "Engineering", "defaults": {"can_share": False}}
         ],
     }
-    res_ok, bound_ok, sidecar_ok = _p3a_sec_08_spy_apply(case_ok, monkeypatch, partial_update)
-    assert res_ok["apply"]["returned"] and res_ok["phases"] == [
-        "intent",
-        "returned",
-        "verified",
-    ], res_ok
-    assert bound_ok["path"] == "Engineering" and bound_ok["default_can_share"] is False
-    assert all(type(bound_ok[f"default_{k}"]) is bool for k in _P3A_SEC_08_KEYS)
-    assert all(sidecar_ok[f"default_{k}"] is bound_ok[f"default_{k}"] for k in _P3A_SEC_08_KEYS)
+    res_ok = case_ok.apply(partial_update)
+    assert not res_ok["apply"]["returned"], res_ok
+    assert res_ok["apply"]["exception"] == "CapabilityError", res_ok
+    assert res_ok["effects"] == []
 
 
 def test_p3a_sec_08_observe_shared_folder_accepts_shared_folder_uid_key_symmetry(tmp_path):
@@ -3314,8 +3309,6 @@ def test_r3_bug_r2_01_unscoped_folder_uid_none_create_and_readonly_discover_idem
     tmp_path, monkeypatch
 ):
     import hashlib
-    import json
-    from pathlib import Path
 
     from click.testing import CliRunner
 
@@ -3371,7 +3364,8 @@ def test_r3_bug_r2_01_unscoped_folder_uid_none_create_and_readonly_discover_idem
     assert not any(argv[:1] == ["mkdir"] for argv in vault.calls)
     assert "META" not in vault.params.folder_cache
 
-    # Part B: Real CLI unscoped (--folder-uid omitted) CREATE -> read-only discover() -> idempotent NOOP -> UPDATE.
+    # Part B: a live CLI create with no pinned folder is refused. Nothing is created by
+    # name, so no META folder appears and no mkdir is issued.
     manifest_yaml = tmp_path / "vault-sharing.yaml"
     manifest_yaml.write_text(
         "schema: keeper-vault-sharing.v1\nshared_folders:\n  - uid_ref: sf\n    path: Engineering\n"
@@ -3381,50 +3375,10 @@ def test_r3_bug_r2_01_unscoped_folder_uid_none_create_and_readonly_discover_idem
         cli_group,
         ["apply", str(manifest_yaml), "--provider", "commander", "--yes"],
     )
-    assert res_create.exit_code == 0, res_create.output
-    assert "META" in vault.params.folder_cache
-    journal_path = Path(str(manifest_yaml.resolve()) + ".keeper-manifest-journal")
-    journal_data = json.loads(journal_path.read_text())
-    assert [e["phase"] for e in journal_data["events"]] == ["intent", "returned", "verified"]
-    assert journal_data["events"][0]["context"]["folder_uid"] == "META"
-
-    # Unscoped read-only discover() finds existing sidecar in 'keeper-manifest' without mkdir or mutating _folder_uid.
-    calls_before_discover = len(vault.calls)
-    unscoped_reader = vault.bind_provider(
-        CommanderCliProvider(
-            folder_uid=None,
-            manifest_source={"schema": "keeper-vault-sharing.v1"},
-        )
-    )
-    discovered = unscoped_reader.discover()
-    assert len(discovered) == 1 and discovered[0].payload.get("uid_ref") == "sf"
-    assert unscoped_reader._folder_uid is None
-    assert not any(argv[:1] == ["mkdir"] for argv in vault.calls[calls_before_discover:])
-
-    # Re-apply unscoped is idempotent (0 new mkdir -sf calls) and unscoped UPDATE succeeds cleanly.
-    sf_count_before = len(vault.params.shared_folder_cache)
-    res_noop = runner.invoke(
-        cli_group,
-        ["apply", str(manifest_yaml), "--provider", "commander", "--yes"],
-    )
-    assert res_noop.exit_code == 0, res_noop.output
-    assert len(vault.params.shared_folder_cache) == sf_count_before
-
-    manifest_yaml.write_text(
-        "schema: keeper-vault-sharing.v1\n"
-        "shared_folders:\n"
-        "  - uid_ref: sf\n"
-        "    path: Engineering\n"
-        "    defaults:\n"
-        "      can_share: false\n"
-    )
-    res_update = runner.invoke(
-        cli_group,
-        ["apply", str(manifest_yaml), "--provider", "commander", "--yes"],
-    )
-    assert res_update.exit_code == 0, res_update.output
-    sf_uid = next(iter(vault.params.shared_folder_cache))
-    assert vault.params.shared_folder_cache[sf_uid]["default_can_share"] is False
+    assert res_create.exit_code != 0, res_create.output
+    assert "KEEPER_DECLARATIVE_FOLDER" in res_create.output
+    assert "META" not in vault.params.folder_cache
+    assert not any(argv[:1] == ["mkdir"] for argv in vault.calls)
 
 
 def test_r3_bug_r2_02_03_paced_upsert_state_cleanup_and_single_pass_acl_cache(
@@ -3661,14 +3615,17 @@ def test_r4_c1_f2_cli_and_session_oob_acl_delete_and_adopt_update(tmp_path, monk
         cli_group,
         ["apply", str(yaml_path), "--provider", "commander", "--allow-delete", "--yes"],
     )
-    assert res_unscoped.exit_code == 0, res_unscoped.output
-    assert vault.params.shared_folder_cache[owned_uid]["users"] == []
+    # A live apply with no pinned folder refuses to pick one by name, so the grant stays.
+    assert res_unscoped.exit_code != 0, res_unscoped.output
+    assert "KEEPER_DECLARATIVE_FOLDER" in res_unscoped.output
+    assert len(vault.params.shared_folder_cache[owned_uid]["users"]) == 1
 
     # Part B: Session-bound (`ApplyRunSession`) OOB ACL adoption (`UPDATE`) under BOTH
     # matching `uid_ref` ("sf:bob@example.invalid") AND custom manifest `uid_ref` ("acl_bob").
     for mode, target_uid_ref in (("same", "sf:bob@example.invalid"), ("custom", "acl_bob")):
         (sub_dir := tmp_path / f"adopt_{mode}").mkdir()
         case = _p3a_sec_r4_sharing(sub_dir, shared=True)
+        case.provider._folder_uid = "META"
         sf_uid = case.payload["keeper_uid"]
         case.params.shared_folder_cache[sf_uid]["users"] = [
             {"username": "bob@example.invalid", "manage_records": False, "manage_users": False}
@@ -4304,7 +4261,7 @@ def test_r4_standalone_fresh_handler_observe_owner_manifest_and_unscoped_record_
             manifest_source={"schema": "keeper-vault-sharing.v1"},
         )
     )
-    unscoped_rs._ensure_operator_project_folder = lambda: None
+    unscoped_rs._ensure_operator_project_folder = lambda **_kw: None
     unscoped_rs._resolve_folder_uid_by_path = lambda _p: ""
     rs_yaml = tmp_path / "rs-unscoped.yaml"
     rs_yaml.write_text("schema: keeper-vault-sharing.v1\n")

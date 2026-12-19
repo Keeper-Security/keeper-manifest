@@ -103,7 +103,7 @@ class _VaultMixin:
                 revoke_folder_grantee=lambda **kw: self._revoke_folder_grantee(**kw),
                 share_folder_to_grantee=lambda **kw: self._share_folder_to_grantee(**kw),
                 discover=lambda: self.discover(),
-                ensure_operator_project_folder=lambda: self._ensure_operator_project_folder(),
+                ensure_operator_project_folder=self._ensure_operator_project_folder_for_handler,
                 resolve_folder_uid_by_path=lambda path: self._resolve_folder_uid_by_path(path),
                 ensure_folder_exists=lambda path: self._ensure_folder_exists(path),
                 write_marker=lambda keeper_uid, marker: self._write_marker(keeper_uid, marker),
@@ -277,9 +277,13 @@ class _VaultMixin:
     def _discover_folder_uids(self) -> list[str]:
         return self._vault_handler().discover_folder_uids()
 
-    def _ensure_operator_project_folder(self) -> str | None:
-        """Discover or auto-create the operator-side project folder."""
-        return self._vault_handler().ensure_operator_project_folder()
+    def _ensure_operator_project_folder_for_handler(self, *, live: bool = False) -> str | None:
+        """Callback handed to the vault and sharing handlers; forwards the live flag."""
+        return self._ensure_operator_project_folder(live=live)
+
+    def _ensure_operator_project_folder(self, *, live: bool = False) -> str | None:
+        """Return the operator-side working folder, failing closed; see ``ensure_operator_project_folder``."""
+        return self._vault_handler().ensure_operator_project_folder(live=live)
 
     def _ensure_folder_exists(self, path: str) -> None:
         return self._vault_handler().ensure_folder_exists(path)
