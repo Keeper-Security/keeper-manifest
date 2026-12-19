@@ -118,18 +118,26 @@ _SLOT_GATE = _SubprocessSlotGate()
 def _terminate_and_reap_process_group(proc: subprocess.Popen[bytes]) -> None:
     pgid = proc.pid
     self_pid = os.getpid()
-    if pgid > 1 and pgid != self_pid:
+    # Process groups (killpg / signal.SIGKILL) are POSIX-only. On native Windows
+    # fall back to terminating the child process directly.
+    use_group = hasattr(os, "killpg") and pgid > 1 and pgid != self_pid
+    if use_group:
         try:
             os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            pass
+    else:
+        try:
+            proc.terminate()
         except OSError:
             pass
     try:
         proc.wait(timeout=0.12)
     except subprocess.TimeoutExpired:
         pass
-    if pgid > 1 and pgid != self_pid:
+    if use_group:
         try:
-            os.killpg(pgid, signal.SIGKILL)
+            os.killpg(pgid, getattr(signal, "SIGKILL", signal.SIGTERM))
         except OSError:
             pass
     try:
@@ -140,7 +148,7 @@ def _terminate_and_reap_process_group(proc: subprocess.Popen[bytes]) -> None:
         except OSError:
             pass
         proc.wait()
-    if pgid > 1 and pgid != self_pid:
+    if use_group:
         reap_deadline = time.monotonic() + 0.15
         while time.monotonic() < reap_deadline:
             try:

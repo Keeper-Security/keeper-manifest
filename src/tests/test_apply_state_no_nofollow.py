@@ -48,3 +48,28 @@ def test_atomic_write_text_works_without_fchmod(
     target = tmp_path / "out.txt"
     atomic_write_text(target, "hello")
     assert target.read_text(encoding="utf-8") == "hello"
+
+
+def test_reap_process_group_falls_back_without_killpg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: process-group reap must not need os.killpg (native Windows)."""
+    from keeper_manifest_mcp_server import providers_gate
+
+    class _Proc:
+        pid = 4242
+        terminated = False
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    monkeypatch.delattr(os, "killpg", raising=False)
+    proc = _Proc()
+    providers_gate._terminate_and_reap_process_group(proc)  # type: ignore[arg-type]
+    assert proc.terminated
