@@ -242,10 +242,29 @@ _trigger_rotation = trigger_rotation
 
 def _replay_key(raw_payload: bytes, delivery_id: str | None) -> str:
     """Return the identity used to detect a replayed delivery."""
-    # Always hash the exact payload bytes so varying X-GitHub-Delivery cannot
-    # replay a previously accepted signed alert body.
+    # Always hash canonicalized payload bytes (falling back to exact bytes on
+    # non-JSON/oversized bodies) so varying X-GitHub-Delivery or whitespace/key
+    # order cannot replay a previously accepted signed alert body.
     _ = delivery_id
-    return "payload:" + hashlib.sha256(raw_payload).hexdigest()
+    digest_bytes = raw_payload
+    try:
+        parsed = json_loads_limited(
+            raw_payload,
+            max_bytes=_max_webhook_payload_bytes(),
+            max_depth=_max_webhook_json_depth(),
+            label="secret scanner webhook payload",
+            byte_limit_name="KEEPER_MANIFEST_SECRET_SCANNER_MAX_WEBHOOK_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_SECRET_SCANNER_MAX_JSON_DEPTH",
+        )
+        digest_bytes = json.dumps(
+            parsed,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    except (json.JSONDecodeError, ResourceLimitError, UnicodeDecodeError):
+        pass
+    return "payload:" + hashlib.sha256(digest_bytes).hexdigest()
 
 
 def _seen_recently(key: str) -> bool:

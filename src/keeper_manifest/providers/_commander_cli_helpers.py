@@ -399,7 +399,7 @@ def _field_drift(expected: dict[str, Any], observed: dict[str, Any]) -> dict[str
         if key == "port" and _port_value(expected_value) == _port_value(observed_value):
             continue
         if (
-            key in {"pam_settings", "ssl_verification", "workflow_settings"}
+            key in {"pam_settings", "rotation_settings", "ssl_verification", "workflow_settings"}
             and observed_value is None
         ):
             continue

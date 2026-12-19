@@ -85,6 +85,15 @@ def _redact_yaml_entry(row: dict[str, Any]) -> dict[str, Any]:
     return sanitized
 
 
+def _load_commander_params_for_pull() -> Any:
+    """Build an authenticated Commander session lazily for ``pull --provider commander``."""
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    effective_folder = os.environ.get("KEEPER_DECLARATIVE_FOLDER", "").strip()
+    cli = CommanderCliProvider(folder_uid=effective_folder)
+    return cli._get_keeper_params()
+
+
 @click.command("pull")
 @click.argument("manifest_path", type=click.Path(exists=True, path_type=Path, dir_okay=False))
 @click.option(
@@ -136,8 +145,11 @@ def pull_cmd(
         provider = make_mock_provider(manifest_name=manifest.name)
     else:
         try:
+            effective_folder = os.environ.get("KEEPER_DECLARATIVE_FOLDER", "").strip() or None
             provider = KeeperManifestSpecProvider.from_commander(
                 manifest_name=manifest.name,
+                keeper_params_factory=_load_commander_params_for_pull,
+                folder_uid=effective_folder,
             )
         except CapabilityError as exc:
             click.echo(f"capability error: {redact(str(exc))}", err=True)

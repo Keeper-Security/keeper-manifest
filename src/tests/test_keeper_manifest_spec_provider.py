@@ -892,6 +892,48 @@ def test_pull_cli_refuses_unsealed_plaintext_secret_and_redacts_json(
     assert "***redacted***" in res_spoof_json.output
 
 
+def test_pull_cmd_commander_uses_lazy_params_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``pull --provider commander`` wires a lazy KeeperParams factory and succeeds."""
+    from click.testing import CliRunner
+
+    from keeper_manifest.cli.cmd_pull import pull_cmd
+
+    spec_path = tmp_path / "spec.yaml"
+    spec_path.write_text(
+        "schema: keeper-manifest-spec.v1\nname: pull-test\nspecs:\n"
+        "  - uid_ref: spec.one\n    title: One\n"
+        "    manifest_yaml: |\n      schema: keeper-vault.v1\n      records: []\n",
+        encoding="utf-8",
+    )
+    fake_params = _FakeKeeperParams(folder_uid="fld-1", folder_records=[])
+    factory_calls = 0
+
+    def fake_factory() -> Any:
+        nonlocal factory_calls
+        factory_calls += 1
+        return fake_params
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_pull._load_commander_params_for_pull",
+        fake_factory,
+    )
+    monkeypatch.setattr(
+        CommanderSpecBackend,
+        "list_records",
+        lambda self: (self._params(), [])[1],
+    )
+
+    res = CliRunner().invoke(
+        pull_cmd,
+        [str(spec_path), "--provider", "commander", "--no-write", "--json"],
+        catch_exceptions=False,
+    )
+    assert res.exit_code == 0, res.output
+    assert factory_calls == 1
+
+
 def test_commander_spec_backend_resolves_folder_path_when_uid_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

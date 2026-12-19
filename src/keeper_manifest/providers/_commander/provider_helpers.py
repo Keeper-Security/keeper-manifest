@@ -384,12 +384,21 @@ def _is_retryable_keeper_session_error(exc: BaseException) -> bool:
         if cur is None:
             break
         result_code = getattr(cur, "result_code", None)
-        if isinstance(result_code, str) and result_code == _SESSION_EXPIRED_CODE:
+        if isinstance(result_code, str) and result_code in {
+            _SESSION_EXPIRED_CODE,
+            "bad_session_token",
+            "session_token",
+        }:
             return True
         parts.append(f"{type(cur).__name__}: {cur}")
         cur = cur.__cause__ or getattr(cur, "original_error", None)
     text = "\n".join(parts).casefold()
-    return _SESSION_EXPIRED_CODE in text or ("session token" in text and "expired" in text)
+    return (
+        _SESSION_EXPIRED_CODE in text
+        or "bad_session_token" in text
+        or "not logged in" in text
+        or ("session token" in text and "expired" in text)
+    )
 
 
 def _is_retryable_keeper_session_text(stdout: str | None, stderr: str | None) -> bool:
@@ -1055,6 +1064,9 @@ def _pilot_project_batch(
                         child.runtime_context = session.runtime_context
                     child._assert_identity()
                     evidence = owner._observe_project_row(change, result, session=child)
+                    if child.context.key() == session.context.key():
+                        session._assert_identity()
+                        child.runtime_context = session.runtime_context
                     if not evidence.ownership_matches or not evidence.desired_state_matches:
                         raise CapabilityError(
                             reason="project row requires fresh complete owned desired-state verification"

@@ -40,7 +40,7 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -281,6 +281,7 @@ class KeeperManifestSpecProvider:
         cls,
         *,
         keeper_params: Any | None = None,
+        keeper_params_factory: Callable[[], Any] | None = None,
         folder_uid: str | None = None,
         manifest_name: str | None = None,
     ) -> KeeperManifestSpecProvider:
@@ -292,6 +293,7 @@ class KeeperManifestSpecProvider:
         """
         backend = CommanderSpecBackend(
             keeper_params=keeper_params,
+            keeper_params_factory=keeper_params_factory,
             folder_uid=folder_uid,
         )
         return cls(backend=backend, manifest_name=manifest_name)
@@ -671,13 +673,17 @@ class CommanderSpecBackend:
         self,
         *,
         keeper_params: Any | None = None,
+        keeper_params_factory: Callable[[], Any] | None = None,
         folder_uid: str | None = None,
     ) -> None:
         self._keeper_params = keeper_params
+        self._keeper_params_factory = keeper_params_factory
         self._explicit_folder_uid = folder_uid
         self._folder_uid = folder_uid or os.environ.get(ENV_FOLDER_UID)
 
     def _params(self) -> Any:
+        if self._keeper_params is None and self._keeper_params_factory is not None:
+            self._keeper_params = self._keeper_params_factory()
         if self._keeper_params is None:
             raise CapabilityError(
                 reason="keeper-manifest-spec backend has no Commander KeeperParams set",

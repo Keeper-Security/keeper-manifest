@@ -254,6 +254,31 @@ def test_handle_alert_rejects_whitespace_only_webhook_secret(monkeypatch) -> Non
         handle_alert(payload, sig, MAPPINGS, dry_run=True)
 
 
+def test_handle_alert_replay_key_canonicalizes_json(monkeypatch) -> None:
+    """Re-signed JSON with reordered keys and extra whitespace must be detected as a replay."""
+    import json
+
+    monkeypatch.setenv("SECRET_SCANNER_WEBHOOK_SECRET", SECRET)
+    first_raw = _make_payload()
+    parsed = json.loads(first_raw)
+    reordered = {k: parsed[k] for k in reversed(list(parsed.keys()))}
+    reformatted_raw = json.dumps(reordered, indent=4).encode("utf-8")
+    assert reformatted_raw != first_raw
+
+    with patch(
+        "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
+        return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
+    ) as mock_tr:
+        first = handle_alert(first_raw, _sign(first_raw, SECRET), MAPPINGS, dry_run=False)
+        replay = handle_alert(
+            reformatted_raw, _sign(reformatted_raw, SECRET), MAPPINGS, dry_run=False
+        )
+
+    assert first["action"] == "rotate"
+    assert replay == {"action": "skip", "reason": "duplicate_delivery"}
+    mock_tr.assert_called_once()
+
+
 def test_scoped_rotation_manifest_deep_copies_and_narrows_applies_to(tmp_path) -> None:
     import yaml
 

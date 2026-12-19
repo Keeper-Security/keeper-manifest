@@ -907,6 +907,22 @@ class _TransportMixin(_ServiceModeTransportMixin):
 
             _record_obs_metric("commander_retries", 1, stage="transport", outcome="retried")
             self._invalidate_keeper_params()
+            session = getattr(self, "_apply_run_session", None)
+            if (
+                session is not None
+                and callable(getattr(session, "_runtime_resolver", None))
+                and session.runtime_context is not None
+            ):
+                old_runtime = session.runtime_context
+                self._get_keeper_params()
+                session._assert_identity()
+                new_runtime = session._runtime_resolver()
+                session.runtime_context = new_runtime
+                journal_ctxs = getattr(getattr(session, "journal", None), "_runtime_contexts", None)
+                if isinstance(journal_ctxs, dict):
+                    for op_id, recorded in list(journal_ctxs.items()):
+                        if recorded == old_runtime:
+                            journal_ctxs[op_id] = new_runtime
         return operation()
 
     def _context_identity_for_params(

@@ -20,6 +20,7 @@ from keeper_manifest.core.outcome_helpers import (
     outcome,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import redact
 from keeper_manifest.providers._commander.provider_helpers import (
     _pilot_observation,
     _pilot_row,
@@ -319,10 +320,21 @@ class _PamCoreGatewayMixin:
 
     def _configuration_controller(self, params: Any, config_uid: str) -> str:
         """Read the exact synced config facade, or its native controller endpoint."""
-        getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)().sync_down(params)
+        api = getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)()
+        refresh = getattr(self, "_with_keeper_session_refresh", None)
+        attempt = 0
+
+        def _sync_active_params() -> Any:
+            nonlocal attempt
+            attempt += 1
+            active = params if attempt == 1 else self._get_keeper_params()
+            api.sync_down(active)
+            return active
+
+        active_params = refresh(_sync_active_params) if callable(refresh) else _sync_active_params()
         try:
             vault = commander_module("keepercommander.vault")
-            record = vault.KeeperRecord.load(params, config_uid)
+            record = vault.KeeperRecord.load(active_params, config_uid)
             if isinstance(record, vault.TypedRecord) and record.record_uid == config_uid:
                 facade_module = commander_module("keepercommander.commands.pam.config_facades")
                 facade = facade_module.PamConfigurationRecordFacade()
@@ -336,7 +348,7 @@ class _PamCoreGatewayMixin:
             helper = commander_module("keepercommander.commands.pam.config_helper")
             utils = commander_module("keepercommander.utils")
             response = helper.configuration_controller_get(
-                params, utils.base64_url_decode(config_uid)
+                active_params, utils.base64_url_decode(config_uid)
             )
             return self._relation_uid(response.controllerUid)
         except Exception as exc:
@@ -1039,16 +1051,29 @@ class _PamCoreGatewayMixin:
         try:
             api = getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)()
             refresh = getattr(self, "_with_keeper_session_refresh", None)
+            invalidate = getattr(self, "_invalidate_keeper_params", None)
 
             def _sync_fresh_params() -> Any:
                 fresh = self._get_keeper_params()
                 api.sync_down(fresh)
                 return fresh
 
-            params = refresh(_sync_fresh_params) if callable(refresh) else _sync_fresh_params()
+            def _run_sync() -> Any:
+                return refresh(_sync_fresh_params) if callable(refresh) else _sync_fresh_params()
+
+            try:
+                params = _run_sync()
+            except CapabilityError:
+                raise
+            except Exception:
+                if not callable(invalidate):
+                    raise
+                invalidate()
+                params = _run_sync()
         except Exception as exc:
             raise CapabilityError(
-                reason="PAM discovery native folder authority unavailable"
+                reason="PAM discovery native folder authority unavailable",
+                context={"cause": redact(f"{type(exc).__name__}: {exc}")[:200]},
             ) from exc
         folders = getattr(params, "folder_cache", None)
         if not isinstance(folders, Mapping):
