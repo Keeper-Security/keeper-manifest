@@ -176,14 +176,18 @@ def _classify_foreign_marker_conflict(
     marker: Mapping[str, Any],
 ) -> Change | None:
     manager = marker.get("manager")
-    if marker and manager and not is_accepted_manager(manager, expected=_get_manager_name()):
+    if marker and not is_accepted_manager(manager, expected=_get_manager_name()):
         return Change(
             kind=ChangeKind.CONFLICT,
             uid_ref=uid_ref or None,
             resource_type=resource_type,
             title=title,
             keeper_uid=live.keeper_uid,
-            reason=f"record managed by '{manager}', refusing to touch",
+            reason=(
+                f"record managed by '{manager}', refusing to touch"
+                if manager
+                else "record carries a malformed ownership marker missing manager; refusing to touch"
+            ),
         )
     return None
 
@@ -420,14 +424,22 @@ def _classify_desired(
         live=live,
     )
     owner_manifest = marker.get("manifest")
-    if owner_manifest and manifest_name and owner_manifest != manifest_name:
+    if marker and manifest_name and (
+        not isinstance(owner_manifest, str)
+        or not owner_manifest.strip()
+        or owner_manifest != manifest_name
+    ):
         return Change(
             kind=ChangeKind.CONFLICT,
             uid_ref=uid_ref or None,
             resource_type=resource_type,
             title=title,
             keeper_uid=live.keeper_uid,
-            reason=f"record owned by manifest '{owner_manifest}', refusing to claim it for '{manifest_name}'",
+            reason=(
+                f"record owned by manifest '{owner_manifest}', refusing to claim it for '{manifest_name}'"
+                if owner_manifest
+                else f"record carries ownership marker missing manifest name; refusing to claim it for '{manifest_name}'"
+            ),
         )
     adoption = _classify_adoption_or_title_conflict(
         uid_ref=uid_ref,
@@ -572,16 +584,29 @@ def _classify_orphans(
 
 def _raise_live_record_collisions(live_records: list[LiveRecord]) -> None:
     """Reject ambiguous live-record matches before diffing desired state."""
-    marker_matches: dict[str, list[LiveRecord]] = {}
+    marker_matches: dict[tuple[str | None, str], list[LiveRecord]] = {}
     title_matches: dict[tuple[str, str], list[LiveRecord]] = {}
 
     for live in live_records:
-        marker_uid_ref = (live.marker or {}).get("uid_ref") if live.marker else None
-        if marker_uid_ref:
-            marker_matches.setdefault(marker_uid_ref, []).append(live)
+        if getattr(live, "owned", None) is False:
+            continue
+        if live.payload.get("_vault_owner_verified") is False:
+            continue
+        marker = live.marker or {}
+        marker_uid_ref = marker.get("uid_ref") if marker else None
+        if marker_uid_ref and is_accepted_manager(
+            marker.get("manager"), expected=_get_manager_name()
+        ):
+            marker_manifest = marker.get("manifest")
+            manifest_key = (
+                marker_manifest.strip()
+                if isinstance(marker_manifest, str) and marker_manifest.strip()
+                else None
+            )
+            marker_matches.setdefault((manifest_key, str(marker_uid_ref)), []).append(live)
         title_matches.setdefault((live.resource_type, live.title), []).append(live)
 
-    for uid_ref, matches in marker_matches.items():
+    for (_manifest_key, uid_ref), matches in marker_matches.items():
         if len(matches) < 2:
             continue
         raise CollisionError(

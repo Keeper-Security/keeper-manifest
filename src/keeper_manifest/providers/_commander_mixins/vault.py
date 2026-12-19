@@ -104,7 +104,9 @@ class _VaultMixin:
                 share_folder_to_grantee=lambda **kw: self._share_folder_to_grantee(**kw),
                 discover=lambda: self.discover(),
                 ensure_operator_project_folder=self._ensure_operator_project_folder_for_handler,
-                resolve_folder_uid_by_path=lambda path: self._resolve_folder_uid_by_path(path),
+                resolve_folder_uid_by_path=lambda path, **kw: self._resolve_folder_uid_by_path(
+                    path, **kw
+                ),
                 ensure_folder_exists=lambda path: self._ensure_folder_exists(path),
                 write_marker=lambda keeper_uid, marker: self._write_marker(keeper_uid, marker),
                 delete_folder=lambda *, path_or_uid: self._delete_folder(path_or_uid=path_or_uid),
@@ -374,8 +376,8 @@ class _VaultMixin:
     def _delete_folder(self, *, path_or_uid: str) -> None:
         return self._vault_handler().delete_folder(path_or_uid=path_or_uid)
 
-    def _resolve_folder_uid_by_path(self, path: str) -> str:
-        return self._vault_handler().resolve_folder_uid_by_path(path)
+    def _resolve_folder_uid_by_path(self, path: str, *, allow_shared: bool = False) -> str:
+        return self._vault_handler().resolve_folder_uid_by_path(path, allow_shared=allow_shared)
 
     def _ensure_shared_folder_exists(self, path: str) -> None:
         return self._vault_handler().ensure_shared_folder_exists(path)

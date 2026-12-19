@@ -28,6 +28,7 @@ from keeper_manifest.providers._commander_facade import (
 )
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_vault_session_synced,
+    _is_live_commander_params,
 )
 from keeper_manifest.providers.commander_cli import (
     LOGGER,
@@ -196,6 +197,13 @@ class _VaultFoldersMixin:
         except CapabilityError:
             self._run_cmd(["mkdir", "-uf", path])
 
+    def _resolve_folder_uid_allowing_shared(self, path: str, *, allow_shared: bool) -> str:
+        """Resolve a newly created folder UID, tolerating shared folders when requested."""
+        try:
+            return self._resolve_folder_uid_by_path(path, allow_shared=allow_shared)
+        except TypeError:
+            return self._resolve_folder_uid_by_path(path)
+
     def create_user_folder(
         self,
         *,
@@ -211,7 +219,9 @@ class _VaultFoldersMixin:
         if color is not None:
             args.extend(["--color", color])
         self._run_cmd(args)
-        return self._resolve_folder_uid_by_path(path)
+        # Subfolders created under a shared folder become SharedFolderFolderType in
+        # Commander, so allow non-user folder types when a parent path is present.
+        return self._resolve_folder_uid_allowing_shared(path, allow_shared=bool(parent_path))
 
     def create_shared_folder(
         self,
@@ -236,7 +246,7 @@ class _VaultFoldersMixin:
             args.append("--can-share")
         args.append(path)
         self._run_cmd(args)
-        return self._resolve_folder_uid_by_path(path)
+        return self._resolve_folder_uid_allowing_shared(path, allow_shared=True)
 
     def move_folder(self, *, source: str, destination: str, is_shared: bool = False) -> None:
         from keeper_manifest.providers.commander_version import supports_nsf_move
@@ -355,8 +365,8 @@ class _VaultFoldersMixin:
             retry=retry,
         )
 
-    def _verify_folder_empty_before_delete(self, path_or_uid: str) -> None:
-        """Ensure target folder exists in hydrated caches and has zero records/subfolders."""
+    def _verify_folder_empty_before_delete(self, path_or_uid: str) -> str:
+        """Ensure target folder exists in freshly synced caches, is owned, and is empty."""
         target_label = str(path_or_uid or "").strip()
         if not target_label:
             raise CapabilityError.from_command(
@@ -368,7 +378,7 @@ class _VaultFoldersMixin:
 
         def _load_hydrated_params() -> Any:
             params = self._get_keeper_params()
-            _ensure_vault_session_synced(params)
+            _ensure_vault_session_synced(params, force=_is_live_commander_params(params))
             return params
 
         try:
@@ -445,6 +455,34 @@ class _VaultFoldersMixin:
                 next_action="sync the Commander vault session and confirm the folder UID exists",
             )
 
+        if isinstance(shared_folder_cache, Mapping):
+            sf_meta = shared_folder_cache.get(target_uid)
+            if isinstance(sf_meta, Mapping):
+                owner_acct = sf_meta.get("owner_account_uid")
+                owner_user = str(sf_meta.get("owner_username") or "").strip().casefold()
+                my_user = str(getattr(params, "user", None) or "").strip().casefold()
+                my_acct = getattr(params, "account_uid", None)
+                if owner_acct and my_acct and owner_acct != my_acct:
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="rmdir -f",
+                        reason=(
+                            f"refusing forced folder delete for {target_uid!r}: "
+                            "shared folder is owned by another account"
+                        ),
+                        next_action="delete only folders owned by the logged-in account",
+                    )
+                if owner_user and my_user and owner_user != my_user:
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        command="rmdir -f",
+                        reason=(
+                            f"refusing forced folder delete for {target_uid!r}: "
+                            "shared folder is owned by another user"
+                        ),
+                        next_action="delete only folders owned by the logged-in account",
+                    )
+
         child_subfolders: set[str] = set()
         folder_node = folder_cache.get(target_uid)
         raw_subfolders = (
@@ -457,6 +495,16 @@ class _VaultFoldersMixin:
         for uid, node in folder_cache.items():
             if getattr(node, "parent_uid", None) == target_uid and uid:
                 child_subfolders.add(str(uid))
+        nsf_folders = getattr(params, "nested_share_folders", None)
+        if isinstance(nsf_folders, Mapping):
+            for uid, node in nsf_folders.items():
+                parent = (
+                    node.get("parent_uid")
+                    if isinstance(node, Mapping)
+                    else getattr(node, "parent_uid", None)
+                )
+                if parent == target_uid and uid:
+                    child_subfolders.add(str(uid))
 
         if child_subfolders:
             raise CapabilityError.from_command(
@@ -469,6 +517,7 @@ class _VaultFoldersMixin:
                 next_action="remove or relocate child subfolders before deleting the folder",
             )
 
+        nsf_records = getattr(params, "nested_share_folder_records", None)
         has_subfolder_records = isinstance(subfolder_record_cache, Mapping)
         has_shared_records = (
             isinstance(shared_folder_cache, Mapping)
@@ -489,6 +538,10 @@ class _VaultFoldersMixin:
         record_uids: set[str] = set()
         if isinstance(subfolder_record_cache, Mapping):
             for rec_uid in subfolder_record_cache.get(target_uid) or ():
+                if rec_uid:
+                    record_uids.add(str(rec_uid))
+        if isinstance(nsf_records, Mapping):
+            for rec_uid in nsf_records.get(target_uid) or ():
                 if rec_uid:
                     record_uids.add(str(rec_uid))
         if isinstance(shared_folder_cache, Mapping):
@@ -512,12 +565,13 @@ class _VaultFoldersMixin:
                 ),
                 next_action="delete or unlink all records in the folder before deleting it",
             )
+        return target_uid
 
     def delete_folder(self, *, path_or_uid: str) -> None:
-        self._verify_folder_empty_before_delete(path_or_uid)
-        self._run_cmd(["rmdir", "-f", path_or_uid])
+        target_uid = self._verify_folder_empty_before_delete(path_or_uid)
+        self._run_cmd(["rmdir", "-f", target_uid])
 
-    def resolve_folder_uid_by_path(self, path: str) -> str:
+    def resolve_folder_uid_by_path(self, path: str, *, allow_shared: bool = False) -> str:
         def resolve_once() -> list[str]:
             from keeper_manifest.providers._commander_pace import (  # noqa: PLC0415
                 sync_down_coalesced,
@@ -557,7 +611,7 @@ class _VaultFoldersMixin:
                 next_action="pin the target with KEEPER_DECLARATIVE_FOLDER=<uid>",
             )
         uid = str(matches[0])
-        if self._operator_folder_is_shared_in(uid):
+        if not allow_shared and self._operator_folder_is_shared_in(uid):
             # Only a user folder is provably the logged-in user's own. A shared folder
             # can be owned by another account, so writing secrets into it is refused.
             raise FolderNotOwnedError(
@@ -570,17 +624,7 @@ class _VaultFoldersMixin:
         try:
             self._run_cmd(["ls", "--format", "json", path])
         except CapabilityError:
-            self._run_cmd(
-                [
-                    "mkdir",
-                    "-sf",
-                    "--manage-users",
-                    "--manage-records",
-                    "--can-edit",
-                    "--can-share",
-                    path,
-                ]
-            )
+            self._run_cmd(["mkdir", "-sf", path])
 
     def vault_record_ref_for_uid(self, record_uid: str) -> str:
         try:

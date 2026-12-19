@@ -47,30 +47,12 @@ from keeper_manifest.providers.commander_cli import (
     build_pam_user_saas_plugin_set_entries,
 )
 
-GEN_VALUE_MARKER = "$GEN"
-
-
-def _with_generated_password(fields: list[Any], *, generate: bool) -> list[Any]:
-    """Ask Commander to generate the password for ``generate: true`` records.
-
-    Commander's ``record-add`` only generates a secret when a field value is
-    the ``$GEN`` token. A record-level ``generate: true`` with no password value
-    was otherwise sent without any password, so the record was created empty.
-    An explicit password (plain value or a resolved ref) is left untouched.
-    """
-    if not generate:
-        return fields
-    out: list[Any] = []
-    has_password = False
+def _has_explicit_password(fields: list[Any]) -> bool:
+    """True when any password field already carries a non-empty value."""
     for field in fields:
-        if isinstance(field, dict) and field.get("type") == "password":
-            has_password = True
-            if not field.get("value"):
-                field = {**field, "value": [GEN_VALUE_MARKER]}
-        out.append(field)
-    if not has_password:
-        out.append({"type": "password", "value": [GEN_VALUE_MARKER]})
-    return out
+        if isinstance(field, dict) and field.get("type") == "password" and field.get("value"):
+            return True
+    return False
 
 
 _INSTALL_COMMANDER_NEXT_ACTION = (
@@ -91,12 +73,28 @@ class _VaultRecordsMixin:
     _run_cmd: Any
     _with_keeper_session_refresh: Any
 
-    def _record_owned_by_user(self, record_uid: str) -> bool:
+    def _record_owned_by_user(self, record_uid: str, item: Mapping[str, Any] | None = None) -> bool:
         """True only when Commander reports the logged-in user as the record owner.
 
         Unknown owners count as not owned, so an unverified record is never adopted.
+        When in-process params are unavailable (subprocess/Service Mode), fall back
+        strictly to ``user_permissions.owner`` from ``get --format json`` when present.
         """
-        return self._vault_record_owner_verified(self._get_keeper_params(), record_uid)
+        try:
+            params = self._get_keeper_params()
+        except CapabilityError:
+            if isinstance(item, Mapping):
+                perms = item.get("user_permissions")
+                if isinstance(perms, Mapping) and perms.get("owner") is True:
+                    return True
+            return False
+        owners = getattr(params, "record_owner_cache", None)
+        if not owners:
+            try:
+                keeper_api_module().sync_down(params)
+            except Exception:
+                pass
+        return self._vault_record_owner_verified(params, record_uid)
 
     @staticmethod
     def _vault_record_owner_verified(params: Any, keeper_uid: str) -> bool:
@@ -393,12 +391,12 @@ class _VaultRecordsMixin:
                 next_action=_INSTALL_COMMANDER_NEXT_ACTION,
             ) from exc
 
+        fields = list(after.get("fields") or [])
+        should_generate = bool(after.get("generate")) and not _has_explicit_password(fields)
         record_data: dict[str, Any] = {
             "type": commander_vault_record_type(after.get("type") or "login"),
             "title": str(after.get("title") or ""),
-            "fields": _with_generated_password(
-                list(after.get("fields") or []), generate=bool(after.get("generate"))
-            ),
+            "fields": fields,
             "custom": list(after.get("custom") or []),
         }
         notes = after.get("notes")
@@ -410,15 +408,19 @@ class _VaultRecordsMixin:
             params = self._get_keeper_params()
             buf_out = io.StringIO()
             buf_err = io.StringIO()
+            execute_kwargs: dict[str, Any] = {
+                "data": json.dumps(record_data),
+                "force": False,
+                "folder": self._get_folder_uid(),
+                "attach": [],
+                "labels": after.get("labels"),
+            }
+            if should_generate:
+                # keepercommander.commands.recordv3.RecordAddCommand only generates
+                # a password from the ``generate`` kwarg (it does not expand "$GEN").
+                execute_kwargs["generate"] = True
             with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
-                return record_add_command_cls().execute(
-                    params,
-                    data=json.dumps(record_data),
-                    force=False,
-                    folder=self._get_folder_uid(),
-                    attach=[],
-                    labels=after.get("labels"),
-                )
+                return record_add_command_cls().execute(params, **execute_kwargs)
 
         try:
             uid = self._with_keeper_session_refresh(_run_add)

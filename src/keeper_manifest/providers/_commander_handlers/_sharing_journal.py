@@ -697,10 +697,11 @@ class _SharingJournalMixin:
                 == str(grantee.get("user_email") or "").casefold()
             ]
         elif kind == "team":
+            expected_team = str(grantee.get("team_uid") or grantee.get("team_uid_ref") or "")
             matches = [
                 team
                 for team in acl.get("teams", [])
-                if str(team.get("team_uid") or "") == str(grantee.get("team_uid") or "")
+                if expected_team and str(team.get("team_uid") or "") == expected_team
             ]
         else:
             return False

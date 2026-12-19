@@ -461,6 +461,7 @@ class _SharingDiscoverMixin:
                     folder_uid=record.folder_uid,
                     payload=payload,
                     marker=marker,
+                    owned=record.owned,
                 )
             )
         return self._normalize_sharing_native_proof(rows)
@@ -732,6 +733,8 @@ class _SharingDiscoverMixin:
             if (record.marker or {}).get("uid_ref") == uid_ref
             and (record.marker or {}).get("resource_type") == record.resource_type
             and not record.resource_type.startswith("sharing_")
+            and record.owned is not False
+            and record.payload.get("_vault_owner_verified") is not False
         ]
         if len(matches) != 1:
             raise CapabilityError(

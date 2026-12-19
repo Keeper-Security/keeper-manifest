@@ -936,10 +936,10 @@ def test_vault_add_login_record_passes_labels_to_record_add(
 def test_vault_add_login_record_generate_true_requests_commander_password(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regression: ``generate: true`` login records must ask Commander for a password.
+    """Regression: ``generate: true`` login records must pass ``generate=True`` to recordv3.
 
-    Without a ``$GEN`` password field, record-add created the record with no
-    password at all.
+    ``keepercommander.commands.recordv3.RecordAddCommand`` ignores ``$GEN`` inside
+    JSON ``data`` and would otherwise store the literal string ``$GEN`` as the password.
     """
     provider = _provider(monkeypatch)
     params = _Params()
@@ -958,13 +958,15 @@ def test_vault_add_login_record_generate_true_requests_commander_password(
     )
 
     record = json.loads(seen[0]["data"])
-    assert {"type": "password", "value": ["$GEN"]} in record["fields"]
+    assert seen[0].get("generate") is True
+    assert "$GEN" not in seen[0]["data"]
+    assert record["fields"] == []
 
 
 def test_vault_add_login_record_generate_keeps_explicit_password(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An explicit password (e.g. a resolved ref) must not be replaced by ``$GEN``."""
+    """An explicit password (e.g. a resolved ref) must not be overridden by ``generate=True``."""
     provider = _provider(monkeypatch)
     params = _Params()
     seen: list[dict[str, Any]] = []
@@ -987,4 +989,5 @@ def test_vault_add_login_record_generate_keeps_explicit_password(
     )
 
     fields = json.loads(seen[0]["data"])["fields"]
+    assert not seen[0].get("generate")
     assert fields == [{"type": "password", "value": ["hunter2"]}]

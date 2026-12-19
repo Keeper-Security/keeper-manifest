@@ -280,21 +280,21 @@ def test_share_folder_to_team_grantee_uses_email_parser_slot(
         manage_users=True,
     )
 
-    assert calls == [
-        [
-            "share-folder",
-            "-a",
-            "grant",
-            "-f",
-            "-e",
-            "TEAM_UID",
-            "-p",
-            "off",
-            "-o",
-            "on",
-            "SF_UID",
-        ]
+    expected_cmd = [
+        "share-folder",
+        "-a",
+        "grant",
+        "-f",
+        "-e",
+        "TEAM_UID",
+        "-p",
+        "off",
+        "-o",
+        "on",
+        "SF_UID",
     ]
+    # Re-applied once when either flag is False to work around Commander register.py:850-851.
+    assert calls == [expected_cmd, expected_cmd]
 
 
 def test_share_folder_to_default_grantee_uses_star_account(
