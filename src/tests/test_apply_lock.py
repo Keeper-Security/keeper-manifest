@@ -1020,8 +1020,9 @@ def test_p3a_sec_r4_07_typed_credentials_parse_and_public_apply(
     try:
         if refs:
             assert resolved != source
-            assert stat.S_IMODE(resolved.stat().st_mode) == 0o600
-            assert stat.S_IMODE(resolved.parent.stat().st_mode) == 0o700
+            if os.name != "nt":
+                assert stat.S_IMODE(resolved.stat().st_mode) == 0o600
+                assert stat.S_IMODE(resolved.parent.stat().st_mode) == 0o700
         try:
             parsed = read_manifest_document(resolved)
         except Exception as exc:
@@ -1037,3 +1038,63 @@ def test_p3a_sec_r4_07_typed_credentials_parse_and_public_apply(
         if resolved != source:
             resolved.unlink(missing_ok=True)
             resolved.parent.rmdir()
+
+
+def test_pid_exists_on_windows_uses_openprocess_not_os_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+    from types import SimpleNamespace
+
+    closed: list[int] = []
+
+    class FakeKernel32:
+        def __init__(self, *, handle: int, exit_code: int, last_error: int = 0) -> None:
+            self._handle = handle
+            self._exit_code = exit_code
+            self._last_error = last_error
+
+        def OpenProcess(self, _access: int, _inherit: bool, _pid: int) -> int:
+            return self._handle
+
+        def GetLastError(self) -> int:
+            return self._last_error
+
+        def GetExitCodeProcess(self, _handle: int, out: object) -> int:
+            out._obj.value = self._exit_code  # type: ignore[attr-defined]
+            return 1
+
+        def CloseHandle(self, handle: int) -> None:
+            closed.append(handle)
+
+    monkeypatch.setattr(lock_module.os, "name", "nt")
+    monkeypatch.setattr(
+        lock_module.os,
+        "kill",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("os.kill must not run on Windows")),
+    )
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=FakeKernel32(handle=42, exit_code=259)),
+        raising=False,
+    )
+    assert lock_module._pid_exists(1234) is True
+    assert closed == [42]
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=FakeKernel32(handle=43, exit_code=0)),
+        raising=False,
+    )
+    assert lock_module._pid_exists(1234) is False
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=FakeKernel32(handle=0, exit_code=0, last_error=5)),
+        raising=False,
+    )
+    assert lock_module._pid_exists(1234) is True
