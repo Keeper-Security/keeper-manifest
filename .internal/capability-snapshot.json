@@ -1,6 +1,6 @@
 {
   "commander_branch": "detached",
-  "commander_sha": "d765a1b4",
+  "commander_sha": "f9710f7c",
   "commands": [
     {
       "class": "GetEnterpriseDataCommand",
@@ -147,6 +147,14 @@
         },
         {
           "aliases": [],
+          "dest": "force_remove_share",
+          "help": "confirm that removing team access may lock or delete Keeper Secrets Manager devices (no prompt)",
+          "name": "--force-remove-share",
+          "required": false,
+          "type": "flag"
+        },
+        {
+          "aliases": [],
           "dest": "invite_email",
           "help": "Sets invite email template from file. Saves current template if file does not exist. dash (-) use stdout",
           "name": "--invite-email",
@@ -261,7 +269,7 @@
         {
           "aliases": [],
           "dest": "enforcements",
-          "help": "sets role enforcement",
+          "help": "set a role enforcement; an empty VALUE removes it. For boolean keys, true sets the policy and false removes it",
           "name": "--enforcement",
           "required": false,
           "type": "append[str]"
@@ -401,7 +409,7 @@
             "--verbose"
           ],
           "dest": "verbose",
-          "help": "print ids",
+          "help": "print IDs and list enforcement keys, including unset policies",
           "name": "-v",
           "required": false,
           "type": "flag"
@@ -442,6 +450,14 @@
           "dest": "delete",
           "help": "delete team",
           "name": "--delete",
+          "required": false,
+          "type": "flag"
+        },
+        {
+          "aliases": [],
+          "dest": "force_remove_share",
+          "help": "confirm that removing team access may lock or delete Keeper Secrets Manager devices (no prompt)",
+          "name": "--force-remove-share",
           "required": false,
           "type": "flag"
         },
@@ -639,6 +655,14 @@
           "dest": "extend",
           "help": "extend vault transfer consent by 7 days. Supports the following pseudo users: @all",
           "name": "--extend",
+          "required": false,
+          "type": "flag"
+        },
+        {
+          "aliases": [],
+          "dest": "force_remove_share",
+          "help": "confirm that removing team access may lock or delete Keeper Secrets Manager devices (no prompt)",
+          "name": "--force-remove-share",
           "required": false,
           "type": "flag"
         },
@@ -956,6 +980,22 @@
         },
         {
           "aliases": [],
+          "dest": "allow_copy",
+          "help": "Allow copying from remote session (on/off/default). Supported for rdp, vnc, ssh, telnet, mysql, postgresql, and sql-server.",
+          "name": "--allow-copy",
+          "required": false,
+          "type": "str"
+        },
+        {
+          "aliases": [],
+          "dest": "allow_paste",
+          "help": "Allow pasting into remote session (on/off/default). Supported for rdp, vnc, ssh, telnet, mysql, postgresql, and sql-server.",
+          "name": "--allow-paste",
+          "required": false,
+          "type": "str"
+        },
+        {
+          "aliases": [],
           "dest": "clear_launch_user",
           "help": "Remove the launch credential from the resource (clears is_launch_credential in the DAG)",
           "name": "--clear-launch-user",
@@ -1071,6 +1111,14 @@
           "type": "str"
         },
         {
+          "aliases": [],
+          "dest": "sftp",
+          "help": "Enable SFTP file transfer on connection (on/off/default). Supported for ssh, rdp, and vnc protocols.",
+          "name": "--sftp",
+          "required": false,
+          "type": "str"
+        },
+        {
           "aliases": [
             "-s"
           ],
@@ -1150,6 +1198,16 @@
           "name": "--users-folder",
           "required": false,
           "type": "str"
+        },
+        {
+          "aliases": [
+            "-v"
+          ],
+          "dest": "verbose",
+          "help": "With --dry-run: also print the dry-run plan (creation tiers, Step 2 dispatch, deferred references).",
+          "name": "--verbose",
+          "required": false,
+          "type": "flag"
         }
       ],
       "group_command": "pam project extend",
@@ -1177,6 +1235,14 @@
           "name": "--filename",
           "required": false,
           "type": "str"
+        },
+        {
+          "aliases": [],
+          "dest": "lenient",
+          "help": "Do not abort on invalid values (rotation, enabled, schedule type/cron, on/off/default modes); log them and use defaults.",
+          "name": "--lenient",
+          "required": false,
+          "type": "flag"
         },
         {
           "aliases": [
@@ -1223,6 +1289,16 @@
           "dest": "show_template",
           "help": "Print JSON template required for manual import.",
           "name": "--show-template",
+          "required": false,
+          "type": "flag"
+        },
+        {
+          "aliases": [
+            "-v"
+          ],
+          "dest": "verbose",
+          "help": "With --dry-run: also print the dry-run plan (creation tiers, Step 2 dispatch, deferred references, import tail).",
+          "name": "--verbose",
           "required": false,
           "type": "flag"
         }
@@ -1428,7 +1504,7 @@
             "-r"
           ],
           "dest": "record",
-          "help": "The record UID or path of the RBI record.",
+          "help": "The record UID or path of the RBI record (pamRemoteBrowser or pamCloudResource).",
           "name": "--record",
           "required": true,
           "type": "str"
@@ -1462,6 +1538,16 @@
           "name": "--silent",
           "required": false,
           "type": "flag"
+        },
+        {
+          "aliases": [
+            "-u"
+          ],
+          "dest": "url",
+          "help": "Set the target URL (rbiUrl) on the RBI record",
+          "name": "--url",
+          "required": false,
+          "type": "str"
         }
       ],
       "group_command": "pam rbi edit",
@@ -1765,7 +1851,7 @@
       "type": "BOOLEAN"
     }
   ],
-  "generated_at": "2026-12-07T13:14:14+00:00",
+  "generated_at": "2026-12-19T22:05:48+00:00",
   "groups": [
     {
       "class": "AutomatorCommand",
@@ -1868,6 +1954,12 @@
           "name": "cyberark-import"
         },
         {
+          "class": "DelineaPAMImportCommand",
+          "help": "Import Delinea Secret Server secrets as PAM records",
+          "module": "keepercommander.commands.pam_import.delinea_import",
+          "name": "delinea-import"
+        },
+        {
           "class": "PAMProjectExportCommand",
           "help": "Export PAM project to JSON for re-import",
           "module": "keepercommander.commands.pam_import.export",
@@ -1896,6 +1988,12 @@
           "help": "Import from KCM/Guacamole database",
           "module": "keepercommander.commands.pam_import.kcm_import",
           "name": "kcm-import"
+        },
+        {
+          "class": "PAMProjectUpdateCommand",
+          "help": "Update existing PAM records from an import JSON",
+          "module": "keepercommander.commands.pam_import.update",
+          "name": "update"
         }
       ]
     },
@@ -2026,41 +2124,85 @@
         "connection": [
           "administrative_credentials",
           "allow_supply_user",
+          "audio_servername",
+          "backspace",
           "ca_certificate",
           "client_certificate",
           "client_key",
+          "client_name",
+          "clipboard_buffer_size",
+          "clipboard_encoding",
+          "color_depth",
           "color_scheme",
           "command",
+          "compress_level",
+          "console",
+          "console_audio",
           "container",
+          "cursor",
           "destination_host",
           "destination_port",
           "disable_audio",
           "disable_authentication",
+          "disable_bitmap_caching",
           "disable_copy",
-          "disable_dynamic_resizing",
+          "disable_display_resize",
+          "disable_glyph_caching",
+          "disable_offscreen_caching",
           "disable_paste",
+          "dpi",
           "drive_redirection_path",
+          "enable_audio",
+          "enable_audio_input",
+          "enable_desktop_composition",
+          "enable_font_smoothing",
           "enable_full_window_drag",
+          "enable_menu_animations",
+          "enable_printing",
+          "enable_theming",
+          "enable_touch",
           "enable_wallpaper",
+          "encodings",
+          "exec_command",
+          "font_name",
           "font_size",
+          "force_lossless",
+          "height",
           "ignore_server_cert",
+          "initial_program",
           "launch_credentials",
           "load_balance_info",
+          "locale",
           "login_failure_regex",
           "login_success_regex",
           "namespace",
+          "normalize_clipboard",
           "password_regex",
           "pod_name",
           "port",
           "preconnection_blob",
           "preconnection_id",
+          "printer_name",
           "protocol",
           "public_host_key",
+          "quality_level",
+          "read_only",
           "recording_include_keys",
+          "remote_app",
+          "remote_app_args",
+          "remote_app_dir",
+          "resize_method",
           "scrollback",
           "security",
+          "server_alive_interval",
+          "server_layout",
           "sftp",
-          "username_regex"
+          "swap_red_blue",
+          "terminal_type",
+          "timezone",
+          "use_ssl",
+          "username_regex",
+          "width"
         ],
         "options": [
           "ai_settings",
@@ -2076,6 +2218,8 @@
           "workflow"
         ],
         "port_forward": [
+          "allow_keeper_rdp_proxy",
+          "allow_keeper_ssh_proxy",
           "port",
           "reuse_port"
         ]
