@@ -276,7 +276,8 @@ def _run_apply_body(
 
     source_path = manifest_path
     source_workdir = manifest_workdir or source_path.parent
-    manifest_path = runtime._resolve_credential_refs_to_tmpfile(manifest_path)
+    if not options.dry_run and str(ctx.obj.get("provider", "mock")) != "mock":
+        manifest_path = runtime._resolve_credential_refs_to_tmpfile(manifest_path)
     if parent is not None:
         # Keep bounded captured/resolved bytes distinct from canonical policy identity.
         from keeper_manifest.core.manifest import read_manifest_document
@@ -647,16 +648,21 @@ def apply_envelope_manifest(
             with runtime.apply_context_env(override):
                 context_manifest_path = runtime.materialize_context_manifest(manifest_path, context)
                 cleanup_dirs.append(context_manifest_path.parent)
-                resolved_path = runtime._resolve_credential_refs_to_tmpfile(context_manifest_path)
-                if resolved_path != context_manifest_path:
-                    cleanup_files.append(resolved_path)
                 is_sealed = runtime._enforce_plaintext_credentials_allowed(
-                    resolved_path,
+                    context_manifest_path,
                     allow_plaintext_credentials=options.allow_plaintext_credentials,
                 )
                 if is_sealed and not options.ack_sealed and not options.dry_run:
                     runtime._emit_sealed_manifest_ack_required()
                     sys.exit(runtime.EXIT_GENERIC)
+                if not options.dry_run and provider_name != "mock":
+                    resolved_path = runtime._resolve_credential_refs_to_tmpfile(
+                        context_manifest_path
+                    )
+                    if resolved_path != context_manifest_path:
+                        cleanup_files.append(resolved_path)
+                else:
+                    resolved_path = context_manifest_path
                 if state_from is not None and context.name == "vault":
                     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, resolved_path)
                 plan_obj = runtime._build_plan(
