@@ -851,3 +851,62 @@ def test_vault_mutation_preflight_logs_only_verified_identity(
             assert caplog.messages == []
             assert seen_at_mutation == []
     assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("live_pw", "expect_ok"),
+    [("GeneratedPwValue20!!", True), ("", False), ("$GEN", False)],  # pragma: allowlist secret
+)
+def test_observe_journal_row_accepts_generated_password_and_rejects_empty_or_gen_token(
+    tmp_path, monkeypatch, live_pw: str, expect_ok: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
+    from keeper_manifest.providers._commander_handlers import _vault_apply
+    from tests.test_checkpoint import _p3a_r3_bind, _p3a_r3_marker
+
+    params = SimpleNamespace(
+        record_owner_cache={"REC_GEN": SimpleNamespace(owner=True)},
+        record_cache={"REC_GEN": {}},
+    )
+    monkeypatch.setattr(
+        _vault_apply, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    handler = _p3a_r3_vault(get_keeper_params=lambda: params)
+    handler._journal_manifest_name = "probe"
+    handler.discover_marker_records = lambda: [
+        LiveRecord(
+            "REC_GEN",
+            "GenRec",
+            "login",
+            "FOLDER",
+            {
+                "title": "GenRec",
+                "type": "login",
+                "fields": [{"type": "password", "label": "Password", "value": [live_pw]}],
+                "_vault_owner_verified": True,
+            },
+            _p3a_r3_marker("gen-row", "login"),
+            owned=True,
+        )
+    ]
+    _p3a_r3_bind(handler, tmp_path, "keeper-vault:records")
+    change = Change(
+        ChangeKind.CREATE,
+        "gen-row",
+        "login",
+        "GenRec",
+        after={
+            "title": "GenRec",
+            "type": "login",
+            "fields": [{"type": "password", "label": "Password", "generate": True}],
+        },
+    )
+    observation = handler._observe_journal_row(change, ApplyOutcome("gen-row", "REC_GEN", "create"))
+    assert observation.ownership_matches is True
+    assert observation.desired_state_matches is expect_ok
+    if expect_ok:
+        assert observation.outcome.details.get("readback_diff") is None
+    else:
+        assert "password" in observation.outcome.details["readback_diff"]["diff_fields"]

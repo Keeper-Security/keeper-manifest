@@ -471,12 +471,61 @@ class _VaultApplyMixin:
             else:
                 payload = raw_after
 
-            def _norm_vault_readback(data: Mapping[str, Any]) -> dict[str, Any]:
+            def _expects_generated_password(data: Mapping[str, Any]) -> bool:
+                if bool(data.get("generate")):
+                    return True
+                top_pw = data.get("password")
+                if isinstance(top_pw, Mapping) and bool(top_pw.get("generate")):
+                    return True
+                raw_fields = data.get("fields")
+                if isinstance(raw_fields, list):
+                    for f in raw_fields:
+                        if (
+                            isinstance(f, Mapping)
+                            and str(f.get("type") or "").strip().casefold() == "password"
+                            and (
+                                bool(f.get("generate"))
+                                or (
+                                    isinstance(f.get("value"), list)
+                                    and len(f["value"]) == 1
+                                    and isinstance(f["value"][0], Mapping)
+                                    and bool(f["value"][0].get("generate"))
+                                )
+                            )
+                        ):
+                            return True
+                return False
+
+            def _has_real_generated_password(data: Mapping[str, Any]) -> bool:
+                top_pw = data.get("password")
+                if isinstance(top_pw, str) and top_pw and top_pw != "$GEN":
+                    return True
+                for f in data.get("fields") or []:
+                    if (
+                        isinstance(f, Mapping)
+                        and str(f.get("type") or "").strip().casefold() == "password"
+                    ):
+                        vals = f.get("value")
+                        if isinstance(vals, list) and any(
+                            isinstance(v, str) and v and v != "$GEN" for v in vals
+                        ):
+                            return True
+                        if isinstance(vals, str) and vals and vals != "$GEN":
+                            return True
+                return False
+
+            expects_generated_pw = _expects_generated_password(payload)
+
+            def _norm_vault_readback(
+                data: Mapping[str, Any], *, strip_password_fields: bool = False
+            ) -> dict[str, Any]:
                 out: dict[str, Any] = {}
                 for k, v in data.items():
                     if k in {"uid_ref", "keeper_uid", "marker", "generate", "folder_uid", "type"}:
                         continue
-                    if k == "password" and isinstance(v, Mapping) and v.get("generate"):
+                    if k == "password" and (
+                        strip_password_fields or (isinstance(v, Mapping) and v.get("generate"))
+                    ):
                         continue
                     if k == "port" and isinstance(v, int):
                         out[k] = str(v)
@@ -492,8 +541,10 @@ class _VaultApplyMixin:
                                 norm_fields.append(f)
                                 continue
                             fcopy = dict(f)
-                            if fcopy.get("type") == "password" and (
-                                fcopy.get("generate") is True
+                            is_pw = str(fcopy.get("type") or "").strip().casefold() == "password"
+                            if is_pw and (
+                                strip_password_fields
+                                or fcopy.get("generate") is True
                                 or (
                                     isinstance(fcopy.get("value"), list)
                                     and len(fcopy["value"]) == 1
@@ -523,8 +574,15 @@ class _VaultApplyMixin:
             if row is not None:
                 from dataclasses import replace as _dc_replace
 
-                norm_live = _dc_replace(row, payload=_norm_vault_readback(row.payload or {}))
-                norm_desired = _norm_vault_readback(payload)
+                norm_live = _dc_replace(
+                    row,
+                    payload=_norm_vault_readback(
+                        row.payload or {}, strip_password_fields=expects_generated_pw
+                    ),
+                )
+                norm_desired = _norm_vault_readback(
+                    payload, strip_password_fields=expects_generated_pw
+                )
                 diff_fields = _compute_diff_fields_for_resource(
                     resource_type=change.resource_type,
                     live=norm_live,
@@ -532,6 +590,9 @@ class _VaultApplyMixin:
                     vault_login_diff=True,
                     uid_ref=change.uid_ref or "",
                 )
+                if expects_generated_pw and not _has_real_generated_password(row.payload or {}):
+                    if "password" not in diff_fields:
+                        diff_fields.append("password")
                 # For typed vault records like databaseCredentials where Commander
                 # materializes host/login/password inside typed fields[] vs top-level keys,
                 # verify every explicitly desired non-secret key is satisfied.
