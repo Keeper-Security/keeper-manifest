@@ -40,7 +40,7 @@ from keeper_manifest.providers.commander_cli import (
     build_pam_user_saas_plugin_set_entries,
 )
 
-GENERATE_PASSWORD_VALUE = "$GEN"
+GEN_VALUE_MARKER = "$GEN"
 
 
 def _with_generated_password(fields: list[Any], *, generate: bool) -> list[Any]:
@@ -59,10 +59,10 @@ def _with_generated_password(fields: list[Any], *, generate: bool) -> list[Any]:
         if isinstance(field, dict) and field.get("type") == "password":
             has_password = True
             if not field.get("value"):
-                field = {**field, "value": [GENERATE_PASSWORD_VALUE]}
+                field = {**field, "value": [GEN_VALUE_MARKER]}
         out.append(field)
     if not has_password:
-        out.append({"type": "password", "value": [GENERATE_PASSWORD_VALUE]})
+        out.append({"type": "password", "value": [GEN_VALUE_MARKER]})
     return out
 
 
