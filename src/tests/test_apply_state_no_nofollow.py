@@ -23,3 +23,16 @@ def test_read_snapshot_works_without_posix_only_flags(
     monkeypatch.delattr(os, missing, raising=False)
 
     assert apply_state._read_state_snapshot(state, "KEEPER_TEST_STATE") == {"k": 1}
+
+
+def test_write_snapshot_works_without_posix_only_os_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the write path must not need fchmod / O_DIRECTORY (Windows)."""
+    target = tmp_path / "state.json"
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    monkeypatch.delattr(os, "O_DIRECTORY", raising=False)
+
+    apply_state._write_state_snapshot(target, {"k": 1}, "KEEPER_TEST_STATE")
+
+    assert apply_state._read_state_snapshot(target, "KEEPER_TEST_STATE") == {"k": 1}
