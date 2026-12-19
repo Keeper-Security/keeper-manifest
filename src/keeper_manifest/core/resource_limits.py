@@ -160,7 +160,7 @@ def read_bytes_limited(
 ) -> bytes:
     """Read a binary file through an open descriptor under a byte cap."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
         fh = os.fdopen(fd, "rb")
     except OSError as exc:
         raise ResourceLimitError(f"{label} unreadable: {type(exc).__name__}") from exc

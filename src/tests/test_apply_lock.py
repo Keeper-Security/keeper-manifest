@@ -350,6 +350,18 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert lock_module._process_start_stamp(12345).startswith("ps-lstart:")
 
 
+def test_process_start_stamp_win32_uses_wmic_creationdate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lock_module, "_pid_exists", lambda _pid: True)
+    monkeypatch.setattr(lock_module.sys, "platform", "win32")
+
+    class Result:
+        returncode = 0
+        stdout = "CreationDate=20260510100000.000000+000\r\n"
+
+    monkeypatch.setattr(lock_module.subprocess, "run", lambda *_args, **_kwargs: Result())
+    assert lock_module._process_start_stamp(12345) == "wmic-creationdate:20260510100000.000000+000"
+
+
 def test_lock_file_read_accepts_at_byte_cap(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -143,6 +143,21 @@ def test_bounded_stdio_reader_exact_byte_boundary(monkeypatch, delta):
     assert reads == [130]
 
 
+def test_bounded_stdio_reader_accepts_crlf_at_exact_byte_boundary(monkeypatch):
+    import io
+    from types import SimpleNamespace
+
+    from keeper_manifest_mcp_server.server import _BoundedStdin
+
+    base = json.dumps({"jsonrpc": "2.0", "method": "ping", "id": 1, "params": {"x": ""}}, separators=(",", ":"))
+    raw = base.replace('"x":""', '"x":"' + "a" * (128 - len(base)) + '"').encode()
+    assert len(raw) == 128
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw + b"\r\n")))
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES", "128")
+    assert asyncio.run(_BoundedStdin().__anext__()).strip().encode() == raw
+
+
 def test_b2_09_refusal_explain_and_policy_check_run_canonical_refusal_predicates_and_validate_inputs(
     tmp_path,
     monkeypatch,

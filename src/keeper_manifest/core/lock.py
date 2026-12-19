@@ -221,7 +221,13 @@ def _open_lock_file_rw(lock_path: Path, display: str) -> BinaryIO:
                 f"Refusing hardlinked apply lock path '{display}' (nlink={lst.st_nlink})."
             )
 
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(lock_path, flags, 0o600)
     except OSError as exc:
@@ -406,7 +412,12 @@ def _read_lock_info_from_path(lock_path: Path) -> LockInfo | None:
             return None
         if os.name != "nt" and lst.st_nlink != 1:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
         fd = os.open(lock_path, flags)
     except OSError:
         return None
@@ -492,7 +503,7 @@ def _process_start_stamp(pid: int) -> str | None:
             except (IndexError, ValueError):
                 pass
 
-    if os.name == "nt":
+    if sys.platform == "win32":
         return _windows_process_start_stamp(pid)
     return _posix_process_start_stamp(pid)
 

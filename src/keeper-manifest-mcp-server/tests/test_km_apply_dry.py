@@ -210,3 +210,103 @@ def test_mcp_sanitizes_subprocess_env_and_scrubs_manifest_secrets(monkeypatch, t
     assert "--json" in captured["cmd"]
     assert canary not in apply_res["proposed_changes"]
     assert canary not in apply_res["stderr"]
+
+
+def test_drain_pipes_windows_happy_quota_and_cancel():
+    import asyncio
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    import threading
+    import time
+
+    import pytest
+    from keeper_manifest.core.resource_limits import ResourceLimitError
+
+    from keeper_manifest_mcp_server.providers_gate import (
+        _decode_temp_output,
+        _drain_pipes_windows,
+        _terminate_and_reap_process_group,
+    )
+
+    session_kwargs = (
+        {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
+
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdout.write('ok'); sys.stderr.write('warn')"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            **session_kwargs,
+        )
+        try:
+            _drain_pipes_windows(
+                proc,
+                out_f,
+                err_f,
+                deadline=time.monotonic() + 5.0,
+                eff_timeout=5.0,
+                eff_max_bytes=1024,
+                eff_cancel=None,
+            )
+            proc.wait(timeout=5.0)
+            assert _decode_temp_output(out_f, max_bytes=1024, label="stdout") == "ok"
+            assert _decode_temp_output(err_f, max_bytes=1024, label="stderr") == "warn"
+        finally:
+            if proc.poll() is None:
+                _terminate_and_reap_process_group(proc)
+
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys, time; sys.stdout.write('x' * 4096); sys.stdout.flush(); time.sleep(2)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            **session_kwargs,
+        )
+        try:
+            started = time.monotonic()
+            with pytest.raises(ResourceLimitError, match="stdout exceeded 128 bytes"):
+                _drain_pipes_windows(
+                    proc,
+                    out_f,
+                    err_f,
+                    deadline=time.monotonic() + 5.0,
+                    eff_timeout=5.0,
+                    eff_max_bytes=128,
+                    eff_cancel=None,
+                )
+            assert time.monotonic() - started < 1.0
+        finally:
+            if proc.poll() is None:
+                _terminate_and_reap_process_group(proc)
+
+    cancelled = threading.Event()
+    cancelled.set()
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(2)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            **session_kwargs,
+        )
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                _drain_pipes_windows(
+                    proc,
+                    out_f,
+                    err_f,
+                    deadline=time.monotonic() + 5.0,
+                    eff_timeout=5.0,
+                    eff_max_bytes=1024,
+                    eff_cancel=cancelled,
+                )
+        finally:
+            if proc.poll() is None:
+                _terminate_and_reap_process_group(proc)

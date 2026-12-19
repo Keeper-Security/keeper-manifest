@@ -115,6 +115,6 @@ def test_safe_paths_allow_explicit_scanner_suffix_without_widening_manifests(mon
     monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(tmp_path))
     findings = tmp_path / "findings.sarif"
     findings.write_text("{}")
-    assert resolve_safe_manifest_path(findings, allowed_suffixes={".sarif", ".json"}) == findings
+    assert resolve_safe_manifest_path(findings, allowed_suffixes={".sarif", ".json"}) == findings.resolve()
     with pytest.raises(ValueError, match="unsupported manifest suffix"):
         resolve_safe_manifest_path(findings)
