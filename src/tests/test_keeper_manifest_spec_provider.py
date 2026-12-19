@@ -792,6 +792,74 @@ def test_cli_pull_emits_json_envelope(tmp_path: Any) -> None:
     assert entries[0]["missing_in_vault"] is True
 
 
+def test_pull_cli_refuses_unsealed_plaintext_secret_and_redacts_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from keeper_manifest.cli.cmd_pull import pull_cmd
+
+    secret_val = "SuperPlaintextPullSecret99!"
+    leaked_yaml = (
+        "schema: keeper-vault.v1\n"
+        "name: leaked\n"
+        "records:\n"
+        "  - uid_ref: db\n"
+        "    title: DB\n"
+        "    type: login\n"
+        "    fields:\n"
+        "      - type: password\n"
+        f"        value: ['{secret_val}']\n"
+    )
+    spec_path = tmp_path / "specs.yaml"
+    spec_path.write_text(
+        textwrap.dedent(
+            """\
+            schema: keeper-manifest-spec.v1
+            name: pull-sec
+            specs:
+              - uid_ref: spec.leaked
+                title: "Leaked spec"
+                source_path: "out.yaml"
+                manifest_yaml: |
+                  schema: ai-token.v1
+                  name: ok
+                  tokens: []
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    class _FakePullProvider:
+        def pull(self, _manifest: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "uid_ref": "spec.leaked",
+                    "title": "Leaked spec",
+                    "source_path": "out.yaml",
+                    "manifest_yaml": leaked_yaml,
+                    "drift": True,
+                }
+            ]
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_pull.make_mock_provider",
+        lambda manifest_name: _FakePullProvider(),
+    )
+    runner = CliRunner()
+    res_write = runner.invoke(pull_cmd, [str(spec_path), "--provider", "mock", "--json"])
+    assert res_write.exit_code != 0
+    assert not (tmp_path / "out.yaml").exists()
+    assert "unsealed plaintext" in res_write.output
+
+    res_nowrite = runner.invoke(
+        pull_cmd, [str(spec_path), "--provider", "mock", "--no-write", "--json"]
+    )
+    assert res_nowrite.exit_code == 0
+    assert secret_val not in res_nowrite.output
+    assert "***redacted***" in res_nowrite.output
+
+
 def test_commander_spec_backend_resolves_folder_path_when_uid_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
