@@ -1,6 +1,6 @@
 # Vault Sharing
 
-**Schema:** `keeper-vault-sharing.v1`, **Status:** Live; Supported
+**Schema:** `keeper-vault-sharing.v1`, **Status:** Live; Partial (expiration changes fail closed)
 
 Controls who can access which secrets, without going through the Admin Console for every change.
 
@@ -36,11 +36,17 @@ share_folders:
 
 * Users must already exist in the Keeper Enterprise before grants can be applied.
 * Records referenced here must be defined in a `keeper-vault.v1` manifest.
-* **Share expiration:** set `expires_at` (ISO-8601 UTC) on a `share_folders` grantee row to time-limit access. Omitting `expires_at` on an UPDATE clears expiration (`--expire-at never` on apply).
+* **Share expiration:** the schema accepts `expires_at` (ISO-8601 UTC), but
+  live expiration changes and expiration clears now fail closed. The pinned
+  Commander grant command syncs again after native ownership validation, so
+  this provider cannot prove that the same owned folder is still targeted.
+  Apply those changes manually until a UID-bound, same-session SDK route exists.
 
 ## Design Notes
 
 * **One-hop sharing topology:** `keeper-vault-sharing.v1` models shared-folder and record grants as explicit edges between a declared folder/record (`shared_folder_uid_ref` / `record_uid_ref`) and a principal (`user_email`, `team_uid_ref`, or `team_name`).
 * **Deterministic convergence:** On `plan`, live ACLs returned by Commander (`tree --format json` when supported, or per-folder `share-folder` / `share-record` readback) are normalized against declared grantee rows; unmanaged principals (those without a matching `keeper-pam-declarative` ownership marker for the active manifest) are never removed even when `--allow-delete` is set (`--allow-delete` only removes manifest-owned principals omitted from the desired spec).
-* **Batch execution:** Compatible `share-folder` and `share-record` mutations are coalesced into a bounded `keeper --batch-mode` stream with cooperative rate-limit pacing.
+* **Batch execution:** only compatible, safely bound mutations may use batch
+  execution; folder deletion and supported ACL changes revalidate native
+  ownership on the same session and do not replay uncertain writes.
 

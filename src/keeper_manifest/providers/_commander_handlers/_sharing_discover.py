@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from base64 import urlsafe_b64encode
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
@@ -18,7 +19,11 @@ from keeper_manifest.core.metadata import (
 from keeper_manifest.providers._commander.provider_helpers import (
     _pilot_session,
 )
-from keeper_manifest.providers._commander_cli_helpers import _load_json
+from keeper_manifest.providers._commander_cli_helpers import (
+    _load_json,
+    _pam_shared_folder_owner_uids,
+)
+from keeper_manifest.providers._commander_facade import keeper_api_module
 from keeper_manifest.providers._commander_handlers._sharing_helpers import (
     _DUAL_KEY_DEFAULTS_CONFLICT_REASON,
     _SHARED_FOLDER_DEFAULT_SPECS,
@@ -67,6 +72,121 @@ class _SharingDiscoverMixin:
     _unscoped_cli_manifest_stem: Any
     _vault_add_login_record: Any
     _write_marker: Any
+
+    def _sharing_native_snapshot(self, *, include_shared: bool) -> tuple[Any, Mapping[str, str]]:
+        owner = getattr(self, "_state_owner", None) or self
+        get_params = getattr(owner, "_get_keeper_params", None)
+        if not callable(get_params):
+            return None, {}
+
+        def read() -> tuple[Any, Mapping[str, str]]:
+            params = get_params()
+            api = keeper_api_module()
+            api.sync_down(params)
+            owners: Mapping[str, str] = {}
+            if include_shared:
+                try:
+                    owners = _pam_shared_folder_owner_uids(params, api)
+                except CapabilityError:
+                    # Missing raw ownerAccountUid is unknown, never cache proof.
+                    pass
+            return params, owners
+
+        refresh = getattr(owner, "_with_keeper_session_refresh", None)
+        try:
+            return refresh(read) if callable(refresh) else read()
+        except Exception:
+            return None, {}
+
+    @staticmethod
+    def _sharing_native_folder_owned(
+        params: Any, uid: str, resource_type: str, owner_uids: Mapping[str, str]
+    ) -> bool:
+        folders = getattr(params, "folder_cache", None)
+        root = getattr(params, "root_folder", None)
+        if (
+            not uid
+            or not isinstance(folders, Mapping)
+            or getattr(root, "type", None) != "/"
+            or getattr(root, "uid", None) not in (None, "")
+        ):
+            return False
+        node = folders.get(uid)
+        expected_type = (
+            "shared_folder" if resource_type == "sharing_shared_folder" else "user_folder"
+        )
+        if getattr(node, "uid", None) != uid or getattr(node, "type", None) != expected_type:
+            return False
+        shared_cache = getattr(params, "shared_folder_cache", None)
+        if resource_type == "sharing_shared_folder":
+            account = getattr(params, "account_uid_bytes", None)
+            account_uid = (
+                urlsafe_b64encode(account).rstrip(b"=").decode()
+                if isinstance(account, bytes) and account
+                else ""
+            )
+            if not account_uid or owner_uids.get(uid) != account_uid:
+                return False
+            cached = shared_cache.get(uid) if isinstance(shared_cache, Mapping) else None
+            if not isinstance(cached, Mapping) or cached.get("shared_folder_uid") != uid:
+                return False
+        elif isinstance(shared_cache, Mapping) and uid in shared_cache:
+            return False
+        seen = {uid}
+        while True:
+            parent_uid = getattr(node, "parent_uid", None)
+            if parent_uid not in (None, "") and not isinstance(parent_uid, str):
+                return False
+            parent = folders.get(parent_uid) if parent_uid else root
+            children = getattr(parent, "subfolders", None)
+            if not isinstance(children, list) or uid not in children:
+                return False
+            if not parent_uid:
+                return True
+            if (
+                parent_uid in seen
+                or getattr(parent, "uid", None) != parent_uid
+                or getattr(parent, "type", None) != "user_folder"
+                or isinstance(shared_cache, Mapping)
+                and parent_uid in shared_cache
+            ):
+                return False
+            seen.add(parent_uid)
+            uid, node = parent_uid, parent
+
+    def _require_native_sharing_owner(self, uid: str, resource_type: str) -> Any:
+        params, owners = self._sharing_native_snapshot(
+            include_shared=resource_type == "sharing_shared_folder"
+        )
+        if not self._sharing_native_folder_owned(params, uid, resource_type, owners):
+            raise CapabilityError(
+                reason="sharing folder native ownership is unverified; marker is not proof",
+                resource_type=resource_type,
+            )
+        LOGGER.info(
+            "sharing target verified folder_uid=%r type=%s owner_verified=true",
+            uid,
+            resource_type,
+        )
+        return params
+
+    def _normalize_sharing_native_proof(self, rows: list[LiveRecord]) -> list[LiveRecord]:
+        params, owners = (
+            self._sharing_native_snapshot(
+                include_shared=any(row.resource_type == "sharing_shared_folder" for row in rows)
+            )
+            if any(row.resource_type in {"sharing_folder", "sharing_shared_folder"} for row in rows)
+            else (None, {})
+        )
+        normalized = []
+        for row in rows:
+            payload = {k: v for k, v in row.payload.items() if k != "_native_owner_verified"}
+            if row.resource_type in {"sharing_folder", "sharing_shared_folder"}:
+                payload["_native_owner_verified"] = self._sharing_native_folder_owned(
+                    params, row.keeper_uid, row.resource_type, owners
+                )
+            normalized.append(replace(row, payload=payload))
+        return normalized
 
     def discover_sharing_rows(self) -> list[LiveRecord]:
         with commander_pace_scope(pace_sec=sharing_pace_sec()):
@@ -155,7 +275,7 @@ class _SharingDiscoverMixin:
                                 else 1
                             )
                         )
-                return rows
+                return self._normalize_sharing_native_proof(rows)
             finally:
                 self._discover_acl_cache = None
                 if scoped_folder and callable(self._set_folder_uid):
@@ -328,6 +448,7 @@ class _SharingDiscoverMixin:
                     payload = {}
             else:
                 payload = {}
+            payload.pop("_native_owner_verified", None)
             payload.setdefault("uid_ref", marker.get("uid_ref"))
             payload.setdefault("resource_type", resource_type)
             payload["_sidecar_uid"] = record.keeper_uid
@@ -342,7 +463,7 @@ class _SharingDiscoverMixin:
                     marker=marker,
                 )
             )
-        return rows
+        return self._normalize_sharing_native_proof(rows)
 
     def _has_active_apply_session(self) -> bool:
         if _pilot_session(self) is not None:
@@ -485,6 +606,7 @@ class _SharingDiscoverMixin:
         payload_for_record = dict(payload)
         payload_for_record.pop("marker", None)
         payload_for_record.pop("_sidecar_uid", None)
+        payload_for_record.pop("_native_owner_verified", None)
         sidecar_title = _sharing_sidecar_title(marker, title)
         payload_json = json.dumps(payload_for_record, separators=(",", ":"), sort_keys=True)
         folder_uid = self._get_folder_uid()

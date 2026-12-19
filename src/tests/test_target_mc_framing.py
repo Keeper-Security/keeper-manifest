@@ -41,6 +41,12 @@ def _create_user_change(email: str = "alice@example.com") -> Change:
 
 
 def _provider(monkeypatch: pytest.MonkeyPatch, msp_params: object) -> CommanderCliProvider:
+    # Context-switch wiring has no native vault/sidecar transport.
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.enterprise.EnterpriseHandler"
+        "._sync_enterprise_ownership_sidecar",
+        lambda *args: None,
+    )
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: msp_params)
@@ -56,15 +62,18 @@ def _install_enterprise_module(
     keepercommander_module = types.ModuleType("keepercommander")
     commands_module = types.ModuleType("keepercommander.commands")
     enterprise_module = types.ModuleType("keepercommander.commands.enterprise")
+    api_module = types.ModuleType("keepercommander.api")
     keepercommander_module.__path__ = []  # type: ignore[attr-defined]
     commands_module.__path__ = []  # type: ignore[attr-defined]
     keepercommander_module.commands = commands_module  # type: ignore[attr-defined]
+    keepercommander_module.api = api_module  # type: ignore[attr-defined]
     commands_module.enterprise = enterprise_module  # type: ignore[attr-defined]
     if user_command is not None:
         enterprise_module.EnterpriseUserCommand = user_command  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander", keepercommander_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands", commands_module)
     monkeypatch.setitem(sys.modules, "keepercommander.commands.enterprise", enterprise_module)
+    monkeypatch.setitem(sys.modules, "keepercommander.api", api_module)
 
 
 def test_apply_enterprise_plan_with_target_mc_wraps_in_switch_context(

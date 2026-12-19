@@ -555,7 +555,13 @@ class _SharingJournalMixin:
                     for r in rows
                 )
                 owned_del = (
-                    bool(prior.keeper_uid == uid and self._owns_sharing_row(prior, change))
+                    # The mutation already revalidated native ownership. After
+                    # deletion there is no native owner to read: bind the prior
+                    # scoped identity, then independently require exact absence.
+                    bool(
+                        prior.keeper_uid == uid
+                        and self._owns_sharing_row(prior, change, require_native_owner=False)
+                    )
                     if prior is not None
                     else bool(uid and not conflicting_sidecar)
                 )

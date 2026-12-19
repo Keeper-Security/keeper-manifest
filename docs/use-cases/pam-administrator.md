@@ -91,4 +91,12 @@ resources:
 * Some write-only fields do not drift on re-plan.
 * Some connection subtrees are documented gaps.
 * `pam-connection-profile.v1` apply is supported, but delete and list readback are partial.
+* Live Commander import/extend refuses nested `subfolder_path` values until
+  Commander supports UID-bound nested destinations. Preview the plan, then
+  remove nested paths or manage those records outside this apply route; do not
+  rely on a same-named shared folder as a destination.
+* Privileged-access group membership writes require exact group/user IDs and
+  an unambiguous PAM configuration scope. Live user provision/deprovision
+  refuses until Commander provides authoritative user inventory and a
+  UID-bound deletion route.
 * Always run `plan` before `apply`.

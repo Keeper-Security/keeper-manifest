@@ -178,8 +178,11 @@ def _p3a_r3_vault(**overrides):
     return VaultHandler(**kwargs)
 
 
-def _p3a_r3_vault_delete_case(tmp_path, journalled):
+def _p3a_r3_vault_delete_case(tmp_path, journalled, monkeypatch):
+    from types import SimpleNamespace
+
     from keeper_manifest.core.interfaces import LiveRecord
+    from keeper_manifest.providers._commander_handlers import _vault_records
     from tests.test_checkpoint import _p3a_r3_attempt, _p3a_r3_bind, _p3a_r3_marker
 
     effects = []
@@ -195,7 +198,27 @@ def _p3a_r3_vault_delete_case(tmp_path, journalled):
         rows.clear()
         return ""
 
-    handler = _p3a_r3_vault(discover=lambda: list(rows), run_cmd=run)
+    params = SimpleNamespace(
+        record_cache={"REC1": {}}, record_owner_cache={"REC1": SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    monkeypatch.setattr(
+        _vault_records,
+        "record_remove_command_class",
+        lambda: (
+            lambda: SimpleNamespace(
+                execute=lambda params, **kw: run(["rm", "--force", kw["record"]])
+            )
+        ),
+    )
+    handler = _p3a_r3_vault(
+        discover=lambda: list(rows),
+        run_cmd=run,
+        get_keeper_params=lambda: params,
+        with_keeper_session_refresh=lambda fn: fn(),
+    )
     # Corrected calibration seam: the actual observer reads marker records.
     handler.discover_marker_records = lambda: list(rows)
     change = Change(
@@ -206,29 +229,35 @@ def _p3a_r3_vault_delete_case(tmp_path, journalled):
     return result, effects, rows, session
 
 
-def test_p3a_r3_journalled_delete_enters_effect_once(tmp_path):
+def test_p3a_r3_journalled_delete_enters_effect_once(tmp_path, monkeypatch, caplog):
     from tests.test_checkpoint import _p3a_r3_phases
 
-    result, effects, rows, session = _p3a_r3_vault_delete_case(tmp_path, True)
+    caplog.set_level("INFO", logger="keeper_manifest.providers.commander_cli")
+    result, effects, rows, session = _p3a_r3_vault_delete_case(tmp_path, True, monkeypatch)
     assert len(effects) == 1, result
     assert result["returned"] and not rows, result
     assert result["value"][0].verification_state == "verified"
     assert _p3a_r3_phases(session) == ["intent", "returned", "verified"]
     assert len({e["operation_id"] for e in session.journal._data["events"]}) == 1
+    assert [
+        message for message in caplog.messages if message.startswith("vault mutation preflight")
+    ] == ["vault mutation preflight selected uid=REC1 type=login owner=current-account"]
 
 
-def test_p3a_r3_legacy_vault_delete_once_control(tmp_path):
-    result, effects, rows, _ = _p3a_r3_vault_delete_case(tmp_path, False)
+def test_p3a_r3_legacy_vault_delete_once_control(tmp_path, monkeypatch):
+    result, effects, rows, _ = _p3a_r3_vault_delete_case(tmp_path, False, monkeypatch)
     assert result["returned"] and len(effects) == 1 and not rows, result
     assert result["value"][0].action == "delete"
 
 
-def _p3a_ag05_case(tmp_path, case):
+def _p3a_ag05_case(tmp_path, case, monkeypatch):
     import copy
+    from types import SimpleNamespace
 
     from keeper_manifest.core import Change, ChangeKind
     from keeper_manifest.core.interfaces import ApplyOutcome
     from keeper_manifest.providers._commander.provider_helpers import _pilot_row
+    from keeper_manifest.providers._commander_handlers import _vault_apply
     from tests.test_checkpoint import (
         _p3a_r3_bind,
     )
@@ -282,7 +311,13 @@ def _p3a_ag05_case(tmp_path, case):
         vault_login_diff=True,
         uid_ref="login",
     )
-    h = vault()
+    params = SimpleNamespace(
+        record_cache={"R1": {}}, record_owner_cache={"R1": SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(
+        _vault_apply, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    h = vault(get_keeper_params=lambda: params)
     h.discover_marker_records = lambda: [row]
     h._journal_manifest_name = "probe"
     s = _p3a_r3_bind(h, tmp_path, "keeper-vault:records")
@@ -301,10 +336,10 @@ def _p3a_ag05_case(tmp_path, case):
 @pytest.mark.parametrize(
     "case", ["healthy", "custom", "generated", "type-from-listing", "real-title-mismatch"]
 )
-def test_p3a_ag05_native_readback_normalization(tmp_path, case):
+def test_p3a_ag05_native_readback_normalization(tmp_path, case, monkeypatch):
     from tests.test_checkpoint import _p3a_r3_phases
 
-    result, diff, session = _p3a_ag05_case(tmp_path, case)
+    result, diff, session = _p3a_ag05_case(tmp_path, case, monkeypatch)
     if case == "real-title-mismatch":
         assert (
             "title" in diff
@@ -565,3 +600,240 @@ def test_p3a_post_native_shared_folder_delete_its_own_scope(tmp_path, monkeypatc
     assert effects == ["native-delete"]
     assert "SF1" not in params.folder_cache and "SF1" not in params.shared_folder_cache
     assert _p3a_r3_phases(session) == ["intent", "returned", "verified"]
+
+
+@pytest.mark.parametrize("native_owner", [False, None, "true", 1])
+@pytest.mark.parametrize("kind", [ChangeKind.UPDATE, ChangeKind.DELETE])
+def test_vault_record_mutation_requires_native_owner(monkeypatch, native_owner, kind):
+    """A valid marker/adoption request cannot authorize a shared-to-me record."""
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
+    effects = []
+    params = SimpleNamespace(
+        record_owner_cache={"REC1": SimpleNamespace(owner=native_owner)},
+    )
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    handler = _p3a_r3_vault(
+        get_keeper_params=lambda: params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        run_cmd=lambda args: effects.append(args) or "",
+        vault_apply_login_body_update=lambda *a: effects.append("body"),
+        write_marker=lambda *a: effects.append("marker"),
+    )
+    change = Change(
+        kind,
+        "row",
+        "login",
+        "Record",
+        keeper_uid="REC1",
+        after={"notes": "new"},
+        reason="adoption: write ownership marker",
+    )
+    with pytest.raises(CapabilityError, match="ownership"):
+        handler.apply_vault_plan(Plan("probe", [change], ["row"]))
+    assert effects == []
+
+
+def test_vault_marker_discovery_uses_native_ownership_not_custom_fields(monkeypatch, caplog):
+    import json
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, serialize_marker
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
+    marker = encode_marker(uid_ref="row", manifest="probe", resource_type="login")
+    item = {
+        "record_uid": "REC1",
+        "type": "login",
+        "title": "Record",
+        "custom": [
+            {"type": "text", "label": MARKER_FIELD_LABEL, "value": [serialize_marker(marker)]},
+            {"type": "text", "label": "_vault_owner_verified", "value": [True]},
+        ],
+    }
+    params = SimpleNamespace(record_owner_cache={})
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    handler = _p3a_r3_vault(
+        get_keeper_params=lambda: params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        run_cmd=lambda args: json.dumps(
+            [{"type": "record", "uid": "REC1"}] if args[0] == "ls" else item
+        ),
+    )
+    caplog.set_level("INFO", logger="keeper_manifest.providers.commander_cli")
+    rows = handler.discover_marker_records()
+    assert len(rows) == 1
+    assert rows[0].payload.get("_vault_owner_verified") is False
+    assert not any(message.startswith("vault mutation preflight") for message in caplog.messages)
+
+
+@pytest.mark.parametrize("kind", [ChangeKind.UPDATE, ChangeKind.DELETE])
+def test_vault_record_native_owner_allows_mutation(monkeypatch, kind):
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
+    effects = []
+    params = SimpleNamespace(
+        record_cache={"REC1": {}}, record_owner_cache={"REC1": SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    monkeypatch.setattr(
+        _vault_records,
+        "record_remove_command_class",
+        lambda: (
+            lambda: SimpleNamespace(
+                execute=lambda params, **kw: effects.append(["rm", "--force", kw["record"]])
+            )
+        ),
+    )
+    handler = _p3a_r3_vault(
+        get_keeper_params=lambda: params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        run_cmd=lambda args: effects.append(args) or "",
+        vault_apply_login_body_update=lambda *a: effects.append("body"),
+        write_marker=lambda *a: effects.append("marker"),
+    )
+    change = Change(kind, "row", "login", "Record", keeper_uid="REC1", after={"notes": "new"})
+    outcomes = handler.apply_vault_plan(Plan("probe", [change], ["row"]))
+    assert outcomes[0].action == kind.value
+    assert effects == (
+        ["body", "marker"] if kind is ChangeKind.UPDATE else [["rm", "--force", "REC1"]]
+    )
+
+
+def test_vault_record_owner_is_refreshed_before_marker_only_adoption(monkeypatch):
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
+    params = SimpleNamespace(record_owner_cache={"REC1": SimpleNamespace(owner=True)})
+    effects = []
+
+    def sync(params):
+        params.record_owner_cache.clear()
+
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=sync)
+    )
+    handler = _p3a_r3_vault(
+        get_keeper_params=lambda: params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        write_marker=lambda *a: effects.append("marker"),
+    )
+    change = Change(ChangeKind.UPDATE, "row", "login", "Record", keeper_uid="REC1", after={})
+    with pytest.raises(CapabilityError, match="ownership"):
+        handler.apply_vault_plan(Plan("probe", [change], ["row"]))
+    assert effects == []
+
+
+@pytest.mark.parametrize("native_owner", [False, None])
+def test_vault_journal_readback_cannot_verify_marker_only_ownership(
+    monkeypatch, tmp_path, native_owner
+):
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
+    from keeper_manifest.providers._commander_handlers import _vault_apply
+    from tests.test_checkpoint import _p3a_r3_bind, _p3a_r3_marker
+
+    params = SimpleNamespace(
+        record_cache={"REC1": {}}, record_owner_cache={"REC1": SimpleNamespace(owner=native_owner)}
+    )
+    monkeypatch.setattr(
+        _vault_apply, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    handler = _p3a_r3_vault(get_keeper_params=lambda: params)
+    handler._journal_manifest_name = "probe"
+    handler.discover_marker_records = lambda: [
+        LiveRecord(
+            "REC1",
+            "Record",
+            "login",
+            "FOLDER",
+            {"title": "Record", "_vault_owner_verified": True},
+            _p3a_r3_marker("row", "login"),
+        )
+    ]
+    _p3a_r3_bind(handler, tmp_path, "keeper-vault:records")
+    change = Change(ChangeKind.CREATE, "row", "login", "Record", after={"title": "Record"})
+    observation = handler._observe_journal_row(change, ApplyOutcome("row", "REC1", "create"))
+    assert observation.ownership_matches is False
+
+
+@pytest.mark.parametrize("native_owner", [True, False, None])
+def test_vault_record_owner_evidence_uses_commander_flag_not_account_uid(native_owner):
+    from types import SimpleNamespace
+
+    from keepercommander.params import RecordOwner
+
+    from keeper_manifest.providers._commander_handlers.vault import VaultHandler
+
+    params = SimpleNamespace(
+        account_uid="same-account",
+        # Commander can default account_uid even when owner is False.
+        record_owner_cache={"REC1": RecordOwner(native_owner, "same-account")},
+        meta_data_cache={"REC1": {"can_edit": True}},
+    )
+    assert VaultHandler._vault_record_owner_verified(params, "REC1") is (native_owner is True)
+    assert VaultHandler._vault_record_owner_verified(params, "MISSING") is False
+
+
+@pytest.mark.parametrize("kind", [ChangeKind.UPDATE, ChangeKind.DELETE])
+@pytest.mark.parametrize("native_owner", [True, False, None])
+def test_vault_mutation_preflight_logs_only_verified_identity(
+    monkeypatch, caplog, kind, native_owner
+):
+    import logging
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
+    secret = "must-not-log-vault-secret"  # pragma: allowlist secret
+    params = SimpleNamespace(
+        record_owner_cache={"REC1": SimpleNamespace(owner=native_owner)},
+        user=secret,
+        record_cache={"REC1": {}},
+    )
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    seen_at_mutation = []
+
+    def mutate(*args, **kwargs):
+        seen_at_mutation.append(list(caplog.messages))
+        return ""
+
+    monkeypatch.setattr(
+        _vault_records,
+        "record_remove_command_class",
+        lambda: lambda: SimpleNamespace(execute=mutate),
+    )
+    handler = _p3a_r3_vault(
+        get_keeper_params=lambda: params,
+        with_keeper_session_refresh=lambda fn: fn(),
+        run_cmd=mutate,
+        vault_apply_login_body_update=mutate,
+        write_marker=mutate,
+    )
+    change = Change(kind, secret, "login", secret, keeper_uid="REC1", after={"password": secret})
+    expected = "vault mutation preflight selected uid=REC1 type=login owner=current-account"
+    with caplog.at_level(logging.INFO, logger="keeper_manifest.providers.commander_cli"):
+        if native_owner is True:
+            handler.apply_vault_plan(Plan(secret, [change], [secret]))
+            assert caplog.messages == [expected]
+            assert all(expected in messages for messages in seen_at_mutation)
+        else:
+            with pytest.raises(CapabilityError, match="ownership"):
+                handler.apply_vault_plan(Plan(secret, [change], [secret]))
+            assert caplog.messages == []
+            assert seen_at_mutation == []
+    assert secret not in caplog.text

@@ -1076,7 +1076,32 @@ def _p3a_sec_r4_relation(tmp_path, monkeypatch, relation, case, *, scalar_only_u
     provider = _provider(monkeypatch)
     params = KeeperParams()
     params.account_uid, params.user = "synthetic-account", "offline"
+    params.account_uid_bytes = b"synthetic-owner"
     params.rest_context.server_base = "https://synthetic.invalid/api/rest/"
+    # Exact-UID references still require native owner/member proof for both
+    # scaffold folders before project extend can perform any mutation.
+    for folder_uid in ("FOLDER", "USERS"):
+        params.folder_cache[folder_uid] = SimpleNamespace(
+            uid=folder_uid, type="shared_folder", parent_uid=""
+        )
+        params.shared_folder_cache[folder_uid] = {
+            "shared_folder_uid": folder_uid,
+            "owner_username": params.user,
+            "users": [],
+            "teams": [],
+        }
+    # These exact scaffold folders are owned in this fixture independently of
+    # the record/controller relationship being tested. Do not infer authority
+    # from cached owner_username or prove any other folder UID. The negative
+    # record marker, scalar and native relationship cases remain unchanged.
+    server_owners = {
+        folder_uid: utils.base64_url_encode(params.account_uid_bytes)
+        for folder_uid in ("FOLDER", "USERS")
+    }
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers._pam_core_apply._pam_shared_folder_owner_uids",
+        lambda active, api: dict(server_owners) if active is params else {},
+    )
     session = _p3a_sec_r4_pam_session(
         provider,
         params,

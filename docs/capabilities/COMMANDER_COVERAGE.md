@@ -353,7 +353,7 @@ Keeper Manifest ships GitOps, agent, and cluster adapters that do **not** map 1:
 
 | Integration | Location / entry | Notes |
 |---|---|---|
-| GitHub Actions - plan/validate/apply | `.github/actions/keeper-manifest/` | Composite action; see `docs/integrations/GITHUB_ACTIONS.md` |
+| GitHub Actions - offline plan/validate/diff | `.github/actions/keeper-manifest/` | Mock-only composite; use a separate protected workflow for live drift/apply; see `docs/integrations/GITHUB_ACTIONS.md` |
 | GitHub Actions - scheduled drift issues | `.github/actions/keeper-manifest-drift/` | Wraps `keeper-manifest plan --json`; opens/updates issues |
 | Terraform module | `integrations/terraform/modules/keeper_pam_environment/` | External data + `null_resource` local-exec (with isolated destroy hook); `integrations/terraform/README.md` |
 | `keeper-terraform.v1` provider | `keeper_manifest.providers.terraform_provider.TerraformProvider` | Non-Commander delivery; renders generated HCL and delegates to `terraform plan/apply` |

@@ -95,9 +95,9 @@ class RichRenderer:
         for outcome in outcomes:
             redacted_details = redact(outcome.details)
             table.add_row(
-                outcome.action,
-                outcome.uid_ref,
-                outcome.keeper_uid or "-",
+                str(redact(outcome.action)),
+                str(redact(outcome.uid_ref)),
+                str(redact(outcome.keeper_uid)) if outcome.keeper_uid else "-",
                 ", ".join(f"{k}={v}" for k, v in redacted_details.items()),
             )
         console.print(table)

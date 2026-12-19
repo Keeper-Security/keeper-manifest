@@ -63,6 +63,14 @@ EXPLICIT_PREVIEW_GATED_PLAN_EXAMPLES: frozenset[str] = frozenset(
     }
 )
 
+# Memberships cannot safely resolve a native IdP group ID from an empty mock
+# inventory. These examples must fail closed with only this specific conflict.
+EXPLICIT_NATIVE_GROUP_ID_PLAN_EXAMPLES: dict[str, int] = {
+    "privileged-access/keeper-privileged-access.yaml": 2,
+    "privileged-access/smoke-minimal.yaml": 1,
+    "showcase/per-mc/manufacturing/privileged-access.yaml": 1,
+}
+
 GALLERY_EXAMPLES: tuple[Path, ...] = tuple(
     EXAMPLES_DIR / path
     for path in (
@@ -193,7 +201,7 @@ def test_all_examples_validate_and_typed_load_succeeds_without_skips(
 
 
 def test_km32_all_declarative_examples_mock_plan_valid_json_and_zero_unexpected_conflicts() -> None:
-    """KM-32: Every declarative example mock-plans with exit 0/2, valid JSON envelope, and conflict==0."""
+    """KM-32: Examples have no conflicts except explicit fail-closed capability gates."""
     runner = CliRunner()
     failures: list[str] = []
 
@@ -220,6 +228,25 @@ def test_km32_all_declarative_examples_mock_plan_valid_json_and_zero_unexpected_
             assert gated_on.exit_code in (0, 2), f"{rel} failed with preview=1: {gated_on.output}"
             on_payload = json.loads(gated_on.stdout)
             assert on_payload["summary"]["conflict"] == 0
+            continue
+        if rel in EXPLICIT_NATIVE_GROUP_ID_PLAN_EXAMPLES:
+            guarded = runner.invoke(
+                cli_main,
+                ["--provider", "mock", "plan", str(manifest_path), "--json"],
+                catch_exceptions=False,
+            )
+            assert guarded.exit_code == 4, f"{rel} must refuse unverified IdP membership"
+            guarded_payload = json.loads(guarded.stdout)
+            assert (
+                guarded_payload["summary"]["conflict"]
+                == (EXPLICIT_NATIVE_GROUP_ID_PLAN_EXAMPLES[rel])
+            )
+            assert all(
+                change.get("kind") != "conflict"
+                or change.get("reason")
+                == "unique native group ID in the user's PAM configuration is required"
+                for change in guarded_payload["changes"]
+            )
             continue
 
         res = runner.invoke(

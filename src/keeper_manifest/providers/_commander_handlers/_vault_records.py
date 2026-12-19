@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,14 @@ from keeper_manifest.providers._commander_facade import (
     pam_action_saas_remove_command_class,
     pam_action_saas_set_command_class,
     record_edit_command_class,
+    record_remove_command_class,
+)
+from keeper_manifest.providers._commander_mixins._shared import (
+    _invalidate_sync_down_cache,
 )
 from keeper_manifest.providers.commander_cli import (
     _RESOURCE_ATTACHMENT_RESOURCE_TYPES,
+    LOGGER,
     _argv_value,
     _non_empty_str,
     build_pam_rotation_edit_argvs,
@@ -90,14 +96,83 @@ class _VaultRecordsMixin:
 
         Unknown owners count as not owned, so an unverified record is never adopted.
         """
-        params = self._get_keeper_params()
-        owner = (getattr(params, "record_owner_cache", None) or {}).get(record_uid)
-        return bool(owner is not None and getattr(owner, "owner", False))
+        return self._vault_record_owner_verified(self._get_keeper_params(), record_uid)
+
+    @staticmethod
+    def _vault_record_owner_verified(params: Any, keeper_uid: str) -> bool:
+        """Use Commander's server-derived owner flag, never record/custom data.
+
+        Sync-down populates RecordOwner.owner for the signed-in account. Its
+        account_uid can default to that account even for non-owned records, so
+        account UID equality, edit permission, and markers are not owner proof.
+        """
+        owners = getattr(params, "record_owner_cache", None)
+        owner = owners.get(keeper_uid) if isinstance(owners, Mapping) else None
+        return getattr(owner, "owner", None) is True
+
+    def _assert_vault_record_owner(self, params: Any, keeper_uid: str) -> None:
+        """Validate the exact native snapshot used by a mutation callback."""
+        if not self._vault_record_owner_verified(params, keeper_uid):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                reason="vault record native ownership is unverified; marker/adopt is not proof",
+                next_action="use a record owned by the signed-in Keeper account",
+            )
+
+    def _require_vault_record_owner(
+        self, keeper_uid: str, *, resource_type: str | None = None
+    ) -> None:
+        """Refresh native ownership immediately before mutating an existing record."""
+
+        def check() -> None:
+            params = self._get_keeper_params()
+            keeper_api_module().sync_down(params)
+            self._assert_vault_record_owner(params, keeper_uid)
+
+        self._with_keeper_session_refresh(check)
+        if resource_type is not None:
+            LOGGER.info(
+                "vault mutation preflight selected uid=%s type=%s owner=current-account",
+                keeper_uid,
+                resource_type,
+            )
+
+    def vault_delete_record(self, keeper_uid: str) -> None:
+        """Delete using the same freshly verified native session on every attempt."""
+        api = keeper_api_module()
+        remove_command = record_remove_command_class()
+
+        def remove_once() -> None:
+            params = self._get_keeper_params()
+            api.sync_down(params)
+            self._assert_vault_record_owner(params, keeper_uid)
+            # Refuse Commander's title/path fallback if the exact UID disappeared.
+            if keeper_uid not in (getattr(params, "record_cache", None) or {}):
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    reason="vault delete: record UID not found in Commander cache after sync",
+                    next_action="confirm the record uid and folder scope, then retry",
+                )
+            try:
+                remove_command().execute(params, record=keeper_uid, force=True)
+            finally:
+                # Preserve the generic command path's read-cache invalidation,
+                # including when a write succeeded but its response was lost.
+                _invalidate_sync_down_cache(params)
+
+        self._with_keeper_session_refresh(remove_once)
 
     def discover_marker_records(self) -> list[LiveRecord]:
         folder_uid = self._get_folder_uid()
         if not folder_uid:
             return []
+
+        def sync_params() -> Any:
+            params = self._get_keeper_params()
+            keeper_api_module().sync_down(params)
+            return params
+
+        params = self._with_keeper_session_refresh(sync_params)
         payload = self._run_cmd(["ls", folder_uid, "--format", "json"])
         entries = _load_json(payload, command="ls --format json")
         if not isinstance(entries, list):
@@ -122,7 +197,18 @@ class _VaultRecordsMixin:
                 continue
             record = _record_from_get(item, listing_entry={**entry, "folder_uid": folder_uid})
             if record is not None and record.marker:
-                records.append(replace(record, owned=self._record_owned_by_user(str(keeper_uid))))
+                # Overwrite any same-named custom field; this is provider evidence.
+                owner_verified = self._vault_record_owner_verified(params, str(keeper_uid))
+                records.append(
+                    replace(
+                        record,
+                        owned=owner_verified,
+                        payload={
+                            **record.payload,
+                            "_vault_owner_verified": owner_verified,
+                        },
+                    )
+                )
         return records
 
     def vault_apply_keeper_fill_create(self, after: dict[str, Any]) -> str:
@@ -206,6 +292,7 @@ class _VaultRecordsMixin:
         def run_edit() -> None:
             params = self._get_keeper_params()
             api.sync_down(params)
+            self._assert_vault_record_owner(params, keeper_uid)
             cache = getattr(params, "record_cache", None) or {}
             if keeper_uid not in cache:
                 raise CapabilityError.from_command(

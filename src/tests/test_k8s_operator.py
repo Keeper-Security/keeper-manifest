@@ -7,6 +7,8 @@ import pathlib
 import subprocess
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 _OPERATOR_PATH = pathlib.Path("integrations/kubernetes/operator/operator.py")
 
 
@@ -182,7 +184,11 @@ def _load_operator_with_fake_kopf(monkeypatch):  # type: ignore[no-untyped-def]
     class FakeCoreV1Api:
         def read_namespaced_config_map(self, _name: str, _ns: str) -> object:
             return types.SimpleNamespace(
-                data={"manifest.yaml": "schema: keeper-vault.v1\nrecords: []\n"}
+                data={"manifest.yaml": "schema: keeper-vault.v1\nrecords: []\n"},
+                metadata=types.SimpleNamespace(
+                    uid="CM-UID",
+                    annotations={"keeper.io/pamenvironment-uid": "CR-UID"},
+                ),
             )
 
         def read_namespaced_secret(self, _name: str, _ns: str) -> object:
@@ -191,7 +197,13 @@ def _load_operator_with_fake_kopf(monkeypatch):  # type: ignore[no-untyped-def]
                     "email": base64.b64encode(b"ops@example.com").decode(),
                     "password": base64.b64encode(b"K8sSuperSecretPass789").decode(),
                     "totpSecret": base64.b64encode(b"JBSWY3DPEHPK3PXP").decode(),
-                }
+                },
+                metadata=types.SimpleNamespace(
+                    annotations={
+                        "keeper.io/pamenvironment-uid": "CR-UID",
+                        "keeper.io/manifest-configmap-uid": "CM-UID",
+                    }
+                ),
             )
 
     fake_k8s_client.CoreV1Api = FakeCoreV1Api  # type: ignore[attr-defined]
@@ -203,6 +215,89 @@ def _load_operator_with_fake_kopf(monkeypatch):  # type: ignore[no-untyped-def]
     monkeypatch.setitem(sys.modules, "kubernetes.config", fake_k8s_cfg)
     monkeypatch.setitem(sys.modules, "kubernetes.client", fake_k8s_client)
     return _load_operator()
+
+
+def test_operator_rejects_cr_borrowing_unbound_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_operator_with_fake_kopf(monkeypatch)
+    assert mod is not None
+    spec = {
+        "manifestRef": {"configMapName": "cm"},
+        "credentialsRef": {"secretName": "sec"},  # pragma: allowlist secret
+        "dryRun": False,
+    }
+    with patch("subprocess.run") as run:
+        with pytest.raises(RuntimeError, match="bound"):
+            mod.reconcile(spec, "keeper-system", "attacker-pam", uid="ATTACKER-CR")
+        run.assert_not_called()
+
+
+def test_operator_rejects_secret_without_matching_cr_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    mod = _load_operator_with_fake_kopf(monkeypatch)
+    assert mod is not None
+    spec = {
+        "manifestRef": {"configMapName": "cm"},
+        "credentialsRef": {"secretName": "sec"},  # pragma: allowlist secret
+        "dryRun": False,
+    }
+    api = SimpleNamespace(
+        read_namespaced_config_map=lambda _name, _ns: SimpleNamespace(
+            data={"manifest.yaml": "schema: keeper-vault.v1\nrecords: []\n"},
+            metadata=SimpleNamespace(
+                uid="CM-UID", annotations={"keeper.io/pamenvironment-uid": "CR-UID"}
+            ),
+        ),
+        read_namespaced_secret=lambda _name, _ns: SimpleNamespace(
+            data={"password": "c2VjcmV0"},  # pragma: allowlist secret
+            metadata=SimpleNamespace(annotations={"keeper.io/pamenvironment-uid": "OTHER-CR"}),
+        ),
+    )
+    monkeypatch.setattr(mod.kubernetes.client, "CoreV1Api", lambda: api)
+    with patch("subprocess.run") as run:
+        with pytest.raises(RuntimeError, match="bound"):
+            mod.reconcile(spec, "keeper-system", "acme-pam", uid="CR-UID")
+        run.assert_not_called()
+
+
+def test_operator_rejects_attacker_configmap_with_same_cr_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    mod = _load_operator_with_fake_kopf(monkeypatch)
+    assert mod is not None
+    api = SimpleNamespace(
+        read_namespaced_config_map=lambda _name, _ns: SimpleNamespace(
+            data={"manifest.yaml": "schema: keeper-vault.v1\nrecords: []\n"},
+            metadata=SimpleNamespace(
+                uid="ATTACKER-CM", annotations={"keeper.io/pamenvironment-uid": "CR-UID"}
+            ),
+        ),
+        read_namespaced_secret=lambda _name, _ns: SimpleNamespace(
+            data={"password": "c2VjcmV0"},  # pragma: allowlist secret
+            metadata=SimpleNamespace(
+                annotations={
+                    "keeper.io/pamenvironment-uid": "CR-UID",
+                    "keeper.io/manifest-configmap-uid": "CM-UID",
+                }
+            ),
+        ),
+    )
+    monkeypatch.setattr(mod.kubernetes.client, "CoreV1Api", lambda: api)
+    spec = {
+        "manifestRef": {"configMapName": "attacker-cm"},
+        "credentialsRef": {"secretName": "sec"},  # pragma: allowlist secret
+        "dryRun": False,
+    }
+    with patch("subprocess.run") as run:
+        with pytest.raises(RuntimeError, match="ConfigMap UID"):
+            mod.reconcile(spec, "keeper-system", "acme-pam", uid="CR-UID")
+        run.assert_not_called()
 
 
 def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
@@ -247,7 +342,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
                 stderr="",
             ),
         ):
-            rec_out = mod.reconcile(spec_dry, "keeper-system", "acme-pam")
+            rec_out = mod.reconcile(spec_dry, "keeper-system", "acme-pam", uid="CR-UID")
             assert rec_out["planSummary"]["create"] == create_cnt
             assert rec_out["planSummary"]["conflict"] == 0
 
@@ -283,7 +378,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
         )
 
     with patch("subprocess.run", side_effect=converged_live_side_effect):
-        live_out = mod.reconcile(spec_live, "keeper-system", "acme-pam")
+        live_out = mod.reconcile(spec_live, "keeper-system", "acme-pam", uid="CR-UID")
         assert live_out["planSummary"] == {
             "create": 0,
             "update": 0,
@@ -300,7 +395,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
         return MagicMock(returncode=0, stdout=_plan_json(noop=2), stderr="")
 
     with patch("subprocess.run", side_effect=already_clean_live):
-        clean_out = mod.reconcile(spec_live, "keeper-system", "acme-pam")
+        clean_out = mod.reconcile(spec_live, "keeper-system", "acme-pam", uid="CR-UID")
         assert clean_out["planSummary"]["noop"] == 2
         assert [c for c in clean_live_calls if "apply" in c] == []
 
@@ -317,7 +412,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
         assert res_timeout["exit_code"] == 124
         assert "error" in res_timeout["summary"]
         with pytest.raises(RuntimeError):
-            mod.reconcile(spec_live, "keeper-system", "acme-pam")
+            mod.reconcile(spec_live, "keeper-system", "acme-pam", uid="CR-UID")
 
     # 4. Apply rc=2 (usage/schema error), rc=5 (partial/capability error), rc=1 -> NEVER treated as success!
     long_prefix = "y" * 600
@@ -343,7 +438,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
             assert canary_tok not in err_str
             assert canary_url_pw not in err_str
             with pytest.raises(RuntimeError) as rec_err:
-                mod.reconcile(spec_live, "keeper-system", "acme-pam")
+                mod.reconcile(spec_live, "keeper-system", "acme-pam", uid="CR-UID")
             assert canary_pw not in str(rec_err.value)
             assert canary_tok not in str(rec_err.value)
             assert canary_url_pw not in str(rec_err.value)
@@ -385,7 +480,7 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
     ):
         with patch("subprocess.run", return_value=bad_plan):
             with pytest.raises(RuntimeError) as plan_err:
-                mod.reconcile(spec_dry, "keeper-system", "acme-pam")
+                mod.reconcile(spec_dry, "keeper-system", "acme-pam", uid="CR-UID")
             assert canary_pw not in str(plan_err.value)
 
     # 6. Partial / unconverged / malformed post-apply plan -> fail closed in reconcile!
@@ -406,12 +501,12 @@ def test_km26_k8s_operator_converged_lifecycle_and_fail_closed_redacted_errors(
 
         with patch("subprocess.run", side_effect=_unconverged_post_plan):
             with pytest.raises(RuntimeError) as unconv_err:
-                mod.reconcile(spec_live, "keeper-system", "acme-pam")
+                mod.reconcile(spec_live, "keeper-system", "acme-pam", uid="CR-UID")
             assert canary_pw not in str(unconv_err.value)
 
     monkeypatch.setenv("KEEPER_MANIFEST_OPERATOR_MAX_MANIFEST_BYTES", "4")
     with pytest.raises(RuntimeError):
-        mod.reconcile(spec_dry, "keeper-system", "acme-pam")
+        mod.reconcile(spec_dry, "keeper-system", "acme-pam", uid="CR-UID")
     monkeypatch.delenv("KEEPER_MANIFEST_OPERATOR_MAX_MANIFEST_BYTES", raising=False)
 
 
@@ -449,7 +544,7 @@ def test_km26_r2_k8s_operator_accepts_real_skip_only_plan_envelopes(
         "subprocess.run",
         return_value=MagicMock(returncode=0, stdout=skip_plan_json, stderr=""),
     ):
-        dry_res = mod.reconcile(spec_dry, "keeper-system", "acme-pam")
+        dry_res = mod.reconcile(spec_dry, "keeper-system", "acme-pam", uid="CR-UID")
         assert dry_res["planSummary"] == {
             "create": 0,
             "update": 0,
@@ -470,6 +565,31 @@ def test_km26_r2_k8s_operator_accepts_real_skip_only_plan_envelopes(
         return MagicMock(returncode=0, stdout=skip_plan_json, stderr="")
 
     with patch("subprocess.run", side_effect=live_skip_post):
-        live_res = mod.reconcile(spec_live, "keeper-system", "acme-pam")
+        live_res = mod.reconcile(spec_live, "keeper-system", "acme-pam", uid="CR-UID")
         assert calls == ["plan", "apply", "plan"]
         assert live_res["planSummary"]["conflict"] == 0
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_operator_explicit_commander_for_every_phase(dry_run: bool) -> None:
+    mod = _load_operator()
+    assert mod is not None
+    replies = [MagicMock(returncode=2, stdout=_plan_json(create=1), stderr="")]
+    if not dry_run:
+        replies.extend(
+            [
+                MagicMock(returncode=0, stdout="", stderr=""),
+                MagicMock(returncode=0, stdout=_plan_json(noop=1), stderr=""),
+            ]
+        )
+    with patch("subprocess.run", side_effect=replies) as run:
+        result = mod._run_keeper_manifest_apply(
+            "schema: keeper-vault.v1\nrecords: []\n", {}, dry_run
+        )
+    assert result["ok"] is True
+    assert [call.args[0][1] for call in run.call_args_list] == (
+        ["plan"] if dry_run else ["plan", "apply", "plan"]
+    )
+    for call in run.call_args_list:
+        cmd = call.args[0]
+        assert cmd[cmd.index("--provider") + 1] == "commander"

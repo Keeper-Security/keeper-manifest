@@ -317,9 +317,16 @@ def test_vault_update_empty_patch_writes_marker_without_body_edit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Covers commander_cli.py lines 873-889: vault update marker path with empty patch."""
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
     _disable_apply_version_gate(monkeypatch)
     marker_calls: list[tuple[str, str | None]] = []
     provider = _provider(monkeypatch)
+    params = types.SimpleNamespace(record_owner_cache={"UID1": types.SimpleNamespace(owner=True)})
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: types.SimpleNamespace(sync_down=lambda p: None)
+    )
     monkeypatch.setattr(
         CommanderCliProvider,
         "_vault_apply_login_body_update",
@@ -376,15 +383,32 @@ def test_vault_delete_dry_run_records_keeper_uid(
 
 def test_vault_delete_success_marks_removed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Covers commander_cli.py lines 921-936: vault delete rm success and removed flag."""
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
     _disable_apply_version_gate(monkeypatch)
     calls: list[list[str]] = []
     provider = _provider(monkeypatch)
+    params = types.SimpleNamespace(
+        record_cache={"UID1": {}}, record_owner_cache={"UID1": types.SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: types.SimpleNamespace(sync_down=lambda p: None)
+    )
 
     def record_rm(self: CommanderCliProvider, args: list[str]) -> str:
         calls.append(args)
         return ""
 
-    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", record_rm)
+    monkeypatch.setattr(
+        _vault_records,
+        "record_remove_command_class",
+        lambda: (
+            lambda: types.SimpleNamespace(
+                execute=lambda params, **kw: record_rm(provider, ["rm", "--force", kw["record"]])
+            )
+        ),
+    )
     plan = _plan(_change(ChangeKind.DELETE, keeper_uid="UID1"))
 
     outcomes = provider.apply_plan(plan)
@@ -395,14 +419,31 @@ def test_vault_delete_success_marks_removed(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_vault_delete_reraises_capability_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Covers commander_cli.py lines 932-935: vault delete re-raises rm CapabilityError."""
+    from keeper_manifest.providers._commander_handlers import _vault_records
+
     _disable_apply_version_gate(monkeypatch)
     provider = _provider(monkeypatch)
+    params = types.SimpleNamespace(
+        record_cache={"UID1": {}}, record_owner_cache={"UID1": types.SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: types.SimpleNamespace(sync_down=lambda p: None)
+    )
 
     def fail_rm(self: CommanderCliProvider, args: list[str]) -> str:
         assert args == ["rm", "--force", "UID1"]
         raise CapabilityError(reason="rm failed")
 
-    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", fail_rm)
+    monkeypatch.setattr(
+        _vault_records,
+        "record_remove_command_class",
+        lambda: (
+            lambda: types.SimpleNamespace(
+                execute=lambda params, **kw: fail_rm(provider, ["rm", "--force", kw["record"]])
+            )
+        ),
+    )
     plan = _plan(_change(ChangeKind.DELETE, keeper_uid="UID1"))
 
     with pytest.raises(CapabilityError, match="rm failed"):
@@ -556,6 +597,7 @@ def test_vault_apply_login_body_update_missing_cache_record(
     provider = _provider(monkeypatch)
     params = _Params({})
     _install_record_edit(monkeypatch)
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
@@ -572,6 +614,7 @@ def test_vault_apply_login_body_update_rejects_non_v3_record(
     provider = _provider(monkeypatch)
     params = _Params({"UID1": _record_cache_entry(version=2, data_unencrypted="{}")})
     _install_record_edit(monkeypatch)
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
@@ -586,6 +629,7 @@ def test_vault_apply_login_body_update_requires_decrypted_data(
     provider = _provider(monkeypatch)
     params = _Params({"UID1": _record_cache_entry(version=3)})
     _install_record_edit(monkeypatch)
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
@@ -610,6 +654,7 @@ def test_vault_apply_login_body_update_returns_when_merge_unchanged(
         pytest.fail(f"unchanged merge must not edit: {params_arg}, {kwargs}")
 
     _install_record_edit(monkeypatch, execute=fail_execute)
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
@@ -633,6 +678,7 @@ def test_vault_apply_login_body_update_success_with_bytes_data(
         kwargs["return_result"]["update_record_v3"] = True
 
     _install_record_edit(monkeypatch, execute=execute)
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
@@ -662,6 +708,7 @@ def test_vault_apply_login_body_update_success_with_str_data(
         kwargs["return_result"]["update_record_v3"] = True
 
     _install_record_edit(monkeypatch, execute=execute)
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 
@@ -689,6 +736,7 @@ def test_vault_apply_login_body_update_rejects_falsey_edit_result(
         print("bad edit shape", file=sys.stderr)
 
     _install_record_edit(monkeypatch, execute=execute)
+    params.record_owner_cache = {"UID1": types.SimpleNamespace(owner=True)}
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda func: func())
 

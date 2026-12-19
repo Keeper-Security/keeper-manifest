@@ -1,4 +1,4 @@
-"""Pure helper functions for :mod:`keeper_manifest.providers.commander_cli`.
+"""Stateless helper functions for :mod:`keeper_manifest.providers.commander_cli`.
 
 These helpers keep ``commander_cli.py`` focused on provider orchestration.
 They are intentionally all module-level functions with no dependency on the
@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import json
 import shlex
+from base64 import urlsafe_b64encode
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.diff import _DIFF_IGNORED_FIELDS, ChangeKind
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.field_names import field_name_matches, norm_field_name
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, decode_marker
@@ -452,14 +454,207 @@ def _entry_uid_by_name(entries: Any, name: str) -> str | None:
             reason="Commander returned non-array JSON while resolving folder entries",
             next_action="upgrade Commander to a version that supports --format json",
         )
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("name") == name or entry.get("title") == name:
-            uid = entry.get("uid") or entry.get("folder_uid") or entry.get("shared_folder_uid")
-            if uid:
-                return str(uid)
-    return None
+    matches = [
+        entry
+        for entry in entries
+        if isinstance(entry, dict)
+        and entry.get("type") not in {"record", "app"}
+        and any(
+            isinstance(entry.get(key), str) and entry[key].casefold() == name.casefold()
+            for key in ("name", "title")
+        )
+    ]
+    if len(matches) > 1:
+        raise OwnershipError(reason=f"ambiguous folder name '{name}'")
+    if not matches:
+        return None
+    entry = matches[0]
+    uid = entry.get("uid") or entry.get("folder_uid") or entry.get("shared_folder_uid")
+    if not isinstance(uid, str) or not uid:
+        raise OwnershipError(reason=f"folder '{name}' is missing a stable UID")
+    return uid
+
+
+def _pam_shared_folder_owner_uids(params: Any, api: Any = None) -> dict[str, str]:
+    """Read explicit server owner UIDs, without Commander's cache fallbacks.
+
+    The pinned sync_down synthesizes BOTH owner_account_uid and owner_username.
+    A separate full, paginated read is necessary: an incremental response may
+    omit an unchanged folder. Never mutate the session's continuation token or
+    accept a missing ownerAccountUid as the current account.
+    """
+    from keeper_manifest.providers._commander_facade import (
+        commander_module,
+        keeper_api_module,
+    )
+
+    try:
+        proto = commander_module("keepercommander.proto.SyncDown_pb2")
+        api = api if api is not None else keeper_api_module()
+        request = proto.SyncDownRequest()
+        owners: dict[str, str] = {}
+        tokens: set[bytes] = set()
+        first = True
+        while True:
+            response = api.communicate_rest(
+                params, request, "vault/sync_down", rs_type=proto.SyncDownResponse
+            )
+            if first and response.cacheStatus != proto.CLEAR:
+                raise ValueError("ownership requires a full server snapshot")
+            if not first and response.cacheStatus == proto.CLEAR:
+                raise ValueError("shared-folder ownership snapshot reset during pagination")
+            first = False
+            for folder in response.sharedFolders:
+                uid = urlsafe_b64encode(folder.sharedFolderUid).rstrip(b"=").decode()
+                if not uid or uid in owners:
+                    raise ValueError("duplicate or missing shared-folder identity")
+                owners[uid] = (
+                    urlsafe_b64encode(folder.ownerAccountUid).rstrip(b"=").decode()
+                    if folder.ownerAccountUid
+                    else ""
+                )
+            for removed_uid in response.removedSharedFolders:
+                owners.pop(urlsafe_b64encode(removed_uid).rstrip(b"=").decode(), None)
+            if not response.hasMore:
+                return owners
+            token = response.continuationToken
+            if not token or token in tokens:
+                raise ValueError("incomplete shared-folder ownership snapshot")
+            tokens.add(token)
+            request.continuationToken = token
+    except Exception as exc:
+        raise CapabilityError(
+            reason="PAM scaffold authoritative server ownership is unavailable",
+            next_action="require a complete server snapshot with explicit ownerAccountUid",
+        ) from exc
+
+
+def _assert_pam_scaffold_shared_folder(
+    params: Any, uid: str, *, owner_uids: Mapping[str, str] | None = None
+) -> None:
+    """Require an owned, non-user/team-shared classic shared folder.
+
+    Manage permission is not ownership. Listing flags do not carry owner or
+    membership authority. Cached owner UID AND username may be synthesized;
+    ownership requires the independent raw server ownerAccountUid.
+    """
+    folders = getattr(params, "folder_cache", None)
+    shared = getattr(params, "shared_folder_cache", None)
+    if not isinstance(folders, Mapping) or not isinstance(shared, Mapping):
+        raise CapabilityError(reason="PAM scaffold shared-folder authority is unavailable")
+    node = folders.get(uid)
+    cached = shared.get(uid)
+    account = getattr(params, "account_uid_bytes", None)
+    account_uid = (
+        urlsafe_b64encode(account).rstrip(b"=").decode()
+        if isinstance(account, bytes) and account
+        else ""
+    )
+    username = str(getattr(params, "user", "") or "").casefold()
+    if (
+        getattr(node, "uid", None) != uid
+        or getattr(node, "type", None) != "shared_folder"
+        or not isinstance(cached, Mapping)
+        or cached.get("shared_folder_uid") != uid
+    ):
+        raise CapabilityError(reason="PAM scaffold shared-folder identity is unavailable")
+    if owner_uids is None:
+        owner_uids = _pam_shared_folder_owner_uids(params)
+    owned = bool(account_uid and owner_uids.get(uid) == account_uid)
+    # Cache contradictions are grounds to refuse, never positive authority.
+    owner_uid = cached.get("owner_account_uid")
+    owner_name = str(cached.get("owner_username") or "").casefold()
+    # sync_down omits these keys for zero grants (and removes them on CLEAR).
+    users, teams = cached.get("users", []), cached.get("teams", [])
+    if (
+        not owned
+        or (owner_uid and owner_uid != account_uid)
+        or (owner_name and owner_name != username)
+        or not isinstance(users, list)
+        or not isinstance(teams, list)
+        or teams
+        or any(
+            not isinstance(user, Mapping)
+            or not username
+            or str(user.get("username") or "").casefold() != username
+            or (user.get("account_uid") and user["account_uid"] != account_uid)
+            for user in users
+        )
+    ):
+        raise OwnershipError(
+            reason="PAM scaffold folder is foreign, shared, or ownership is unproven"
+        )
+    # A locally owned folder placed inside somebody else's shared tree is not
+    # a private scaffold either. Detect missing ancestors and cycles as well.
+    seen = {uid}
+    unknown_parent = object()
+    parent = getattr(node, "parent_uid", unknown_parent)
+    while parent is not None and parent != "":
+        if not isinstance(parent, str):
+            raise OwnershipError(reason="PAM scaffold folder ancestry is unproven")
+        ancestor = folders.get(parent)
+        if (
+            parent in seen
+            or getattr(ancestor, "uid", None) != parent
+            or getattr(ancestor, "type", None) != "user_folder"
+        ):
+            raise OwnershipError(reason="PAM scaffold folder has a shared or unproven ancestor")
+        seen.add(parent)
+        parent = getattr(ancestor, "parent_uid", unknown_parent)
+
+
+def _assert_pam_discovery_folder(
+    params: Any, uid: str, *, owner_uids: Mapping[str, str] | None = None
+) -> None:
+    """Prove a read scope and its ancestry, including cached path ambiguity."""
+    folders = getattr(params, "folder_cache", None)
+    if not isinstance(folders, Mapping):
+        raise CapabilityError(reason="PAM discovery native folder authority unavailable")
+    seen: set[str] = set()
+    unknown_parent = object()
+    while uid:
+        node = folders.get(uid)
+        name = getattr(node, "name", None)
+        kind = getattr(node, "type", None)
+        if (
+            uid in seen
+            or getattr(node, "uid", None) != uid
+            or not isinstance(name, str)
+            or not name
+            or kind not in {"user_folder", "shared_folder", "shared_folder_folder"}
+        ):
+            raise CapabilityError(reason="PAM discovery folder identity or ancestry unavailable")
+        seen.add(uid)
+        if kind == "shared_folder":
+            _assert_pam_scaffold_shared_folder(params, uid, owner_uids=owner_uids)
+        shared_uid = getattr(node, "shared_folder_uid", None)
+        if kind == "shared_folder_folder":
+            if not isinstance(shared_uid, str) or not shared_uid:
+                raise CapabilityError(reason="PAM discovery shared-folder root unavailable")
+            _assert_pam_scaffold_shared_folder(params, shared_uid, owner_uids=owner_uids)
+        raw_parent = getattr(node, "parent_uid", unknown_parent)
+        if raw_parent is not None and not isinstance(raw_parent, str):
+            raise CapabilityError(reason="PAM discovery parent identity unavailable")
+        parent = raw_parent or (shared_uid if kind == "shared_folder_folder" else "")
+        if not isinstance(parent, str):
+            raise CapabilityError(reason="PAM discovery parent identity unavailable")
+        siblings = [
+            candidate
+            for candidate in folders.values()
+            if (
+                getattr(candidate, "parent_uid", None)
+                or (
+                    getattr(candidate, "shared_folder_uid", None)
+                    if getattr(candidate, "type", None) == "shared_folder_folder"
+                    else ""
+                )
+            )
+            == parent
+            and str(getattr(candidate, "name", "")).casefold() == name.casefold()
+        ]
+        if len(siblings) != 1:
+            raise OwnershipError(reason=f"ambiguous PAM discovery folder '{name}'")
+        uid = parent
 
 
 _TYPED_FIELD_SINGLE_OBJECT = frozenset({"pamRemoteBrowserSettings"})

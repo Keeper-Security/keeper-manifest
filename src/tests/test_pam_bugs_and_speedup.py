@@ -343,6 +343,20 @@ def test_p7_discover_traverses_nested_subfolders_and_users_sf(
     provider._folder_uid = "RES_SF"
     provider.last_resolved_folder_uid = "RES_SF"
     provider.last_resolved_users_folder_uid = "USR_SF"
+    from tests.test_pam_scaffold_safety import _install_pam_discovery_scope, _node
+
+    _install_pam_discovery_scope(
+        monkeypatch,
+        provider,
+        [
+            _node("RES_SF", "Resources", kind="shared_folder"),
+            _node("USR_SF", "Users", kind="shared_folder"),
+            _node("SUB_PROD", "Production", "RES_SF", "shared_folder_folder"),
+            _node("SUB_LINUX", "Linux", "SUB_PROD", "shared_folder_folder"),
+        ],
+    )
+    provider._keeper_params.folder_cache["SUB_PROD"].shared_folder_uid = "RES_SF"
+    provider._keeper_params.folder_cache["SUB_LINUX"].shared_folder_uid = "RES_SF"
 
     def fake_run_cmd(args: list[str]) -> str:
         if args == ["ls", "RES_SF", "--format", "json"]:
@@ -552,6 +566,11 @@ def test_p11_discover_deduplicates_reference_existing_pam_config(
     provider = _bare_provider(monkeypatch, manifest_src)
     provider._folder_uid = "RES_SF"
     provider.last_resolved_folder_uid = "RES_SF"
+    from tests.test_pam_scaffold_safety import _install_pam_discovery_scope, _node
+
+    _install_pam_discovery_scope(
+        monkeypatch, provider, [_node("RES_SF", "Resources", kind="shared_folder")]
+    )
     monkeypatch.setattr(provider, "_run_cmd", lambda _args: json.dumps([]))
     monkeypatch.setattr(
         provider,
@@ -591,7 +610,7 @@ def test_p13_record_update_is_in_process_vault_command() -> None:
 # ── Speedup 1: In-memory discover() fast path ────────────────────────────────
 
 
-def test_speedup_in_memory_discover_traverses_subfolders_without_rpc(
+def test_speedup_in_memory_discover_traverses_subfolders_without_record_rpc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = _bare_provider(monkeypatch)
@@ -639,7 +658,17 @@ def test_speedup_in_memory_discover_traverses_subfolders_without_rpc(
             "USR_SF": {"USR_1"},
         },
     )
-    provider._keeper_params = fake_params
+    from tests.test_pam_scaffold_safety import _install_pam_discovery_scope, _node
+
+    nodes = [
+        _node("RES_SF", "Resources", kind="shared_folder"),
+        _node("USR_SF", "Users", kind="shared_folder"),
+        _node("SUB_1", "Production", kind="shared_folder_folder"),
+        _node("SUB_2", "Linux", "SUB_1", "shared_folder_folder"),
+    ]
+    for node in nodes[2:]:
+        node.shared_folder_uid = "RES_SF"
+    _install_pam_discovery_scope(monkeypatch, provider, nodes, fake_params)
     # Keep default _run_cmd (do NOT monkeypatch provider._run_cmd), and assert fast-path runs
     # without invoking subprocess or transport.
     monkeypatch.setattr(provider, "_enrich_pam_user_rotation_settings", lambda _recs: None)
@@ -767,13 +796,16 @@ def test_speedup_chunked_pam_project_extend_with_throttle_retry(
 # ── Speedup 3b: Batched write_markers_batch ──────────────────────────────────
 
 
+@pytest.mark.parametrize("ownership", ["owned", "foreign", "missing"])
 def test_speedup_write_markers_batch_chunks_updates_into_100_per_rpc(
     monkeypatch: pytest.MonkeyPatch,
+    ownership: str,
 ) -> None:
     from keepercommander import api as kc_api
     from keepercommander import record_management as kc_rm
     from keepercommander import utils as kc_utils
     from keepercommander import vault as kc_vault
+    from keepercommander.params import RecordOwner
     from keepercommander.proto import record_pb2
 
     records_by_uid: dict[str, kc_vault.TypedRecord] = {}
@@ -794,16 +826,30 @@ def test_speedup_write_markers_batch_chunks_updates_into_100_per_rpc(
         )
 
     fake_params = types.SimpleNamespace(
+        account_uid="signed-in-account",
         record_cache={},
+        record_owner_cache={},
         enterprise_ec_key=None,
         forbid_rsa=False,
     )
+    server_owners = {
+        uid: RecordOwner(owner=True, account_uid="signed-in-account") for uid in records_by_uid
+    }
+    last_uid = items[-1][0]
+    if ownership == "foreign":
+        # Account UID can be synthesized to self; the native owner flag cannot.
+        server_owners[last_uid] = RecordOwner(owner=False, account_uid="signed-in-account")
+    elif ownership == "missing":
+        del server_owners[last_uid]
     sync_calls = {"count": 0}
     rpc_batch_sizes: list[int] = []
 
-    monkeypatch.setattr(
-        kc_api, "sync_down", lambda _p: sync_calls.__setitem__("count", sync_calls["count"] + 1)
-    )
+    def sync_down(active: Any) -> None:
+        assert active is fake_params
+        sync_calls["count"] += 1
+        active.record_owner_cache = dict(server_owners)
+
+    monkeypatch.setattr(kc_api, "sync_down", sync_down)
     monkeypatch.setattr(
         kc_vault.KeeperRecord, "load", staticmethod(lambda _p, uid: records_by_uid[uid])
     )
@@ -828,6 +874,14 @@ def test_speedup_write_markers_batch_chunks_updates_into_100_per_rpc(
         with_keeper_session_refresh=lambda fn: fn(),
         get_manifest_name=lambda: "m",
     )
+    if ownership != "owned":
+        with pytest.raises(CapabilityError, match="native ownership is unverified"):
+            handler.write_markers_batch(items, chunk_size=100)
+        assert sync_calls["count"] == 1
+        assert rpc_batch_sizes == []
+        assert all(not record.custom for record in records_by_uid.values())
+        return
+
     written = handler.write_markers_batch(items, chunk_size=100)
 
     assert len(written) == 250

@@ -12,8 +12,16 @@ from keeper_manifest.cli import main
 from keeper_manifest.cli.main import EXIT_CHANGES, EXIT_SCHEMA
 from keeper_manifest.core import load_declarative_manifest, load_manifest
 from keeper_manifest.core.errors import ManifestError
-from keeper_manifest.core.sharing_models import SHARING_FAMILY, SharingManifestV1
+from keeper_manifest.core.interfaces import LiveRecord
+from keeper_manifest.core.metadata import encode_marker
+from keeper_manifest.core.sharing_models import (
+    SHARING_FAMILY,
+    SharingManifestV1,
+    load_sharing_manifest,
+)
+from keeper_manifest.core.vault_sharing_plan import build_vault_sharing_plan
 from keeper_manifest.providers import MockProvider
+from tests.sharing_native_fixtures import install_mock_sharing_native_proof
 
 cli_main_module = importlib.import_module("keeper_manifest.cli.main")
 
@@ -38,6 +46,47 @@ def _copy_example(tmp_path: Path) -> Path:
     path = tmp_path / "sharing.yaml"
     path.write_text(EXAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
     return path
+
+
+def _prove_created_mock_sharing_folders(provider: MockProvider) -> None:
+    """The new mock vault started empty; only successful creates get proof."""
+    install_mock_sharing_native_proof(
+        provider,
+        (
+            row.keeper_uid
+            for row in provider.discover()
+            if row.resource_type in {"sharing_folder", "sharing_shared_folder"}
+        ),
+    )
+
+
+def test_mock_discovery_proof_only_for_created_folder_not_seeded_marker() -> None:
+    provider = MockProvider("sharing")
+    manifest = load_sharing_manifest(
+        {"schema": SHARING_FAMILY, "folders": [{"uid_ref": "owned", "path": "/Owned"}]}
+    )
+    plan = build_vault_sharing_plan(manifest, provider.discover(), manifest_name="sharing")
+    created = provider.apply_plan(plan)[0].keeper_uid
+    provider.seed(
+        [
+            LiveRecord(
+                keeper_uid="seeded",
+                title="/Foreign",
+                resource_type="sharing_folder",
+                payload={"uid_ref": "foreign", "path": "/Foreign"},
+                marker=encode_marker(
+                    uid_ref="foreign", manifest="sharing", resource_type="sharing_folder"
+                ),
+            )
+        ]
+    )
+
+    install_mock_sharing_native_proof(provider, [created])
+    rows = {row.keeper_uid: row for row in provider.discover()}
+    assert rows[created].payload["_native_owner_verified"] is True
+    assert rows["seeded"].payload["_native_owner_verified"] is False
+    assert "_native_owner_verified" not in provider._records[created].payload
+    assert "_native_owner_verified" not in provider._records["seeded"].payload
 
 
 def test_validate_sharing_example_mentions_family() -> None:
@@ -90,6 +139,7 @@ def test_apply_then_plan_sharing_mock_is_clean(
     apply_result = _run(["apply", str(path), "--provider", "mock", "--yes"])
     assert apply_result.exit_code == 0, apply_result.output
 
+    _prove_created_mock_sharing_folders(provider)
     plan_result = _run(["plan", str(path), "--provider", "mock", "--json"])
     assert plan_result.exit_code == 0, plan_result.output
     plan = json.loads(plan_result.output)
@@ -115,6 +165,7 @@ def test_clean_sharing_plan_allow_delete_stays_clean(
     apply_result = _run(["apply", str(path), "--provider", "mock", "--yes"])
     assert apply_result.exit_code == 0, apply_result.output
 
+    _prove_created_mock_sharing_folders(provider)
     plan_result = _run(["plan", str(path), "--provider", "mock", "--allow-delete", "--json"])
     assert plan_result.exit_code == 0, plan_result.output
     plan = json.loads(plan_result.output)
@@ -133,6 +184,7 @@ def test_empty_sharing_manifest_after_apply_skips_or_deletes(
 
     apply_result = _run(["apply", str(path), "--provider", "mock", "--yes"])
     assert apply_result.exit_code == 0, apply_result.output
+    _prove_created_mock_sharing_folders(provider)
     path.write_text(f"schema: {SHARING_FAMILY}\n", encoding="utf-8")
 
     skip_result = _run(["plan", str(path), "--provider", "mock", "--json"])

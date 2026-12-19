@@ -715,6 +715,9 @@ def test_apply_wraps_discover_failure_after_import(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """covers L619-L620 (post-import discover failure preserves partial outcomes)."""
+    from tests.test_commander_cli import _install_owned_pam_scaffold
+
+    _install_owned_pam_scaffold(monkeypatch)
     provider = _provider(
         monkeypatch,
         manifest_source={

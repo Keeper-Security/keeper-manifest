@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
@@ -25,6 +28,159 @@ from keeper_manifest.cli.main import main
 
 # ---------------------------------------------------------------------------
 # helpers
+
+
+@pytest.fixture
+def marker_write_context(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Exercise adoption writes with real SDK record types and mocked transport."""
+    from keepercommander import api, record_management, vault
+
+    from keeper_manifest.providers import commander_cli
+    from keeper_manifest.providers._commander_mixins.vault import _VaultMixin
+
+    target_uid = "BBBBBBBBBBBBBBBBBBBBBB"
+    record = vault.TypedRecord()
+    record.record_uid = target_uid
+    params = SimpleNamespace(
+        record_owner_cache={},
+        account_uid_bytes=b"authenticated-account",
+        meta_data_cache={target_uid: {"owner": True, "can_edit": True}},
+    )
+    provider = SimpleNamespace(
+        _get_keeper_params=lambda: params,
+        _with_keeper_session_refresh=lambda operation: operation(),
+    )
+    provider._write_marker = _VaultMixin._write_marker.__get__(provider)
+    monkeypatch.setattr(commander_cli, "CommanderCliProvider", lambda: provider)
+    sync = Mock()
+    update = Mock()
+    load = Mock(return_value=record)
+    monkeypatch.setattr(api, "sync_down", sync)
+    monkeypatch.setattr(record_management, "update_record", update)
+    monkeypatch.setattr(vault.KeeperRecord, "load", load)
+    return SimpleNamespace(
+        target_uid=target_uid,
+        record=record,
+        params=params,
+        provider=provider,
+        sync=sync,
+        update=update,
+        load=load,
+    )
+
+
+@pytest.mark.parametrize(
+    "owners",
+    [
+        None,
+        {},
+        {"BBBBBBBBBBBBBBBBBBBBBB": SimpleNamespace(owner=False, account_uid="same-account")},
+        {"BBBBBBBBBBBBBBBBBBBBBB": SimpleNamespace(owner=1)},
+        {"BBBBBBBBBBBBBBBBBBBBBB": {"owner": True}},
+        {"other-target": SimpleNamespace(owner=True)},
+    ],
+)
+def test_write_markers_refuses_without_native_target_ownership(
+    marker_write_context: SimpleNamespace, owners: Any
+) -> None:
+    from keeper_manifest.core.adoption.engine import _AdoptionRow, _write_markers
+
+    ctx = marker_write_context
+    ctx.params.record_owner_cache = owners
+    row = _AdoptionRow("source", ctx.target_uid, "Signed migration target", "login", False)
+
+    outcomes = _write_markers([row], "migration", Console(file=io.StringIO()), False)
+
+    assert outcomes[0]["status"] == "error"
+    assert outcomes[0]["reason"] == "CapabilityError"
+    ctx.update.assert_not_called()
+    assert ctx.record.custom == []
+
+
+def test_write_markers_checks_refreshed_native_ownership(
+    marker_write_context: SimpleNamespace,
+) -> None:
+    from keeper_manifest.core.adoption.engine import _AdoptionRow, _write_markers
+
+    ctx = marker_write_context
+    ctx.params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=True)}
+    ctx.sync.side_effect = lambda params: params.record_owner_cache.clear()
+    row = _AdoptionRow("source", ctx.target_uid, "Transferred target", "login", False)
+
+    outcomes = _write_markers([row], "migration", Console(file=io.StringIO()), False)
+
+    assert outcomes[0]["status"] == "error"
+    ctx.update.assert_not_called()
+
+
+@pytest.mark.parametrize("existing_marker", [False, True])
+def test_write_markers_writes_owned_target_after_native_sync(
+    marker_write_context: SimpleNamespace, existing_marker: bool
+) -> None:
+    from keepercommander import vault
+
+    from keeper_manifest.core.adoption.engine import _AdoptionRow, _write_markers
+    from keeper_manifest.core.metadata import MARKER_FIELD_LABEL
+
+    ctx = marker_write_context
+    if existing_marker:
+        ctx.record.custom.append(vault.TypedField.new_field("text", "old", MARKER_FIELD_LABEL))
+
+    def sync(params: Any) -> None:
+        params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=True)}
+
+    ctx.sync.side_effect = sync
+    row = _AdoptionRow("source", ctx.target_uid, "Owned target", "login", False)
+
+    outcomes = _write_markers([row], "migration", Console(file=io.StringIO()), False)
+
+    assert outcomes[0]["status"] == "adopted"
+    ctx.update.assert_called_once_with(ctx.params, ctx.record)
+    assert len(ctx.record.custom) == 1
+    marker = json.loads(ctx.record.custom[0].value[0])
+    assert marker["uid_ref"] == "adopt.login.source"
+    assert marker["manifest"] == "migration"
+
+
+def test_write_markers_rechecks_native_ownership_after_session_retry(
+    marker_write_context: SimpleNamespace,
+) -> None:
+    from keeper_manifest.core.adoption.engine import _AdoptionRow, _write_markers
+
+    ctx = marker_write_context
+    ctx.params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=True)}
+    ctx.update.side_effect = [RuntimeError("session expired"), None]
+
+    def retry(operation: Any) -> Any:
+        try:
+            return operation()
+        except Exception:
+            ctx.params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=False)}
+            return operation()
+
+    ctx.provider._with_keeper_session_refresh = retry
+    row = _AdoptionRow("source", ctx.target_uid, "Transferred target", "login", False)
+
+    outcomes = _write_markers([row], "migration", Console(file=io.StringIO()), False)
+
+    assert outcomes[0]["status"] == "error"
+    ctx.update.assert_called_once()
+
+
+def test_write_markers_refuses_loaded_record_uid_mismatch(
+    marker_write_context: SimpleNamespace,
+) -> None:
+    from keeper_manifest.core.adoption.engine import _AdoptionRow, _write_markers
+
+    ctx = marker_write_context
+    ctx.params.record_owner_cache = {ctx.target_uid: SimpleNamespace(owner=True)}
+    ctx.record.record_uid = "different-target"
+    row = _AdoptionRow("source", ctx.target_uid, "Owned target", "login", False)
+
+    outcomes = _write_markers([row], "migration", Console(file=io.StringIO()), False)
+
+    assert outcomes[0]["status"] == "error"
+    ctx.update.assert_not_called()
 
 
 def _make_run_dir(

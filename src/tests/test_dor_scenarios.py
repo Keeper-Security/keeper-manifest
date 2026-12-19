@@ -130,7 +130,17 @@ def test_duplicate_title_guard_skips_when_all_distinct_uid_ref_markers() -> None
 def test_ksm_rotation_mid_apply_does_not_invalidate_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.providers._commander_handlers import pam_core
+
     provider = _commander_provider(monkeypatch, "dor-rotation")
+    # An empty native tree permits import preflight without any reused folders.
+    params = SimpleNamespace(folder_cache={})
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(
+        pam_core, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
     plan = Plan(
         manifest_name="dor-rotation",
         changes=[

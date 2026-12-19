@@ -211,21 +211,38 @@ def test_cli_load_plan_typed_manifest_resolves_state_registry_refs(tmp_path: Pat
 def test_ksm_app_create_rolls_back_orphan_app_when_write_marker_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import json
+
+    from keepercommander.params import RecordOwner
+
     removed_apps: list[tuple[str, bool, bool]] = []
-    valid_uid = "OrphanAppUid0123456789"  # 22 chars
+    valid_uid = "AAAAAAAAAAAAAAAAAAAAAA"
+    params = SimpleNamespace(record_cache={}, record_owner_cache={})
 
     class FakeKsmCommand:
         @staticmethod
-        def add_new_v5_app(_params: Any, _name: str) -> dict[str, str]:
+        def add_new_v5_app(p: Any, name: str, *, format_type: str) -> dict[str, str]:
+            assert format_type == "json"
+            p.record_cache[valid_uid] = {
+                "record_uid": valid_uid,
+                "version": 5,
+                "data_unencrypted": json.dumps({"type": "app", "title": name}).encode(),
+            }
+            p.record_owner_cache[valid_uid] = RecordOwner(True, b"current-account")
             return {"app_uid": valid_uid}
+
+        @staticmethod
+        def get_app_record(p: Any, uid: str) -> Any:
+            return p.record_cache.get(uid)
 
         @staticmethod
         def remove_v5_app(_params: Any, app_uid: str, purge: bool, force: bool) -> None:
             removed_apps.append((app_uid, purge, force))
 
     monkeypatch.setattr(ksm, "_ksm_command", lambda: FakeKsmCommand)
-    monkeypatch.setattr(ksm, "_commander_api_or_none", lambda: None)
-    monkeypatch.setattr(ksm, "keeper_api_module", lambda: SimpleNamespace())
+    api = SimpleNamespace(sync_down=lambda _params: None)
+    monkeypatch.setattr(ksm, "_commander_api_or_none", lambda: api)
+    monkeypatch.setattr(ksm, "keeper_api_module", lambda: api)
 
     def _failing_write_marker(_uid: str, _marker: Any) -> bool:
         raise CapabilityError(
@@ -235,7 +252,7 @@ def test_ksm_app_create_rolls_back_orphan_app_when_write_marker_raises(
 
     handler = ksm.KsmHandler(
         run_cmd=lambda _argv: "[]",
-        get_keeper_params=lambda: SimpleNamespace(),
+        get_keeper_params=lambda: params,
         with_keeper_session_refresh=lambda fn: fn(),
         with_mc_context=lambda _mc, fn: fn(SimpleNamespace()),
         vault_record_ref_for_uid=lambda uid: uid,

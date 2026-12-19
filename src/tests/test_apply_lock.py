@@ -563,7 +563,8 @@ def test_p3a_public_spec_route_persists_before_native_write_and_checks_fresh_con
     tmp_path, monkeypatch, drift
 ):
     from keepercommander import api as native_api
-    from keepercommander.params import KeeperParams
+    from keepercommander.params import KeeperParams, RecordOwner
+    from keepercommander.subfolder import UserFolderNode
 
     from keeper_manifest import api
     from keeper_manifest.providers import keeper_manifest_spec_provider as spec
@@ -576,6 +577,10 @@ def test_p3a_public_spec_route_persists_before_native_write_and_checks_fresh_con
     params.user = "synthetic-spec-operator"
     params.account_uid = "synthetic-spec-account"
     params.session_token = "synthetic-spec-session"
+    folder = UserFolderNode()
+    folder.uid = "FOLDER"
+    folder.name = "Spec storage"
+    params.folder_cache[folder.uid] = folder
     params.subfolder_record_cache = {"FOLDER": []}
     uid = "SYNTHETIC_SPEC_UID"
     effects, readbacks = [], []
@@ -603,6 +608,9 @@ def test_p3a_public_spec_route_persists_before_native_write_and_checks_fresh_con
         assert active is params
         if effects:
             assert json.loads(journal_path.read_bytes())["events"][-1]["phase"] == "returned"
+            # Simulate authoritative server ownership metadata arriving at sync,
+            # independently of the editable marker written by RecordAdd.
+            active.record_owner_cache[uid] = RecordOwner(True, params.account_uid)
             readbacks.append(uid)
 
     monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: params)

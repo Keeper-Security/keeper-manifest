@@ -260,6 +260,11 @@ def _run_remaining_family_case(family: str, state: str) -> list[Change]:
                     "record_type": "generalNote",
                     "manifest_yaml": "schema: keeper-vault.v1\nrecords: []\n",
                     "keeper_uid": "SPEC_KEEP",
+                    "marker": encode_marker(
+                        uid_ref="spec_keep",
+                        manifest=mname,
+                        resource_type="keeper_manifest_spec",
+                    ),
                 },
                 orph,
             ]
@@ -269,6 +274,9 @@ def _run_remaining_family_case(family: str, state: str) -> list[Change]:
         )
 
     if family == "keeper-vault-sharing.v1":
+        from keeper_manifest.providers._commander_handlers.sharing import SharingHandler
+        from tests.sharing_native_fixtures import add_owned_folder, native_params
+
         mname = "target-sharing"
         mf_sh = load_sharing_manifest(
             yaml.safe_load(
@@ -295,6 +303,17 @@ def _run_remaining_family_case(family: str, state: str) -> list[Change]:
             },
             orph_sh,
         ]
+        # Simulate native personal ancestry, independently of each marker.
+        # No classic shared-folder ownership is inferred by this fixture.
+        params = native_params()
+        for row in live_f:
+            uid = str(row["folder_uid"])
+            add_owned_folder(params, uid, row["path"])
+            row["payload"] = {
+                "_native_owner_verified": SharingHandler._sharing_native_folder_owned(
+                    params, uid, "sharing_folder", {}
+                )
+            }
         return compute_sharing_diff(mf_sh, live_f, manifest_name=mname, allow_delete=True)
 
     if family == "keeper-enterprise.v1":
@@ -443,6 +462,7 @@ def _run_tail_family_case(family: str, state: str) -> list[Change]:
             yaml.safe_load(
                 "schema: keeper-siem.v1\nname: target-siem\nsinks:\n"
                 "  - uid_ref: sink_keep\n    name: Keep Sink\n"
+                "    native_alert_id: 41\n"
                 "    type: webhook\n    endpoint: https://siem.example.com/events\n"
             )
         )
@@ -452,7 +472,7 @@ def _run_tail_family_case(family: str, state: str) -> list[Change]:
             "name": "Orphan Sink",
             "type": "webhook",
             "endpoint": "https://old-siem.example.com/events",
-            "keeper_uid": "SINK_ORPH_1",
+            "keeper_uid": "42",
         }
         if mk is not None:
             orph_siem["marker"] = mk
@@ -460,6 +480,7 @@ def _run_tail_family_case(family: str, state: str) -> list[Change]:
             "sinks": [
                 {
                     "uid_ref": "sink_keep",
+                    "keeper_uid": "41",
                     "name": "Keep Sink",
                     "type": "webhook",
                     "endpoint": "https://siem.example.com/events",
@@ -654,6 +675,14 @@ def test_wi1_non_owned_orphan_never_deletes(family: str, subkind: str, state: st
 def test_wi1_matching_marker_orphan_deletes(family: str, subkind: str) -> None:
     changes = _run_family_case(family, subkind, "matching")
     deletes = [c for c in changes if c.kind is ChangeKind.DELETE]
+    if family == "keeper-siem.v1":
+        # A snapshot marker cannot stand in for a native durable owner marker.
+        assert deletes == []
+        assert any(
+            c.kind is ChangeKind.SKIP and "no durable ownership marker" in (c.reason or "")
+            for c in changes
+        )
+        return
     assert len(deletes) == 1, (
         f"{family}/{subkind} expected 1 DELETE on matching marker, got {changes}"
     )
@@ -795,7 +824,7 @@ def test_wi1_ksm_mock_and_commander_discovery_propagate_markers(
     assert discovered["clients"][0]["marker"]["manifest"] == "m1"
 
 
-def test_wi1_cli_manifest_spec_state_from_matching_deletes_and_foreign_skips(
+def test_wi1_cli_manifest_spec_matching_deletes_and_foreign_desired_ref_is_refused(
     tmp_path: Path,
 ) -> None:
     target_yaml = (
@@ -857,9 +886,12 @@ def test_wi1_cli_manifest_spec_state_from_matching_deletes_and_foreign_skips(
             "--json",
         ],
     )
-    assert res_foreign.exit_code == 0, res_foreign.output
-    doc_foreign = json.loads(res_foreign.stdout)
-    assert doc_foreign["summary"]["delete"] == 0
+    # The seed's retained desired ref is also foreign-owned. This must refuse
+    # the plan, not adopt/update it while merely skipping the orphan.
+    assert res_foreign.exit_code != 0
+    assert isinstance(res_foreign.exception, OwnershipError)
+    assert res_foreign.exception.uid_ref == "spec_keep"
+    assert "ownership marker" in res_foreign.exception.reason
 
 
 def test_wi1_unsupported_marker_version_raises_ownership_error() -> None:

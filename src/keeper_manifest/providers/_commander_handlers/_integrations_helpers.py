@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import importlib
+import io
 import json
+import logging
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -60,9 +63,31 @@ def _payload_for(change: Change) -> dict[str, Any]:
 
 
 def _alert_name(change: Change, payload: Mapping[str, Any]) -> str:
+    # SDK alertUid is an independent event-correlation ID, not a command target.
+    uid_keys = ("keeper_uid", "id", "alert_id")
+    target_uid = _consistent_uid(
+        {
+            "planned_uid": change.keeper_uid,
+            "before_uid": _consistent_uid(change.before or {}, *uid_keys),
+            "after_uid": _consistent_uid(change.after or {}, *uid_keys),
+        },
+        "planned_uid",
+        "before_uid",
+        "after_uid",
+    )
+    if (
+        change.kind is ChangeKind.UPDATE
+        and "name" in (change.after or {})
+        and (change.before or {}).get("name") != change.after["name"]
+        and (change.before or {}).get("name")
+        and target_uid is None
+    ):
+        raise CapabilityError(
+            reason="audit alert rename requires a physical UID", uid_ref=change.uid_ref
+        )
     if change.kind is not ChangeKind.CREATE:
         return str(
-            change.keeper_uid
+            target_uid
             or (change.before or {}).get("name")
             or change.title
             or payload.get("name")
@@ -95,15 +120,22 @@ def _add_scim_options(kwargs: dict[str, Any], payload: Mapping[str, Any]) -> Non
 
 
 def _scim_target(change: Change) -> str:
-    for value in (
-        change.keeper_uid,
-        (change.before or {}).get("keeper_uid"),
-        (change.before or {}).get("scim_id"),
-        (change.after or {}).get("scim_id"),
-        change.uid_ref,
-    ):
-        if value not in (None, ""):
-            return str(value)
+    target = _consistent_uid(
+        {
+            "planned_uid": change.keeper_uid,
+            "before_uid": (change.before or {}).get("keeper_uid"),
+            "before_id": (change.before or {}).get("scim_id"),
+            "after_uid": (change.after or {}).get("keeper_uid"),
+            "after_id": (change.after or {}).get("scim_id"),
+        },
+        "planned_uid",
+        "before_uid",
+        "before_id",
+        "after_uid",
+        "after_id",
+    )
+    if target is not None:
+        return target
     raise CapabilityError.from_command(
         family="integrations-identity.v1",
         command="ScimDeleteCommand",
@@ -375,12 +407,11 @@ def _normalise_events_alert_row(
     desired: Mapping[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
     name = str(row.get("name") or "")
-    desired_row = _find_desired_by_name(desired.get("event_routes") or [], name)
-    if desired_row is None:
-        desired_row = _find_desired_by_name(desired.get("audit_alerts") or [], name)
-    out: dict[str, Any] = {
-        "uid_ref": str((desired_row or {}).get("uid_ref") or name or row.get("id") or "")
-    }
+    desired_row = _find_desired_by_name(
+        [*(desired.get("event_routes") or []), *(desired.get("audit_alerts") or [])], name
+    )
+    out = _live_identity(row, desired_row)
+    out.setdefault("uid_ref", str(name or row.get("id") or ""))
     if isinstance(row.get("recipients"), list):
         out["notify_emails"] = sorted(
             str(recipient["email"])
@@ -400,7 +431,7 @@ def _normalise_events_alert_row(
                 "ignore" if webhooks[0]["webhook"].get("allowUnverifiedCertificate") else "enforce"
             )
     out["name"] = name or str(out.get("name") or out.get("uid_ref") or "")
-    keeper_uid = _first_present(row, "keeper_uid", "id", "alert_id", "alertUid", "alert_uid")
+    keeper_uid = _consistent_uid(row, "keeper_uid", "id", "alert_id")
     if keeper_uid is not None:
         out["id"] = str(keeper_uid)
         out["keeper_uid"] = str(keeper_uid)
@@ -425,8 +456,8 @@ def _normalise_scim_row(
     node_id = _string_or_none(row.get("node_id"))
     prefix = _string_or_none(row.get("prefix"))
     desired_row = _find_desired_scim(desired, node_id=node_id, prefix=prefix)
-    out = dict(desired_row or {})
-    scim_id = _string_or_none(_first_present(row, "scim_id", "keeper_uid"))
+    out = _live_identity(row, desired_row)
+    scim_id = _consistent_uid(row, "scim_id", "keeper_uid")
     if scim_id is not None:
         out["scim_id"] = scim_id
         out["keeper_uid"] = scim_id
@@ -437,6 +468,8 @@ def _normalise_scim_row(
         out["node_name"] = node_name
     if prefix is not None:
         out["prefix"] = prefix
+    if row.get("unique_groups") is not None:
+        out["unique_groups"] = _boolish(row["unique_groups"])
     if row.get("status") not in (None, ""):
         out["status"] = row["status"]
     if row.get("last_synced") is not None:
@@ -451,9 +484,9 @@ def _normalise_api_key_row(
     desired: list[dict[str, Any]],
 ) -> dict[str, Any]:
     name = str(row.get("name") or "")
-    out = dict(_find_desired_by_name(desired, name) or {})
+    out = _live_identity(row, _find_desired_by_name(desired, name))
     out["name"] = name or str(out.get("name") or out.get("uid_ref") or "")
-    token_id = _first_present(
+    token_id = _consistent_uid(
         row,
         "token_id",
         "keeper_uid",
@@ -479,12 +512,20 @@ def _index_rows(
     key_fields: Sequence[str],
 ) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
+    names: set[str] = set()
     for row in rows:
         if not isinstance(row, Mapping):
             continue
         key = _first_present(row, *key_fields)
         if key in (None, ""):
             continue
+        if str(key) in out:
+            raise CapabilityError(reason=f"duplicate integration discovery key: {key}")
+        name = str(row.get("name") or "").casefold()
+        if name:
+            if name in names:
+                raise CapabilityError(reason=f"ambiguous integration discovery name: {name}")
+            names.add(name)
         out[str(key)] = dict(row)
     return out
 
@@ -493,10 +534,10 @@ def _find_desired_by_name(rows: Sequence[Mapping[str, Any]], name: str) -> dict[
     needle = name.casefold()
     if not needle:
         return None
-    for row in rows:
-        if str(row.get("name") or "").casefold() == needle:
-            return dict(row)
-    return None
+    matches = [row for row in rows if str(row.get("name") or "").casefold() == needle]
+    if len(matches) > 1:
+        raise CapabilityError(reason=f"ambiguous integration name: {name}")
+    return dict(matches[0]) if matches else None
 
 
 def _find_desired_scim(
@@ -505,13 +546,39 @@ def _find_desired_scim(
     node_id: str | None,
     prefix: str | None,
 ) -> dict[str, Any] | None:
-    for row in rows:
-        if node_id is not None and str(row.get("node_id") or "") == node_id:
-            return dict(row)
-    for row in rows:
-        if prefix is not None and str(row.get("prefix") or "") == prefix:
-            return dict(row)
-    return None
+    matches = [
+        row for row in rows if node_id is not None and str(row.get("node_id") or "") == node_id
+    ]
+    if not matches:
+        matches = [
+            row
+            for row in rows
+            if prefix is not None
+            and str(row.get("prefix") or "") == prefix
+            and (node_id is None or row.get("node_id") in (None, ""))
+        ]
+    if len(matches) > 1:
+        raise CapabilityError(reason="ambiguous SCIM node/prefix identity")
+    return dict(matches[0]) if matches else None
+
+
+def _consistent_uid(row: Mapping[str, Any], *keys: str) -> str | None:
+    values = {str(row[key]) for key in keys if row.get(key) not in (None, "")}
+    if len(values) > 1:
+        raise CapabilityError(reason="integration UID mismatch")
+    return next(iter(values), None)
+
+
+def _live_identity(row: Mapping[str, Any], desired: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Correlate a logical reference, never copy desired settings or ownership."""
+    desired_ref = (desired or {}).get("uid_ref")
+    live_ref = row.get("uid_ref")
+    if live_ref and desired_ref and live_ref != desired_ref:
+        raise CapabilityError(reason="integration UID mismatch")
+    out = {key: row[key] for key in ("marker", "custom", "custom_fields") if key in row}
+    if live_ref or desired_ref:
+        out["uid_ref"] = live_ref or desired_ref
+    return out
 
 
 def _event_types_from_readback(value: Any) -> list[str]:
@@ -611,6 +678,22 @@ def _noop(change: Change, *, dry_run: bool, reason: str) -> ApplyOutcome:
     return noop_outcome(change, {"dry_run": dry_run, "reason": reason})
 
 
+@contextmanager
+def _quiet_sdk_output() -> Iterator[None]:
+    """SDK diagnostics may contain generated credentials, including root logs."""
+    root = logging.getLogger()
+    handlers = root.handlers[:]
+    with io.StringIO() as output, io.StringIO() as errors:
+        capture = logging.StreamHandler(output)
+        root.handlers = [capture]
+        try:
+            with redirect_stdout(output), redirect_stderr(errors):
+                yield
+        finally:
+            root.handlers = handlers
+            capture.close()
+
+
 def _run_command(
     provider: Any,
     *,
@@ -620,37 +703,53 @@ def _run_command(
     change: Change,
     failure_label: str,
     next_action: str,
+    before_execute: Callable[[Any], None] | None = None,
 ) -> Any:
     """Module-level wrapper - kept for test imports (original public surface)."""
     try:
         module = importlib.import_module(module_name)
         command_cls = getattr(module, command_name)
-    except (ImportError, AttributeError) as exc:
+    except (ImportError, AttributeError):
         raise CapabilityError.from_command(
             command=command_name,
             reason=f"{failure_label} requires Commander {module_name}.{command_name}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
             next_action=next_action,
-        ) from exc
+        ) from None
 
     _ensure_keepercommander_version_for_apply()
+    started = False
 
     def _run() -> Any:
-        return command_cls().execute(provider._get_keeper_params(), **kwargs)
+        nonlocal started
+        params = provider._get_keeper_params()
+        if (
+            started
+            and change.kind is ChangeKind.CREATE
+            and module_name == "keepercommander.commands.audit_alerts"
+        ):
+            # A new alert has no durable ownership marker. An uncertain CREATE
+            # or recipient write cannot be replayed in a refreshed session.
+            raise CapabilityError(
+                reason="new audit alert write cannot be replayed; inspect and re-plan"
+            )
+        if before_execute is not None:
+            before_execute(params)
+        started = True
+        return command_cls().execute(params, **kwargs)
 
     try:
-        return provider._with_keeper_session_refresh(_run)
-    except CapabilityError:
-        raise
-    except Exception as exc:
+        with _quiet_sdk_output():
+            return provider._with_keeper_session_refresh(_run)
+    except (Exception, SystemExit) as exc:
         raise CapabilityError.from_command(
             command=command_name,
-            reason=f"{failure_label} failed: {type(exc).__name__}: {exc}",
+            reason=f"{failure_label} failed: {type(exc).__name__}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
-            next_action="verify Commander enterprise admin permissions, then retry",
-        ) from exc
+            next_action="inspect the native target and re-plan before retrying; verify admin permissions",
+        ) from None
 
 
 def _discover_command_rows(
@@ -669,24 +768,23 @@ def _discover_command_rows(
     try:
         module = importlib.import_module(module_name)
         command_cls = getattr(module, command_name)
-    except (ImportError, AttributeError) as exc:
+    except (ImportError, AttributeError):
         raise CapabilityError.from_command(
             command=command_name,
-            reason=f"Commander discovery command {module_name}.{command_name} is unavailable: {exc}",
+            reason=f"Commander discovery command {module_name}.{command_name} is unavailable",
             next_action="upgrade keepercommander or use a provider with discovery support",
-        ) from exc
+        ) from None
 
     def _run() -> Any:
         return command_cls().execute(provider._get_keeper_params(), **kwargs)
 
     try:
-        result = provider._with_keeper_session_refresh(_run)
-    except CapabilityError:
-        raise
-    except Exception as exc:
+        with _quiet_sdk_output():
+            result = provider._with_keeper_session_refresh(_run)
+    except (Exception, SystemExit) as exc:
         raise CapabilityError.from_command(
             command=command_name,
-            reason=f"Commander discovery command {module_name}.{command_name} failed: {type(exc).__name__}: {exc}",
+            reason=f"Commander discovery command {module_name}.{command_name} failed: {type(exc).__name__}",
             next_action="verify Commander login, permissions, and command support",
-        ) from exc
+        ) from None
     return _normalise_command_rows(result, headers=headers)

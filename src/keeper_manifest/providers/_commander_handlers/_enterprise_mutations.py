@@ -21,6 +21,7 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _resolve_node_ref_to_display_name,
     _row_field,
     _strip_node_ref,
+    _verify_enterprise_team_target,
 )
 
 
@@ -208,35 +209,24 @@ class EnterpriseMutationMixin:
         declared = [field for field in ("user_uid_refs", "role_uid_refs") if field in payload]
         if not declared or ctx.dry_run:
             return
+        target_team_uid = str(
+            change.keeper_uid or ctx.created_team_uids.get(str(change.uid_ref or ""), "") or ""
+        ).strip()
+        if not target_team_uid:
+            raise CapabilityError(
+                reason="team membership requires a planned or freshly created native UID",
+                uid_ref=change.uid_ref,
+            )
         params = ctx.active_params()
         keeper_api_module().query_enterprise(params)
         enterprise = getattr(params, "enterprise", None)
         if not isinstance(enterprise, dict):
             raise CapabilityError(
-                reason="team membership requires native enterprise readback", uid_ref=change.uid_ref
-            )
-        target_team_uid = str(
-            change.keeper_uid or ctx.created_team_uids.get(str(change.uid_ref or ""), "") or ""
-        ).strip()
-        if target_team_uid:
-            teams = [
-                row
-                for row in enterprise.get("teams", [])
-                if str(row.get("team_uid")) == target_team_uid
-            ]
-        else:
-            target_name = str(payload.get("name") or change.title or "").strip()
-            teams = [
-                row
-                for row in enterprise.get("teams", [])
-                if str(row.get("name") or "").strip().casefold() == target_name.casefold()
-            ]
-        if len(teams) != 1:
-            raise CapabilityError(
-                reason="team membership target identity is ambiguous or unavailable",
+                reason="team membership requires native enterprise readback",
                 uid_ref=change.uid_ref,
             )
-        team_uid = str(teams[0]["team_uid"])
+        _verify_enterprise_team_target(enterprise, target_team_uid, uid_ref=change.uid_ref)
+        team_uid = target_team_uid
         kwargs: dict[str, Any] = {"team": [team_uid], "force": True}
         expected: dict[str, set[str]] = {}
         for field, collection, id_field, joins, join_id, option in (
@@ -301,6 +291,41 @@ class EnterpriseMutationMixin:
                 str(row[join_id]) for row in join_rows if str(row.get("team_uid")) == team_uid
             }
             expected[joins] = desired_ids
+            if desired_ids != current_ids:
+                member_rows = enterprise.get(collection)
+                if not isinstance(member_rows, list) or any(
+                    not isinstance(row, Mapping)
+                    or (
+                        collection == "roles"
+                        and row.get("data") is not None
+                        and not isinstance(row.get("data"), Mapping)
+                    )
+                    for row in member_rows
+                ):
+                    raise CapabilityError(
+                        reason=f"native {collection} identity readback is unavailable",
+                        uid_ref=change.uid_ref,
+                    )
+                for identifier in desired_ids | current_ids:
+                    exact = [
+                        row for row in member_rows if str(row.get(id_field) or "") == identifier
+                    ]
+                    aliases = [
+                        row
+                        for row in member_rows
+                        if str(row.get(id_field) or "") != identifier
+                        and str(
+                            row.get("username")
+                            if collection == "users"
+                            else (row.get("data") or {}).get("displayname") or row.get("name")
+                        ).casefold()
+                        == identifier.casefold()
+                    ]
+                    if len(exact) != 1 or aliases:
+                        raise CapabilityError(
+                            reason=f"native {collection} member ID is missing or ambiguous",
+                            uid_ref=change.uid_ref,
+                        )
             if desired_ids - current_ids:
                 kwargs[f"add_{option}"] = sorted(desired_ids - current_ids)
             if current_ids - desired_ids:
@@ -310,7 +335,9 @@ class EnterpriseMutationMixin:
         if len(kwargs) == 2:
             return
         command = enterprise_team_command_class()()
-        self._with_keeper_session_refresh(lambda: command.execute(params, **kwargs))
+        # The apply loop wraps reconciliation in one session-refresh attempt.
+        # Do not nest a second retry after target verification on this params.
+        command.execute(params, **kwargs)
         keeper_api_module().query_enterprise(params)
         for joins, desired_ids in expected.items():
             id_field = "enterprise_user_id" if joins == "team_users" else "role_id"

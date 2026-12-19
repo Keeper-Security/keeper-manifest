@@ -8,6 +8,7 @@ import types
 from typing import Any
 
 import pytest
+from keepercommander.params import RecordOwner
 
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
@@ -18,6 +19,14 @@ from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.providers import KsmMockProvider, commander_cli
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from tests._fakes.commander import FakeKeeperParams, FakeKsmCommand
+
+APP = "AAAAAAAAAAAAAAAAAAAAAA"
+
+
+def _owned_params(title: str = "API Service") -> FakeKeeperParams:
+    params = FakeKeeperParams()
+    params.add_app(uid=APP, title=title)
+    return params
 
 
 class _ExtrasKsmCommand(FakeKsmCommand):
@@ -72,14 +81,25 @@ class _ExtrasKsmCommand(FakeKsmCommand):
         )
 
 
-def _install_fake_ksm_module(monkeypatch, command: type[Any] = _ExtrasKsmCommand) -> None:
+def _install_fake_ksm_module(
+    monkeypatch,
+    command: type[Any] = _ExtrasKsmCommand,
+    *,
+    owned_app_uids: tuple[str, ...] = (),
+) -> None:
     keepercommander_module = types.ModuleType("keepercommander")
     api_module = types.ModuleType("keepercommander.api")
     commands_module = types.ModuleType("keepercommander.commands")
     ksm_module = types.ModuleType("keepercommander.commands.ksm")
     setattr(keepercommander_module, "__path__", [])
     setattr(commands_module, "__path__", [])
-    api_module.sync_down = lambda params: setattr(params, "sync_calls", params.sync_calls + 1)
+
+    def sync_down(params):
+        params.sync_calls += 1
+        # Explicit independent native-owner fixture, never inferred from markers.
+        params.record_owner_cache = {uid: RecordOwner(True, b"self") for uid in owned_app_uids}
+
+    api_module.sync_down = sync_down
     setattr(keepercommander_module, "api", api_module)
     setattr(keepercommander_module, "commands", commands_module)
     setattr(commands_module, "ksm", ksm_module)
@@ -194,9 +214,8 @@ def test_ksm_mock_provider_deletes_client_when_allowed() -> None:
 
 
 def test_apply_ksm_client_create_calls_add_client_without_exposing_token(monkeypatch) -> None:
-    params = FakeKeeperParams()
-    params.add_app(uid="APP_UID", title="API Service")
-    _install_fake_ksm_module(monkeypatch)
+    params = _owned_params()
+    _install_fake_ksm_module(monkeypatch, owned_app_uids=(APP,))
     provider = _provider(params)
     change = Change(
         kind=ChangeKind.CREATE,
@@ -204,7 +223,7 @@ def test_apply_ksm_client_create_calls_add_client_without_exposing_token(monkeyp
         resource_type="ksm_client",
         title="bootstrap",
         after={
-            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA",
             "name": "bootstrap",
             "count": 2,
             "unlock_ip": True,
@@ -219,7 +238,7 @@ def test_apply_ksm_client_create_calls_add_client_without_exposing_token(monkeyp
     assert outcomes[0].action == "create"
     assert _ExtrasKsmCommand.add_client_calls == [
         {
-            "app_name_or_uid": "APP_UID",
+            "app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA",
             "count": 2,
             "unlock_ip": True,
             "first_access_expire_on": 30,
@@ -243,7 +262,7 @@ def test_apply_ksm_client_create_dry_run_does_not_call_commander(monkeypatch) ->
         uid_ref="client.bootstrap",
         resource_type="ksm_client",
         title="bootstrap",
-        after={"app_uid_ref": "keeper-ksm:apps:APP_UID", "name": "bootstrap"},
+        after={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA", "name": "bootstrap"},
     )
 
     outcomes = _apply(provider, change, dry_run=True)
@@ -271,17 +290,17 @@ def test_apply_ksm_client_create_requires_app_ref(monkeypatch) -> None:
 
 
 def test_apply_ksm_client_delete_calls_remove_client(monkeypatch) -> None:
-    params = FakeKeeperParams()
-    _install_fake_ksm_module(monkeypatch)
+    params = _owned_params()
+    _install_fake_ksm_module(monkeypatch, owned_app_uids=(APP,))
     provider = _provider(params)
     change = Change(
         kind=ChangeKind.DELETE,
         uid_ref="client.bootstrap",
         resource_type="ksm_client",
         title="bootstrap",
-        keeper_uid="APP_UID|CLIENT_ID",
+        keeper_uid="AAAAAAAAAAAAAAAAAAAAAA|CLIENT_ID",
         before={
-            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA",
             "client_id": "CLIENT_ID",
         },
     )
@@ -291,7 +310,7 @@ def test_apply_ksm_client_delete_calls_remove_client(monkeypatch) -> None:
     assert outcomes[0].action == "delete"
     assert _ExtrasKsmCommand.remove_client_calls == [
         {
-            "app_name_or_uid": "APP_UID",
+            "app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA",
             "client_names_and_hashes": ["CLIENT_ID"],
             "force": True,
         }
@@ -299,20 +318,20 @@ def test_apply_ksm_client_delete_calls_remove_client(monkeypatch) -> None:
 
 
 def test_apply_ksm_client_delete_all_uses_remove_all_clients(monkeypatch) -> None:
-    _install_fake_ksm_module(monkeypatch)
-    provider = _provider(FakeKeeperParams())
+    _install_fake_ksm_module(monkeypatch, owned_app_uids=(APP,))
+    provider = _provider(_owned_params())
     change = Change(
         kind=ChangeKind.DELETE,
         uid_ref="client.all",
         resource_type="ksm_client",
         title="all clients",
-        before={"app_uid_ref": "keeper-ksm:apps:APP_UID", "client_id": "all"},
+        before={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA", "client_id": "all"},
     )
 
     _apply(provider, change)
 
     assert _ExtrasKsmCommand.remove_all_client_calls == [
-        {"app_name_or_uid": "APP_UID", "force": True}
+        {"app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA", "force": True}
     ]
     assert _ExtrasKsmCommand.remove_client_calls == []
 
@@ -325,7 +344,7 @@ def test_apply_ksm_client_delete_requires_identifier(monkeypatch) -> None:
         uid_ref="client.missing",
         resource_type="ksm_client",
         title="missing",
-        before={"app_uid_ref": "keeper-ksm:apps:APP_UID"},
+        before={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA"},
     )
 
     with pytest.raises(CapabilityError) as excinfo:
@@ -335,16 +354,16 @@ def test_apply_ksm_client_delete_requires_identifier(monkeypatch) -> None:
 
 
 def test_apply_ksm_record_share_delete_calls_remove_share(monkeypatch) -> None:
-    _install_fake_ksm_module(monkeypatch)
-    provider = _provider(FakeKeeperParams())
+    _install_fake_ksm_module(monkeypatch, owned_app_uids=(APP,))
+    provider = _provider(_owned_params())
     change = Change(
         kind=ChangeKind.DELETE,
         uid_ref="share:keeper-ksm:apps:app.api:keeper-vault:records:rec.db",
         resource_type="ksm_record_share",
         title="app -> rec",
-        keeper_uid="APP_UID|REC_UID",
+        keeper_uid="AAAAAAAAAAAAAAAAAAAAAA|REC_UID",
         before={
-            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA",
             "record_uid_ref": "keeper-vault:records:REC_UID",
         },
     )
@@ -353,7 +372,7 @@ def test_apply_ksm_record_share_delete_calls_remove_share(monkeypatch) -> None:
 
     assert outcomes[0].action == "delete"
     assert _ExtrasKsmCommand.remove_share_calls == [
-        {"app_name_or_uid": "APP_UID", "secret_uids": ["REC_UID"]}
+        {"app_name_or_uid": "AAAAAAAAAAAAAAAAAAAAAA", "secret_uids": ["REC_UID"]}
     ]
 
 
@@ -368,7 +387,7 @@ def test_apply_ksm_record_share_delete_dry_run_resolves_shared_folder_ref(
         resource_type="ksm_record_share",
         title="app -> shared folder",
         before={
-            "app_uid_ref": "keeper-ksm:apps:APP_UID",
+            "app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA",
             "shared_folder_uid_ref": "keeper-vault:shared-folders:SF_UID",
         },
     )
@@ -377,7 +396,7 @@ def test_apply_ksm_record_share_delete_dry_run_resolves_shared_folder_ref(
 
     assert outcomes[0].details == {
         "dry_run": True,
-        "app_uid": "APP_UID",
+        "app_uid": "AAAAAAAAAAAAAAAAAAAAAA",
         "secret_uid": "SF_UID",
     }
     assert _ExtrasKsmCommand.remove_share_calls == []
@@ -391,7 +410,7 @@ def test_apply_ksm_record_share_delete_requires_secret_uid(monkeypatch) -> None:
         uid_ref="share.missing",
         resource_type="ksm_record_share",
         title="missing",
-        before={"app_uid_ref": "keeper-ksm:apps:APP_UID"},
+        before={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA"},
     )
 
     with pytest.raises(CapabilityError) as excinfo:
@@ -408,7 +427,7 @@ def test_ksm_client_update_rotation_refuses_unsupported_client_update(monkeypatc
         uid_ref="client.bootstrap",
         resource_type="ksm_client",
         title="bootstrap",
-        before={"app_uid_ref": "keeper-ksm:apps:APP_UID", "client_id": "CLIENT_ID"},
+        before={"app_uid_ref": "keeper-ksm:apps:AAAAAAAAAAAAAAAAAAAAAA", "client_id": "CLIENT_ID"},
         after={"rotate": True},
     )
 
@@ -647,14 +666,22 @@ def test_ksm_apply_record_share_resolves_noop_app_uid(monkeypatch) -> None:
     share_add_calls: list[dict] = []
 
     class _ShareTrackingKsmCommand(_ExtrasKsmCommand):
-        @classmethod
-        def add_app_share(cls, params, secret_uids, app_name_or_uid, is_editable=False):
-            share_add_calls.append({"app_uid": app_name_or_uid, "record_uids": secret_uids})
+        @staticmethod
+        def resolve_secret_uids(params, secret_uids):
+            return secret_uids
 
-    _install_fake_ksm_module(monkeypatch, command=_ShareTrackingKsmCommand)
+        @staticmethod
+        def share_secret(*, params, app_uid, master_key, secret_uids, is_editable=False):
+            share_add_calls.append({"app_uid": app_uid, "record_uids": secret_uids})
+
+        @staticmethod
+        def update_secrets_user_permissions(params, app_uid):
+            pass
+
+    _install_fake_ksm_module(monkeypatch, command=_ShareTrackingKsmCommand, owned_app_uids=(APP,))
     _ExtrasKsmCommand.reset()
 
-    provider = _provider(FakeKeeperParams())
+    provider = _provider(_owned_params())
     # Stub the sharing resolver so uid_refs get resolved to fake Keeper UIDs.
     _UID_MAP = {"vault.demo.ci-token": "REAL_RECORD_UID_AAA"}
     provider._sharing_resolve_record_ref = lambda ref: _UID_MAP.get(ref, ref)
@@ -676,7 +703,11 @@ def test_ksm_apply_record_share_resolves_noop_app_uid(monkeypatch) -> None:
     # Live: app exists (NOOP) with a real Keeper UID; share does not exist yet
     live_ksm = {
         "apps": [
-            {"uid_ref": "app.mcp", "name": "keeper-mcp-cursor", "keeper_uid": "REAL_APP_UID_XXX"}
+            {
+                "uid_ref": "app.mcp",
+                "name": "keeper-mcp-cursor",
+                "keeper_uid": "AAAAAAAAAAAAAAAAAAAAAA",
+            }
         ],
         "clients": [],
         "tokens": [],
@@ -692,7 +723,7 @@ def test_ksm_apply_record_share_resolves_noop_app_uid(monkeypatch) -> None:
     provider.apply_ksm_plan(plan, dry_run=False)
 
     assert len(share_add_calls) == 1, f"Expected 1 share add, got: {share_add_calls}"
-    assert share_add_calls[0]["app_uid"] == "REAL_APP_UID_XXX", (
+    assert share_add_calls[0]["app_uid"] == "AAAAAAAAAAAAAAAAAAAAAA", (
         f"app_uid must be live Keeper UID, not uid_ref leaf; got: {share_add_calls[0]['app_uid']}"
     )
     assert share_add_calls[0]["record_uids"] == ["REAL_RECORD_UID_AAA"], (

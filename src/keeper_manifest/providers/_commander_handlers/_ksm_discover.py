@@ -78,7 +78,24 @@ class _KsmDiscoverMixin:
         app_refs_by_name: dict[str, str] = {}
         app_markers_by_ref: dict[str, dict[str, Any]] = {}
 
-        for row in self._app_rows():
+        app_rows = list(self._app_rows())
+        seen_names: dict[str, str] = {}
+        seen_uids: set[str] = set()
+        for row in app_rows:
+            app_uid = str(row.get("app_uid") or "")
+            app_name = str(row.get("app_title") or row.get("app_name") or "").strip()
+            if not app_uid:
+                continue
+            if app_uid in seen_uids:
+                raise CapabilityError(reason="duplicate native KSM application UID")
+            seen_uids.add(app_uid)
+            if app_name:
+                key = app_name.casefold()
+                if key in seen_names:
+                    raise CapabilityError(reason="ambiguous KSM application name")
+                seen_names[key] = app_uid
+
+        for row in app_rows:
             app_uid = str(row.get("app_uid") or "")
             app_name = str(row.get("app_title") or row.get("app_name") or "").strip()
             if not app_uid:

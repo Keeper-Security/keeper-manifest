@@ -1,5 +1,7 @@
 # Example: keeper-privileged-access.v1 | docs.keeper.io
 # Operator: apiVersion: keeper.io/v1 kind: KeeperPrivilegedAccess metadata.name: prod-cloud-restricted (scope via cloud IAM on groups)
+# Offline mock plans intentionally conflict on memberships: live discovery must
+# prove unique native group IDs in the user's PAM configuration before writes.
 schema: keeper-privileged-access.v1
 
 users:

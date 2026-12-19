@@ -383,10 +383,30 @@ def test_sharing_sidecar_delete_and_ksm_share_error_filter(
         provider._share_folder_to_ksm_app(folder_uid="FOLDER_UID", app_uid="APP_UID")
 
 
-def test_sharing_live_folder_create_update_delete_and_acl_branches(
+def test_sharing_create_succeeds_but_unproven_update_delete_and_acl_refuse(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from keepercommander import api, rest_api
+    from keepercommander.commands.folder import FolderMakeCommand
+
+    from tests.sharing_native_fixtures import add_owned_folder, native_params
+
     provider, calls = _sharing_provider(monkeypatch)
+    params = native_params()
+    provider._keeper_params = params
+    provider._get_keeper_params = lambda: params
+    provider._with_keeper_session_refresh = lambda fn: fn()
+    monkeypatch.setattr(api, "sync_down", lambda active: None)
+    monkeypatch.setattr(
+        api,
+        "communicate_rest",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no raw owner proof")),
+    )
+    monkeypatch.setattr(
+        rest_api,
+        "execute_rest",
+        lambda *a, **k: pytest.fail("sharing test attempted live transport"),
+    )
     upserts: list[tuple[dict[str, Any], dict[str, Any], str]] = []
     folder_deletes: list[str] = []
     acl_calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -397,12 +417,18 @@ def test_sharing_live_folder_create_update_delete_and_acl_branches(
         payload={"path": "/Old", "keeper_uid": "OLD_FOLDER_UID"},
         marker={"uid_ref": "folder.update", "resource_type": "sharing_folder"},
     )
+
+    def native_create(_command, active, **parsed):
+        assert active is params and parsed["folder"] == "/New"
+        calls.append(["native-folder-add", "NEW_UID"])
+        add_owned_folder(params, "NEW_UID", "New")
+        return "NEW_UID"
+
+    monkeypatch.setattr(FolderMakeCommand, "execute", native_create)
     monkeypatch.setattr(
         provider,
         "_create_user_folder",
-        lambda **kwargs: (
-            calls.append(["create-user-folder", kwargs["path"]]) or f"uid:{kwargs['path']}"
-        ),
+        lambda **kwargs: pytest.fail("unsafe generic sharing create"),
     )
     monkeypatch.setattr(
         provider,
@@ -448,15 +474,19 @@ def test_sharing_live_folder_create_update_delete_and_acl_branches(
         ["folder.create", "folder.update", "folder.delete"],
     )
 
-    outcomes = provider._apply_sharing_plan(plan, dry_run=False)
+    # The synthetic update has no exact keeper_uid, native personal ancestry,
+    # or scoped sidecar marker. A marker or path must not authorize its write.
+    with pytest.raises(CapabilityError, match="native ownership"):
+        provider._apply_sharing_plan(plan, dry_run=False)
+    assert calls == [["native-folder-add", "NEW_UID"]]
+    assert [payload["keeper_uid"] for payload, _marker, _title in upserts] == ["NEW_UID"]
+    assert folder_deletes == []
 
-    assert [outcome.action for outcome in outcomes] == ["create", "update", "delete"]
-    assert calls == [["create-user-folder", "/New"], ["create-user-folder", "/Old"]]
-    assert [payload["keeper_uid"] for payload, _marker, _title in upserts] == [
-        "uid:/New",
-        "uid:/Old",
-    ]
-    assert folder_deletes == ["DELETE_UID"]
+    with pytest.raises(CapabilityError, match="native ownership"):
+        provider._apply_sharing_plan(
+            build_plan("sharing", [plan.deletes[0]], ["folder.delete"]), dry_run=False
+        )
+    assert folder_deletes == []
 
     monkeypatch.setattr(provider, "_sharing_resolve_ref", lambda *_args, **_kwargs: "SF_UID")
     monkeypatch.setattr(
@@ -471,35 +501,29 @@ def test_sharing_live_folder_create_update_delete_and_acl_branches(
     )
     change = _sharing_change(ChangeKind.CREATE, "sharing_share_folder", uid_ref="acl.ok")
 
-    provider._sharing_apply_share_folder_acl(
+    for payload in (
         {
             "shared_folder_uid_ref": "sf.main",
             "kind": "grantee",
             "user_email": "user@example.com",
             "manage_records": True,
         },
-        change=change,
-    )
-    provider._sharing_apply_share_folder_acl(
         {
             "shared_folder_uid_ref": "sf.main",
             "kind": "default",
             "target": "grantee",
             "manage_users": True,
         },
-        change=change,
-    )
-    provider._sharing_apply_share_folder_acl(
         {
             "shared_folder_uid_ref": "sf.main",
             "kind": "default",
             "target": "record",
             "can_share": True,
         },
-        change=change,
-    )
-
-    assert [kind for kind, _payload in acl_calls] == ["grantee", "grantee", "record"]
+    ):
+        with pytest.raises(CapabilityError, match="native ownership"):
+            provider._sharing_apply_share_folder_acl(payload, change=change)
+    assert acl_calls == []
 
 
 def test_main_mock_adopt_managed_companies_update_conflict_noop_and_offender() -> None:

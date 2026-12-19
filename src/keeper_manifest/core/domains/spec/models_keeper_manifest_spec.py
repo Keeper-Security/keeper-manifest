@@ -41,7 +41,8 @@ from keeper_manifest.core.domains.vault._diff_helpers import (
     _extract_live_marker,
     _owned_by_current_manifest,
 )
-from keeper_manifest.core.errors import SchemaError
+from keeper_manifest.core.errors import OwnershipError, SchemaError
+from keeper_manifest.core.metadata import MARKER_VERSION
 
 KEEPER_MANIFEST_SPEC_FAMILY: Literal["keeper-manifest-spec.v1"] = "keeper-manifest-spec.v1"
 KEEPER_MANIFEST_SPEC_RESOURCE_TYPE: Literal["keeper_manifest_spec"] = "keeper_manifest_spec"
@@ -247,6 +248,12 @@ def compute_keeper_manifest_spec_diff(
         for row in live.get("specs") or []:
             if isinstance(row, Mapping) and row.get("uid_ref"):
                 row_uid_ref = str(row["uid_ref"])
+                if row_uid_ref in live_by_uid_ref:
+                    raise OwnershipError(
+                        reason="ambiguous live manifest spec uid_ref",
+                        uid_ref=row_uid_ref,
+                        next_action="resolve duplicate spec records before planning",
+                    )
                 live_markers_by_uid_ref[row_uid_ref] = _extract_live_marker(row)
                 clean_row = {k: v for k, v in row.items() if k != "marker"}
                 live_by_uid_ref[row_uid_ref] = clean_row
@@ -269,6 +276,24 @@ def compute_keeper_manifest_spec_diff(
                 )
             )
             continue
+        marker = live_markers_by_uid_ref.get(entry.uid_ref)
+        if not (
+            _owned_by_current_manifest(
+                marker,
+                uid_ref=entry.uid_ref,
+                manifest_name=plan_name,
+                resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+            )
+            and marker is not None
+            and marker.get("version") == MARKER_VERSION
+            and marker.get("uid_ref") == entry.uid_ref
+            and marker.get("resource_type") == KEEPER_MANIFEST_SPEC_RESOURCE_TYPE
+        ):
+            raise OwnershipError(
+                reason="live manifest spec ownership marker does not match desired entry",
+                uid_ref=entry.uid_ref,
+                next_action="resolve the marker conflict before updating or adopting the record",
+            )
         live_sha = str(live_row.get("sha256") or "").lower()
         wanted_sha = str(payload["sha256"]).lower()
         if live_sha == wanted_sha:
@@ -307,6 +332,13 @@ def compute_keeper_manifest_spec_diff(
             uid_ref=live_uid_ref,
             manifest_name=plan_name,
             resource_type=KEEPER_MANIFEST_SPEC_RESOURCE_TYPE,
+        )
+        owned = (
+            owned
+            and (marker := live_markers_by_uid_ref.get(live_uid_ref)) is not None
+            and marker.get("version") == MARKER_VERSION
+            and marker.get("uid_ref") == live_uid_ref
+            and marker.get("resource_type") == KEEPER_MANIFEST_SPEC_RESOURCE_TYPE
         )
         if not owned:
             changes.append(

@@ -91,7 +91,7 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | A record pretends to be Keeper Manifest-owned by carrying a forged marker. | Keeper Manifest adopts or mutates the wrong record if suspect-marker checks are bypassed. | Suspect marker checks fail closed; see ADR-0005. | Offline imports cannot prove live record history without later live checks. |
+| Spoofing | A record pretends to be Keeper Manifest-owned by carrying a forged marker. | Keeper Manifest adopts or mutates the wrong record if suspect-marker checks are bypassed. | Suspect marker checks fail closed; live mutation additionally requires fresh native owner evidence rather than a marker alone. See ADR-0005. | Offline imports cannot prove live record history without later live checks; missing native proof prevents mutation. |
 | Tampering | Record export JSON is modified before import. | Generated manifest misrepresents the migration. | Detached signature plus `SHA256SUMS.txt` and per-record digest checks. | Operators must provision the signing public key. |
 | Repudiation | Operator cannot prove which tool adopted a record. | Incident review becomes ambiguous. | Ownership marker and audit event trails. | Live Keeper audit integration varies by operation. |
 | Information disclosure | Secret fields appear in logs or MCP responses. | Credential exposure. | Redactors and read/propose-only MCP tier. | New tools need redaction tests. |
@@ -146,7 +146,7 @@ Boundary G: Legacy Migration to Keeper Manifest.
 
 | STRIDE | Threat | Impact | Current mitigation | Residual risk |
 |---|---|---|---|---|
-| Spoofing | Wrong KSM record is referenced. | Keeper Manifest uses wrong credential. | Named records and docs. | Human naming errors possible. |
+| Spoofing | Wrong KSM record is referenced. | Keeper Manifest uses wrong credential. | Bootstrap reuses only a uniquely identified, natively owned app/record; auto-match suggestions require a unique exact title and a dry-run, with explicit UID pairs for writes. | Explicit UIDs still require operator review; human selection errors remain possible. |
 | Tampering | KSM secret is changed without notice. | Applies or MCP auth fail. | Keeper audit and operator-controlled rotation. | Keeper Manifest does not independently attest secret history. |
 | Repudiation | Secret user denies changing credential. | Audit gap. | Keeper audit is authoritative. | Keeper Manifest local logs do not capture every KSM actor path. |
 | Information disclosure | Secrets are written to manifests or run-dirs. | Credential leak. | AGENTS rule forbids committing secrets. | Scanners are advisory unless enforced everywhere. |

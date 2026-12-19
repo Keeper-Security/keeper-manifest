@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,8 +40,9 @@ from keeper_manifest.core.adoption.integrity import (
     artifact_exists,
     artifact_path,
 )
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.field_names import field_name_matches
-from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker
+from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, serialize_marker
 from keeper_manifest.core.record_type_aliases import RECORD_TYPE_ALIASES as _aliases
 from keeper_manifest.core.vault_models import (
     _VAULT_PAM_CANONICAL_BY_LOWER,
@@ -483,7 +484,7 @@ def _write_output_manifest(output: Path, content: str, console: Console) -> bool
 def _write_markers(
     paired: list[_AdoptionRow], manifest_name: str, console: Console, verbose: bool
 ) -> list[dict[str, Any]]:
-    """Write ownership markers to target records via CommanderCliProvider.
+    """Write ownership markers only after proving native target-record ownership.
 
     Returns a list of outcome dicts (uid, keeper_uid, status, reason).
     """
@@ -502,7 +503,49 @@ def _write_markers(
             applied_by="adopt/import",
         )
         try:
-            provider._write_marker(row.target_uid, marker)
+
+            def write_owned_marker() -> None:
+                from keepercommander import api, record_management, vault
+
+                params = provider._get_keeper_params()
+                api.sync_down(params)
+                owners = getattr(params, "record_owner_cache", None)
+                owner = owners.get(row.target_uid) if isinstance(owners, Mapping) else None
+                # A signed migration artifact, edit access, or matching account UID
+                # is not owner proof. Sync-down's native flag is scoped to this login.
+                if getattr(owner, "owner", None) is not True:
+                    raise CapabilityError(
+                        reason="adoption target native ownership cannot be proven",
+                        next_action="use a record owned by the authenticated Keeper account",
+                    )
+                record = vault.KeeperRecord.load(params, row.target_uid)
+                if not isinstance(record, vault.TypedRecord) or record.record_uid != row.target_uid:
+                    raise CapabilityError(
+                        reason="adoption target is not the requested native TypedRecord",
+                        next_action="verify the target UID and record type before adopting",
+                    )
+                payload = serialize_marker(marker)
+                existing = next(
+                    (
+                        field
+                        for field in record.custom
+                        if field_name_matches(field.label, MARKER_FIELD_LABEL)
+                    ),
+                    None,
+                )
+                if existing is not None:
+                    existing.type = "text"
+                    existing.value = [payload]
+                else:
+                    record.custom.append(
+                        vault.TypedField.new_field("text", payload, MARKER_FIELD_LABEL)
+                    )
+                record_management.update_record(params, record)
+                api.sync_down(params)
+
+            # Recheck ownership inside every attempt, including after re-login.
+            # The generic marker helper retries internally without this guard.
+            provider._with_keeper_session_refresh(write_owned_marker)
             outcomes.append(
                 {
                     "source_uid": row.source_uid,

@@ -179,6 +179,7 @@ def _p3a_r3_native_vault_target(tmp_path, monkeypatch):
     from keeper_manifest.core import Change, ChangeKind, Plan
     from keeper_manifest.core.interfaces import ContextIdentity, LiveRecord
     from keeper_manifest.core.metadata import decode_marker, encode_marker
+    from keeper_manifest.providers._commander_handlers import _vault_apply, _vault_records
     from keeper_manifest.providers._commander_mixins import vault as vault_mixin
     from tests.test_gateway_ha_apply import _commander_provider
 
@@ -189,7 +190,12 @@ def _p3a_r3_native_vault_target(tmp_path, monkeypatch):
         enterprise_id="T1",
         account_uid="synthetic-account",
         rest_context=SimpleNamespace(server_base="https://synthetic-keeper.example"),
+        record_cache={},
+        record_owner_cache={uid: SimpleNamespace(owner=True) for uid in ("EXISTING1", "CREATED2")},
     )
+    native_api = SimpleNamespace(sync_down=lambda p: None)
+    monkeypatch.setattr(_vault_apply, "keeper_api_module", lambda: native_api)
+    monkeypatch.setattr(_vault_records, "keeper_api_module", lambda: native_api)
     context = ContextIdentity(
         principal="offline", provider="commander", tenant_id="T1", folder_uid="F1"
     )
@@ -400,6 +406,7 @@ def _p3a_sec_r4_spec(tmp_path, monkeypatch, case):
 
     from keeper_manifest import api
     from keeper_manifest.core.interfaces import ContextIdentity
+    from keeper_manifest.core.metadata import encode_marker
     from keeper_manifest.core.planner import PreparedPlan
     from keeper_manifest.providers import keeper_manifest_spec_provider as spec
 
@@ -410,9 +417,21 @@ def _p3a_sec_r4_spec(tmp_path, monkeypatch, case):
         "title": "Old",
         "manifest_yaml": "schema: ai-token.v1\nname: old\ntokens: []\n",
         "__manifest_name__": "spec-probe",
+        "__marker__": encode_marker(
+            uid_ref="row", manifest="spec-probe", resource_type="keeper_manifest_spec"
+        ),
     }
     origin = provider.backend.create_record(old)
-    bound = provider.backend.create_record({**old, "uid_ref": "other", "title": "Other"})
+    bound = provider.backend.create_record(
+        {
+            **old,
+            "uid_ref": "other",
+            "title": "Other",
+            "__marker__": encode_marker(
+                uid_ref="other", manifest="spec-probe", resource_type="keeper_manifest_spec"
+            ),
+        }
+    )
     source = tmp_path / "spec.yaml"
     source.write_text(
         yaml.safe_dump(

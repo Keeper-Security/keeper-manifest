@@ -39,12 +39,26 @@ jobs:
       - name: Keeper Manifest plan (template manifest, mock provider)
         id: plan
         run: |
+          umask 077
+          PLAN_JSON="$(mktemp)"
+          trap 'rm -f "$PLAN_JSON"' EXIT
           set +e
-          uv run keeper-manifest --provider mock plan examples/templates/minimal-lab.yaml --json > plan.json
+          uv run keeper-manifest --provider mock plan examples/templates/minimal-lab.yaml --json > "$PLAN_JSON" 2>/dev/null
           EXIT_CODE=$?
-          cat plan.json
+          set -e
           echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-          SUMMARY=$(python3 -c 'import json; print(json.dumps(json.load(open("plan.json")).get("summary", {}), separators=(",", ":")))' 2>/dev/null || printf '{}')
+          SUMMARY="$(python3 - "$PLAN_JSON" <<'PY'
+          import json
+          import sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              summary = json.load(stream)["summary"]
+          keys = ("create", "update", "delete", "conflict", "noop")
+          counts = {key: summary[key] for key in keys if key in summary}
+          if not counts or any(type(value) is not int or not 0 <= value <= 1000000000 for value in counts.values()):
+              raise SystemExit(1)
+          print(json.dumps(counts, separators=(",", ":")))
+          PY
+          )" || { echo "::error::Offline plan did not return a numeric summary"; exit 1; }
           echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
           # Exit 2 = changes pending (intentional, see docs/VALIDATION_STAGES.md).
           if [[ "$EXIT_CODE" == "0" || "$EXIT_CODE" == "2" ]]; then

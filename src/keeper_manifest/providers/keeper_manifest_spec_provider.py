@@ -50,8 +50,10 @@ from keeper_manifest.core.field_names import field_name_matches
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.metadata import (
     MARKER_FIELD_LABEL,
+    MARKER_VERSION,
     decode_marker,
     encode_marker,
+    is_accepted_manager,
     serialize_marker,
     utc_timestamp,
 )
@@ -66,7 +68,6 @@ from keeper_manifest.core.models_keeper_manifest_spec import (
 from keeper_manifest.core.planner import Plan, build_plan
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander_facade import (
-    commander_attr,
     commander_module,
     keeper_api_module,
     keeper_vault_module,
@@ -76,11 +77,6 @@ from keeper_manifest.providers._commander_facade import (
 )
 
 LOGGER = logging.getLogger(__name__)
-
-
-def _looks_like_keeper_uid(value: str) -> bool:
-    cleaned = value.strip()
-    return len(cleaned) >= 20 and cleaned.count("-") >= 2 and "/" not in cleaned
 
 
 #: The custom-field label that carries the multiline YAML body.
@@ -98,10 +94,6 @@ META_LABELS = (
 
 #: Default folder name when ``KEEPER_MANIFEST_SPECS_FOLDER`` is unset.
 DEFAULT_SPECS_FOLDER_NAME = "keeper-manifest-specs"
-
-#: Demo / operator path used when ``KEEPER_MANIFEST_SPECS_FOLDER_NAME`` is unset
-#: and the showcase sharing manifest already created this tree.
-DEFAULT_SPECS_FOLDER_PATH_DEMO = "/2026 Keeper Manifest Demo/Engineering Secrets"
 
 #: Environment variables this provider respects. Distinct from the
 #: secrets-vault env vars so the two KSM applications can be permissioned
@@ -158,8 +150,10 @@ class SpecRecordBackend(Protocol):
     def update_record(self, keeper_uid: str, payload: Mapping[str, Any]) -> None:
         """Update the vault record at ``keeper_uid`` with the new payload."""
 
-    def delete_record(self, keeper_uid: str) -> None:
-        """Remove the vault record at ``keeper_uid``."""
+    def delete_record(
+        self, keeper_uid: str, *, expected_uid_ref: str, expected_manifest: str
+    ) -> None:
+        """Remove the vault record only when it still matches the planned identity."""
 
 
 class InMemorySpecBackend:
@@ -238,7 +232,9 @@ class InMemorySpecBackend:
             next_action="re-run discover / pull before updating",
         )
 
-    def delete_record(self, keeper_uid: str) -> None:
+    def delete_record(
+        self, keeper_uid: str, *, expected_uid_ref: str, expected_manifest: str
+    ) -> None:
         for uid_ref, record in list(self._records.items()):
             if record.keeper_uid == keeper_uid:
                 del self._records[uid_ref]
@@ -550,7 +546,11 @@ class KeeperManifestSpecProvider:
                         )
                     )
                     continue
-                self._backend.delete_record(keeper_uid)
+                self._backend.delete_record(
+                    keeper_uid,
+                    expected_uid_ref=change.uid_ref or "",
+                    expected_manifest=manifest_name,
+                )
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=change.uid_ref or "",
@@ -700,35 +700,52 @@ class CommanderSpecBackend:
             ) from exc
 
     def _ensure_folder(self) -> str:
-        if self._explicit_folder_uid:
-            return str(self._explicit_folder_uid)
-
-        if self._folder_uid and _looks_like_keeper_uid(self._folder_uid):
-            return self._folder_uid
-
-        env_uid = os.environ.get(ENV_FOLDER_UID, "").strip()
-        if env_uid:
-            self._folder_uid = env_uid
-            return env_uid
-
-        pinned_uid = (self._folder_uid or "").strip()
-        if pinned_uid and _looks_like_keeper_uid(pinned_uid):
-            self._folder_uid = pinned_uid
-            return self._folder_uid
-
-        path = (
-            (pinned_uid if pinned_uid and not _looks_like_keeper_uid(pinned_uid) else "")
-            or os.environ.get(ENV_FOLDER_NAME, "").strip()
-            or DEFAULT_SPECS_FOLDER_NAME
+        # UID pins are explicit inputs, never inferred from the spelling of a name.
+        params = self._params()
+        self._ensure_vault_ready(params)
+        pinned_uid = self._explicit_folder_uid or os.environ.get(ENV_FOLDER_UID, "").strip()
+        if pinned_uid:
+            self._require_owned_folder(params, pinned_uid)
+            uid = pinned_uid
+        else:
+            path = os.environ.get(ENV_FOLDER_NAME, "").strip() or f"/{DEFAULT_SPECS_FOLDER_NAME}"
+            # Resolve names on each use: a previously resolved UID is not authority.
+            uid = self._resolve_folder_uid_by_path(path)
+            self._require_owned_folder(params, uid)
+            self._folder_uid = uid
+        LOGGER.info(
+            "keeper-manifest-spec: selected folder_uid=%r "
+            "type=user_folder owner_proof=personal_ancestry_to_root",
+            uid,
         )
-        try:
-            self._folder_uid = self._resolve_folder_uid_by_path(path)
-        except CapabilityError:
-            if path != DEFAULT_SPECS_FOLDER_PATH_DEMO:
-                self._folder_uid = self._resolve_folder_uid_by_path(DEFAULT_SPECS_FOLDER_PATH_DEMO)
-            else:
-                raise
-        return self._folder_uid
+        return uid
+
+    @staticmethod
+    def _require_owned_folder(params: Any, folder_uid: str) -> None:
+        folders = getattr(params, "folder_cache", {})
+        # Commander exposes no unambiguous shared-folder owner boolean. Its
+        # owner_account_uid may be synthesized from the current account at sync.
+        # Do not treat manage rights or that fallback as proof of ownership.
+        # A personal leaf is insufficient: every ancestor must be known and
+        # personal, and the chain must terminate explicitly at the vault root.
+        seen: set[str] = set()
+        current_uid = folder_uid
+        unknown_parent = object()
+        while isinstance(current_uid, str) and current_uid and current_uid not in seen:
+            seen.add(current_uid)
+            folder = folders.get(current_uid) if isinstance(folders, Mapping) else None
+            if folder is None or getattr(folder, "type", None) != "user_folder":
+                break
+            parent_uid = getattr(folder, "parent_uid", unknown_parent)
+            if parent_uid is None or parent_uid == "":
+                return
+            if not isinstance(parent_uid, str):
+                break
+            current_uid = parent_uid
+        raise CapabilityError(
+            reason="keeper-manifest-spec folder ancestry ownership cannot be proven",
+            next_action="use a verified personal folder with a complete personal ancestry to root",
+        )
 
     def _ensure_vault_ready(self, params: Any) -> None:
         if (
@@ -748,29 +765,44 @@ class CommanderSpecBackend:
         api.sync_down(params)
         setattr(params, "_km_vault_synced", True)
 
+    @staticmethod
+    def _refresh_vault_for_mutation(params: Any) -> None:
+        """Refresh unconditionally; warm caches are not mutation authority."""
+        keeper_api_module().sync_down(params)
+        setattr(params, "_km_vault_synced", True)
+
     def _resolve_folder_uid_by_path(self, path: str) -> str:
         self._ensure_commander()
         params = self._params()
-
-        def resolve_once() -> str | None:
-            api = keeper_api_module()
-            get_folder_uids = commander_attr("keepercommander.subfolder", "get_folder_uids")
-
-            api.sync_down(params)
-            setattr(params, "_km_vault_synced", True)
-            uids = sorted(uid for uid in get_folder_uids(params, path) if uid)
-            return str(uids[0]) if uids else None
-
-        uid = resolve_once()
-        if uid:
-            return uid
-        raise CapabilityError(
-            reason=f"keeper-manifest-spec could not resolve folder path {path!r}",
-            next_action=(
-                f"create the folder in Keeper, or export {ENV_FOLDER_UID}=<uid> / "
-                f"{ENV_FOLDER_NAME}=<path> and retry"
-            ),
-        )
+        keeper_api_module().sync_down(params)
+        setattr(params, "_km_vault_synced", True)
+        folders = getattr(params, "folder_cache", {})
+        absolute = path.startswith("/") and not path.startswith("//")
+        current_uid = "" if absolute else getattr(params, "current_folder", "")
+        # Match names only. Commander's general resolver also accepts a UID at
+        # every component, which must not silently redirect a configured name.
+        components = (path[1:] if absolute else path).replace("//", "\0").split("/")
+        for component in components:
+            component = component.replace("\0", "/")
+            if not component or component in {".", ".."}:
+                raise CapabilityError(
+                    reason="keeper-manifest-spec invalid folder path",
+                    next_action="use an explicit UID or a path without navigation components",
+                )
+            candidates = [
+                (uid, folder)
+                for uid, folder in folders.items()
+                if (getattr(folder, "parent_uid", None) or "") == current_uid
+                and (getattr(folder, "name", "") or "").casefold() == component.casefold()
+            ]
+            if len(candidates) != 1:
+                raise CapabilityError(
+                    reason="keeper-manifest-spec folder path is ambiguous or missing",
+                    next_action=f"set {ENV_FOLDER_UID} to a verified personal folder UID",
+                )
+            current_uid = str(candidates[0][0])
+            self._require_owned_folder(params, current_uid)
+        return current_uid
 
     def list_records(self) -> list[LiveSpecRecord]:  # pragma: no cover - covered by integration
         self._ensure_commander()
@@ -779,10 +811,18 @@ class CommanderSpecBackend:
         try:
             self._ensure_vault_ready(params)
             rows: list[LiveSpecRecord] = []
+            seen_refs: set[str] = set()
             for keeper_uid in self._candidate_record_uids(params, folder_uid):
                 record = self._load_cached_record(params, keeper_uid)
                 row = _live_spec_record_from_commander_record(keeper_uid, record)
                 if row is not None:
+                    self._require_record_owner(params, keeper_uid)
+                    if row.uid_ref in seen_refs:
+                        raise CapabilityError(
+                            reason="keeper-manifest-spec ambiguous live uid_ref",
+                            next_action="resolve duplicate spec records before discover or apply",
+                        )
+                    seen_refs.add(row.uid_ref)
                     rows.append(row)
             return rows
         except CapabilityError:
@@ -804,10 +844,45 @@ class CommanderSpecBackend:
         subfolder_cache = getattr(params, "subfolder_record_cache", None)
         if isinstance(subfolder_cache, Mapping) and folder_uid in subfolder_cache:
             return [str(uid) for uid in subfolder_cache.get(folder_uid) or []]
-        record_cache = getattr(params, "record_cache", None)
-        if isinstance(record_cache, Mapping):
-            return [str(uid) for uid in record_cache]
-        return []
+        # Commander omits entries for empty folders. Only a completed sync
+        # plus a verified personal folder makes that absence authoritative.
+        if (
+            isinstance(subfolder_cache, Mapping)
+            and getattr(params, "_km_vault_synced", False) is True
+        ):
+            CommanderSpecBackend._require_owned_folder(params, folder_uid)
+            return []
+        raise CapabilityError(
+            reason="keeper-manifest-spec folder membership cache is unavailable",
+            next_action="sync the vault and verify the configured folder UID; never scan the vault",
+        )
+
+    @staticmethod
+    def _require_record_owner(params: Any, keeper_uid: str) -> None:
+        owners = getattr(params, "record_owner_cache", None)
+        owner = owners.get(keeper_uid) if isinstance(owners, Mapping) else None
+        if getattr(owner, "owner", None) is not True:
+            raise CapabilityError(
+                reason="keeper-manifest-spec record ownership cannot be proven",
+                next_action="sync the vault and use a record owned by the authenticated account",
+            )
+
+    def _mutation_target(self, params: Any, folder_uid: str, keeper_uid: str) -> LiveSpecRecord:
+        if keeper_uid not in self._candidate_record_uids(params, folder_uid):
+            raise CapabilityError(
+                reason="keeper-manifest-spec mutation target is outside the configured folder",
+                next_action="re-run plan against the verified spec folder",
+            )
+        self._require_record_owner(params, keeper_uid)
+        row = _live_spec_record_from_commander_record(
+            keeper_uid, self._load_cached_record(params, keeper_uid)
+        )
+        if row is None or not _valid_spec_marker(row.marker, uid_ref=row.uid_ref):
+            raise CapabilityError(
+                reason="keeper-manifest-spec mutation target has no valid ownership marker",
+                next_action="re-run plan and resolve the marker conflict before mutating",
+            )
+        return row
 
     @staticmethod
     def _load_cached_record(params: Any, keeper_uid: str) -> Any:
@@ -828,14 +903,14 @@ class CommanderSpecBackend:
 
     def create_record(self, payload: Mapping[str, Any]) -> str:  # pragma: no cover - operator-gated
         self._ensure_commander()
-        folder_uid = self._ensure_folder()
         record_data = _commander_record_data(payload)
         RecordAddCommand = record_add_command_class()
 
         params = self._params()
         known_secrets = extract_structured_secrets(payload)
         try:
-            self._ensure_vault_ready(params)
+            self._refresh_vault_for_mutation(params)
+            folder_uid = self._ensure_folder()
             uid = RecordAddCommand().execute(
                 params,
                 data=__import__("json").dumps(record_data),
@@ -866,14 +941,28 @@ class CommanderSpecBackend:
         self, keeper_uid: str, payload: Mapping[str, Any]
     ) -> None:
         self._ensure_commander()
-        self._ensure_folder()
         record_data = _commander_record_data(payload)
         RecordEditCommand = record_edit_command_class()
 
         params = self._params()
         known_secrets = extract_structured_secrets(payload)
         try:
-            self._ensure_vault_ready(params)
+            self._refresh_vault_for_mutation(params)
+            folder_uid = self._ensure_folder()
+            target = self._mutation_target(params, folder_uid, keeper_uid)
+            expected_marker = payload.get("__marker__")
+            expected_manifest = payload.get("__manifest_name__")
+            if isinstance(expected_marker, Mapping):
+                expected_manifest = expected_marker.get("manifest")
+            if (
+                target.uid_ref != payload.get("uid_ref")
+                or not expected_manifest
+                or target.marker.get("manifest") != expected_manifest
+            ):
+                raise CapabilityError(
+                    reason="keeper-manifest-spec update ownership marker does not match manifest",
+                    next_action="re-run plan and resolve the marker conflict before updating",
+                )
             return_result: dict[str, Any] = {}
             RecordEditCommand().execute(
                 params,
@@ -902,9 +991,10 @@ class CommanderSpecBackend:
                 next_action="verify the record UID and that the operator has edit rights",
             ) from exc
 
-    def delete_record(self, keeper_uid: str) -> None:  # pragma: no cover - operator-gated
+    def delete_record(  # pragma: no cover - operator-gated
+        self, keeper_uid: str, *, expected_uid_ref: str, expected_manifest: str
+    ) -> None:
         self._ensure_commander()
-        self._ensure_folder()
         params = self._params()
         try:
             RecordRemoveCommand = record_remove_command_class()
@@ -914,7 +1004,19 @@ class CommanderSpecBackend:
                 next_action="upgrade keepercommander or delete the spec record manually",
             ) from exc
         try:
-            self._ensure_vault_ready(params)
+            self._refresh_vault_for_mutation(params)
+            folder_uid = self._ensure_folder()
+            target = self._mutation_target(params, folder_uid, keeper_uid)
+            if (
+                not expected_uid_ref
+                or not expected_manifest
+                or target.uid_ref != expected_uid_ref
+                or target.marker.get("manifest") != expected_manifest
+            ):
+                raise CapabilityError(
+                    reason="keeper-manifest-spec delete ownership marker does not match plan",
+                    next_action="re-run plan and resolve the marker conflict before deleting",
+                )
             RecordRemoveCommand().execute(params, records=[keeper_uid], force=True)
         except CapabilityError:
             raise
@@ -926,6 +1028,17 @@ class CommanderSpecBackend:
                 ),
                 next_action="verify the record UID and that the operator has delete rights",
             ) from exc
+
+
+def _valid_spec_marker(marker: Mapping[str, Any], *, uid_ref: str) -> bool:
+    return (
+        is_accepted_manager(marker.get("manager"))
+        and marker.get("version") == MARKER_VERSION
+        and marker.get("resource_type") == KEEPER_MANIFEST_SPEC_RESOURCE_TYPE
+        and marker.get("uid_ref") == uid_ref
+        and isinstance(marker.get("manifest"), str)
+        and bool(marker["manifest"].strip())
+    )
 
 
 def _live_spec_record_from_commander_record(

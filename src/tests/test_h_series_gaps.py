@@ -110,8 +110,11 @@ def test_apply_plan_post_apply_collision_detected(monkeypatch: pytest.MonkeyPatc
     either with a marker and raise CollisionError instead of silently
     claiming the first match.
     """
+    from types import SimpleNamespace
+
     from keeper_manifest.core.diff import Change, ChangeKind
     from keeper_manifest.core.planner import Plan
+    from keeper_manifest.providers._commander_handlers import pam_core
 
     provider = _make_provider(
         monkeypatch,
@@ -123,6 +126,12 @@ def test_apply_plan_post_apply_collision_detected(monkeypatch: pytest.MonkeyPatc
             ],
         },
         folder_uid="folder-xyz",
+    )
+    # Native preflight sees an empty tree; the import/discovery below is mocked.
+    params = SimpleNamespace(folder_cache={})
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(
+        pam_core, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
     )
 
     dup_live = [

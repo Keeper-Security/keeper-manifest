@@ -10,6 +10,7 @@ from keeper_manifest.core.checkpoint import ApplyCheckpoint
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import (
     CapabilityError,
+    OwnershipError,
     translates_commander_errors,
 )
 from keeper_manifest.core.interfaces import ApplyOutcome
@@ -25,9 +26,11 @@ from keeper_manifest.providers._commander.provider_helpers import (
     _pilot_session,
 )
 from keeper_manifest.providers._commander_cli_helpers import (
-    _entry_uid_by_name,
+    _assert_pam_discovery_folder,
+    _assert_pam_scaffold_shared_folder,
     _field_drift,
     _load_json,
+    _pam_shared_folder_owner_uids,
 )
 from keeper_manifest.providers._commander_facade import (
     commander_module,
@@ -602,7 +605,6 @@ class _PamCoreGatewayMixin:
         Folder names containing ``/`` (e.g. ``OT/Manufacturing - Core PAM - Resources``)
         are escaped as ``//`` in Commander path strings per Commander's convention.
         """
-        root_name = "PAM Environments"
 
         def _escape_folder_name(name: str) -> str:
             """Escape literal '/' in a folder name component for use in Commander paths."""
@@ -612,36 +614,18 @@ class _PamCoreGatewayMixin:
             # Use the existing PAM project folder structure - avoid creating orphaned folders.
             # The existing folders live under PAM Environments/<base_project>/; discover the
             # parent by stripping the " - Resources" suffix from the existing folder name.
-            base_name = existing_resources_folder_name.replace(" - Resources", "").strip()
-            project_path = f"{root_name}/{_escape_folder_name(base_name)}"
+            base_name = existing_resources_folder_name.removesuffix(" - Resources").strip()
             resources_name = existing_resources_folder_name
             users_name = existing_users_folder_name
         else:
-            project_path = f"{root_name}/{project_name}"
+            base_name = project_name
             resources_name = f"{project_name} - Resources"
             users_name = f"{project_name} - Users"
 
-        resources_path = f"{project_path}/{_escape_folder_name(resources_name)}"
-        users_path = f"{project_path}/{_escape_folder_name(users_name)}"
-
-        self._ensure_folder_exists(root_name)
-        self._ensure_folder_exists(project_path)
-        self._ensure_shared_folder_exists(resources_path)
-        self._ensure_shared_folder_exists(users_path)
-
-        project_entries = _load_json(
-            self._run_cmd(["ls", "--format", "json", project_path]),
-            command=f"ls --format json {project_path}",
+        folders = self._pam_scaffold_folders(
+            base_name, resources_name=resources_name, users_name=users_name, create=True
         )
-        resources_uid = _entry_uid_by_name(project_entries, resources_name)
-        users_uid = _entry_uid_by_name(project_entries, users_name)
-        if not resources_uid or not users_uid:
-            raise CapabilityError.from_command(
-                family="pam-environment.v1",
-                command="ls --format json",
-                reason=f"Commander did not return the shared folders for {project_path}",
-                next_action=f'inspect `keeper ls --format json "{project_path}"` and confirm scaffold creation succeeded',
-            )
+        resources_uid, users_uid = folders["resources_uid"], folders["users_uid"]
 
         if gateway_app_uid:
             self._share_folder_to_ksm_app(folder_uid=resources_uid, app_uid=gateway_app_uid)
@@ -1004,45 +988,178 @@ class _PamCoreGatewayMixin:
 
     def resolve_project_scaffold_folders(self, project_name: str) -> dict[str, str]:
         """Resolve and cache PAM project resources/users shared folder UIDs."""
-        # Commander's `ls <path>` returns the CHILDREN of that path, not the
-        # path entry itself. So `ls "PAM Environments"` already gives us the
-        # project folders directly - no extra layer to strip.
-        project_entries = _load_json(
-            self._run_cmd(["ls", "--format", "json", "PAM Environments"]),
-            command="ls --format json PAM Environments",
+        folders = self._pam_scaffold_folders(
+            project_name,
+            resources_name=f"{project_name} - Resources",
+            users_name=f"{project_name} - Users",
+            create=False,
         )
-        project_uid = _entry_uid_by_name(project_entries, project_name)
-        if not project_uid:
-            raise CapabilityError.from_command(
-                family="pam-environment.v1",
-                command="ls --format json",
-                reason=f"Commander did not return project folder '{project_name}' under PAM Environments",
-                next_action='inspect `keeper ls --format json "PAM Environments"` and confirm import created the project folder',
-            )
-
-        resources_entries = _load_json(
-            self._run_cmd(["ls", "--format", "json", project_uid]),
-            command=f"ls --format json {project_uid}",
-        )
-        resources_name = f"{project_name} - Resources"
-        resources_uid = _entry_uid_by_name(resources_entries, resources_name)
-        if not resources_uid:
-            raise CapabilityError.from_command(
-                family="pam-environment.v1",
-                command="ls --format json",
-                reason=f"Commander did not return resources folder '{resources_name}' under project '{project_name}'",
-                next_action=f"inspect `keeper ls --format json {project_uid}` and confirm import created the Resources folder",
-            )
+        resources_uid, users_uid = folders["resources_uid"], folders["users_uid"]
         self._set_folder_uid(resources_uid)
         self._set_last_resolved_folder_uid(resources_uid)
         self._set_resolved_resources_folder_uid(resources_uid)
-        users_name = f"{project_name} - Users"
-        users_uid = _entry_uid_by_name(resources_entries, users_name)
         self._set_last_resolved_users_folder_uid(users_uid)
-        return {
-            "resources_uid": resources_uid,
-            "users_uid": users_uid or "",
-        }
+        return folders
+
+    def validate_pam_discovery_folders(self, folder_uids: list[str]) -> tuple[Any, frozenset[str]]:
+        """Read-only native preflight of every selected folder and descendant."""
+        try:
+            params = self._get_keeper_params()
+            api = getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)()
+            api.sync_down(params)
+        except Exception as exc:
+            raise CapabilityError(
+                reason="PAM discovery native folder authority unavailable"
+            ) from exc
+        folders = getattr(params, "folder_cache", None)
+        if not isinstance(folders, Mapping):
+            raise CapabilityError(reason="PAM discovery native folder authority unavailable")
+        pending = list(folder_uids)
+        seen: set[str] = set()
+        while pending:
+            uid = pending.pop()
+            if uid in seen:
+                continue
+            seen.add(uid)
+            node = folders.get(uid)
+            pending.extend(getattr(node, "subfolders", ()) or ())
+            pending.extend(
+                child_uid
+                for child_uid, child in folders.items()
+                if (
+                    getattr(child, "parent_uid", None)
+                    or (
+                        getattr(child, "shared_folder_uid", None)
+                        if getattr(child, "type", None) == "shared_folder_folder"
+                        else None
+                    )
+                )
+                == uid
+            )
+        # Fetch independent ownership once per validation, only when a selected
+        # folder (or its ancestry) is shared. Personal-only scopes need no RPC.
+        ancestry = list(seen)
+        proof_scope = set(seen)
+        for uid in ancestry:
+            node = folders.get(uid)
+            parent = getattr(node, "parent_uid", None) or getattr(node, "shared_folder_uid", None)
+            if isinstance(parent, str) and parent and parent not in proof_scope:
+                proof_scope.add(parent)
+                ancestry.append(parent)
+        owner_uids = (
+            _pam_shared_folder_owner_uids(params, api)
+            if any(
+                getattr(folders.get(uid), "type", None) in {"shared_folder", "shared_folder_folder"}
+                for uid in proof_scope
+            )
+            else {}
+        )
+        for uid in seen:
+            _assert_pam_discovery_folder(params, uid, owner_uids=owner_uids)
+        for uid in dict.fromkeys(folder_uids):
+            kind = folders[uid].type
+            LOGGER.info(
+                "PAM selected folder_uid=%r type=%s owner_proof=%s",
+                uid,
+                kind,
+                "server_ownerAccountUid"
+                if kind in {"shared_folder", "shared_folder_folder"}
+                else "personal_ancestry_to_root",
+            )
+        return params, frozenset(seen)
+
+    def _pam_scaffold_folders(
+        self,
+        project_name: str,
+        *,
+        resources_name: str,
+        users_name: str,
+        create: bool,
+        allow_missing: bool = False,
+    ) -> dict[str, str]:
+        """Preflight the entire existing tree before any mkdir/share/cache write.
+
+        Commander ls/path success is not proof of uniqueness or ownership.
+        Native folder nodes are resolved one parent at a time from vault root.
+        Creation uses UID-anchored absolute escaped paths; sync and prove
+        the resulting UID/type/ownership before allowing downstream effects.
+        """
+        if any(
+            not name or name in {".", ".."} or "\x00" in name
+            for name in (project_name, resources_name, users_name)
+        ):
+            raise OwnershipError(reason="PAM scaffold contains an unsafe folder name")
+        try:
+            params = self._get_keeper_params()
+            api = getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)()
+            api.sync_down(params)
+        except Exception as exc:
+            raise CapabilityError(
+                reason="PAM scaffold native folder authority unavailable"
+            ) from exc
+        if not isinstance(getattr(params, "folder_cache", None), Mapping):
+            raise CapabilityError(reason="PAM scaffold native folder authority unavailable")
+        owner_uids: dict[str, str] | None = None
+
+        def child(parent: str, name: str, *, shared: bool) -> str | None:
+            nonlocal owner_uids
+            matches = [
+                (uid, node)
+                for uid, node in params.folder_cache.items()
+                if (getattr(node, "parent_uid", None) or "") == parent
+                and str(getattr(node, "name", "")).casefold() == name.casefold()
+            ]
+            if len(matches) > 1:
+                raise OwnershipError(reason=f"ambiguous PAM scaffold folder '{name}'")
+            if not matches:
+                return None
+            uid, node = matches[0]
+            if not isinstance(uid, str) or not uid or getattr(node, "uid", None) != uid:
+                raise CapabilityError(reason="PAM scaffold folder identity unavailable")
+            if shared:
+                if owner_uids is None:
+                    owner_uids = _pam_shared_folder_owner_uids(params, api)
+                _assert_pam_scaffold_shared_folder(params, uid, owner_uids=owner_uids)
+            elif getattr(node, "type", None) != "user_folder":
+                raise OwnershipError(reason="PAM scaffold parent is shared or foreign")
+            return uid
+
+        def inspect() -> list[str | None]:
+            root = child("", "PAM Environments", shared=False)
+            project = child(root, project_name, shared=False) if root else None
+            resources = child(project, resources_name, shared=True) if project else None
+            users = child(project, users_name, shared=True) if project else None
+            return [root, project, resources, users]
+
+        if resources_name.casefold() == users_name.casefold():
+            raise OwnershipError(reason="PAM scaffold resources and users must be distinct")
+        resolved = inspect()
+        if not create and allow_missing:
+            return {"resources_uid": resolved[2] or "", "users_uid": resolved[3] or ""}
+        names = ["PAM Environments", project_name, resources_name, users_name]
+        for index in range(len(resolved)):
+            if resolved[index]:
+                continue
+            if not create:
+                raise CapabilityError(reason=f"PAM scaffold folder '{names[index]}' is missing")
+            parent_uid = "" if index == 0 else resolved[0 if index == 1 else 1]
+            leaf = names[index].replace("/", "//")
+            path = f"/{parent_uid}/{leaf}" if parent_uid else f"/{leaf}"
+            argv = ["mkdir", "-uf" if index < 2 else "-sf"]
+            if index >= 2:
+                argv += ["--manage-users", "--manage-records", "--can-edit", "--can-share"]
+            self._run_cmd([*argv, path])
+            api.sync_down(params)
+            owner_uids = None
+            resolved = inspect()
+            if not resolved[index]:
+                raise CapabilityError(reason="PAM scaffold creation did not return a proven folder")
+        for uid in resolved[2:]:
+            LOGGER.info(
+                "PAM selected folder_uid=%r type=shared_folder owner_proof=server_ownerAccountUid",
+                uid,
+            )
+        return {"resources_uid": str(resolved[2]), "users_uid": str(resolved[3])}
 
     # ── GATEWAY LIFECYCLE ──────────────────────────────────────────────────────
     def pam_gateway_new(

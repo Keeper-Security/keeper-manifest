@@ -41,8 +41,17 @@ def compute_email_diff(
             and payload["_ownership"].get("manifest") == manifest_name
             and payload["_ownership"].get("uid_ref") == config.uid_ref
         ]
-        if len(candidates) > 1:
-            matched_names.update(name for name, payload in candidates)
+        named = [
+            (name, payload)
+            for name, payload in live_index.items()
+            if name.casefold() == config.name.casefold()
+        ]
+        if (
+            len(candidates) > 1
+            or len(named) > 1
+            or (candidates and named and candidates[0][0] != named[0][0])
+        ):
+            matched_names.update(name for name, payload in candidates + named)
             changes.append(
                 Change(
                     ChangeKind.CONFLICT,
@@ -51,15 +60,11 @@ def compute_email_diff(
                     config.name,
                     after=desired_payload,
                     manifest_name=manifest_name,
-                    reason="ambiguous email ownership identity",
+                    reason="ambiguous email ownership identity or target name",
                 )
             )
             continue
-        match = (
-            candidates[0]
-            if candidates
-            else ((config.name, live_index[config.name]) if config.name in live_index else None)
-        )
+        match = candidates[0] if candidates else (named[0] if named else None)
         if match is None:
             changes.append(
                 Change(

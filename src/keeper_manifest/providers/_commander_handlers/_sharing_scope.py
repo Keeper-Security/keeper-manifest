@@ -61,6 +61,7 @@ class _SharingScopeMixin:
     _sharing_marker_for_change: Any
     _sharing_sidecars_cache: Any
     _state_owner: Any
+    _require_native_sharing_owner: Any
 
     def apply_sharing_plan(
         self,
@@ -148,7 +149,7 @@ class _SharingScopeMixin:
                     bootstrapped_plan = self._bootstrap_plan(plan)
             try:
                 if dry_run:
-                    self._ensure_operator_project_folder()
+                    self._resolve_existing_operator_project_folder_readonly(session=session)
                 elif first_actionable is not None and first_actionable.kind in {
                     ChangeKind.UPDATE,
                     ChangeKind.DELETE,
@@ -373,7 +374,9 @@ class _SharingScopeMixin:
             )
         return outcomes
 
-    def _owns_sharing_row(self, row: Any, change: Any) -> bool:
+    def _owns_sharing_row(
+        self, row: Any, change: Any, *, require_native_owner: bool = True
+    ) -> bool:
         marker = row.marker or {}
         raw_after = getattr(change, "after", None)
         raw_marker = raw_after.get("marker") if isinstance(raw_after, Mapping) else None
@@ -418,6 +421,14 @@ class _SharingScopeMixin:
         )
         if not base_ok:
             return False
+        if require_native_owner and row.resource_type in {
+            "sharing_folder",
+            "sharing_shared_folder",
+        }:
+            try:
+                self._require_native_sharing_owner(str(target), row.resource_type)
+            except CapabilityError:
+                return False
         if (
             "_sidecar_uid" in row_payload
             or marker.get("uid_ref") == change.uid_ref

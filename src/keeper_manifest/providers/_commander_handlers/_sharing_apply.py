@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import logging
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -11,6 +15,15 @@ from keeper_manifest.core.metadata import (
     MARKER_VERSION,
     encode_marker,
 )
+from keeper_manifest.providers._commander.transport_helpers import (
+    _in_process_share_command_failed,
+    _prepare_share_or_vault_argv,
+)
+from keeper_manifest.providers._commander_cli_helpers import (
+    _load_json,
+    _pam_shared_folder_owner_uids,
+)
+from keeper_manifest.providers._commander_facade import commander_attr, keeper_api_module
 from keeper_manifest.providers._commander_handlers._sharing_helpers import (
     _SHARED_FOLDER_DEFAULT_SPECS,
     _payload_bool,
@@ -61,6 +74,268 @@ class _SharingApplyMixin:
     _run_cmd: Any
     _sidecar_matches_scope: Any
     _state_owner: Any
+    _require_native_sharing_owner: Any
+    _route_discover_sharing_sidecars: Any
+    _sharing_native_folder_owned: Any
+
+    def _create_native_sharing_folder(
+        self, *, path: str, resource_type: str, payload: dict[str, Any]
+    ) -> str:
+        """Return only the UID produced by a fresh, unambiguous native create."""
+        owner = getattr(self, "_state_owner", None) or self
+        get_params = getattr(owner, "_get_keeper_params", None)
+        if not callable(get_params) or not path.strip("/") or "//" in path:
+            raise CapabilityError(reason="sharing native creation requires a safe exact path")
+        make_folder = commander_attr("keepercommander.commands.folder", "FolderMakeCommand")
+        contained_folders = commander_attr("keepercommander.subfolder", "contained_folders")
+        args = ["-uf", path] if resource_type == "sharing_folder" else ["-sf", path]
+        if resource_type == "sharing_folder" and payload.get("color"):
+            args.extend(["--color", str(payload["color"])])
+        if resource_type == "sharing_shared_folder":
+            args = ["-sf"]
+            for key, flag in (
+                ("default_manage_records", "--manage-records"),
+                ("default_manage_users", "--manage-users"),
+                ("default_can_edit", "--can-edit"),
+                ("default_can_share", "--can-share"),
+            ):
+                if payload[key]:
+                    args.append(flag)
+            args.append(path)
+        parent_ref = payload.get("parent_folder_uid_ref")
+        expected_parent_uid = (
+            self._route_resolve_ref(str(parent_ref), expected_resource_type="sharing_folder")
+            if parent_ref
+            else None
+        )
+
+        def run_once() -> str:
+            params = get_params()
+            api = keeper_api_module()
+            api.sync_down(params)
+            command = make_folder()
+            try:
+                parent, leaf, exists = command._resolve_parent_for_creation(params, path)
+            except Exception:
+                raise CapabilityError(
+                    reason="sharing native creation parent path is unresolved or ambiguous"
+                ) from None
+            parent_uid = str(getattr(parent, "uid", "") or "")
+            if (
+                not isinstance(getattr(parent, "subfolders", None), list)
+                or getattr(parent, "type", None) not in {"/", "user_folder"}
+                or parent_uid
+                and not self._sharing_native_folder_owned(params, parent_uid, "sharing_folder", {})
+            ):
+                raise CapabilityError(
+                    reason="sharing native creation parent ownership is unverified"
+                )
+            if expected_parent_uid is not None and expected_parent_uid != parent_uid:
+                raise CapabilityError(reason="sharing native creation parent identity mismatch")
+            if exists or contained_folders(params, [parent], leaf):
+                raise CapabilityError(
+                    reason="sharing native creation path already exists or is ambiguous"
+                )
+            before_uids = set(params.folder_cache)
+            parsed = vars(command.get_parser().parse_args(args))
+            output, errors = io.StringIO(), io.StringIO()
+            handler = logging.StreamHandler(errors)
+            handler.setLevel(logging.WARNING)
+            root_logger = logging.getLogger()
+            root_logger.addHandler(handler)
+            try:
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                    created_uid = command.execute(params, **parsed)
+                if (
+                    not isinstance(created_uid, str)
+                    or not created_uid
+                    or created_uid in before_uids
+                ):
+                    raise ValueError("native create did not return a new UID")
+                api.sync_down(params)
+                owners = (
+                    _pam_shared_folder_owner_uids(params, api)
+                    if resource_type == "sharing_shared_folder"
+                    else {}
+                )
+                if not self._sharing_native_folder_owned(
+                    params, created_uid, resource_type, owners
+                ):
+                    raise ValueError("native creation owner cannot be verified")
+                siblings = [
+                    str(getattr(node, "uid", "") or "")
+                    for node in params.folder_cache.values()
+                    if getattr(node, "name", None) == leaf
+                    and str(getattr(node, "parent_uid", "") or "") == parent_uid
+                ]
+                if siblings != [created_uid] or errors.getvalue().strip():
+                    raise ValueError("native creation path is ambiguous or reported diagnostics")
+                return created_uid
+            except Exception:
+                raise CapabilityError(
+                    reason="sharing native creation outcome uncertain; no path/UID adoption or retry",
+                    resource_type=resource_type,
+                ) from None
+            finally:
+                root_logger.removeHandler(handler)
+
+        refresh = getattr(owner, "_with_keeper_session_refresh", None)
+        return refresh(run_once) if callable(refresh) else run_once()
+
+    def _require_owned_sharing_folder(self, change: Change) -> Any:
+        matches = [
+            row
+            for row in self._route_discover_sharing_sidecars()
+            if self._owns_sharing_row(row, change)
+        ]
+        if len(matches) != 1:
+            raise CapabilityError(
+                reason="sharing folder native ownership or scoped identity is unverified",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+        return self._require_native_sharing_owner(
+            str(change.keeper_uid or ""), change.resource_type
+        )
+
+    def _run_owned_sharing_update(self, uid: str, resource_type: str, args: list[str]) -> None:
+        """Proof and pinned UID mutation share a params object on every attempt.
+
+        Generic ``_run_cmd`` may choose subprocess execution or retry inside
+        the command, after a prior native read has become stale. Here the only
+        retry boundary encloses both the authoritative read and the write.
+        Once command.execute starts, its outcome may be ambiguous, so never
+        replay it after a refresh.
+        """
+        owner = getattr(self, "_state_owner", None) or self
+        get_params = getattr(owner, "_get_keeper_params", None)
+        if not callable(get_params) or not uid or not args or args[-1] != uid:
+            raise CapabilityError(reason="sharing mutation lacks exact native target identity")
+        if resource_type == "sharing_folder" and args[0] == "rndir":
+            command_class = commander_attr("keepercommander.commands.folder", "FolderRenameCommand")
+            command_args = args[1:]
+        elif resource_type == "sharing_shared_folder" and args[0] == "share-folder":
+            command_class = commander_attr(
+                "keepercommander.commands.register", "ShareFolderCommand"
+            )
+            command_args = _prepare_share_or_vault_argv(args)
+        elif resource_type in {"sharing_folder", "sharing_shared_folder"} and args[0] == "rmdir":
+            command_class = commander_attr("keepercommander.commands.folder", "FolderRemoveCommand")
+            command_args = args[1:]
+        else:
+            raise CapabilityError(reason="unsupported sharing native ownership write")
+
+        def run_once() -> None:
+            params = get_params()
+            api = keeper_api_module()
+            api.sync_down(params)
+            owners = (
+                _pam_shared_folder_owner_uids(params, api)
+                if resource_type == "sharing_shared_folder"
+                else {}
+            )
+            if not self._sharing_native_folder_owned(params, uid, resource_type, owners):
+                raise CapabilityError(
+                    reason="sharing folder native ownership is unverified; marker is not proof",
+                    resource_type=resource_type,
+                )
+            command = command_class()
+            parsed = vars(command.get_parser().parse_args(command_args))
+            if args[0] == "share-folder":
+                if parsed.get("folder") != [uid]:
+                    raise CapabilityError(reason="sharing ACL lacks an exact native folder UID")
+                # The pinned SDK forces another sync *inside* execute for
+                # expiration grants, after this ownership proof. There is no
+                # callback for re-proving ownership before its write.
+                if parsed.get("expire_at") or parsed.get("expire_in"):
+                    raise CapabilityError(
+                        reason="sharing ACL expiration cannot be safely bound to native ownership"
+                    )
+            if args[0] == "rmdir":
+                if (
+                    parsed.get("pattern") != [uid]
+                    or parsed.get("force") is not True
+                    or parsed.get("quiet") is not True
+                ):
+                    raise CapabilityError(reason="sharing delete lacks an exact forced UID writer")
+                folders = params.folder_cache
+                node = folders[uid]
+                memberships = getattr(params, "subfolder_record_cache", None)
+                shared = getattr(params, "shared_folder_cache", None)
+                if (
+                    getattr(node, "subfolders", None) != []
+                    or any(
+                        other_uid != uid and getattr(other, "parent_uid", None) == uid
+                        for other_uid, other in folders.items()
+                    )
+                    or not isinstance(memberships, Mapping)
+                    or uid not in memberships
+                    or bool(memberships[uid])
+                    or (
+                        resource_type == "sharing_shared_folder"
+                        and (
+                            not isinstance(shared, Mapping)
+                            or not isinstance(shared.get(uid), Mapping)
+                            or bool(shared[uid].get("records"))
+                        )
+                    )
+                ):
+                    raise CapabilityError(
+                        reason="sharing native delete cannot prove an empty exact folder"
+                    )
+            output, errors = io.StringIO(), io.StringIO()
+            handler = logging.StreamHandler(errors)
+            handler.setLevel(logging.WARNING)
+            root_logger = logging.getLogger()
+            root_logger.addHandler(handler)
+            try:
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                    command.execute(params, **parsed)
+                if args[0] == "rmdir":
+                    api.sync_down(params)
+                    if uid in params.folder_cache:
+                        raise ValueError("native folder delete lacks exact UID absence readback")
+            except Exception as exc:
+                # The pinned SDK rejects sole-owner self-removal before
+                # transport. Preserve only this fixed, non-secret diagnostic
+                # for a pending parent-folder DELETE; never leak arbitrary
+                # exception text or retry a command after execute begins.
+                message = str(exc).lower()
+                if (
+                    args[0] == "share-folder"
+                    and parsed.get("action") == "remove"
+                    and str(getattr(params, "user", "") or "").casefold()
+                    in {str(user).casefold() for user in parsed.get("user") or ()}
+                    and "cannot remove yourself from this shared folder" in message
+                    and "no other participant has manage users and manage records permission"
+                    in message
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            "Cannot remove yourself from this shared folder: "
+                            "no other participant has manage users and manage records permission."
+                        ),
+                        resource_type=resource_type,
+                    ) from None
+                raise CapabilityError(
+                    reason="sharing native mutation outcome uncertain; refusing implicit retry",
+                    resource_type=resource_type,
+                ) from None
+            finally:
+                root_logger.removeHandler(handler)
+            if errors.getvalue().strip() or _in_process_share_command_failed(
+                args, stderr=errors.getvalue()
+            ):
+                raise CapabilityError(
+                    reason="sharing native mutation reported a diagnostic; verify before retrying",
+                    resource_type=resource_type,
+                )
+
+        refresh = getattr(owner, "_with_keeper_session_refresh", None)
+        if callable(refresh):
+            refresh(run_once)
+        else:
+            run_once()
 
     def _sharing_apply_create_or_update(self, change: Change) -> str:
         payload = self._sharing_full_payload(change)
@@ -68,14 +343,46 @@ class _SharingApplyMixin:
         resource_type = change.resource_type
         folder_uid = self._get_folder_uid()
         skip_sidecar = folder_uid is None and resource_type == "sharing_record_share"
+        params = None
+        if change.kind is ChangeKind.UPDATE and resource_type in {
+            "sharing_folder",
+            "sharing_shared_folder",
+        }:
+            params = self._require_owned_sharing_folder(change)
 
         if resource_type == "sharing_folder":
             path = _require_payload_str(payload, "path", change)
-            keeper_uid = self._create_user_folder(
-                path=path,
-                parent_uid=payload.get("parent_folder_uid_ref"),
-                color=payload.get("color"),
-            )
+            if change.kind is ChangeKind.UPDATE:
+                get_folder_path = commander_attr("keepercommander.subfolder", "get_folder_path")
+                keeper_uid = str(change.keeper_uid or "")
+                old_path = get_folder_path(params, keeper_uid).strip("/")
+                desired_path = path.strip("/")
+                requested = change.after or {}
+                if (
+                    not desired_path
+                    or "//" in path
+                    or "//" in old_path
+                    or old_path.rpartition("/")[0] != desired_path.rpartition("/")[0]
+                    or (
+                        "parent_folder_uid_ref" in requested
+                        and requested["parent_folder_uid_ref"]
+                        != (change.before or {}).get("parent_folder_uid_ref")
+                    )
+                ):
+                    raise CapabilityError(
+                        reason="sharing folder root/escaped names and parent moves have no safe UID writer"
+                    )
+                args = ["rndir", "--quiet"]
+                if old_path.rpartition("/")[2] != desired_path.rpartition("/")[2]:
+                    args.extend(["--name", desired_path.rpartition("/")[2]])
+                if "color" in (change.after or {}):
+                    args.extend(["--color", str(payload.get("color") or "none")])
+                if len(args) > 2:
+                    self._run_owned_sharing_update(keeper_uid, resource_type, [*args, keeper_uid])
+            else:
+                keeper_uid = self._create_native_sharing_folder(
+                    path=path, resource_type=resource_type, payload=payload
+                )
             payload["keeper_uid"] = keeper_uid
         elif resource_type == "sharing_shared_folder":
             path = _require_payload_str(payload, "path", change)
@@ -140,15 +447,11 @@ class _SharingApplyMixin:
                         *(["-r", "*", *rec_args] if rec_args else []),
                         keeper_uid,
                     ]
-                    self._run_cmd(args)
+                    self._run_owned_sharing_update(keeper_uid, resource_type, args)
             else:
                 self._materialize_create_shared_folder_defaults(payload)
-                keeper_uid = self._create_shared_folder(
-                    path=path,
-                    manage_records=payload["default_manage_records"],
-                    manage_users=payload["default_manage_users"],
-                    can_edit=payload["default_can_edit"],
-                    can_share=payload["default_can_share"],
+                keeper_uid = self._create_native_sharing_folder(
+                    path=path, resource_type=resource_type, payload=payload
                 )
             self._invalidate_tree_acl_index()
             payload["keeper_uid"] = keeper_uid
@@ -183,6 +486,8 @@ class _SharingApplyMixin:
         return str(payload["keeper_uid"])
 
     def _sharing_apply_delete(self, change: Change) -> None:
+        if change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
+            self._require_owned_sharing_folder(change)
         if change.manifest_name and not self._journal_manifest_name:
             self._journal_manifest_name = change.manifest_name
         prior = self._journal_prior
@@ -198,10 +503,10 @@ class _SharingApplyMixin:
         elif change.resource_type == "sharing_record_share":
             self._sharing_revoke_record_share(payload, change=change)
         elif change.resource_type in {"sharing_folder", "sharing_shared_folder"}:
-            path_or_uid = str(
-                change.keeper_uid or payload.get("keeper_uid") or payload.get("path") or ""
-            )
-            if not path_or_uid:
+            path_or_uid = str(change.keeper_uid or "")
+            if not path_or_uid or (
+                payload.get("keeper_uid") and payload["keeper_uid"] != path_or_uid
+            ):
                 raise CapabilityError(
                     reason="sharing folder delete could not resolve an owned Keeper folder UID",
                     uid_ref=change.uid_ref,
@@ -231,7 +536,9 @@ class _SharingApplyMixin:
                             uid_ref=change.uid_ref,
                             resource_type=change.resource_type,
                         )
-            self._delete_folder(path_or_uid=path_or_uid)
+            self._run_owned_sharing_update(
+                path_or_uid, change.resource_type, ["rmdir", "-f", "-q", path_or_uid]
+            )
             self._invalidate_tree_acl_index()
         else:
             raise CapabilityError.from_command(
@@ -246,6 +553,7 @@ class _SharingApplyMixin:
     def _sharing_full_payload(self, change: Change) -> dict[str, Any]:
         payload = dict(change.after or {})
         payload.pop("_sidecar_uid", None)
+        payload.pop("_native_owner_verified", None)
         if change.kind is ChangeKind.UPDATE and not isinstance(change, _SharingExecutionChange):
             prior = self._journal_prior
             sidecar = (
@@ -276,6 +584,7 @@ class _SharingApplyMixin:
                 if change.keeper_uid:
                     merged.setdefault("keeper_uid", change.keeper_uid)
                 payload = merged
+        payload.pop("_native_owner_verified", None)
         return payload
 
     def _sharing_marker_for_change(self, change: Change, payload: dict[str, Any]) -> dict[str, Any]:
@@ -311,6 +620,39 @@ class _SharingApplyMixin:
     # ACL helpers
     # ------------------------------------------------------------------
 
+    def _native_grantee_expiration_absent(
+        self, sf_uid: str, grantee_kind: str, identifier: str
+    ) -> bool:
+        """Only omit a redundant clear when the exact native grantee is already unexpired."""
+        if grantee_kind not in {"user", "team"}:
+            return False
+        try:
+            remote = _load_json(
+                self._run_cmd(["get", sf_uid, "--format", "json"]),
+                command="get --format json",
+            )
+        except CapabilityError:
+            return False
+        if (
+            not isinstance(remote, Mapping)
+            or str(remote.get("folder_uid") or remote.get("shared_folder_uid") or "") != sf_uid
+        ):
+            return False
+        entries = remote.get("users" if grantee_kind == "user" else "teams")
+        if not isinstance(entries, list):
+            return False
+        identity_key = "username" if grantee_kind == "user" else "team_uid"
+        matches = [
+            entry
+            for entry in entries
+            if isinstance(entry, Mapping)
+            and str(entry.get(identity_key) or "").casefold() == identifier.casefold()
+        ]
+        return len(matches) == 1 and all(
+            matches[0].get(key) in (None, "", 0)
+            for key in ("expiration", "expiration_ms", "expires_at", "expire_at")
+        )
+
     def _sharing_apply_share_folder_acl(self, payload: dict[str, Any], *, change: Change) -> None:
         kind = _require_payload_str(payload, "kind", change)
         # Validate kind (and target for default rows) BEFORE resolving the
@@ -340,16 +682,24 @@ class _SharingApplyMixin:
             _require_payload_str(payload, "shared_folder_uid_ref", change),
             expected_resource_type="sharing_shared_folder",
         )
+        self._require_native_sharing_owner(sf_uid, "sharing_shared_folder")
         payload["shared_folder_uid"] = sf_uid
         if kind == "grantee":
             grantee_kind, identifier = _sharing_grantee(payload)
+            expiration_iso = _payload_expiration_argv(payload, change=change)
+            if expiration_iso == "never" and change.kind is ChangeKind.UPDATE:
+                if not self._native_grantee_expiration_absent(sf_uid, grantee_kind, identifier):
+                    raise CapabilityError(
+                        reason="sharing ACL expiration cannot be safely bound to native ownership"
+                    )
+                expiration_iso = None
             self._route_share_folder_to_grantee(
                 shared_folder_uid=sf_uid,
                 grantee_kind=grantee_kind,
                 identifier=identifier,
                 manage_records=_payload_bool(payload, "manage_records", False),
                 manage_users=_payload_bool(payload, "manage_users", False),
-                expiration_iso=_payload_expiration_argv(payload, change=change),
+                expiration_iso=expiration_iso,
             )
             return
         if kind == "record":
@@ -391,6 +741,11 @@ class _SharingApplyMixin:
         )
 
     def _sharing_revoke_share_folder_acl(self, payload: dict[str, Any], *, change: Change) -> None:
+        if payload.get("kind") == "record":
+            raise CapabilityError(
+                reason="shared-folder record membership removal has no supported non-destructive unlink/readback contract",
+                uid_ref=change.uid_ref,
+            )
         sf_uid = str(payload.get("shared_folder_uid") or "")
         if not sf_uid and payload.get("shared_folder_uid_ref"):
             sf_uid = self._route_resolve_ref(
@@ -399,6 +754,7 @@ class _SharingApplyMixin:
             )
         if not sf_uid:
             return
+        self._require_native_sharing_owner(sf_uid, "sharing_shared_folder")
         kind = str(payload.get("kind") or "")
         if kind == "grantee":
             grantee_kind, identifier = _sharing_grantee(payload)
@@ -426,11 +782,6 @@ class _SharingApplyMixin:
                         deferred.add(change.uid_ref)
                 elif not _sharing_missing_folder_error(exc):
                     raise
-        elif kind == "record":
-            raise CapabilityError(
-                reason="shared-folder record membership removal has no supported non-destructive unlink/readback contract",
-                uid_ref=change.uid_ref,
-            )
         elif kind == "default":
             try:
                 self._route_revoke_folder_grantee(shared_folder_uid=sf_uid, grantee_kind="default")
@@ -523,7 +874,7 @@ class _SharingApplyMixin:
         if expiration_iso is not None:
             args.extend(["--expire-at", expiration_iso])
         args.append(shared_folder_uid)
-        self._run_cmd(args)
+        self._run_owned_sharing_update(shared_folder_uid, "sharing_shared_folder", args)
         self._invalidate_tree_acl_index()
 
     def _revoke_folder_grantee(
@@ -537,7 +888,11 @@ class _SharingApplyMixin:
             grantee_kind=grantee_kind,
             identifier=identifier,
         )
-        self._run_cmd(["share-folder", "-a", "remove", "-e", grantee, "-f", shared_folder_uid])
+        self._run_owned_sharing_update(
+            shared_folder_uid,
+            "sharing_shared_folder",
+            ["share-folder", "-a", "remove", "-e", grantee, "-f", shared_folder_uid],
+        )
         self._invalidate_tree_acl_index()
 
     def _share_record_to_shared_folder(
@@ -564,7 +919,7 @@ class _SharingApplyMixin:
         if expiration_iso is not None:
             args.extend(["--expire-at", expiration_iso])
         args.append(shared_folder_uid)
-        self._run_cmd(args)
+        self._run_owned_sharing_update(shared_folder_uid, "sharing_shared_folder", args)
         self._invalidate_tree_acl_index()
 
     def _set_shared_folder_default_record_share(
@@ -574,7 +929,9 @@ class _SharingApplyMixin:
         can_edit: bool,
         can_share: bool,
     ) -> None:
-        self._run_cmd(
+        self._run_owned_sharing_update(
+            shared_folder_uid,
+            "sharing_shared_folder",
             [
                 "share-folder",
                 "-a",
@@ -587,7 +944,7 @@ class _SharingApplyMixin:
                 "-s",
                 _commander_on_off(can_share),
                 shared_folder_uid,
-            ]
+            ],
         )
         self._invalidate_tree_acl_index()
 

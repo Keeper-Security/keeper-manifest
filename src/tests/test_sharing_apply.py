@@ -11,6 +11,51 @@ from keeper_manifest.providers._commander_mixins import sharing as sharing_mixin
 from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
 
+@pytest.fixture(autouse=True)
+def _offline_commander_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fixture KeeperParams already contain the synthetic sync-down state."""
+    from keepercommander.commands.folder import FolderMakeCommand, FolderRemoveCommand
+    from keepercommander.commands.register import ShareFolderCommand
+
+    from tests.sharing_native_fixtures import install_owner_reader
+
+    install_owner_reader(monkeypatch)
+    native_make = FolderMakeCommand.execute
+    native_delete = FolderRemoveCommand.execute
+    native_execute = ShareFolderCommand.execute
+
+    def create_with_fixture(self, params, **kwargs):
+        fixture_create = getattr(params, "_sharing_test_native_create", None)
+        if callable(fixture_create):
+            return fixture_create(self, kwargs)
+        return native_make(self, params, **kwargs)
+
+    def execute_with_fixture(self, params, **kwargs):
+        fixture_execute = getattr(params, "_sharing_test_native_update", None)
+        if callable(fixture_execute):
+            return fixture_execute(self, kwargs)
+        return native_execute(self, params, **kwargs)
+
+    def delete_with_fixture(self, params, **kwargs):
+        fixture_delete = getattr(params, "_sharing_test_native_delete", None)
+        if callable(fixture_delete):
+            return fixture_delete(self, kwargs)
+        return native_delete(self, params, **kwargs)
+
+    monkeypatch.setattr(FolderMakeCommand, "execute", create_with_fixture)
+    monkeypatch.setattr(
+        FolderMakeCommand, "_sharing_test_original_execute", native_make, raising=False
+    )
+    monkeypatch.setattr(ShareFolderCommand, "execute", execute_with_fixture)
+    monkeypatch.setattr(FolderRemoveCommand, "execute", delete_with_fixture)
+    monkeypatch.setattr(
+        FolderRemoveCommand, "_sharing_test_original_execute", native_delete, raising=False
+    )
+    monkeypatch.setattr(
+        ShareFolderCommand, "_sharing_test_original_execute", native_execute, raising=False
+    )
+
+
 def _plan(*changes: Change) -> Plan:
     return Plan("sharing-apply", list(changes), [c.uid_ref or "" for c in changes])
 
@@ -56,9 +101,20 @@ def test_apply_sharing_empty_plan_returns_empty_list(monkeypatch: pytest.MonkeyP
 def test_apply_sharing_import_error_raises_capability_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from tests.sharing_native_fixtures import add_owned_folder, native_params
+
     provider = _provider(monkeypatch)
+    params = native_params()
+    provider._keeper_params = params
+    provider._get_keeper_params = lambda: params
+    provider._with_keeper_session_refresh = lambda fn: fn()
+
+    def create(_command, parsed):
+        add_owned_folder(params, "SF_UID", parsed["folder"], shared=True)
+        return "SF_UID"
+
+    params._sharing_test_native_create = create
     monkeypatch.setitem(sys.modules, "keepercommander.commands.recordv3", None)
-    monkeypatch.setattr(provider, "_create_shared_folder", lambda **_kwargs: "SF_UID")
     monkeypatch.setattr(provider, "_discover_marker_records", lambda: [])
     change = _change(
         resource_type="sharing_shared_folder",
@@ -87,9 +143,14 @@ def test_apply_sharing_noop_when_live_matches_desired(monkeypatch: pytest.Monkey
 def _p3a_sharing(tmp_path, monkeypatch):
     from contextlib import nullcontext
 
+    from tests.sharing_native_fixtures import native_params
     from tests.test_checkpoint import _p3a_bind_session_if_available
 
     provider = _provider(monkeypatch)
+    params = native_params()
+    provider._keeper_params = params
+    provider._get_keeper_params = lambda: params
+    provider._with_keeper_session_refresh = lambda fn: fn()
     provider._manifest_source = {"schema": "keeper-vault-sharing.v1"}
     source = tmp_path / "sharing.yaml"
     source.write_text("schema: keeper-vault-sharing.v1\nfolders: []\n")
@@ -104,9 +165,14 @@ def test_p3a_sharing_acl_sidecar_partial_is_not_verified(tmp_path, monkeypatch):
 
     provider, source = _p3a_sharing(tmp_path, monkeypatch)
     effects = []
-    monkeypatch.setattr(
-        provider, "_create_user_folder", lambda **kw: effects.append("folder") or "F1"
-    )
+    from tests.sharing_native_fixtures import add_owned_folder
+
+    def create(_command, parsed):
+        effects.append("folder")
+        add_owned_folder(provider._keeper_params, "F1", parsed["folder"])
+        return "F1"
+
+    provider._keeper_params._sharing_test_native_create = create
 
     def sidecar(**kwargs):
         effects.append("partial-sidecar")
@@ -140,9 +206,14 @@ def test_p3a_sharing_reconcile_owned_complete_state_only(tmp_path, monkeypatch):
 
     provider, source = _p3a_sharing(tmp_path, monkeypatch)
     effects = []
-    monkeypatch.setattr(
-        provider, "_create_user_folder", lambda **kw: effects.append("folder") or "F1"
-    )
+    from tests.sharing_native_fixtures import add_owned_folder
+
+    def create(_command, parsed):
+        effects.append("folder")
+        add_owned_folder(provider._keeper_params, "F1", parsed["folder"])
+        return "F1"
+
+    provider._keeper_params._sharing_test_native_create = create
 
     def sidecar(**kwargs):
         raise KeyboardInterrupt("synthetic sidecar response lost")
@@ -162,10 +233,23 @@ def test_p3a_sharing_reconcile_owned_complete_state_only(tmp_path, monkeypatch):
 
 def _p3a_r3_sharing(rows, effects, **overrides):
     from contextlib import nullcontext
+    from types import SimpleNamespace
 
     from keeper_manifest.core.interfaces import LiveRecord
     from keeper_manifest.providers._commander_handlers.sharing import SharingHandler
+    from tests.sharing_native_fixtures import add_owned_folder, native_params
     from tests.test_checkpoint import _p3a_r3_unavailable as unavailable
+
+    params = native_params()
+    for row in rows:
+        if row.resource_type in {"sharing_folder", "sharing_shared_folder"}:
+            add_owned_folder(
+                params,
+                row.keeper_uid,
+                row.payload.get("path", row.title),
+                shared=row.resource_type == "sharing_shared_folder",
+            )
+            params.subfolder_record_cache.setdefault(row.keeper_uid, set())
 
     # Real sidecar discovery enriches these identity fields from the marker.
     for row in rows:
@@ -209,8 +293,19 @@ def _p3a_r3_sharing(rows, effects, **overrides):
             None,
         ),
         sharing_upsert_sidecar_route=upsert,
+        state_owner=SimpleNamespace(_get_keeper_params=lambda: params),
     )
     kwargs.update(overrides)
+
+    def native_delete(_command, parsed):
+        uid = parsed["pattern"][0]
+        kwargs["delete_folder"](path_or_uid=uid)
+        params.folder_cache.pop(uid, None)
+        params.shared_folder_cache.pop(uid, None)
+        params.subfolder_record_cache.pop(uid, None)
+        params.root_folder.subfolders.remove(uid)
+
+    params._sharing_test_native_delete = native_delete
     handler = SharingHandler(**kwargs)
     handler._journal_manifest_name = "probe"  # Same invocation owner as the fixture plans.
     return handler
@@ -218,6 +313,7 @@ def _p3a_r3_sharing(rows, effects, **overrides):
 
 def _p3a_r3_native_defaults_case(tmp_path, flag, requested, readback="complete", native_value=True):
     import json
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     from keeper_manifest.core.interfaces import LiveRecord
@@ -232,11 +328,15 @@ def _p3a_r3_native_defaults_case(tmp_path, flag, requested, readback="complete",
     from keepercommander.proto import folder_pb2
     from keepercommander.subfolder import RootFolderNode, SharedFolderNode
 
+    from tests.sharing_native_fixtures import own_shared_folder
+
     root = RootFolderNode()
     existing = SharedFolderNode()
     existing.uid, existing.name = "MTIzNDU2Nzg5MGFiY2RlZg", "Engineering"
     params = KeeperParams()
     params.root_folder, params.current_folder = root, ""
+    root.subfolders = ["MTIzNDU2Nzg5MGFiY2RlZg"]
+    existing.parent_uid = ""
     params.user, params.enforcements, params.available_team_cache = (
         "offline@example.invalid",
         {},
@@ -251,6 +351,11 @@ def _p3a_r3_native_defaults_case(tmp_path, flag, requested, readback="complete",
             "records": [],
         }
     }
+    own_shared_folder(params, "MTIzNDU2Nzg5MGFiY2RlZg")
+    params._sharing_test_native_update = lambda command, parsed: (
+        parsed["folder"] == ["MTIzNDU2Nzg5MGFiY2RlZg"]
+        or pytest.fail("update did not bind exact native folder UID")
+    )
     defaults = {
         "default_" + key: True
         for key in ("can_share", "can_edit", "manage_users", "manage_records")
@@ -322,7 +427,13 @@ def _p3a_r3_native_defaults_case(tmp_path, flag, requested, readback="complete",
             marker("sf", "sharing_shared_folder"),
         )
     ]
-    handler = sharing(rows, effects, create_shared_folder=helper.create_shared_folder, run_cmd=run)
+    handler = sharing(
+        rows,
+        effects,
+        create_shared_folder=helper.create_shared_folder,
+        run_cmd=run,
+        state_owner=SimpleNamespace(_get_keeper_params=lambda: params),
+    )
     session = _p3a_r3_bind(handler, tmp_path, "keeper-vault-sharing:shared_folders")
     after = {"path": "Engineering", flag: requested}
     change = Change(
@@ -910,6 +1021,13 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
             p.data_key = b"\x01" * 32
             p.user = "offline@example.invalid"
             p.account_uid = "SYNTHETIC_ACCOUNT"
+            p._sharing_test_native_create = self.execute_owned_native_create
+            p._sharing_test_native_update = self.execute_owned_native_share
+            p._sharing_test_native_delete = self.execute_owned_native_delete
+            from tests.sharing_native_fixtures import own_shared_folder
+
+            if shared:
+                own_shared_folder(p, "MTIzNDU2Nzg5MGFiY2RlZg")
             p.available_team_cache = []
             p.enforcements = {}
             p.root_folder = RootFolderNode()
@@ -1030,7 +1148,27 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
         def communicate(self, p, request, *a, **kw):
             self.native.append({"native_transport": request["command"]})
             if request["command"] == "folder_add":
-                if request.get("folder_type") == "shared_folder":
+                uid = request["folder_uid"]
+                assert uid == "MTIzNDU2Nzg5MGFiY2RlZg"
+                name = self._pending_create_path
+                folder_type = request["folder_type"]
+                assert folder_type in {"user_folder", "shared_folder"}
+                node = SharedFolderNode() if folder_type == "shared_folder" else UserFolderNode()
+                node.uid, node.name, node.parent_uid = uid, name, ""
+                node.subfolders = []
+                p.folder_cache[uid] = node
+                p.root_folder.subfolders.append(uid)
+                p.subfolder_record_cache[uid] = set()
+                if folder_type == "shared_folder":
+                    from tests.sharing_native_fixtures import own_shared_folder
+
+                    p.shared_folder_cache[uid] = {
+                        "shared_folder_uid": uid,
+                        "users": [],
+                        "teams": [],
+                        "records": [],
+                    }
+                    own_shared_folder(p, uid)
                     self.set_native_defaults(
                         {k: bool(request.get(k, False)) for k in self.defaults}
                     )
@@ -1093,6 +1231,69 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
                             user[key] = value == folder_pb2.BOOLEAN_TRUE
                     self.effects.append("native_acl_update")
             return folder_pb2.SharedFolderUpdateV3ResponseV2()
+
+        def execute_owned_native_share(self, command, parsed):
+            from tests.sharing_native_fixtures import share_folder_args_from_parsed
+
+            args = share_folder_args_from_parsed(parsed)
+            self.calls.append(args)
+            self.native.append(
+                {
+                    "class": "ShareFolderCommand",
+                    "origin": str(pathlib.Path(native_sharing.__file__).resolve()),
+                    "parsed": copy.deepcopy(parsed),
+                    "args": args,
+                }
+            )
+            with (
+                patch.object(native, "try_resolve_path", side_effect=self.resolve),
+                patch.object(native.api, "communicate", side_effect=self.communicate),
+                patch.object(native.api, "communicate_rest", side_effect=self.rest),
+                patch.object(LoginV3Flow, "populateAccountSummary", return_value=None),
+            ):
+                return native_sharing.ShareFolderCommand._sharing_test_original_execute(
+                    command, self.params, **parsed
+                )
+
+        def execute_owned_native_create(self, command, parsed):
+            self._pending_create_path = parsed["folder"].strip("/")
+            args = ["mkdir", "-sf" if parsed.get("shared_folder") else "-uf", parsed["folder"]]
+            self.calls.append(args)
+            self.native.append(
+                {
+                    "class": "FolderMakeCommand",
+                    "origin": str(pathlib.Path(native.__file__).resolve()),
+                    "parsed": copy.deepcopy(parsed),
+                    "args": args,
+                }
+            )
+            with (
+                patch.object(
+                    native.api, "generate_record_uid", return_value="MTIzNDU2Nzg5MGFiY2RlZg"
+                ),
+                patch.object(native.api, "communicate", side_effect=self.communicate),
+            ):
+                return native.FolderMakeCommand._sharing_test_original_execute(
+                    command, self.params, **parsed
+                )
+
+        def execute_owned_native_delete(self, command, parsed):
+            assert parsed["pattern"] == ["MTIzNDU2Nzg5MGFiY2RlZg"]
+            self.calls.append(["rmdir", "-f", "-q", *parsed["pattern"]])
+            self.native.append(
+                {
+                    "class": "FolderRemoveCommand",
+                    "origin": str(pathlib.Path(native.__file__).resolve()),
+                    "parsed": copy.deepcopy(parsed),
+                }
+            )
+            with (
+                patch.object(native, "try_resolve_path", side_effect=self.resolve),
+                patch.object(native.api, "communicate", side_effect=self.communicate),
+            ):
+                return native.FolderRemoveCommand._sharing_test_original_execute(
+                    command, self.params, **parsed
+                )
 
         def resolve(self, p, path, *a, **k):
             if (
@@ -1203,6 +1404,19 @@ def _p3a_sec_r4_sharing(tmp_path, shared=False):
 
         def apply(self, plan):
             orig = SharingHandler._apply_sharing_plan_paced
+            if any(
+                change.kind is ChangeKind.CREATE
+                and change.resource_type in {"sharing_folder", "sharing_shared_folder"}
+                for change in plan.changes
+            ):
+                # CREATE fixtures start from an absent native target. The seed
+                # folder above is only used for UPDATE and DELETE scenarios.
+                uid = "MTIzNDU2Nzg5MGFiY2RlZg"
+                self.params.folder_cache.pop(uid, None)
+                self.params.shared_folder_cache.pop(uid, None)
+                self.params.subfolder_record_cache.pop(uid, None)
+                self.params.root_folder.subfolders.remove(uid)
+                self.params._test_server_owner_uids.pop(uid, None)
 
             def traced(h, *a, **kw):
                 self.routes.append(
@@ -2578,6 +2792,7 @@ def _r3_cli_sharing_vault(monkeypatch):
             self.providers: list[CommanderCliProvider] = []
             self.records_by_folder: dict[str, dict[str, dict[str, object]]] = {}
             self.serial = 0
+            self.folder_serial = 0
             p = self.params = KeeperParams()
             p.user = "offline@example.invalid"
             p.account_uid = "SYNTHETIC_ACCOUNT"
@@ -2651,6 +2866,9 @@ def _r3_cli_sharing_vault(monkeypatch):
             can_edit: bool = True,
             can_share: bool = True,
         ) -> str:
+            from tests.sharing_native_fixtures import own_shared_folder
+
+            own_shared_folder(self.params, uid)
             node = SharedFolderNode()
             node.uid = uid
             node.name = name
@@ -2684,6 +2902,9 @@ def _r3_cli_sharing_vault(monkeypatch):
         def bind_provider(self, provider: CommanderCliProvider) -> CommanderCliProvider:
             self.providers.append(provider)
             provider._keeper_params = self.params
+            self.params._sharing_test_native_create = self.execute_owned_native_create
+            self.params._sharing_test_native_update = self.execute_owned_native_share
+            self.params._sharing_test_native_delete = self.execute_owned_native_delete
             provider._session_generation = 0
             provider._get_keeper_params = lambda: self.params
             provider._with_keeper_session_refresh = lambda fn, *a, **k: fn(*a, **k)
@@ -2860,7 +3081,34 @@ def _r3_cli_sharing_vault(monkeypatch):
             provider._vault_add_login_record = add_login
             provider._write_marker = write_marker
             provider._run_cmd = run_cmd
+            self._test_run_cmd = run_cmd
             return provider
+
+        def execute_owned_native_share(self, command, parsed):
+            from tests.sharing_native_fixtures import share_folder_args_from_parsed
+
+            return self._test_run_cmd(share_folder_args_from_parsed(parsed))
+
+        def execute_owned_native_create(self, command, parsed):
+            self.folder_serial += 1
+            name = parsed["folder"].strip("/")
+            if parsed.get("shared_folder"):
+                uid = f"SF_{self.folder_serial}"
+                flags = {
+                    key: bool(parsed.get(key))
+                    for key in ("manage_records", "manage_users", "can_edit", "can_share")
+                }
+                self.calls.append(["mkdir", "-sf", parsed["folder"]])
+                self.ensure_shared_folder(uid, name, **flags)
+            else:
+                uid = f"UF_{self.folder_serial}"
+                self.calls.append(["mkdir", "-uf", parsed["folder"]])
+                self.ensure_user_folder(uid, name)
+            return uid
+
+        def execute_owned_native_delete(self, command, parsed):
+            uid = parsed["pattern"][0]
+            return self._test_run_cmd(["rmdir", "-f", uid])
 
     vault = OfflineSharingVault()
     monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")

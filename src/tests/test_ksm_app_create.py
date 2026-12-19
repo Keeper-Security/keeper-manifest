@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -191,21 +192,100 @@ def test_bootstrap_ksm_app_create_sequence(
 def test_bootstrap_idempotent_returns_existing_app_uid(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     params = _params_with_admin()
     params.add_app(uid="APPEXISTING1", title="keeper-manifest-service-admin")
+    params.record_owner_cache = {"APPEXISTING1": SimpleNamespace(owner=True)}
     _install_admin_ksm(monkeypatch)
 
-    result = bootstrap_ksm_application(
-        params=params,
-        app_name="keeper-manifest-service-admin",
-        admin_record_uid=ADMIN_UID,
-        config_out=tmp_path / "existing-config.json",
-    )
+    with caplog.at_level(logging.INFO, logger="keeper_manifest.secrets.bootstrap"):
+        result = bootstrap_ksm_application(
+            params=params,
+            app_name="keeper-manifest-service-admin",
+            admin_record_uid=ADMIN_UID,
+            config_out=tmp_path / "existing-config.json",
+        )
 
     assert result.app_uid == "APPEXISTING1"
     assert FakeKsmCommand.add_app_calls == []
     assert FakeKsmCommand.share_calls[0]["app_name_or_uid"] == "APPEXISTING1"
+    assert "uid=APPEXISTING1 type=app owner=current-account" in caplog.text
+
+
+def test_bootstrap_refuses_foreign_name_matched_app_before_sharing(
+    tmp_path: Path,
+) -> None:
+    params = _params_with_admin()
+    params.add_app(uid="FOREIGNAPP", title="keeper-manifest-service-admin")
+    params.record_owner_cache = {"FOREIGNAPP": SimpleNamespace(owner=False)}
+    with pytest.raises(CapabilityError, match="owned"):
+        bootstrap_ksm_application(
+            params=params,
+            app_name="keeper-manifest-service-admin",
+            admin_record_uid=ADMIN_UID,
+            config_out=tmp_path / "foreign-config.json",
+        )
+    assert FakeKsmCommand.share_calls == []
+    assert FakeKsmCommand.add_client_calls == []
+
+
+def test_bootstrap_refuses_duplicate_name_matched_apps_before_sharing(
+    tmp_path: Path,
+) -> None:
+    params = _params_with_admin()
+    params.add_app(uid="FIRSTAPP", title="keeper-manifest-service-admin")
+    params.add_app(uid="SECONDAPP", title="keeper-manifest-service-admin")
+    params.record_owner_cache = {
+        "FIRSTAPP": SimpleNamespace(owner=True),
+        "SECONDAPP": SimpleNamespace(owner=False),
+    }
+    with pytest.raises(CapabilityError, match="multiple"):
+        bootstrap_ksm_application(
+            params=params,
+            app_name="keeper-manifest-service-admin",
+            admin_record_uid=ADMIN_UID,
+            config_out=tmp_path / "ambiguous-config.json",
+        )
+    assert FakeKsmCommand.share_calls == []
+
+
+def test_bootstrap_refuses_foreign_bus_directory_before_editable_share(
+    tmp_path: Path,
+) -> None:
+    params = _params_with_admin()
+    params.add_record(uid="FOREIGNBUS", title="keeper-manifest-agent-bus-directory")
+    params.record_owner_cache = {"FOREIGNBUS": SimpleNamespace(owner=False)}
+    with pytest.raises(CapabilityError, match="owned"):
+        bootstrap_ksm_application(
+            params=params,
+            app_name="keeper-manifest-service-admin",
+            admin_record_uid=ADMIN_UID,
+            create_bus_directory=True,
+            config_out=tmp_path / "foreign-bus-config.json",
+        )
+    assert not any(call["is_editable"] for call in FakeKsmCommand.share_calls)
+
+
+def test_bootstrap_refuses_duplicate_bus_directory_titles_before_editable_share(
+    tmp_path: Path,
+) -> None:
+    params = _params_with_admin()
+    params.add_record(uid="BUS1", title="keeper-manifest-agent-bus-directory")
+    params.add_record(uid="BUS2", title="keeper-manifest-agent-bus-directory")
+    params.record_owner_cache = {
+        "BUS1": SimpleNamespace(owner=True),
+        "BUS2": SimpleNamespace(owner=False),
+    }
+    with pytest.raises(CapabilityError, match="multiple"):
+        bootstrap_ksm_application(
+            params=params,
+            app_name="keeper-manifest-service-admin",
+            admin_record_uid=ADMIN_UID,
+            create_bus_directory=True,
+            config_out=tmp_path / "ambiguous-bus-config.json",
+        )
+    assert not any(call["is_editable"] for call in FakeKsmCommand.share_calls)
 
 
 def test_bootstrap_returns_app_uid_and_token_redeemed_flags(

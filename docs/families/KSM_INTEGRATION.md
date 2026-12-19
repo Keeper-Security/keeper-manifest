@@ -1,7 +1,13 @@
 # KSM integration - login helper, SecretStore, and declarative apps
 
 **Family schema:** `keeper-ksm.v1` (apps, shares, tokens, outputs)  
-**Support classification:** Supported / Commander-backed for the scope named in [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md): KSM app lifecycle, client rows, shares, helper bootstrap, and usage reporting are live-green; declarative ApplicationRecord marker re-plan remains a documented readback limit. Unsupported token/output rows fail closed with `CapabilityError`.
+**Support classification:** Commander-backed only for UID-bound, native-owned
+app/client/share operations. App creation, supported client rows, and shares
+remain available after ownership proof; token creation, client editing, and
+owner-sharing routes without same-session UID guarantees now fail closed with
+`CapabilityError`. Declarative ApplicationRecord marker re-plan remains a
+readback limit; check [`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md)
+for the broader family classification.
 
 ## What this gives you
 
@@ -34,7 +40,14 @@ tokens:
 
 ## What's supported today
 
-[`CAPABILITY_STATUS.md`](../capabilities/CAPABILITY_STATUS.md) lists `keeper-ksm.v1` as Supported with readback limits after the 2026-06-03 live helper lifecycle and usage proofs. App create via `add_new_v5_app`, delete via `remove_v5_app`, share edits via `update_app_share`, client rows, and KSM bus flows are wired. [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md) shows **`apply(commander)` yes** and **discover partial**.
+App create via `add_new_v5_app`, UID-bound delete via `remove_v5_app`, and
+supported share/client operations require fresh native owner proof on the same
+session. A matching name or editable marker is never enough. Unsupported
+token creation, client editing, and app owner-sharing routes refuse before a
+write; inspect Commander capability and re-plan rather than retrying an
+uncertain create. [`KEEPER_MANIFEST_CAPABILITY_MATRIX.md`](../capabilities/KEEPER_MANIFEST_CAPABILITY_MATRIX.md)
+records the broader **`apply(commander)` yes / discover partial** classification,
+not a guarantee for every verb.
 
 ## What's still upstream
 

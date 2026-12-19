@@ -24,9 +24,6 @@ from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
 )
-from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
-    _run_commander_verb,
-)
 from keeper_manifest.providers.commander_cli import _plan_changes, _source_dict
 
 _DEFAULT_ENSURE_COMMANDER_VERSION = _ensure_keepercommander_version_for_apply
@@ -102,7 +99,7 @@ def _privileged_access_keeper_uid(row: Mapping[str, Any]) -> str | None:
 
 def _privileged_access_idp_user_id(row: Mapping[str, Any]) -> str | None:
     value = _privileged_access_first(row, "idp_user_id", "user_id", "id")
-    return None if value in (None, "") else str(value)
+    return _native_id(value)
 
 
 def _privileged_str_list(val: Any) -> list[str]:
@@ -199,15 +196,16 @@ def _normalize_privileged_resource_type(val: Any) -> str:
 def _privileged_access_rows_from_value(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, Mapping):
         for key in ("users", "groups", "rows", "result", "data"):
-            rows = value.get(key)
-            if isinstance(rows, Mapping):
-                return [dict(row) for row in rows.values() if isinstance(row, Mapping)]
-            if isinstance(rows, Sequence) and not isinstance(rows, str | bytes | bytearray):
-                return [dict(row) for row in rows if isinstance(row, Mapping)]
-        return [dict(row) for row in value.values() if isinstance(row, Mapping)]
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        return [dict(row) for row in value if isinstance(row, Mapping)]
-    return []
+            if key in value:
+                value = value[key]
+                break
+        if isinstance(value, Mapping):
+            value = list(value.values())
+    if not isinstance(value, Sequence) or isinstance(value, str | bytes | bytearray):
+        raise _identity_error("unreadable native privileged-access inventory")
+    if any(not isinstance(row, Mapping) for row in value):
+        raise _identity_error("unreadable native privileged-access inventory row")
+    return [dict(row) for row in value]
 
 
 _collect_privileged_rows = _privileged_access_rows_from_value
@@ -301,7 +299,10 @@ def _privileged_access_desired_refs(
             user_principal_by_ref[uid_ref] = principal
             user_config_by_ref[uid_ref] = config_uid
         if principal and config_uid:
-            user_refs[(config_uid, _privileged_access_norm(principal))] = uid_ref
+            key = (config_uid, _privileged_access_norm(principal))
+            if key in user_refs:
+                raise _identity_error("ambiguous desired privileged-access principal")
+            user_refs[key] = uid_ref
 
     group_refs: dict[str, str] = {}
     group_name_by_ref: dict[str, str] = {}
@@ -313,7 +314,10 @@ def _privileged_access_desired_refs(
         if uid_ref:
             group_name_by_ref[uid_ref] = name
         if name:
-            group_refs[_privileged_access_norm(name)] = uid_ref
+            key_name = _privileged_access_norm(name)
+            if key_name in group_refs:
+                raise _identity_error("ambiguous desired privileged-access group name")
+            group_refs[key_name] = uid_ref
 
     membership_refs: dict[tuple[str, str, str], str] = {}
     for membership in data.get("group_memberships") or []:
@@ -325,13 +329,14 @@ def _privileged_access_desired_refs(
         group_name = group_name_by_ref.get(group_ref, group_ref)
         config_uid = user_config_by_ref.get(user_ref, default)
         if config_uid and principal and group_name:
-            membership_refs[
-                (
-                    config_uid,
-                    _privileged_access_norm(principal),
-                    _privileged_access_norm(group_name),
-                )
-            ] = str(membership.get("uid_ref") or "")
+            membership_key = (
+                config_uid,
+                _privileged_access_norm(principal),
+                _privileged_access_norm(group_name),
+            )
+            if membership_key in membership_refs:
+                raise _identity_error("ambiguous desired privileged-access membership")
+            membership_refs[membership_key] = str(membership.get("uid_ref") or "")
     return user_refs, group_refs, membership_refs
 
 
@@ -367,6 +372,40 @@ def _privileged_access_full_group_ref(uid_ref: str) -> str:
     return f"keeper-privileged-access:groups:{uid_ref}"
 
 
+def _identity_error(reason: str) -> CapabilityError:
+    return CapabilityError(
+        reason=reason,
+        resource_type="privileged_access",
+        next_action="resolve native identities in the exact PAM configuration and re-plan",
+    )
+
+
+def _native_id(value: Any) -> str | None:
+    # IdP IDs are opaque (not Keeper record UIDs); preserve exact server spelling.
+    return value if isinstance(value, str) and value and value == value.strip() else None
+
+
+def _unique_native_rows(rows: list[dict[str, Any]], *, groups: bool) -> None:
+    names: set[str] = set()
+    ids: set[str] = set()
+    for row in rows:
+        name = _privileged_access_group_name(row) if groups else _privileged_access_user_name(row)
+        identity = (
+            _privileged_access_first(row, "group_id", "id")
+            if groups
+            else _privileged_access_idp_user_id(row)
+        )
+        norm = _privileged_access_norm(name)
+        native_id = _native_id(identity)
+        if not norm or (groups and native_id is None):
+            raise _identity_error("unresolved native privileged-access identity")
+        if norm in names or (native_id is not None and native_id in ids):
+            raise _identity_error("ambiguous native privileged-access identity")
+        names.add(norm)
+        if native_id is not None:
+            ids.add(native_id)
+
+
 def _privileged_access_merge_user(
     users: dict[tuple[str, str], dict[str, Any]],
     *,
@@ -378,9 +417,26 @@ def _privileged_access_merge_user(
     if not username:
         return
     key = (config_uid, _privileged_access_norm(username))
-    if key in users:
-        return
     row = source if isinstance(source, Mapping) else {}
+    native_user_id = _privileged_access_idp_user_id(row)
+    if native_user_id and any(
+        other_key != key
+        and other_key[0] == config_uid
+        and other.get("idp_user_id") == native_user_id
+        for other_key, other in users.items()
+    ):
+        raise _identity_error("ambiguous native privileged-access user ID")
+    if key in users:
+        existing = users[key]
+        for field, value in (
+            ("idp_user_id", _privileged_access_idp_user_id(row)),
+            ("keeper_uid", _privileged_access_keeper_uid(row)),
+        ):
+            if value and existing.get(field) and value != existing[field]:
+                raise _identity_error("ambiguous native privileged-access principal")
+            if value:
+                existing[field] = value
+        return
     uid_ref = _privileged_access_user_ref(
         desired_user_refs,
         config_uid=config_uid,
@@ -478,13 +534,14 @@ def discover_privileged_access(
                         user_list_cls,
                         params,
                         command_label="PAMAccessUserListCommand",
-                        kwargs={"config_uid": config_uid},
+                        kwargs={"config_uid": config_uid, "output_format": "json"},
                     )
                 except CapabilityError as exc:
                     if _privileged_access_user_list_unimplemented(exc):
                         user_rows = []
                     else:
                         raise
+                _unique_native_rows(user_rows, groups=False)
                 for row in user_rows:
                     _privileged_access_merge_user(
                         users_by_key,
@@ -499,6 +556,7 @@ def discover_privileged_access(
                 command_label="PAMAccessGroupListCommand",
                 kwargs={"config_uid": config_uid, "output_format": "json"},
             )
+            _unique_native_rows(group_rows, groups=True)
             for row in group_rows:
                 group_name = _privileged_access_group_name(row)
                 group_id = str(_privileged_access_first(row, "group_id", "id", "keeper_uid") or "")
@@ -525,7 +583,14 @@ def discover_privileged_access(
 
                 members = row.get("users") or row.get("members") or row.get("usernames") or []
                 if not isinstance(members, list):
-                    continue
+                    raise _identity_error(
+                        "unreadable native privileged-access membership inventory"
+                    )
+                member_rows = [
+                    dict(member) if isinstance(member, Mapping) else {"username": member}
+                    for member in members
+                ]
+                _unique_native_rows(member_rows, groups=False)
                 for member in members:
                     username = _privileged_access_user_name(member)
                     if not username:
@@ -571,7 +636,11 @@ def discover_privileged_access(
         }
 
     try:
-        return provider._with_keeper_session_refresh(_run)
+        # An override is the caller's already-refreshed mutation session. Never
+        # authenticate a second session between its identity read and write.
+        return (
+            _run() if params_override is not None else provider._with_keeper_session_refresh(_run)
+        )
     except CapabilityError:
         raise
     except Exception as exc:
@@ -658,65 +727,21 @@ def apply_privileged_user(
         return
 
     principal = change.after.get("principal", "")
-
-    if change.kind is ChangeKind.CREATE:
-        kwargs: dict[str, Any] = {
-            "config_uid": config_uid,
-            "username": principal,
-            "save_record": True,
-        }
+    if change.kind in (ChangeKind.CREATE, ChangeKind.DELETE):
+        kwargs = {"config_uid": config_uid, "username": principal}
+        if change.kind is ChangeKind.CREATE:
+            kwargs["save_record"] = True
+        else:
+            kwargs["force"] = True
         if dry_run:
-            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "create"))
+            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, change.kind.value))
             return
-        _run_commander_verb(
-            provider._with_keeper_session_refresh,
-            provider._get_keeper_params,
-            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
-            command_name="PAMAccessUserProvisionCommand",
-            kwargs=kwargs,
-            change=change,
-            cache=command_classes,
-            cache_key="provision",
-            failure_label="privileged_user provision",
-            next_action=_UPGRADE_KEEPERCOMMANDER,
+        # Pinned Commander user-list is derived from group memberships, not an
+        # authoritative user inventory. Absence cannot authorize provision;
+        # deprovision accepts a username and has no provable UID-bound route.
+        raise _identity_error(
+            "privileged user mutation requires an authoritative user inventory and supported ID-bound route"
         )
-        outcomes.append(
-            ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid or principal,
-                action="create",
-                details={"dry_run": False, "kwargs": kwargs},
-            )
-        )
-        return
-
-    if change.kind is ChangeKind.DELETE:
-        kwargs = {"config_uid": config_uid, "username": principal, "force": True}
-        if dry_run:
-            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "delete"))
-            return
-        _run_commander_verb(
-            provider._with_keeper_session_refresh,
-            provider._get_keeper_params,
-            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
-            command_name="PAMAccessUserDeprovisionCommand",
-            kwargs=kwargs,
-            change=change,
-            cache=command_classes,
-            cache_key="deprovision",
-            failure_label="privileged_user deprovision",
-            next_action=_UPGRADE_KEEPERCOMMANDER,
-        )
-        outcomes.append(
-            ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid or principal,
-                action="delete",
-                details={"dry_run": False, "kwargs": kwargs},
-            )
-        )
-        return
-
     outcomes.append(
         ApplyOutcome(
             uid_ref=change.uid_ref or "",
@@ -735,87 +760,95 @@ def apply_privileged_group_membership(
     outcomes: list[ApplyOutcome],
 ) -> None:
     """Handle privileged_group_membership CREATE / DELETE via PAMAccessGroup verbs."""
-    config_uid = change.after.get("_pam_config_uid") or change.after.get("pam_config_uid") or None
-    username = change.after.get("_resolved_principal", "")
-    group_id = change.after.get("_resolved_group_name", "")
-
-    if not config_uid or not username or not group_id:
+    if change.kind not in (ChangeKind.CREATE, ChangeKind.DELETE):
         outcomes.append(
             ApplyOutcome(
                 uid_ref=change.uid_ref or "",
                 keeper_uid=change.keeper_uid or "",
                 action="noop",
-                details={
-                    "reason": "missing pam_config_uid, _resolved_principal, or _resolved_group_name - set pam_config_uid on the PrivilegedUser or manifest to enable group membership apply"
-                },
+                details={"dry_run": dry_run, "skipped": change.kind.value},
             )
         )
         return
-
-    if change.kind is ChangeKind.CREATE:
-        kwargs: dict[str, Any] = {
-            "config_uid": config_uid,
-            "username": username,
-            "group_id": group_id,
-        }
-        if dry_run:
-            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "create"))
-            return
-        _run_commander_verb(
-            provider._with_keeper_session_refresh,
-            provider._get_keeper_params,
-            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
-            command_name="PAMAccessGroupAddUserCommand",
-            kwargs=kwargs,
-            change=change,
-            cache=command_classes,
-            cache_key="group_add",
-            failure_label="privileged_group_membership add",
-            next_action=_UPGRADE_KEEPERCOMMANDER,
+    config_uid = _native_id(
+        change.after.get("_pam_config_uid") or change.after.get("pam_config_uid")
+    )
+    username = _native_id(change.after.get("_resolved_principal"))
+    group_name = _native_id(change.after.get("_resolved_group_name"))
+    group_id = _native_id(change.after.get("_resolved_group_id"))
+    if not config_uid or not username or not group_name or not group_id:
+        raise _identity_error(
+            "membership requires explicit PAM configuration, principal, and unique native group ID"
         )
-        outcomes.append(
-            ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid or "",
-                action="create",
-                details={"dry_run": False, "kwargs": kwargs},
-            )
-        )
+    config_uid = _privileged_access_config_uid(config_uid)
+    kwargs = {"config_uid": config_uid, "username": username, "group_id": group_id}
+    if dry_run:
+        outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, change.kind.value))
         return
 
-    if change.kind is ChangeKind.DELETE:
-        kwargs = {"config_uid": config_uid, "username": username, "group_id": group_id}
-        if dry_run:
-            outcomes.append(_privileged_access_dry_run_outcome(change, kwargs, "delete"))
-            return
-        _run_commander_verb(
-            provider._with_keeper_session_refresh,
-            provider._get_keeper_params,
-            command_module=_PRIVILEGED_ACCESS_COMMAND_MODULE,
-            command_name="PAMAccessGroupRemoveUserCommand",
-            kwargs=kwargs,
-            change=change,
-            cache=command_classes,
-            cache_key="group_remove",
-            failure_label="privileged_group_membership remove",
-            next_action=_UPGRADE_KEEPERCOMMANDER,
-        )
-        outcomes.append(
-            ApplyOutcome(
-                uid_ref=change.uid_ref or "",
-                keeper_uid=change.keeper_uid or "",
-                action="delete",
-                details={"dry_run": False, "kwargs": kwargs},
-            )
-        )
-        return
+    import importlib
 
+    _run_ensure_commander_version(provider)
+    attempted = False
+
+    def _run() -> None:
+        nonlocal attempted
+        if attempted:
+            raise _identity_error(
+                "privileged membership mutation outcome is uncertain; automatic replay refused"
+            )
+        params = provider._get_keeper_params()
+        live = discover_privileged_access(
+            provider, {"pam_configuration_uid_ref": config_uid}, params_override=params
+        )
+        groups = [
+            row
+            for row in live["groups"]
+            if _privileged_access_norm(row["name"]) == _privileged_access_norm(group_name)
+        ]
+        if len(groups) != 1 or groups[0].get("group_id") != group_id:
+            raise _identity_error(
+                "native group identity changed or is unresolved in the selected configuration"
+            )
+        users = [
+            row
+            for row in live["users"]
+            if _privileged_access_norm(row["principal"]) == _privileged_access_norm(username)
+        ]
+        if len(users) != 1 or not _native_id(users[0].get("idp_user_id")):
+            raise _identity_error(
+                "unique native user ID is unresolved in the selected configuration"
+            )
+        user_id = users[0]["idp_user_id"]
+        planned_user_id = change.after.get("_resolved_user_id")
+        if planned_user_id is not None and planned_user_id != user_id:
+            raise _identity_error("native user identity changed; re-plan")
+        kwargs["username"] = user_id
+        command_name = (
+            "PAMAccessGroupAddUserCommand"
+            if change.kind is ChangeKind.CREATE
+            else "PAMAccessGroupRemoveUserCommand"
+        )
+        try:
+            cls = getattr(importlib.import_module(_PRIVILEGED_ACCESS_COMMAND_MODULE), command_name)
+        except (ImportError, AttributeError):
+            raise _identity_error("UID-bound privileged membership command unavailable") from None
+        attempted = True
+        try:
+            cls().execute(params, **kwargs)
+        except Exception:
+            # Never let auth-looking post-dispatch exceptions trigger replay.
+            raise _identity_error(
+                "privileged membership mutation outcome is uncertain; inspect and re-plan"
+            ) from None
+
+    provider._with_keeper_session_refresh(_run)
     outcomes.append(
         ApplyOutcome(
             uid_ref=change.uid_ref or "",
             keeper_uid=change.keeper_uid or "",
-            action="noop",
-            details={"dry_run": dry_run, "skipped": change.kind.value},
+            action=change.kind.value,
+            details={"dry_run": False, "kwargs": kwargs},
         )
     )
 

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import importlib
 import json as _json
+import logging
 from collections.abc import Callable, Mapping
+from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
+from io import StringIO
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,7 +17,6 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.planner import Plan
-from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander.email_config import apply_email_config_changes
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
@@ -27,6 +30,43 @@ _RESOURCE_TYPE = "email_config"
 
 RunCommander = Callable[[list[str]], str]
 GetKeeperParams = Callable[[], Any]
+
+
+def _email_sdk_call(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Discard SDK diagnostics: they may contain credentials, even on success."""
+    disabled = logging.root.manager.disable
+    try:
+        logging.disable(logging.CRITICAL)
+        with StringIO() as output, redirect_stdout(output), redirect_stderr(output):
+            try:
+                return call(*args, **kwargs)
+            except (Exception, SystemExit) as exc:
+                raise CapabilityError(
+                    reason=f"email SDK operation failed ({type(exc).__name__}); diagnostics suppressed",
+                    resource_type=_RESOURCE_TYPE,
+                ) from None
+    finally:
+        logging.disable(disabled)
+
+
+def _native_email_owner(params: Any, uid: str) -> bool:
+    owners = getattr(params, "record_owner_cache", None)
+    owner = owners.get(uid) if isinstance(owners, Mapping) else None
+    return getattr(owner, "owner", None) is True
+
+
+def _check_email_row_names(rows: list[dict[str, Any]]) -> None:
+    seen: set[str] = set()
+    for row in rows:
+        name = row.get("name")
+        if not isinstance(name, str) or not name:
+            raise CapabilityError(reason="email name is unverified", resource_type=_RESOURCE_TYPE)
+        folded = name.casefold()
+        if folded in seen:
+            raise CapabilityError(
+                reason="ambiguous email configuration name", resource_type=_RESOURCE_TYPE
+            )
+        seen.add(folded)
 
 
 class EmailConfigHandler:
@@ -49,24 +89,93 @@ class EmailConfigHandler:
         ):
             return
         api = importlib.import_module("keepercommander.api")
-        api.sync_down(params)
+        _email_sdk_call(api.sync_down, params)
         setattr(params, "_km_vault_synced", True)
+
+    def _refresh_email_vault(self, params: Any) -> None:
+        api = importlib.import_module("keepercommander.api")
+        params.sync_data = True
+        _email_sdk_call(api.sync_down, params)
+
+    def _native_email_rows(self, params: Any) -> list[dict[str, Any]]:
+        """Inspect all native email records, including rows Commander hides."""
+        cache = getattr(params, "record_cache", None)
+        if not isinstance(cache, Mapping):
+            raise CapabilityError(
+                reason="email native record snapshot is unavailable", resource_type=_RESOURCE_TYPE
+            )
+        vault = importlib.import_module("keepercommander.vault")
+        rows = []
+        for uid in cache:
+            record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
+            if record is None:
+                raise CapabilityError(
+                    reason="email native record snapshot is incomplete",
+                    resource_type=_RESOURCE_TYPE,
+                )
+            if not isinstance(record, vault.TypedRecord):
+                continue
+            if record.record_uid != uid:
+                raise CapabilityError(
+                    reason="email native record UID mismatch", resource_type=_RESOURCE_TYPE
+                )
+            if record.record_type == "login" and any(
+                field.label == "__email_config__" for field in record.custom
+            ):
+                rows.append({"name": record.title, "record_uid": uid})
+        _check_email_row_names(rows)
+        return rows
+
+    def _check_email_name(self, params: Any, name: str, uid: str | None = None) -> None:
+        for row in self._native_email_rows(params):
+            if row["name"].casefold() == name.casefold() and row["record_uid"] != uid:
+                raise CapabilityError(
+                    reason="email name belongs to a preexisting or ambiguous record",
+                    resource_type=_RESOURCE_TYPE,
+                )
+
+    @staticmethod
+    def _check_email_destination(payload: Mapping[str, Any]) -> None:
+        if payload.get("folder") is not None:
+            raise CapabilityError(
+                reason="explicit email folder destination is unsupported without native ownership proof",
+                resource_type=_RESOURCE_TYPE,
+                next_action="omit folder to create in the personal vault root",
+            )
+
+    def _preflight_email_change(self, params: Any, change: Change) -> None:
+        if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+            payload = {**(change.before or {}), **(change.after or {})}
+            self._check_email_destination(payload)
+            self._check_email_name(params, change.title, change.keeper_uid)
+        if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
+            self._verified_email_record(params, change)
+
+    def _resolve_verified_email_secret(self, params: Any, change: Change, secret_ref: str) -> str:
+        # The apply helper may sync a cold vault after our plan preflight.
+        self._refresh_email_vault(params)
+        self._preflight_email_change(params, change)
+        return self.resolve_email_secret_ref(secret_ref)
 
     def discover_email_configs(self, manifest_source: Any) -> dict[str, Any]:
         """Return live outbound email configs keyed by name."""
         _ = manifest_source
-        try:
-            output = self._run_cmd(_EMAIL_LIST_ARGS)
-        except CapabilityError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            clean_exc = redact_command_output(_EMAIL_LIST_ARGS, str(exc))
-            raise CapabilityError(
-                reason=f"email-config list failed: {type(exc).__name__}: {clean_exc}",
-                resource_type=_RESOURCE_TYPE,
-                next_action="verify Commander login and email-config permissions",
-            ) from exc
+        output = _email_sdk_call(self._run_cmd, _EMAIL_LIST_ARGS)
         rows = _load_email_config_rows(output)
+        _check_email_row_names(rows)
+        params = _email_sdk_call(self._get_keeper_params)
+        self._ensure_email_vault_ready(params)
+        if isinstance(getattr(params, "record_cache", None), Mapping):
+            # The SDK's list command excludes foreign records. Never let its
+            # filtered result turn a foreign name into a CREATE.
+            native = self._native_email_rows(params)
+            for row in rows:
+                if {"name": row["name"], "record_uid": row.get("record_uid")} not in native:
+                    raise CapabilityError(
+                        reason="email list identity does not match the native snapshot",
+                        resource_type=_RESOURCE_TYPE,
+                    )
+            rows = native
         result = {}
         for row in rows:
             if not row.get("name"):
@@ -76,30 +185,26 @@ class EmailConfigHandler:
             if uid:
                 try:
                     mod = importlib.import_module(_EMAIL_COMMANDS_MODULE)
-                    params = self._get_keeper_params()
-                    self._ensure_email_vault_ready(params)
-                    config = mod.load_email_config_from_record(params, uid)
-                    for key in payload:
-                        if hasattr(config, key):
-                            payload[key] = getattr(config, key)
-                    payload["record_uid"] = uid
                     vault = importlib.import_module("keepercommander.vault")
-                    record = vault.KeeperRecord.load(params, uid)
+                    record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
+                    owned = _native_email_owner(params, uid)
+                    if owned:
+                        config = _email_sdk_call(mod.load_email_config_from_record, params, uid)
+                        for key in payload:
+                            if hasattr(config, key):
+                                payload[key] = getattr(config, key)
+                    payload["record_uid"] = uid
                     marker = _email_marker(record)
                     payload["_ownership"] = _raw_email_marker(record)
-                    payload["_current_owner"] = bool(mod._is_owned_email_config_record(params, uid))
+                    payload["_current_owner"] = owned
                 except CapabilityError:
                     raise
                 except Exception as exc:  # noqa: BLE001
-                    clean_exc = redact_command_output(None, str(exc))
                     raise CapabilityError(
-                        reason=(
-                            f"email-config record readback failed: {type(exc).__name__}: "
-                            f"{clean_exc}"
-                        ),
+                        reason=f"email-config record readback failed ({type(exc).__name__})",
                         resource_type=_RESOURCE_TYPE,
                         next_action="verify Commander login and email-config permissions",
-                    ) from exc
+                    ) from None
                 manifest_name = (
                     manifest_source.get("name")
                     if isinstance(manifest_source, Mapping)
@@ -138,25 +243,22 @@ class EmailConfigHandler:
             mod = importlib.import_module(_EMAIL_COMMANDS_MODULE)
             getattr(mod, "EmailConfigCreateCommand")
             create_cmd = SimpleNamespace(execute=self._create_email_record)
-            delete_cmd = getattr(mod, "EmailConfigDeleteCommand")()
-        except (ImportError, AttributeError) as exc:
+            delete_cmd = _email_sdk_call(getattr(mod, "EmailConfigDeleteCommand"))
+        except (ImportError, AttributeError):
             raise CapabilityError(
                 reason="email-config commands unavailable in keepercommander",
                 resource_type=_RESOURCE_TYPE,
                 next_action="upgrade keepercommander to 18.0.7+",
-            ) from exc
+            ) from None
 
-        resolve_secret = None if dry_run else self.resolve_email_secret_ref
-        params = self._get_keeper_params()
-        known_secrets = extract_structured_secrets([(c.before, c.after) for c in change_set])
+        params = _email_sdk_call(self._get_keeper_params)
         self._email_create_before: dict[str, set[str]] = {}
         try:
             if not dry_run:
-                self._ensure_email_vault_ready(params)
+                self._refresh_email_vault(params)
                 # Validate all create names before any operation in this plan.
                 for change in change_set:
-                    if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
-                        self._verified_email_record(params, change)
+                    self._preflight_email_change(params, change)
                     if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE) and (
                         change.after or {}
                     ).get("provider") in {"gmail-oauth", "microsoft-oauth"}:
@@ -166,37 +268,45 @@ class EmailConfigHandler:
                             next_action="configure OAuth through Commander interactively before using declarative updates",
                         )
                     if change.kind is ChangeKind.CREATE:
-                        uid = mod.find_email_config_record(params, change.title)
-                        if uid:
-                            raise CapabilityError(
-                                reason="email create name already belongs to a preexisting record",
-                                uid_ref=change.uid_ref,
-                            )
                         self._email_create_before[change.title] = set(
                             getattr(params, "record_cache", {})
                         )
-            outcomes.extend(
-                apply_email_config_changes(
-                    params=params,
-                    changes=change_set,
-                    create_command=create_cmd,
-                    delete_command=delete_cmd,
-                    resolve_secret=resolve_secret,
-                    dry_run=dry_run,
-                    update_config=self._update_email_record,
-                    record_created=self._record_email_created,
-                    delete_config=self._delete_email_record,
+            for change in change_set:
+                if not dry_run and change.kind in (
+                    ChangeKind.CREATE,
+                    ChangeKind.UPDATE,
+                    ChangeKind.DELETE,
+                ):
+                    self._refresh_email_vault(params)
+                    self._preflight_email_change(params, change)
+                outcomes.extend(
+                    apply_email_config_changes(
+                        params=params,
+                        changes=[change],
+                        create_command=create_cmd,
+                        delete_command=delete_cmd,
+                        resolve_secret=None
+                        if dry_run
+                        else partial(self._resolve_verified_email_secret, params, change),
+                        dry_run=dry_run,
+                        update_config=self._update_email_record,
+                        record_created=self._record_email_created,
+                        delete_config=self._delete_email_record,
+                    )
                 )
-            )
-        except CapabilityError:
+        except CapabilityError as exc:
+            if exc.__cause__ is not None:
+                raise CapabilityError(
+                    reason="email-config apply failed; diagnostics suppressed",
+                    resource_type=_RESOURCE_TYPE,
+                ) from None
             raise
         except Exception as exc:  # noqa: BLE001
-            clean_exc = redact_command_output(None, str(exc), extra_secrets=known_secrets)
             raise CapabilityError(
-                reason=f"email-config apply failed: {type(exc).__name__}: {clean_exc}",
+                reason=f"email-config apply failed ({type(exc).__name__}); diagnostics suppressed",
                 resource_type=_RESOURCE_TYPE,
                 next_action="verify Commander login and email-config permissions",
-            ) from exc
+            ) from None
         return outcomes
 
     def _verified_email_record(self, params: Any, change: Change) -> Any:
@@ -207,14 +317,14 @@ class EmailConfigHandler:
                 uid_ref=change.uid_ref,
             )
         vault = importlib.import_module("keepercommander.vault")
-        record = vault.KeeperRecord.load(params, uid)
+        record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
         marker = _email_marker(record)
-        mod = importlib.import_module(_EMAIL_COMMANDS_MODULE)
         if (
             not isinstance(record, vault.TypedRecord)
+            or record.record_uid != uid
             or marker.get("manifest") != change.manifest_name
             or marker.get("uid_ref") != change.uid_ref
-            or not mod._is_owned_email_config_record(params, uid)
+            or not _native_email_owner(params, uid)
         ):
             raise CapabilityError(
                 reason="email record ownership identity or current account owner is unverified",
@@ -223,13 +333,17 @@ class EmailConfigHandler:
         return record
 
     def _delete_email_record(self, params: Any, change: Change) -> str:
+        self._refresh_email_vault(params)
         self._verified_email_record(params, change)
         uid = str(change.keeper_uid)
+        if uid not in getattr(params, "record_cache", {}):
+            raise CapabilityError(
+                reason="email native UID is missing", resource_type=_RESOURCE_TYPE
+            )
         mod = importlib.import_module("keepercommander.commands.record")
-        mod.RecordRemoveCommand().execute(params, record=uid, force=True)
-        api = importlib.import_module("keepercommander.api")
-        params.sync_data = True
-        api.sync_down(params)
+        command = _email_sdk_call(mod.RecordRemoveCommand)
+        _email_sdk_call(command.execute, params, record=uid, force=True)
+        self._refresh_email_vault(params)
         if uid in params.record_cache:
             raise CapabilityError(
                 reason="email UID deletion readback failed", uid_ref=change.uid_ref
@@ -237,8 +351,12 @@ class EmailConfigHandler:
         return uid
 
     def _create_email_record(self, params: Any, **kwargs: Any) -> str:
+        self._check_email_destination(kwargs)
+        self._refresh_email_vault(params)
+        self._check_email_name(params, kwargs["name"])
         mod = importlib.import_module(_EMAIL_COMMANDS_MODULE)
-        config = mod.EmailConfig(
+        config = _email_sdk_call(
+            mod.EmailConfig,
             record_uid="",
             name=kwargs["name"],
             provider=kwargs["provider"],
@@ -248,7 +366,7 @@ class EmailConfigHandler:
         for key, value in kwargs.items():
             if key != "folder":
                 setattr(config, key, value)
-        uid = mod.create_email_config_record(params, config, kwargs.get("folder"))
+        uid = _email_sdk_call(mod.create_email_config_record, params, config, None)
         if not uid:
             raise CapabilityError(
                 reason="native email create did not return its new record UID",
@@ -260,22 +378,19 @@ class EmailConfigHandler:
         return str(uid)
 
     def _record_email_created(self, params: Any, change: Change, kwargs: dict[str, Any]) -> str:
-        api = importlib.import_module("keepercommander.api")
-        params.sync_data = True
-        api.sync_down(params)
+        self._refresh_email_vault(params)
         mod = importlib.import_module(_EMAIL_COMMANDS_MODULE)
-        uid = mod.find_email_config_record(params, change.title)
-        if (
-            not uid
-            or uid in getattr(self, "_email_create_before", {}).get(change.title, {uid})
-            or uid != getattr(self, "_created_email_uids", {}).get(change.title)
-        ):
+        uid = getattr(self, "_created_email_uids", {}).get(change.title)
+        if not uid or uid in getattr(self, "_email_create_before", {}).get(change.title, {uid}):
             raise CapabilityError(
                 reason="created email configuration is not a verified new record; preexisting record cannot be claimed",
                 resource_type=_RESOURCE_TYPE,
                 next_action="inspect the created configuration before retrying",
             )
-        config = mod.load_email_config_from_record(params, uid)
+        self._check_email_name(params, change.title, uid)
+        if not _native_email_owner(params, uid):
+            raise CapabilityError(reason="created email record native ownership is unverified")
+        config = _email_sdk_call(mod.load_email_config_from_record, params, uid)
         for key, expected in kwargs.items():
             if key == "folder":
                 continue
@@ -286,7 +401,7 @@ class EmailConfigHandler:
                     uid_ref=change.uid_ref,
                 )
         vault = importlib.import_module("keepercommander.vault")
-        record = vault.KeeperRecord.load(params, uid)
+        record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
         if _email_marker(record):
             raise CapabilityError(
                 reason="new email configuration already has ownership metadata",
@@ -298,7 +413,22 @@ class EmailConfigHandler:
     def _save_email_marker(self, params: Any, record: Any, change: Change) -> None:
         vault = importlib.import_module("keepercommander.vault")
         management = importlib.import_module("keepercommander.record_management")
-        api = importlib.import_module("keepercommander.api")
+        uid = getattr(record, "record_uid", None)
+        self._refresh_email_vault(params)
+        record = _email_sdk_call(vault.KeeperRecord.load, params, uid)
+        if (
+            not uid
+            or not isinstance(record, vault.TypedRecord)
+            or record.record_uid != uid
+            or not _native_email_owner(params, uid)
+        ):
+            raise CapabilityError(
+                reason="email marker native ownership is unverified", resource_type=_RESOURCE_TYPE
+            )
+        if change.kind is not ChangeKind.CREATE:
+            record = self._verified_email_record(params, change)
+        elif _email_marker(record):
+            raise CapabilityError(reason="created email record already has ownership metadata")
         marker = {
             "manager": MANAGER_NAME,
             "version": MARKER_VERSION,
@@ -313,10 +443,9 @@ class EmailConfigHandler:
             _json.dumps(marker, sort_keys=True),
             vault,
         )
-        management.update_record(params, record)
-        params.sync_data = True
-        api.sync_down(params)
-        observed = vault.KeeperRecord.load(params, record.record_uid)
+        _email_sdk_call(management.update_record, params, record)
+        self._refresh_email_vault(params)
+        observed = _email_sdk_call(vault.KeeperRecord.load, params, record.record_uid)
         if _email_marker(observed) != marker:
             raise CapabilityError(
                 reason="email reference metadata readback failed",
@@ -327,20 +456,10 @@ class EmailConfigHandler:
     def _update_email_record(self, params: Any, change: Change, kwargs: dict[str, Any]) -> str:
         vault = importlib.import_module("keepercommander.vault")
         management = importlib.import_module("keepercommander.record_management")
-        api = importlib.import_module("keepercommander.api")
-        uid = change.keeper_uid or (change.before or {}).get("record_uid")
-        record = vault.KeeperRecord.load(params, uid) if uid else None
-        marker = _email_marker(record)
-        if (
-            not isinstance(record, vault.TypedRecord)
-            or marker.get("manifest") != change.manifest_name
-            or marker.get("uid_ref") != change.uid_ref
-        ):
-            raise CapabilityError(
-                reason="email record ownership or complete old state cannot be verified",
-                resource_type=_RESOURCE_TYPE,
-                next_action="adopt the existing configuration safely before updating",
-            )
+        self._refresh_email_vault(params)
+        record = self._verified_email_record(params, change)
+        uid = change.keeper_uid
+        self._check_email_name(params, kwargs.get("name", change.title), uid)
         provider = kwargs.get("provider")
         old_provider = next(
             (f.value[0] for f in record.custom if f.label == "provider" and f.value), None
@@ -379,10 +498,9 @@ class EmailConfigHandler:
             if field_key and field_key in kwargs:
                 _set_email_field(record.fields, typ, "", kwargs[field_key], vault)
                 expected[("fields", typ)] = kwargs[field_key]
-        management.update_record(params, record)
-        params.sync_data = True
-        api.sync_down(params)
-        observed = vault.KeeperRecord.load(params, str(uid))
+        _email_sdk_call(management.update_record, params, record)
+        self._refresh_email_vault(params)
+        observed = self._verified_email_record(params, change)
         for (collection, key), value in expected.items():
             if not any(
                 (f.label if collection == "custom" else f.type) == key and f.value == [value]
@@ -443,7 +561,7 @@ def _set_email_field(fields: list[Any], typ: str, label: str, value: Any, vault:
         if field.type == typ and field.label == label:
             field.value = [value]
             return
-    fields.append(vault.TypedField.new_field(typ, value, label))
+    fields.append(_email_sdk_call(vault.TypedField.new_field, typ, value, label))
 
 
 def _email_plan_changes(plan: Plan) -> list[Change]:
@@ -458,13 +576,12 @@ def _load_email_config_rows(stdout: str) -> list[dict[str, Any]]:
         return []
     try:
         payload = _json.loads(stdout)
-    except Exception as exc:  # noqa: BLE001
+    except (ValueError, TypeError):
         raise CapabilityError(
-            reason=f"email-config list returned non-JSON output: {exc}",
+            reason="email-config list returned non-JSON output; diagnostics suppressed",
             resource_type=_RESOURCE_TYPE,
             next_action="run `keeper email-config list --format json` and inspect output",
-            context={"stdout": stdout[-400:]},
-        ) from exc
+        ) from None
     if isinstance(payload, dict):
         rows = (
             payload.get("configs")
@@ -508,14 +625,14 @@ def _normalise_email_config_row(row: Mapping[str, Any]) -> dict[str, Any]:
 def _record_uid_from_secret_ref(secret_ref: str) -> str:
     if not secret_ref.startswith(_SECRET_REF_PREFIX):
         raise CapabilityError(
-            reason=f"unsupported secret_ref format: {secret_ref!r}",
+            reason="unsupported email secret_ref format",
             resource_type=_RESOURCE_TYPE,
             next_action="use keeper-vault:records:<UID> for email secrets",
         )
     parts = secret_ref.split(":", 2)
     if len(parts) < 3 or not parts[2]:
         raise CapabilityError(
-            reason=f"secret_ref missing record UID: {secret_ref!r}",
+            reason="email secret_ref missing record UID",
             resource_type=_RESOURCE_TYPE,
             next_action="use keeper-vault:records:<UID>",
         )
@@ -523,7 +640,7 @@ def _record_uid_from_secret_ref(secret_ref: str) -> str:
 
 
 def _load_record_payload(run_cmd: Any, record_uid: str) -> dict[str, Any]:
-    stdout = run_cmd(["get", record_uid, "--format", "json"])
+    stdout = _email_sdk_call(run_cmd, ["get", record_uid, "--format", "json"])
     if not stdout or not stdout.strip():
         raise CapabilityError(
             reason="keeper get returned empty output",
@@ -533,13 +650,13 @@ def _load_record_payload(run_cmd: Any, record_uid: str) -> dict[str, Any]:
         )
     try:
         payload = _json.loads(stdout)
-    except Exception as exc:  # noqa: BLE001
+    except (ValueError, TypeError):
         raise CapabilityError(
-            reason=f"keeper get returned non-JSON output: {exc}",
+            reason="keeper get returned non-JSON output; diagnostics suppressed",
             resource_type=_RESOURCE_TYPE,
             next_action="run `keeper get <UID> --format json` and inspect output",
-            context={"record_uid": record_uid, "stdout": stdout[-400:]},
-        ) from exc
+            context={"record_uid": record_uid},
+        ) from None
     if isinstance(payload, list):
         payload = payload[0] if payload else {}
     if not isinstance(payload, dict):

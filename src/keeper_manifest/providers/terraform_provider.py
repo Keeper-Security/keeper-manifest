@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +43,7 @@ class TerraformProvider(Provider):
         """
         desired_hcl = render_terraform_hcl(manifest)
         target = self.workdir / GENERATED_TF
+        _reject_generated_symlink(target)
         initialized = (self.workdir / ".terraform").exists()
         file_missing = not target.is_file()
         hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
@@ -130,10 +133,20 @@ class TerraformProvider(Provider):
         if not plan.changes:
             return []
         target = self.workdir / GENERATED_TF
-        target.write_text(render_terraform_hcl(manifest), encoding="utf-8")
+        _reject_generated_symlink(target)
+        if dry_run:
+            return [
+                ApplyOutcome(
+                    uid_ref=change.uid_ref or "",
+                    keeper_uid="",
+                    action=change.kind.value,
+                    details={"dry_run": True, "file": str(target), "tool": "terraform"},
+                )
+                for change in _outcome_changes(plan)
+            ]
+        _write_generated_hcl(target, render_terraform_hcl(manifest))
         commands = [["terraform", "plan"]]
-        if not dry_run:
-            commands.append(["terraform", "apply", "-auto-approve"])
+        commands.append(["terraform", "apply", "-auto-approve"])
 
         try:
             for command in commands:
@@ -199,6 +212,32 @@ def render_terraform_hcl(manifest: TerraformIntegrationManifestV1) -> str:
         "  ]\n"
         "}\n"
     )
+
+
+def _reject_generated_symlink(target: Path) -> None:
+    if target.is_symlink():
+        raise CapabilityError(
+            reason=f"refusing symbolic link for generated Terraform file {target.name}",
+            next_action="remove the symbolic link and retry with a regular generated file",
+            resource_type=TERRAFORM_FAMILY,
+        )
+
+
+def _write_generated_hcl(target: Path, content: str) -> None:
+    """Replace atomically so a raced symlink cannot redirect the generated file."""
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", delete=False
+    ) as temporary:
+        temp_path = Path(temporary.name)
+        try:
+            temporary.write(content)
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(temp_path, target)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def _render_mapping(row: TerraformResourceMapping) -> str:

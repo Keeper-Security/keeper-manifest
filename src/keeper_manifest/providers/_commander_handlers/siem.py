@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import importlib
+import io
 import json as _json
+import logging
 from collections.abc import Callable, Mapping
+from contextlib import redirect_stderr, redirect_stdout
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.integrations.models_siem import normalise_native_alert_id
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import (
@@ -15,6 +19,7 @@ from keeper_manifest.core.outcome_helpers import (
     reason_conflict_outcome,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import redact_command_output
 
 _AUDIT_ALERTS_MODULE = "keepercommander.commands.audit_alerts"
 _NEXT_ACTION = "verify Commander session has enterprise audit-alert write permission"
@@ -23,7 +28,11 @@ GetKeeperParams = Callable[[], Any]
 
 
 class SiemHandler:
-    """Commander apply/discover for SIEM audit-alert rows."""
+    """Commander apply/discover for SIEM audit-alert rows.
+
+    Native numeric alert IDs bind identity, not ownership. Writes still require
+    the authenticated principal's enterprise audit-alert permission.
+    """
 
     def __init__(self, *, get_keeper_params: GetKeeperParams) -> None:
         self._get_keeper_params = get_keeper_params
@@ -84,37 +93,70 @@ class SiemHandler:
         return outcomes
 
     def apply_siem_alert(self, mod: Any, params: Any, change: Change) -> list[ApplyOutcome]:
+        _require_explicit_alert_pin(change)
         uid_ref = change.uid_ref or ""
         desired_name = _desired_alert_name(change)
 
         command_name = "AuditAlertAdd"
         try:
             existing = _list_existing_alerts(mod, params)
-            existing_alert = _find_existing_alert(existing, change, desired_name)
-            if change.kind is ChangeKind.CREATE or existing_alert is None:
-                keeper_uid = desired_name
+            if change.kind is ChangeKind.CREATE:
+                if _alerts_named(existing, desired_name):
+                    raise ValueError("audit-alert name already exists; re-plan before creating")
                 kwargs = _alert_create_kwargs(change, desired_name)
-                mod.AuditAlertAdd().execute(params, **kwargs)
+                _run_siem_command(
+                    "AuditAlertAdd", lambda: mod.AuditAlertAdd().execute(params, **kwargs)
+                )
+                created = _alerts_named(_list_existing_alerts(mod, params), desired_name)
+                if len(created) != 1 or not _alert_target(created[0]):
+                    raise ValueError(
+                        "audit-alert created but native ID readback is missing or ambiguous; "
+                        "inspect and re-plan before retrying"
+                    )
+                keeper_uid = _alert_target(created[0])
+                if any(_alert_target(row) == keeper_uid for row in existing):
+                    raise ValueError(
+                        "audit-alert create readback returned a pre-existing native ID"
+                    )
                 action = "created"
             else:
                 command_name = "AuditAlertEdit"
+                existing_alert = _find_existing_alert(existing, change, desired_name)
+                if existing_alert is None:
+                    raise ValueError(
+                        "planned audit-alert no longer exists; re-plan before updating"
+                    )
                 keeper_uid = _alert_target(existing_alert)
+                if not keeper_uid:
+                    raise ValueError(
+                        "planned audit-alert has no native ID; re-plan before updating"
+                    )
+                if "name" in change.after and any(
+                    _alert_target(row) != keeper_uid
+                    for row in _alerts_named(existing, desired_name)
+                ):
+                    raise ValueError("audit-alert rename would collide with an existing name")
                 kwargs = _alert_update_kwargs(change, keeper_uid)
-                mod.AuditAlertEdit().execute(params, **kwargs)
+                _run_siem_command(
+                    "AuditAlertEdit", lambda: mod.AuditAlertEdit().execute(params, **kwargs)
+                )
                 action = "updated"
 
             outcomes: list[ApplyOutcome] = [
                 ApplyOutcome(uid_ref=uid_ref, keeper_uid=keeper_uid, action=action, details={})
             ]
 
-            for recipient in _recipient_payloads(change):
+            for index, recipient in enumerate(_recipient_payloads(change), start=1):
                 endpoint = str(recipient.get("endpoint") or "")
                 r_kwargs = _recipient_kwargs(recipient, target=keeper_uid)
                 try:
-                    mod.AuditAlertRecipients().execute(params, **r_kwargs)
+                    _run_siem_command(
+                        "AuditAlertRecipients",
+                        lambda: mod.AuditAlertRecipients().execute(params, **r_kwargs),
+                    )
                     outcomes.append(
                         ApplyOutcome(
-                            uid_ref=f"{uid_ref}:recipient:{endpoint}",
+                            uid_ref=f"{uid_ref}:recipient:{index}",
                             keeper_uid=keeper_uid,
                             action="recipient-added",
                             details={"type": recipient.get("type", "webhook")},
@@ -123,10 +165,14 @@ class SiemHandler:
                 except Exception as exc:  # noqa: BLE001
                     outcomes.append(
                         ApplyOutcome(
-                            uid_ref=f"{uid_ref}:recipient:{endpoint}",
+                            uid_ref=f"{uid_ref}:recipient:{index}",
                             keeper_uid=keeper_uid,
                             action="recipient-failed",
-                            details={"error": str(exc)},
+                            details={
+                                "error": redact_command_output(
+                                    "AuditAlertRecipients", str(exc), extra_secrets=[endpoint]
+                                )
+                            },
                         )
                     )
 
@@ -144,10 +190,18 @@ class SiemHandler:
             ) from exc
 
     def delete_siem_alert(self, mod: Any, params: Any, change: Change) -> ApplyOutcome:
+        _require_explicit_alert_pin(change)
         uid_ref = change.uid_ref or ""
-        target = str(change.keeper_uid or change.before.get("name") or uid_ref)
+        target = str(change.keeper_uid or "")
         try:
-            mod.AuditAlertDelete().execute(params, target=target, force=True)
+            if not target:
+                raise ValueError("audit-alert delete requires a planned native ID")
+            if _find_existing_alert(_list_existing_alerts(mod, params), change, "") is None:
+                raise ValueError("planned audit-alert no longer exists; re-plan before deleting")
+            _run_siem_command(
+                "AuditAlertDelete",
+                lambda: mod.AuditAlertDelete().execute(params, target=target, force=True),
+            )
         except Exception as exc:  # noqa: BLE001
             raise CapabilityError.from_command(
                 family="keeper-siem.v1",
@@ -224,13 +278,40 @@ def _plan_changes(plan: Plan) -> list[Change]:
     return ordered + [change for change in plan.changes if id(change) not in seen]
 
 
+def _run_siem_command(command: str, operation: Callable[[], Any]) -> Any:
+    """Keep secret-bearing SDK tables and diagnostics off output/logging sinks."""
+    root = logging.getLogger()
+    previous_handlers = root.handlers[:]
+    with io.StringIO() as output, io.StringIO() as errors:
+        # Commander uses print() and root logging; existing handlers can hold
+        # the original stderr, so redirect_stderr alone is insufficient.
+        capture_handler = logging.StreamHandler(output)
+        root.handlers = [capture_handler]
+        try:
+            with redirect_stdout(output), redirect_stderr(errors):
+                try:
+                    return operation()
+                except (Exception, SystemExit) as exc:
+                    # Generated webhook tokens need not be present in our inputs.
+                    # Drop diagnostics entirely rather than guessing at redaction.
+                    raise CapabilityError.from_command(
+                        family="keeper-siem.v1",
+                        command=command,
+                        reason=f"{command} failed ({type(exc).__name__}); SDK diagnostics suppressed",
+                        next_action=_NEXT_ACTION,
+                    ) from None
+        finally:
+            root.handlers = previous_handlers
+            capture_handler.close()
+
+
 def _ensure_enterprise_loaded(params: Any) -> None:
     """Warm Commander enterprise state required by audit-alert settings."""
     if getattr(params, "enterprise", None) is not None:
         return
     try:
         api = importlib.import_module("keepercommander.api")
-        api.query_enterprise(params)
+        _run_siem_command("query_enterprise", lambda: api.query_enterprise(params))
     except Exception as exc:  # noqa: BLE001
         raise CapabilityError.from_command(
             family="keeper-siem.v1",
@@ -329,7 +410,7 @@ def _collect_event_list(payload: Mapping[str, Any]) -> list[str]:
 
 def _preflight_validate_siem_change(change: Change) -> None:
     """Fail closed before any writes when a SIEM change declares unpersisted controls."""
-    if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
+    if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
         return
     if change.resource_type not in ("siem_sink", "siem_alert"):
         return
@@ -341,6 +422,9 @@ def _preflight_validate_siem_change(change: Change) -> None:
         if sink_type != "webhook":
             # Non-webhook sinks are explicit declaration-only catalogue no-ops.
             return
+    _require_explicit_alert_pin(change)
+    if change.kind is ChangeKind.DELETE:
+        return
 
     uid_label = change.uid_ref or change.title or change.resource_type
 
@@ -445,6 +529,8 @@ def _sink_to_alert_change(change: Change) -> Change:
     source = change.before if change.kind is ChangeKind.DELETE else change.after
     name = str(source.get("name") or change.title or change.uid_ref or "")
     alert_payload: dict[str, Any] = {}
+    if "native_alert_id" in change.after:
+        alert_payload["native_alert_id"] = change.after["native_alert_id"]
     if change.kind is ChangeKind.CREATE or "name" in source:
         alert_payload["name"] = name
     if "frequency" in source and source["frequency"] is not None:
@@ -466,7 +552,11 @@ def _sink_to_alert_change(change: Change) -> Change:
     events = _collect_event_list(source)
     if events:
         alert_payload["audit_events"] = events
-    before_payload = {"name": name} if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) else {}
+    before_payload = (
+        {"name": str(change.before["name"])}
+        if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) and change.before.get("name")
+        else {}
+    )
     return Change(
         kind=change.kind,
         uid_ref=change.uid_ref,
@@ -501,7 +591,13 @@ def _desired_alert_name(change: Change) -> str:
 
 
 def _list_existing_alerts(mod: Any, params: Any) -> list[dict[str, Any]]:
-    raw = mod.AuditAlertList().execute(params, format="json") or "[]"
+    raw = (
+        _run_siem_command(
+            "AuditAlertList",
+            lambda: mod.AuditAlertList().execute(params, format="json", reload=True),
+        )
+        or "[]"
+    )
     rows = _json.loads(raw) if isinstance(raw, str) else (raw or [])
     if isinstance(rows, dict):
         rows = rows.get("alerts") or rows.get("rows") or rows.get("result") or []
@@ -515,22 +611,46 @@ def _find_existing_alert(
     change: Change,
     desired_name: str,
 ) -> dict[str, Any] | None:
-    names = [
-        str(name).casefold()
-        for name in (change.before.get("name"), desired_name, change.uid_ref)
-        if name
+    # Caller must separately validate the explicit manifest pin; a discovered
+    # keeper_uid, name, or uid_ref cannot authorise this mutation.
+    matches = [
+        row for row in rows if change.keeper_uid and _alert_target(row) == str(change.keeper_uid)
     ]
-    for row in rows:
-        row_name = str(row.get("name") or "").casefold()
-        if row_name in names:
-            return row
-    return None
+    if len(matches) > 1:
+        raise ValueError("planned audit-alert identity is ambiguous; re-plan before writing")
+    return matches[0] if matches else None
+
+
+def _alerts_named(rows: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    if not name:
+        return []
+    return [row for row in rows if str(row.get("name") or "").casefold() == name.casefold()]
 
 
 def _alert_target(row: dict[str, Any]) -> str:
-    return str(
-        row.get("alertUid") or row.get("alert_uid") or row.get("id") or row.get("name") or ""
-    )
+    native_id = normalise_native_alert_id(row.get("id"))
+    return str(native_id) if native_id is not None else ""
+
+
+def _require_explicit_alert_pin(change: Change) -> None:
+    pin = change.after.get("native_alert_id")
+    if change.kind is ChangeKind.CREATE:
+        valid = pin is None
+    else:
+        valid = type(pin) is int and pin > 0 and str(pin) == change.keeper_uid
+    if not valid:
+        raise CapabilityError.from_command(
+            family="keeper-siem.v1",
+            reason=(
+                "existing SIEM writes require an explicit native_alert_id pin matching "
+                "the planned numeric ID; CREATE must not carry an existing-ID pin"
+            ),
+            uid_ref=change.uid_ref,
+            next_action=(
+                "independently review the native numeric alert ID, set native_alert_id "
+                "in the manifest and re-plan; IDs express target intent, not ownership"
+            ),
+        )
 
 
 def _alert_create_kwargs(change: Change, desired_name: str) -> dict[str, Any]:
@@ -598,24 +718,31 @@ def _normalise_live_alert(row: dict[str, Any]) -> dict[str, Any]:
     out = dict(row)
     name = str(out.get("name") or "")
     out.setdefault("uid_ref", name)
-    if "id" in out and "keeper_uid" not in out:
-        out["keeper_uid"] = str(out["id"])
+    out.pop("native_alert_id", None)  # Observation is not an explicit manifest pin.
+    out["keeper_uid"] = _alert_target(row)
     return out
 
 
 def _discover_alert_rows(mod: Any, params: Any, manifest_source: Any) -> list[dict[str, Any]]:
-    name_to_uid_ref = _manifest_alert_uid_refs(manifest_source)
     settings_mixin = getattr(mod, "AuditSettingMixin", None)
     if settings_mixin is None:
-        return [
-            _normalise_live_alert_with_manifest_uid(row, name_to_uid_ref)
-            for row in _list_existing_alerts(mod, params)
-        ]
+        alert_rows = _list_existing_alerts(mod, params)
+        _reject_duplicate_alert_names(alert_rows)
+        id_to_uid_ref = _manifest_alert_uid_refs(manifest_source)
+        return [_normalise_live_alert_with_manifest_uid(row, id_to_uid_ref) for row in alert_rows]
 
-    settings = settings_mixin.load_settings(params, reload=True) or {}
+    settings = (
+        _run_siem_command(
+            "AuditSettingMixin.load_settings",
+            lambda: settings_mixin.load_settings(params, reload=True),
+        )
+        or {}
+    )
     alert_rows = settings.get("AuditAlertFilter") or []
     if not isinstance(alert_rows, list):
         return []
+    _reject_duplicate_alert_names(alert_rows)
+    id_to_uid_ref = _manifest_alert_uid_refs(manifest_source)
     contexts = {
         row.get("id"): row
         for row in settings.get("AuditAlertContext") or []
@@ -627,11 +754,27 @@ def _discover_alert_rows(mod: Any, params: Any, manifest_source: Any) -> list[di
             row,
             context=contexts.get(row.get("id"), {}),
             event_lookup=event_lookup,
-            name_to_uid_ref=name_to_uid_ref,
+            id_to_uid_ref=id_to_uid_ref,
         )
         for row in alert_rows
         if isinstance(row, dict)
     ]
+
+
+def _reject_duplicate_alert_names(rows: list[Any]) -> None:
+    """Refuse ambiguous native names before assigning manifest references."""
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or not row.get("name"):
+            continue
+        name = str(row["name"]).casefold()
+        if name in seen:
+            raise CapabilityError.from_command(
+                family="keeper-siem.v1",
+                reason="duplicate case-insensitive native alert names; discovery is ambiguous",
+                next_action="resolve duplicate alert names before discovery or planning",
+            )
+        seen.add(name)
 
 
 def _manifest_alert_uid_refs(manifest_source: Any) -> dict[str, str]:
@@ -642,24 +785,25 @@ def _manifest_alert_uid_refs(manifest_source: Any) -> dict[str, str]:
     else:
         data = {}
     result: dict[str, str] = {}
-    for row in data.get("alerts") or []:
+    rows = [*(data.get("alerts") or []), *(data.get("sinks") or [])]
+    for row in rows:
         if not isinstance(row, Mapping):
             continue
-        name = row.get("name")
+        pin = row.get("native_alert_id")
         uid_ref = row.get("uid_ref")
-        if name and uid_ref:
-            result[str(name)] = str(uid_ref)
+        if type(pin) is int and pin > 0 and uid_ref:
+            result[str(pin)] = str(uid_ref)
     return result
 
 
 def _normalise_live_alert_with_manifest_uid(
     row: dict[str, Any],
-    name_to_uid_ref: dict[str, str],
+    id_to_uid_ref: dict[str, str],
 ) -> dict[str, Any]:
     out = _normalise_live_alert(row)
-    name = str(out.get("name") or "")
-    if name in name_to_uid_ref:
-        out["uid_ref"] = name_to_uid_ref[name]
+    target = _alert_target(row)
+    if target in id_to_uid_ref:
+        out["uid_ref"] = id_to_uid_ref[target]
     return out
 
 
@@ -668,13 +812,13 @@ def _normalise_live_alert_from_settings(
     *,
     context: dict[str, Any],
     event_lookup: dict[int, str],
-    name_to_uid_ref: dict[str, str],
+    id_to_uid_ref: dict[str, str],
 ) -> dict[str, Any]:
     name = str(row.get("name") or "")
-    alert_id = row.get("id") or row.get("alertUid") or row.get("alert_uid") or name
+    alert_id = _alert_target(row)
     return {
-        "uid_ref": name_to_uid_ref.get(name, name),
-        "keeper_uid": str(alert_id),
+        "uid_ref": id_to_uid_ref.get(alert_id, name),
+        "keeper_uid": alert_id,
         "name": name,
         "frequency": _frequency_to_manifest(row.get("frequency")),
         "audit_events": _audit_events_from_filter(row.get("filter"), event_lookup),

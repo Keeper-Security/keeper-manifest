@@ -59,6 +59,8 @@ class _VaultApplyMixin:
     _journal_shared_folder_uids: Any
     _revoke_folder_grantee: Any
     _rotation_apply_is_enabled: Any
+    _require_vault_record_owner: Any
+    _vault_record_owner_verified: Any
     _run_cmd: Any
     _share_folder_to_grantee: Any
     _shared_folder_members_by_email: Any
@@ -79,6 +81,7 @@ class _VaultApplyMixin:
     _verify_folder_empty_before_delete: Any
     _with_keeper_session_refresh: Any
     _write_marker: Any
+    vault_delete_record: Any
     discover_marker_records: Any
 
     def apply_vault_plan(
@@ -264,6 +267,7 @@ class _VaultApplyMixin:
                         if checkpoint and ck_uid and not hasattr(checkpoint, "journal"):
                             checkpoint.mark_applied(ck_uid, "update")
                         continue
+                    self._require_vault_record_owner(keeper_uid, resource_type=change.resource_type)
                     if patch:
                         self._vault_apply_login_body_update(keeper_uid, patch)
                     marker = encode_marker(
@@ -371,8 +375,11 @@ class _VaultApplyMixin:
                     },
                 )
                 outcomes.append(del_outcome)
+                self._require_vault_record_owner(
+                    change.keeper_uid, resource_type=change.resource_type
+                )
                 try:
-                    self._run_cmd(["rm", "--force", change.keeper_uid])
+                    self.vault_delete_record(change.keeper_uid)
                 except CapabilityError:
                     raise
                 del_outcome.details["removed"] = True
@@ -401,6 +408,7 @@ class _VaultApplyMixin:
                     self._verify_folder_empty_before_delete(change.keeper_uid)
             return
         if change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
+            self._require_vault_record_owner(change.keeper_uid)
             rows = self.discover_marker_records()
             matches = [r for r in rows if r.keeper_uid == change.keeper_uid]
             if len(matches) != 1:
@@ -419,11 +427,15 @@ class _VaultApplyMixin:
             return self._observe_journal_shared_folder(change, result)
         # Best-effort targeted vault sync before readback so fresh writes
         # (especially record-update notes/fields) are visible to discovery.
+        native_owner = False
         try:
             params = self._get_keeper_params()
             api = keeper_api_module()
             if hasattr(api, "sync_down") and hasattr(params, "record_cache"):
                 api.sync_down(params)
+                native_owner = self._vault_record_owner_verified(
+                    params, result.keeper_uid or change.keeper_uid or ""
+                )
         except Exception:  # noqa: BLE001
             pass
         rows = self.discover_marker_records()
@@ -441,6 +453,7 @@ class _VaultApplyMixin:
             row = matches[0] if len(matches) == 1 else None
             owned = bool(
                 row
+                and native_owner
                 and row.folder_uid == self._get_folder_uid()
                 and row.marker
                 and row.marker.get("uid_ref") == change.uid_ref

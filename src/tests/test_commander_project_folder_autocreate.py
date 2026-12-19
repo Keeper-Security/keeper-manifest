@@ -273,17 +273,10 @@ def test_custom_folder_name_via_env_var(monkeypatch: pytest.MonkeyPatch) -> None
     assert resolve_calls == ["msplab-staging"]
 
 
-def test_discover_auto_resolves_when_folder_uid_unset(
+def test_discover_never_creates_operator_folder_when_folder_uid_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """End-to-end: discover() no longer raises on fresh empty MC.
-
-    discover() previously raised "CommanderCliProvider has no folder_uid"
-    when both the env var and any project-scaffold folder were absent.
-    With auto-discovery hooked into _discover_folder_uids, discover() now
-    transparently provisions the operator project folder and proceeds with
-    an empty record listing.
-    """
+    """Read-only discovery must not provision a folder, even on a fresh MC."""
     provider = _provider_no_env(monkeypatch)
     provider._manifest_source = {
         "kind": "keeper-vault.v1",
@@ -291,16 +284,10 @@ def test_discover_auto_resolves_when_folder_uid_unset(
         "records": [],
     }
 
-    def fake_resolve(self: Any, path: str) -> str:
-        return "AUTOUID"
+    def forbid_create(self: Any) -> str:
+        pytest.fail("discover() must not call _ensure_operator_project_folder")
 
-    def fake_run(self: Any, args: list[str]) -> str:
-        if args[:2] == ["ls", "AUTOUID"]:
-            return "[]"
-        return ""
-
-    monkeypatch.setattr(CommanderCliProvider, "_resolve_folder_uid_by_path", fake_resolve)
-    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", fake_run)
+    monkeypatch.setattr(CommanderCliProvider, "_ensure_operator_project_folder", forbid_create)
     # Avoid hitting the legacy PAM Environments scaffold lookup
     monkeypatch.setattr(
         CommanderCliProvider,
@@ -308,6 +295,6 @@ def test_discover_auto_resolves_when_folder_uid_unset(
         lambda self, project_name: None,
     )
 
-    records = provider.discover()
-    assert records == []
-    assert provider._folder_uid == "AUTOUID"
+    with pytest.raises(CapabilityError, match="no folder_uid"):
+        provider.discover()
+    assert provider._folder_uid is None

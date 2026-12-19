@@ -13,7 +13,7 @@ from typing import Any, cast
 import pytest
 
 from keeper_manifest.core.diff import Change, ChangeKind
-from keeper_manifest.core.errors import CapabilityError, CollisionError
+from keeper_manifest.core.errors import CapabilityError, CollisionError, OwnershipError
 from keeper_manifest.core.interfaces import LiveRecord
 from keeper_manifest.core.metadata import MARKER_FIELD_LABEL, encode_marker, serialize_marker
 from keeper_manifest.core.models import RotationScheduleOnDemand, RotationSettings
@@ -68,6 +68,86 @@ def _resolved_tree_entries(*, project_name: str = "customer-prod") -> dict[tuple
             {"type": "folder", "uid": "resources-folder", "name": f"{project_name} - Resources"}
         ],
     }
+
+
+def _install_owned_pam_scaffold(
+    monkeypatch: pytest.MonkeyPatch, *, project_name: str = "customer-prod"
+) -> Any:
+    """Supply synced native owner/member authority, not just ls display rows."""
+    nodes = [
+        ("pam-root", "PAM Environments", "", "user_folder"),
+        ("project-folder", project_name, "pam-root", "user_folder"),
+        ("resources-folder", f"{project_name} - Resources", "project-folder", "shared_folder"),
+        ("users-folder", f"{project_name} - Users", "project-folder", "shared_folder"),
+    ]
+    params = types.SimpleNamespace(
+        server_owner_uids={uid: "b3duZXI" for uid in ("resources-folder", "users-folder")},
+        user="owner@example.test",
+        account_uid_bytes=b"owner",
+        folder_cache={
+            uid: types.SimpleNamespace(uid=uid, name=name, parent_uid=parent, type=kind)
+            for uid, name, parent, kind in nodes
+        },
+        shared_folder_cache={
+            uid: {
+                "shared_folder_uid": uid,
+                "owner_account_uid": "b3duZXI",
+                "owner_username": "owner@example.test",
+                "users": [{"username": "owner@example.test", "account_uid": "b3duZXI"}],
+                "teams": [],
+            }
+            for uid in ("resources-folder", "users-folder")
+        },
+        record_cache={},
+        sync_calls=0,
+    )
+
+    def sync_down(active: Any) -> None:
+        assert active is params
+        params.sync_calls += 1
+
+    monkeypatch.setattr(CommanderCliProvider, "_get_keeper_params", lambda self: params)
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.pam_core.keeper_api_module",
+        lambda: types.SimpleNamespace(sync_down=sync_down),
+    )
+    for module in ("_pam_core_gateway", "_pam_core_apply"):
+        monkeypatch.setattr(
+            f"keeper_manifest.providers._commander_handlers.{module}._pam_shared_folder_owner_uids",
+            lambda active, _api: dict(active.server_owner_uids),
+        )
+    return params
+
+
+@pytest.mark.parametrize("unsafe", ["foreign", "shared", "unknown", "ambiguous"])
+def test_native_pam_scaffold_fixture_preserves_fail_closed_checks(
+    monkeypatch: pytest.MonkeyPatch, unsafe: str
+) -> None:
+    params = _install_owned_pam_scaffold(monkeypatch)
+    monkeypatch.setattr(
+        "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
+    )
+    if unsafe == "foreign":
+        params.shared_folder_cache["resources-folder"]["owner_account_uid"] = "foreign"
+    elif unsafe == "shared":
+        params.shared_folder_cache["resources-folder"]["teams"] = [{"team_uid": "team"}]
+    elif unsafe == "unknown":
+        del params.shared_folder_cache["resources-folder"]
+    else:
+        node = params.folder_cache["resources-folder"]
+        params.folder_cache["duplicate"] = types.SimpleNamespace(
+            uid="duplicate", name=node.name, parent_uid=node.parent_uid, type=node.type
+        )
+
+    def forbid_command(self: CommanderCliProvider, args: list[str]) -> str:
+        pytest.fail(f"unsafe scaffold must be refused before any command: {args}")
+
+    monkeypatch.setattr(CommanderCliProvider, "_run_cmd", forbid_command)
+    provider = CommanderCliProvider(folder_uid=None)
+    with pytest.raises((OwnershipError, CapabilityError)):
+        provider._resolve_project_resources_folder("customer-prod")
+    assert params.sync_calls == 1
+    assert provider.last_resolved_folder_uid is None
 
 
 def _install_fake_write_marker(monkeypatch: pytest.MonkeyPatch, calls: list[list[str]]) -> None:
@@ -1290,6 +1370,7 @@ def _apply_recorder(
     monkeypatch: pytest.MonkeyPatch | None = None,
 ):
     if monkeypatch is not None:
+        _install_owned_pam_scaffold(monkeypatch, project_name=project_name)
         _install_fake_write_marker(monkeypatch, calls)
     command_map = _resolved_tree_entries(project_name=project_name)
     command_map[("ls", "resources-folder", "--format", "json")] = (
@@ -1304,6 +1385,7 @@ def _apply_recorder(
             }
         ]
     )
+    command_map[("ls", "users-folder", "--format", "json")] = []
 
     def recorder(self: CommanderCliProvider, args: list[str]) -> str:
         calls.append(args)
@@ -1366,7 +1448,8 @@ def _rotation_apply_plan() -> Plan:
     )
 
 
-def _rotation_apply_run_recorder(calls: list[list[str]]):
+def _rotation_apply_run_recorder(calls: list[list[str]], monkeypatch: pytest.MonkeyPatch):
+    _install_owned_pam_scaffold(monkeypatch)
     command_map = _resolved_tree_entries(project_name="customer-prod")
 
     def recorder(self: CommanderCliProvider, args: list[str]) -> str:
@@ -1394,7 +1477,7 @@ def test_apply_runs_nested_rotation_after_post_import_discovery(
     monkeypatch.setattr(
         CommanderCliProvider,
         "_run_cmd",
-        _rotation_apply_run_recorder(calls),
+        _rotation_apply_run_recorder(calls, monkeypatch),
     )
     _install_fake_write_marker(monkeypatch, calls)
 
@@ -1452,7 +1535,7 @@ def test_apply_uses_unique_title_parent_type_fallback_for_marker_tuning_and_rota
     monkeypatch.setattr(
         CommanderCliProvider,
         "_run_cmd",
-        _rotation_apply_run_recorder(calls),
+        _rotation_apply_run_recorder(calls, monkeypatch),
     )
     _install_fake_write_marker(monkeypatch, calls)
 
@@ -1578,7 +1661,7 @@ def test_apply_rejects_duplicate_title_parent_type_fallback(
     monkeypatch.setattr(
         CommanderCliProvider,
         "_run_cmd",
-        _rotation_apply_run_recorder(calls),
+        _rotation_apply_run_recorder(calls, monkeypatch),
     )
 
     def fake_discover(self: CommanderCliProvider) -> list[LiveRecord]:
@@ -1633,7 +1716,7 @@ def test_apply_rotation_dry_run_does_not_execute_rotation(
     monkeypatch.setattr(
         CommanderCliProvider,
         "_run_cmd",
-        _rotation_apply_run_recorder(calls),
+        _rotation_apply_run_recorder(calls, monkeypatch),
     )
     monkeypatch.setattr(
         CommanderCliProvider,
@@ -1714,7 +1797,7 @@ def test_apply_rotation_missing_live_ref_becomes_capability_error(
     monkeypatch.setattr(
         CommanderCliProvider,
         "_run_cmd",
-        _rotation_apply_run_recorder(calls),
+        _rotation_apply_run_recorder(calls, monkeypatch),
     )
     _install_fake_write_marker(monkeypatch, calls)
 
@@ -1897,6 +1980,7 @@ def test_discover_uses_ls_details_when_get_type_missing(monkeypatch: pytest.Monk
 def test_discover_reads_project_resources_and_users_with_dedupe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _install_owned_pam_scaffold(monkeypatch)
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
@@ -2015,10 +2099,8 @@ def test_resolve_project_resources_folder_walks_pam_environments(
 
     assert resolved == "resources-folder"
     assert provider.last_resolved_folder_uid == "resources-folder"
-    assert calls == [
-        ["ls", "--format", "json", "PAM Environments"],
-        ["ls", "--format", "json", "project-folder"],
-    ]
+    assert provider.last_resolved_users_folder_uid == "users-folder"
+    assert calls == []  # Resolve synced native nodes, not ls display rows.
 
 
 def test_apply_writes_marker_after_create(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2068,12 +2150,11 @@ def test_apply_writes_marker_after_create(monkeypatch: pytest.MonkeyPatch) -> No
 
     outcomes = provider.apply_plan(plan)
 
-    assert calls[:5] == [
+    assert calls[:4] == [
         ["pam", "project", "import", "--file", calls[0][4], "--name", "customer-prod"],
-        ["ls", "--format", "json", "PAM Environments"],
-        ["ls", "--format", "json", "project-folder"],
         ["ls", "resources-folder", "--format", "json"],
         ["get", "keeper-created-uid", "--format", "json"],
+        ["ls", "users-folder", "--format", "json"],
     ]
     assert any(call[:3] == ["record-update", "--record", "keeper-created-uid"] for call in calls)
     assert provider.last_resolved_folder_uid == "resources-folder"
@@ -2299,12 +2380,11 @@ def test_apply_verifies_fields_match(monkeypatch: pytest.MonkeyPatch) -> None:
 
     outcomes = provider.apply_plan(plan)
 
-    assert calls[:5] == [
+    assert calls[:4] == [
         ["pam", "project", "import", "--file", calls[0][4], "--name", "customer-prod"],
-        ["ls", "--format", "json", "PAM Environments"],
-        ["ls", "--format", "json", "project-folder"],
         ["ls", "resources-folder", "--format", "json"],
         ["get", "keeper-created-uid", "--format", "json"],
+        ["ls", "users-folder", "--format", "json"],
     ]
     assert any(call[:3] == ["record-update", "--record", "keeper-created-uid"] for call in calls)
     assert outcomes[0].details["marker_written"] is True
@@ -2673,6 +2753,7 @@ def test_apply_post_import_tuning_raises_on_unresolved_credential_ref(
 def test_apply_post_import_tuning_resolves_user_from_project_users_folder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _install_owned_pam_scaffold(monkeypatch)
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
@@ -3341,7 +3422,12 @@ def test_write_marker_refreshes_session_once_on_message_fallback(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
 
-    params = [object(), object()]
+    params = [
+        types.SimpleNamespace(
+            record_owner_cache={"keeper-created-uid": types.SimpleNamespace(owner=True)}
+        )
+        for _ in range(2)
+    ]
     login_states: list[tuple[object | None, bool]] = []
 
     def fake_get_params(self: CommanderCliProvider) -> object:
@@ -3415,6 +3501,7 @@ def test_write_marker_refreshes_session_once_on_message_fallback(
 
 
 def test_apply_reference_existing_splits_to_extend(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_owned_pam_scaffold(monkeypatch)
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
@@ -3689,6 +3776,7 @@ def test_discover_existing_gateway_does_not_anchor_unmatched_config(
 def test_apply_existing_gateway_does_not_extend_unmatched_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _install_owned_pam_scaffold(monkeypatch, project_name="keeper-demo-pam")
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
     )
@@ -3928,6 +4016,7 @@ def test_apply_rejects_keepercommander_below_minimum(
 def test_apply_partial_failure_records_outcomes_then_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _install_owned_pam_scaffold(monkeypatch, project_name="dor-partial")
     """Mid-batch CapabilityError leaves prior create outcomes inspectable on the exception."""
     monkeypatch.setattr(
         "keeper_manifest.providers.commander_cli.shutil.which", lambda _bin: "/usr/bin/keeper"
@@ -4121,6 +4210,7 @@ def test_vault_merge_custom_preserves_marker() -> None:
 
 def test_vault_apply_plan_update_body_then_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     from keeper_manifest.providers import commander_cli as commander_cli_mod
+    from keeper_manifest.providers._commander_handlers import _vault_records
 
     monkeypatch.setattr(
         commander_cli_mod, "_ensure_keepercommander_version_for_apply", lambda: None
@@ -4147,6 +4237,11 @@ def test_vault_apply_plan_update_body_then_marker(monkeypatch: pytest.MonkeyPatc
     provider = commander_cli_mod.CommanderCliProvider(
         folder_uid="fld",
         manifest_source={"schema": "keeper-vault.v1", "records": []},
+    )
+    params = types.SimpleNamespace(record_owner_cache={"UID1": types.SimpleNamespace(owner=True)})
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    monkeypatch.setattr(
+        _vault_records, "keeper_api_module", lambda: types.SimpleNamespace(sync_down=lambda p: None)
     )
     plan = Plan(
         manifest_name="demo",

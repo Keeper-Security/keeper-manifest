@@ -1295,13 +1295,22 @@ def test_p3a_r3_missing_and_valid_journal_reopen(tmp_path):
 def test_p3a_ag06_preflight_no_pending(tmp_path, monkeypatch, kind):
     import hashlib
     from dataclasses import replace
+    from types import SimpleNamespace
 
     from keeper_manifest.core import Change, ChangeKind, Plan
     from keeper_manifest.core.checkpoint import RunJournal
     from keeper_manifest.core.interfaces import LiveRecord
+    from keeper_manifest.providers._commander_handlers import _vault_apply, _vault_records
     from tests.test_vault_apply import _provider
 
     provider = _provider(monkeypatch)
+    params = SimpleNamespace(
+        record_cache={"UID1": {}}, record_owner_cache={"UID1": SimpleNamespace(owner=True)}
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
+    native_api = SimpleNamespace(sync_down=lambda p: None)
+    monkeypatch.setattr(_vault_apply, "keeper_api_module", lambda: native_api)
+    monkeypatch.setattr(_vault_records, "keeper_api_module", lambda: native_api)
     provider._manifest_name = "probe"
     source = tmp_path / "source.yaml"
     source.write_text("schema: keeper-vault.v1\nrecords: []\n")

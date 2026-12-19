@@ -29,6 +29,7 @@ from keeper_manifest.providers._commander_handlers._enterprise_helpers import (
     _strip_node_ref,
     _team_create_execute_kwargs,
     _team_update_execute_kwargs,
+    _verify_enterprise_team_target,
 )
 from keeper_manifest.providers.commander_cli import (
     _ENTERPRISE_CONFIG_RESOURCE_TYPES,
@@ -173,6 +174,13 @@ class _EnterpriseApplyMixin:
 
             _params = ctx.active_params()
             used_params_holder[:] = [_params]
+            if not is_team_create:
+                keeper_api_module().query_enterprise(_params)
+                _verify_enterprise_team_target(
+                    getattr(_params, "enterprise", None),
+                    str(change.keeper_uid or "").strip(),
+                    uid_ref=change.uid_ref,
+                )
             _cmd = enterprise_team_command_cls()
             err_buf = io.StringIO()
             with contextlib.redirect_stderr(err_buf):
