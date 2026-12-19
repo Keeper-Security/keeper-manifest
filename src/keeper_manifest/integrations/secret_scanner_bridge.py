@@ -6,6 +6,7 @@ maps the secret type to a Keeper credential uid_ref, and triggers rotation.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -14,12 +15,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from keeper_manifest.core.redact import redact
 from keeper_manifest.core.resource_limits import (
     ResourceLimitError,
     ensure_payload_within_limit,
@@ -32,6 +35,7 @@ log = logging.getLogger(__name__)
 
 # Replay-protection cache: key -> monotonic timestamp of first sighting.
 _REPLAY_CACHE: dict[str, float] = {}
+_REPLAY_LOCK = threading.Lock()
 _REPLAY_CACHE_MAX_ENTRIES = 4096
 DEFAULT_REPLAY_WINDOW_SECONDS = 24 * 60 * 60
 
@@ -133,14 +137,15 @@ def _scoped_rotation_manifest(uid_ref: str, manifest_path: str) -> tuple[str, Pa
     policies = document.get("policies")
     if not isinstance(policies, list):
         raise ScannerBridgeError("rotation-policy.v1 manifest has no policies list")
-    selected = [
-        policy
-        for policy in policies
-        if isinstance(policy, dict)
-        and (
-            uid_ref in (policy.get("applies_to") or []) or policy.get("resource_uid_ref") == uid_ref
-        )
-    ]
+    selected: list[dict[str, Any]] = []
+    for policy in policies:
+        if not isinstance(policy, dict):
+            continue
+        if uid_ref in (policy.get("applies_to") or []) or policy.get("resource_uid_ref") == uid_ref:
+            narrowed = copy.deepcopy(policy)
+            if "applies_to" in narrowed:
+                narrowed["applies_to"] = [uid_ref]
+            selected.append(narrowed)
     if not selected:
         raise ScannerBridgeError(f"no rotation policy in manifest targets {uid_ref!r}")
     scoped = dict(document)
@@ -227,7 +232,7 @@ def trigger_rotation(uid_ref: str, manifest_path: str | None = None) -> dict[str
             "trigger_rotation: apply exited %d for uid_ref=%r stderr=%r",
             result.returncode,
             uid_ref,
-            result.stderr[:500],
+            redact(result.stderr[:500]),
         )
     return {"triggered": True, "uid_ref": uid_ref, "exit_code": result.returncode}
 
@@ -237,11 +242,9 @@ _trigger_rotation = trigger_rotation
 
 def _replay_key(raw_payload: bytes, delivery_id: str | None) -> str:
     """Return the identity used to detect a replayed delivery."""
-    if delivery_id and delivery_id.strip():
-        return f"delivery:{delivery_id.strip()}"
-    # No delivery header: fall back to the exact bytes. A replay of a captured
-    # request is byte-identical, so this still catches it; genuinely distinct
-    # alerts differ in `alert.number`/`updated_at` and hash differently.
+    # Always hash the exact payload bytes so varying X-GitHub-Delivery cannot
+    # replay a previously accepted signed alert body.
+    _ = delivery_id
     return "payload:" + hashlib.sha256(raw_payload).hexdigest()
 
 
@@ -249,17 +252,18 @@ def _seen_recently(key: str) -> bool:
     """Record *key* and report whether it was already seen inside the TTL window."""
     ttl = _replay_window_seconds()
     now = time.monotonic()
-    # Opportunistic eviction keeps the cache bounded without a background task.
-    for cached_key, seen_at in list(_REPLAY_CACHE.items()):
-        if now - seen_at > ttl:
-            del _REPLAY_CACHE[cached_key]
-    if key in _REPLAY_CACHE:
-        return True
-    if len(_REPLAY_CACHE) >= _REPLAY_CACHE_MAX_ENTRIES:
-        oldest = min(_REPLAY_CACHE, key=lambda k: _REPLAY_CACHE[k])
-        del _REPLAY_CACHE[oldest]
-    _REPLAY_CACHE[key] = now
-    return False
+    with _REPLAY_LOCK:
+        # Opportunistic eviction keeps the cache bounded without a background task.
+        for cached_key, seen_at in list(_REPLAY_CACHE.items()):
+            if now - seen_at > ttl:
+                del _REPLAY_CACHE[cached_key]
+        if key in _REPLAY_CACHE:
+            return True
+        if len(_REPLAY_CACHE) >= _REPLAY_CACHE_MAX_ENTRIES:
+            oldest = min(_REPLAY_CACHE, key=lambda k: _REPLAY_CACHE[k])
+            del _REPLAY_CACHE[oldest]
+        _REPLAY_CACHE[key] = now
+        return False
 
 
 def handle_alert(
@@ -288,7 +292,7 @@ def handle_alert(
         raise ScannerBridgeError(str(exc)) from exc
 
     secret_env = os.environ.get("SECRET_SCANNER_WEBHOOK_SECRET", "")
-    if not secret_env:
+    if not secret_env.strip():
         raise ScannerBridgeError(
             "SECRET_SCANNER_WEBHOOK_SECRET is not set - "
             "refusing to process webhook without HMAC verification. "

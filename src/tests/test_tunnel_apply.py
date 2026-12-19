@@ -337,3 +337,56 @@ def test_dry_run_does_not_call_commander(monkeypatch: pytest.MonkeyPatch) -> Non
     assert outcomes[0].action == "create"
     assert outcomes[0].keeper_uid == "REC_UID"
     assert outcomes[0].details["dry_run"] is True
+
+
+def test_tunnel_delete_requires_allow_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, Any, dict[str, Any]]] = []
+    _install_fake_tunnel_module(monkeypatch, calls)
+    provider = _provider(monkeypatch)
+    change = Change(
+        kind=ChangeKind.DELETE,
+        uid_ref="tunnel.db",
+        resource_type="tunnel_config",
+        title="DB tunnel",
+        before={"record_uid": "REC_UID", "enable_tunneling": True},
+    )
+    plan = _plan(change)
+
+    with pytest.raises(CapabilityError, match="allow_delete"):
+        provider.apply_tunnel_m_plan(plan, dry_run=False)
+    assert calls == []
+
+
+def test_tunnel_and_connection_delete_force_disable_when_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, Any, dict[str, Any]]] = []
+    _install_fake_tunnel_module(monkeypatch, calls)
+    provider = _provider(monkeypatch)
+    changes = [
+        Change(
+            kind=ChangeKind.DELETE,
+            uid_ref="tunnel.db",
+            resource_type="tunnel_config",
+            title="DB tunnel",
+            before={"record_uid": "REC_1", "enable_tunneling": True},
+        ),
+        Change(
+            kind=ChangeKind.DELETE,
+            uid_ref="conn.db",
+            resource_type="connection_config",
+            title="DB conn",
+            before={"record_uid": "REC_2", "connections": "on"},
+        ),
+    ]
+    plan = _plan(*changes)
+    plan.allow_delete = True
+
+    outcomes = provider.apply_tunnel_m_plan(plan, dry_run=False)
+
+    assert [o.action for o in outcomes] == ["delete", "delete"]
+    calls_by_kind = {kind: kw for kind, _params, kw in calls}
+    assert set(calls_by_kind) == {"tunnel", "connection"}
+    assert "enable_tunneling" not in calls_by_kind["tunnel"]
+    assert calls_by_kind["tunnel"]["disable_tunneling"] is True
+    assert calls_by_kind["connection"]["connections"] == "off"

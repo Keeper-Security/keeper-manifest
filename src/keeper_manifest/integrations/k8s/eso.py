@@ -12,23 +12,26 @@ KSM_CONFIG_KEY = "ksm_config"
 
 def generate_cluster_secret_store(store: EsoStore) -> dict[str, Any]:
     """Generate an ESO ``ClusterSecretStore`` using the Keeper KSM provider."""
+    spec: dict[str, Any] = {
+        "provider": {
+            "keepersecurity": {
+                "authRef": {
+                    "name": store.ks_uid,
+                    "key": KSM_CONFIG_KEY,
+                    "namespace": store.namespace,
+                },
+            },
+        },
+    }
+    if store.allowed_namespaces:
+        spec["conditions"] = [{"namespaces": list(store.allowed_namespaces)}]
     return {
         "apiVersion": ESO_API_VERSION,
         "kind": "ClusterSecretStore",
         "metadata": {
             "name": store.name,
         },
-        "spec": {
-            "provider": {
-                "keepersecurity": {
-                    "authRef": {
-                        "name": store.ks_uid,
-                        "key": KSM_CONFIG_KEY,
-                        "namespace": store.namespace,
-                    },
-                },
-            },
-        },
+        "spec": spec,
     }
 
 

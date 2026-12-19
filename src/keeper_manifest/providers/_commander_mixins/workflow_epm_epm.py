@@ -1591,7 +1591,14 @@ def _apply_epm_policy_plan_inner(
             explicit_collections = _epm_split_list(
                 payload.get("collections") or payload.get("target_groups")
             )
-            target_collections = explicit_collections or ["*"]
+            collections_explicitly_set = (
+                "collections" in payload and payload.get("collections") is not None
+            ) or ("target_groups" in payload and payload.get("target_groups") is not None)
+            target_collections = (
+                explicit_collections
+                if collections_explicitly_set
+                else (explicit_collections or ["*"])
+            )
             if dry_run:
                 outcomes.append(_epm_dry_run_outcome(change, kwargs, "create"))
                 continue
@@ -1633,7 +1640,7 @@ def _apply_epm_policy_plan_inner(
             params_now = get_params_fn()
             assign_target = created_uid or str(kwargs.get("policy_name") or "")
             assigned: list[str] = []
-            if assign_target:
+            if assign_target and target_collections:
                 resolved_collections = (
                     _resolve_policy_collections(
                         explicit_collections,

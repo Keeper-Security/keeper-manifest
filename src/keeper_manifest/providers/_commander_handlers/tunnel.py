@@ -76,13 +76,30 @@ class TunnelHandler:
                 )
                 continue
 
+            if change.kind is ChangeKind.DELETE and not getattr(plan, "allow_delete", False):
+                raise CapabilityError.from_command(
+                    family="keeper-tunnel.v1",
+                    command="PAMTunnelEditCommand"
+                    if change.resource_type == "tunnel_config"
+                    else "PAMConnectionEditCommand",
+                    reason="keeper-tunnel.v1 DELETE requires plan.allow_delete=True (--allow-delete)",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="re-run with --allow-delete to disable tunnel/connection settings",
+                )
+
             if change.resource_type == "tunnel_config":
                 command_name = "PAMTunnelEditCommand"
                 kwargs = _tunnel_command_kwargs(record_uid, payload)
+                if change.kind is ChangeKind.DELETE:
+                    kwargs.pop("enable_tunneling", None)
+                    kwargs["disable_tunneling"] = True
                 detail_command = "pam tunnel edit"
             else:
                 command_name = "PAMConnectionEditCommand"
                 kwargs = _connection_command_kwargs(record_uid, payload)
+                if change.kind is ChangeKind.DELETE:
+                    kwargs["connections"] = "off"
                 detail_command = "pam connection edit"
 
             cls = _command_class(command_name, change)

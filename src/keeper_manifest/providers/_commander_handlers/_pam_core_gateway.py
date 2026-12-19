@@ -878,6 +878,27 @@ class _PamCoreGatewayMixin:
             next_action="check network connectivity and retry",
         )
 
+    def _pam_config_rows_cache_key(self) -> str:
+        current_mc_id: Any = None
+        try:
+            import keepercommander.commands.msp as _msp_mod  # noqa: PLC0415
+
+            current_mc_id = getattr(_msp_mod, "current_mc_id", None)
+        except ImportError:
+            current_mc_id = None
+        source = self._get_manifest_source()
+        target_mc = source.get("target_mc") if isinstance(source, Mapping) else None
+        provider_ctx = ""
+        ctx_fn = self._get_provider_attr("_context_identity_for_params")
+        if callable(ctx_fn):
+            try:
+                provider_ctx = str(ctx_fn() or "")
+            except Exception:  # noqa: BLE001
+                provider_ctx = ""
+        mc_part = str(current_mc_id) if current_mc_id is not None else ""
+        target_part = str(target_mc) if target_mc is not None else ""
+        return f"mc={mc_part}|target={target_part}|ctx={provider_ctx}"
+
     def pam_config_rows(self) -> list[dict[str, str]]:
         """Return PAM configuration rows using Commander's JSON output.
 
@@ -887,11 +908,12 @@ class _PamCoreGatewayMixin:
         shared_folder: {name, uid}, gateway_uid, resource_record_uids,
         ...}, ...]}``.
 
-        Results are cached per session to avoid repeated network calls.
+        Results are cached per active MC context to avoid repeated network calls.
         """
+        cache_key = self._pam_config_rows_cache_key()
         cached = self._get_provider_attr("_pam_config_rows_cache")
-        if cached is not None:
-            return cached  # type: ignore[no-any-return]
+        if isinstance(cached, dict) and cache_key in cached:
+            return cached[cache_key]
 
         raw = self._run_cmd(["pam", "config", "list", "--format", "json"])
         data = _load_json(raw, command="pam config list --format json")
@@ -915,7 +937,9 @@ class _PamCoreGatewayMixin:
                     "shared_folder_uid": str(sf.get("uid") or "") if isinstance(sf, dict) else "",
                 }
             )
-        self._set_provider_attr("_pam_config_rows_cache", rows)
+        cache_map = dict(cached) if isinstance(cached, dict) else {}
+        cache_map[cache_key] = rows
+        self._set_provider_attr("_pam_config_rows_cache", cache_map)
         return rows
 
     # ── PROJECT EXPORT / SCAFFOLD READBACK ──────────────────────────────────────

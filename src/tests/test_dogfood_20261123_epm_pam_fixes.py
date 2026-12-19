@@ -120,6 +120,49 @@ def test_epm_policy_create_assigns_wildcard_and_returns_real_uid(
     assert assigned_calls == [{"policy": ["POL_UID_12345678"], "collection": ["*"]}]
 
 
+def test_epm_policy_create_explicit_empty_collections_skips_assign(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, _params = _make_epm_provider(monkeypatch)
+    assigned_calls: list[dict[str, Any]] = []
+
+    class FakeAdd:
+        def execute(self, _params: Any, **kwargs: Any) -> None:
+            print(
+                f'Successfully created policy "{kwargs["policy_name"]}" '
+                "with Policy ID: POL_UID_EMPTY_1"
+            )
+
+    class FakeAssign:
+        def execute(self, _params: Any, **kwargs: Any) -> None:
+            assigned_calls.append(kwargs)
+
+    _install_fake_pedm(
+        monkeypatch,
+        PedmPolicyAddCommand=FakeAdd,
+        PedmPolicyAssignCommand=FakeAssign,
+    )
+    change = Change(
+        kind=ChangeKind.CREATE,
+        uid_ref="cmd-empty-cols",
+        resource_type="epm_policy_rule",
+        title="cmd-empty-cols",
+        after={
+            "name": "cmd-empty-cols",
+            "policy_type": "command",
+            "control": ["justify"],
+            "status": "enforce",
+            "enable": "on",
+            "collections": [],
+        },
+    )
+    outcomes = provider.apply_epm_policy_plan(Plan("empty-cols", [change], ["cmd-empty-cols"]))
+
+    assert len(outcomes) == 1
+    assert outcomes[0].action == "create"
+    assert assigned_calls == []
+
+
 def test_epm_policy_zero_drift_for_pascal_case_control_order_and_enable_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

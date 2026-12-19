@@ -96,10 +96,23 @@ def _poll_reactions(
                     users or (approver_ids is None and int(reaction.get("count", 0)) > 0)
                 ):
                     rejected = True
-            if approvals >= max(1, quorum):
-                return True
             if rejected:
                 return False
+            if approvals >= max(1, quorum):
+                return True
+        else:
+            error = str(data.get("error") or "unknown")
+            if error == "ratelimited":
+                retry_after_raw = getattr(resp, "headers", {}).get(
+                    "Retry-After", SLACK_POLL_INTERVAL_SECONDS
+                )
+                try:
+                    retry_after = float(retry_after_raw)
+                except (TypeError, ValueError):
+                    retry_after = float(SLACK_POLL_INTERVAL_SECONDS)
+                time.sleep(min(max(1.0, retry_after), 60.0))
+                continue
+            raise SlackGateError(f"Slack reactions.get failed: {error}")
         time.sleep(SLACK_POLL_INTERVAL_SECONDS)
 
     # Timeout reached
@@ -126,7 +139,6 @@ def check_slack_gate(
     if not bot_token:
         raise SlackGateError("SLACK_BOT_TOKEN not set - slack gate cannot proceed")
 
-    ts = _post_approval_request(channel, manifest_name, gate_name, bot_token, message_template)
     raw_approvers = os.environ.get("SLACK_APPROVER_IDS", "")
     if not raw_approvers.strip():
         raise SlackGateError("SLACK_APPROVER_IDS not set - refusing unauthorised Slack approval")
@@ -135,6 +147,7 @@ def check_slack_gate(
     except ValueError as exc:
         raise SlackGateError("SLACK_APPROVAL_QUORUM must be an integer") from exc
     approver_ids = {item.strip() for item in raw_approvers.split(",") if item.strip()}
+    ts = _post_approval_request(channel, manifest_name, gate_name, bot_token, message_template)
     approved = _poll_reactions(
         channel, ts, bot_token, timeout_minutes, on_timeout, approver_ids, quorum
     )

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -91,6 +92,8 @@ def _jira_check(ticket_id: str, required_status: str = "Approved") -> bool:
 
 def _servicenow_check(ticket_id: str, required_state: str = "approved") -> bool:
     """Return True if ServiceNow change_request is in required_state."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ticket_id):
+        raise TicketGateError(f"ServiceNow: invalid ticket_id {ticket_id!r}")
     instance = os.environ.get("SNOW_INSTANCE", "").rstrip("/")
     token = os.environ.get("SNOW_TOKEN", "")
     if not instance or not token:
@@ -99,7 +102,7 @@ def _servicenow_check(ticket_id: str, required_state: str = "approved") -> bool:
     safe_ticket = urllib.parse.quote(ticket_id, safe="")
     url = (
         f"{instance}/api/now/table/change_request"
-        f"?sysparm_query=number={safe_ticket}&sysparm_fields=state,approval"
+        f"?sysparm_query=number={safe_ticket}&sysparm_fields=number,state,approval"
     )
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     req = urllib.request.Request(url, headers=headers)
@@ -114,6 +117,8 @@ def _servicenow_check(ticket_id: str, required_state: str = "approved") -> bool:
         records = data.get("result", [])
         if not records:
             raise TicketGateError(f"ServiceNow: ticket {ticket_id} not found")
+        if len(records) != 1 or str(records[0].get("number", "")) != ticket_id:
+            raise TicketGateError(f"ServiceNow: expected single exact match for ticket {ticket_id}")
         approval = str(records[0].get("approval", ""))
         return approval.lower() == required_state.lower()
     except urllib.error.HTTPError as exc:
