@@ -1050,6 +1050,10 @@ def _pilot_project_batch(
                         raise CapabilityError(
                             reason="project create has no returned stable UID; manual reconciliation required"
                         )
+                    session._assert_identity()
+                    if child.context.key() == session.context.key():
+                        child.runtime_context = session.runtime_context
+                    child._assert_identity()
                     evidence = owner._observe_project_row(change, result, session=child)
                     if not evidence.ownership_matches or not evidence.desired_state_matches:
                         raise CapabilityError(

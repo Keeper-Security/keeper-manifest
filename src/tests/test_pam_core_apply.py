@@ -1764,3 +1764,58 @@ def test_advance_verified_runtime_context_advances_only_when_identity_matches(tm
     with pytest.raises(CapabilityError, match="account/context identity changed"):
         _advance_verified_runtime_context(owner, prev_folder_uid="PINNED", had_prev_folder_uid=True)
     assert session.runtime_context == ("commander", "acct-1", "PINNED", 2)
+
+
+def test_pilot_project_batch_propagates_advanced_runtime_context_to_child_session(
+    tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.interfaces import ApplyOutcome, ContextIdentity
+    from keeper_manifest.providers._commander.provider_helpers import (
+        _pilot_observation,
+        _pilot_project_batch,
+    )
+    from keeper_manifest.providers._commander_handlers import pam_core as pam_module
+    from tests.test_checkpoint import _p3a_r3_bind
+
+    seen_child_rt: list[object] = []
+    owner = SimpleNamespace(_get_manifest_source=lambda: {}, _get_keeper_params=lambda: object())
+    session = _p3a_r3_bind(owner, tmp_path, "keeper-pam:resources")
+    old_rt = ContextIdentity(
+        provider="commander:1",
+        principal="synthetic-account",
+        tenant_id="synthetic-tenant",
+        folder_uid="FOLDER",
+        session_generation=0,
+    )
+    new_rt = ContextIdentity(
+        provider="commander:1",
+        principal="synthetic-account",
+        tenant_id="synthetic-tenant",
+        folder_uid="FOLDER",
+        session_generation=1,
+    )
+    session.runtime_context = old_rt
+    session._runtime_resolver = lambda: new_rt
+
+    def observe(change, result, *, session):
+        seen_child_rt.append(session.runtime_context)
+        return _pilot_observation(session, change, result, [result], owned=True, desired=True)
+
+    owner._observe_project_row = observe
+    monkeypatch.setattr(
+        pam_module, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    change = Change(ChangeKind.CREATE, "lab-mac", "pamMachine", "Lab Machine")
+    outcomes: list[ApplyOutcome] = []
+    with _pilot_project_batch(
+        owner, Plan("smoke", [change], ["lab-mac"]), [change], outcomes, dry_run=False
+    ):
+        # Simulate Commit 15 advancing the outer session's verified runtime_context.
+        session.runtime_context = new_rt
+        for op_id in list(session.journal._runtime_contexts):
+            session.journal._runtime_contexts[op_id] = new_rt
+        outcomes.append(ApplyOutcome("lab-mac", "MAC_UID_00000000000001", "create"))
+
+    assert seen_child_rt == [new_rt]
