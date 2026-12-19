@@ -1086,7 +1086,8 @@ def _save_watch_state(
             suffix=".tmp",
             dir=str(state_path.parent),
         )
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
+            os.fchmod(fd, 0o600)
         view = memoryview(serialized)
         written = 0
         while written < len(view):

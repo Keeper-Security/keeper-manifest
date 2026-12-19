@@ -52,7 +52,15 @@ def _read_state_snapshot(
     if limits is not None:
         cap, depth = limits.get("max_bytes", cap), limits.get("max_depth", depth)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        # O_NOFOLLOW / O_NONBLOCK are POSIX-only; on native Windows they do not
+        # exist, so fall back to 0 (the link check still runs via fstat below).
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
+        fd = os.open(path, flags)
     except FileNotFoundError:
         return None
     try:
@@ -100,17 +108,19 @@ def _write_state_snapshot(
     fd, name = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=path.parent)
     temporary = Path(name)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):  # absent on native Windows; mode is POSIX-only
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "wb") as handle:
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        if os.name != "nt":  # directories cannot be opened/fsynced on native Windows
+            directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     finally:
         temporary.unlink(missing_ok=True)
 
