@@ -1698,6 +1698,16 @@ def test_km22_discover_50_records_executes_single_sync_down_and_single_batched_s
                 transport_helpers._write_command_result(get_buf, get_res)
             rec_obj = _record_from_get(json.loads(get_buf.getvalue()), listing_entry=listing)
             assert rec_obj is not None
+            owners_map = getattr(ref_params, "record_owner_cache", None)
+            if isinstance(owners_map, Mapping):
+                from dataclasses import replace
+
+                owner_verified = getattr(owners_map.get(uid_s), "owner", None) is True
+                rec_obj = replace(
+                    rec_obj,
+                    owned=owner_verified,
+                    payload={**rec_obj.payload, "_vault_owner_verified": owner_verified},
+                )
             reference_records.append(rec_obj)
     assert len(reference_records) == 50
     share_rpc_batches.clear()

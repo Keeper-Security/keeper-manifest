@@ -147,6 +147,8 @@ def check_slack_gate(
     except ValueError as exc:
         raise SlackGateError("SLACK_APPROVAL_QUORUM must be an integer") from exc
     approver_ids = {item.strip() for item in raw_approvers.split(",") if item.strip()}
+    if not approver_ids:
+        raise SlackGateError("SLACK_APPROVER_IDS contains no valid approver IDs")
     ts = _post_approval_request(channel, manifest_name, gate_name, bot_token, message_template)
     approved = _poll_reactions(
         channel, ts, bot_token, timeout_minutes, on_timeout, approver_ids, quorum

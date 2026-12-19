@@ -425,8 +425,8 @@ def test_redact_sibling_secret_key_and_mapping_proxy() -> None:
     field = {
         "type": "password",
         "value": ["super-secret-pw"],
-        "api_key": "sibling-api-key",
-    }  # pragma: allowlist secret
+        "api_key": "sibling-api-key",  # pragma: allowlist secret
+    }
     core_out = redact(MappingProxyType(field))
     assert core_out["value"] == ["***redacted***"]
     assert core_out["api_key"] == "***redacted***"
@@ -446,9 +446,9 @@ def test_redact_extended_token_and_secret_patterns() -> None:
         ("https://hooks.slack.com/services/T00/B00/XXXX", "T00/B00/XXXX"),
         ('password="my multi word secret"', "my multi word secret"),  # pragma: allowlist secret
         (
-            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nsecret-body\n-----END PGP PRIVATE KEY BLOCK-----",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nsecret-body\n-----END PGP PRIVATE KEY BLOCK-----",  # pragma: allowlist secret
             "secret-body",
-        ),  # pragma: allowlist secret
+        ),
         ("sk-proj-" + "D" * 24, "sk-proj-" + "D" * 24),
         ("https://:emptytoken@db.example.com/app", "emptytoken"),  # pragma: allowlist secret
     ]

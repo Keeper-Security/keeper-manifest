@@ -452,3 +452,8 @@ def test_delete_folder_shared_folder_fails_closed_when_ownership_unverified(
     monkeypatch.setattr(_commander_cli_helpers, "_pam_shared_folder_owner_uids", _boom)
     with pytest.raises(CapabilityError, match="ownership cannot be verified"):
         handler.delete_folder(path_or_uid="SF_UID_1")
+
+    # SharedFolderNode missing from shared_folder_cache must still fail closed.
+    params.shared_folder_cache = {}
+    with pytest.raises(CapabilityError, match="ownership cannot be verified"):
+        handler.delete_folder(path_or_uid="SF_UID_1")

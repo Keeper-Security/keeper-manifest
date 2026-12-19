@@ -596,6 +596,9 @@ def test_slack_gate_rejects_missing_approvers_before_posting(
 
     with pytest.raises(slack_gate.SlackGateError, match="SLACK_APPROVER_IDS"):
         slack_gate.check_slack_gate("prod", "my-manifest", "C123")
+    monkeypatch.setenv("SLACK_APPROVER_IDS", " , , ")
+    with pytest.raises(slack_gate.SlackGateError, match="no valid approver IDs"):
+        slack_gate.check_slack_gate("prod", "my-manifest", "C123")
     assert posted == []
 
 

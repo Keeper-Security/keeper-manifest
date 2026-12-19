@@ -1311,8 +1311,20 @@ def test_ai_token_delete_enforces_allow_delete_and_calls_remove_client(
             raise AssertionError("add_client must not be called on DELETE")
 
         @staticmethod
-        def remove_client(params: Any, **kwargs: Any) -> None:
-            removed.append({"params": params, **kwargs})
+        def remove_client(
+            params: Any,
+            app_name_or_uid: Any,
+            client_names_and_hashes: Any,
+            force: bool = False,
+        ) -> None:
+            removed.append(
+                {
+                    "params": params,
+                    "app_name_or_uid": app_name_or_uid,
+                    "client_names_and_hashes": client_names_and_hashes,
+                    "force": force,
+                }
+            )
 
     fake_ksm = ModuleType("keepercommander.commands.ksm")
     fake_ksm.KSMCommand = FakeKSMWithRemove  # type: ignore[attr-defined]
@@ -1344,7 +1356,8 @@ def test_ai_token_delete_enforces_allow_delete_and_calls_remove_client(
         {
             "params": removed[0]["params"],
             "app_name_or_uid": "app-1",
-            "client_names_or_ids": ["Tok"],
+            "client_names_and_hashes": ["Tok"],
+            "force": True,
         }
     ]
 

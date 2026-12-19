@@ -198,7 +198,8 @@ class AiTokenProvider(KeeperRestProvider):
                     ksm_mod.KSMCommand.remove_client(
                         params,
                         app_name_or_uid=app_uid,
-                        client_names_or_ids=[client_name],
+                        client_names_and_hashes=[client_name],
+                        force=True,
                     )
                     native_op = "KSMCommand.remove_client"
                 outcomes.append(
