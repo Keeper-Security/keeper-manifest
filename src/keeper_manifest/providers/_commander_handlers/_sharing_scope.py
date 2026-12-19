@@ -159,7 +159,7 @@ class _SharingScopeMixin:
                     and first_actionable.kind is ChangeKind.CREATE
                     and (session is None or not session_folder_uid)
                 ):
-                    self._ensure_operator_project_folder()
+                    self._ensure_operator_project_folder(live=True)
                     folder_uid = self._get_folder_uid()
                     if folder_uid:
                         self._sync_session_folder_context(session)
@@ -174,7 +174,7 @@ class _SharingScopeMixin:
                         if bootstrapped_plan is not None
                         else self._bootstrap_plan(plan),
                     ):
-                        self._ensure_operator_project_folder()
+                        self._ensure_operator_project_folder(live=True)
                 folder_uid = self._get_folder_uid()
                 if folder_uid and not dry_run:
                     self._sync_session_folder_context(session)
@@ -193,9 +193,8 @@ class _SharingScopeMixin:
                         "for sidecar metadata (any user folder works)"
                     ),
                     next_action=(
-                        "pass --folder-uid, set KEEPER_DECLARATIVE_FOLDER, or set "
-                        "KEEPER_MANIFEST_PROJECT_FOLDER_NAME so the provider can "
-                        "auto-create one at vault root"
+                        "pass --folder-uid or set KEEPER_DECLARATIVE_FOLDER=<uid>; "
+                        "run `plan` first to see the folder UID it resolves"
                     ),
                 )
             LOGGER.warning(
@@ -496,21 +495,20 @@ class _SharingScopeMixin:
                 raise CapabilityError(reason=f"shared-folder {default_key} must be a boolean")
 
     def _resolve_existing_operator_project_folder_readonly(self, *, session: Any) -> str | None:
+        """Return the pinned working folder for a live UPDATE/DELETE.
+
+        A live change never picks its folder by name, so without a pinned UID this refuses.
+        """
         existing_uid = self._get_folder_uid()
         if existing_uid:
             return existing_uid
-        resolver = getattr(self, "_resolve_folder_uid_by_path", None)
-        setter = getattr(self, "_set_folder_uid", None)
-        if callable(resolver):
-            name = os.environ.get("KEEPER_MANIFEST_PROJECT_FOLDER_NAME", "keeper-manifest")
-            uid = resolver(name)
-            if uid and callable(setter):
-                setter(uid)
-                self._sync_session_folder_context(session)
-            return uid or None
-        if session is None:
-            return self._ensure_operator_project_folder()
-        return None
+        raise CapabilityError(
+            reason="update/delete refuses to choose a working folder by name; no folder UID is pinned",
+            next_action=(
+                "run `plan` to see the folder UID it resolves, then set "
+                "KEEPER_DECLARATIVE_FOLDER=<uid> or pass --folder-uid"
+            ),
+        )
 
     def _sync_session_folder_context(self, session: Any) -> None:
         if session is None:

@@ -247,6 +247,9 @@ class LiveRecord:
     folder_uid: str | None = None
     payload: dict[str, Any] = field(default_factory=dict)
     marker: dict[str, Any] | None = None
+    # True/False when the provider knows whether the logged-in user owns the record;
+    # None when unknown. An explicit False blocks adopt/update regardless of marker.
+    owned: bool | None = None
 
 
 @dataclass(frozen=True)

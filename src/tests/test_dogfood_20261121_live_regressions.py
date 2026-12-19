@@ -222,7 +222,7 @@ def test_sharing_sole_owner_revoke_deferred_only_when_parent_sf_deleted() -> Non
             get_manifest_name=lambda: "sharing_test",
             get_manifest_source=lambda: None,
             state_owner=owner_state,
-            ensure_operator_project_folder=lambda: "PRJ_UID",
+            ensure_operator_project_folder=lambda **_kw: "PRJ_UID",
             create_user_folder=lambda **kw: "F1",
             create_shared_folder=lambda **kw: "SF1",
             delete_folder=lambda *, path_or_uid: deleted_folders.append(path_or_uid),

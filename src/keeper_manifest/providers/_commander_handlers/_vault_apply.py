@@ -115,17 +115,15 @@ class _VaultApplyMixin:
             )
         self._ensure_keepercommander_version_for_apply()
         if not self._get_folder_uid():
-            # Empty-state bootstrap path - see _ensure_operator_project_folder.
-            # If the auto-discover/auto-create still can't produce a folder
-            # (e.g. Commander session error), fall through to the historical
-            # CapabilityError so the operator gets the same hint as before.
+            # A live apply must not pick a working folder by name: it requires a pinned
+            # UID and refuses otherwise. A dry run may look up and log the candidate.
             if not dry_run:
                 from keeper_manifest.providers._commander.provider_helpers import _pilot_bootstrap
 
                 with _pilot_bootstrap(self, plan):
-                    self._ensure_operator_project_folder()
+                    self._ensure_operator_project_folder(live=True)
             else:
-                self._ensure_operator_project_folder()
+                self._ensure_operator_project_folder(live=False)
         if not self._get_folder_uid():
             raise CapabilityError.from_command(
                 family="keeper-vault.v1",

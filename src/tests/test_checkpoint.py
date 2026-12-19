@@ -1330,7 +1330,7 @@ def test_p3a_ag06_preflight_no_pending(tmp_path, monkeypatch, kind):
     if kind == "bootstrap":
         provider._folder_uid = None
 
-        def bootstrap():
+        def bootstrap(**_kw):
             _p3a_assert_intent(source)
             effects.append("possible-bootstrap")
             raise KeyboardInterrupt("synthetic bootstrap response loss")
@@ -1379,7 +1379,7 @@ def test_p3a_ag06_bootstrap_does_not_skip_row_ownership(tmp_path, monkeypatch):
     session = _p3a_bind_session_if_available(provider, source, "keeper-vault:records")
     effects = []
 
-    def bootstrap():
+    def bootstrap(**_kw):
         _p3a_assert_intent(source)
         effects.append("bootstrap")
         provider._folder_uid = "FOLDER"

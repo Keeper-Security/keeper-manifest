@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,15 @@ class _VaultRecordsMixin:
     _run_cmd: Any
     _with_keeper_session_refresh: Any
 
+    def _record_owned_by_user(self, record_uid: str) -> bool:
+        """True only when Commander reports the logged-in user as the record owner.
+
+        Unknown owners count as not owned, so an unverified record is never adopted.
+        """
+        params = self._get_keeper_params()
+        owner = (getattr(params, "record_owner_cache", None) or {}).get(record_uid)
+        return bool(owner is not None and getattr(owner, "owner", False))
+
     def discover_marker_records(self) -> list[LiveRecord]:
         folder_uid = self._get_folder_uid()
         if not folder_uid:
@@ -112,7 +122,7 @@ class _VaultRecordsMixin:
                 continue
             record = _record_from_get(item, listing_entry={**entry, "folder_uid": folder_uid})
             if record is not None and record.marker:
-                records.append(record)
+                records.append(replace(record, owned=self._record_owned_by_user(str(keeper_uid))))
         return records
 
     def vault_apply_keeper_fill_create(self, after: dict[str, Any]) -> str:

@@ -39,10 +39,12 @@ def _provider_no_folder(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider
     ``_folder_uid`` None so the sharing gate's bootstrap branch is exercised.
     """
     monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
-    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(
+        commander_cli, "_ensure_keepercommander_version_for_apply", lambda **_kw: None
+    )
     monkeypatch.delenv("KEEPER_DECLARATIVE_FOLDER", raising=False)
     provider = CommanderCliProvider(folder_uid=None)
-    monkeypatch.setattr(provider, "_ensure_operator_project_folder", lambda: None)
+    monkeypatch.setattr(provider, "_ensure_operator_project_folder", lambda **_kw: None)
     return provider
 
 
@@ -180,7 +182,9 @@ def test_record_share_only_plan_with_folder_writes_sidecar(
     env var continues to deliver full idempotent state tracking.
     """
     monkeypatch.setattr(commander_cli.shutil, "which", lambda _bin: "/usr/bin/keeper")
-    monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
+    monkeypatch.setattr(
+        commander_cli, "_ensure_keepercommander_version_for_apply", lambda **_kw: None
+    )
     provider = CommanderCliProvider(folder_uid="OPERATOR_PROJECT_FOLDER")
     monkeypatch.setattr(provider, "_run_cmd", lambda args: "")
     monkeypatch.setattr(
