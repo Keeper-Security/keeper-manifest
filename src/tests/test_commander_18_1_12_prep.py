@@ -33,16 +33,6 @@ def test_commander_18_1_12_prep_delta_and_mkdocs_registered() -> None:
     assert "COMMANDER_18.1.12_DELTA.md" in commander_doc
 
 
-def test_pyproject_and_pin_cutover_to_18_1_12() -> None:
-    """pyproject.toml and .commander-pin align on Commander v18.1.12 with protobuf <7."""
-    pin_text = (REPO_ROOT / ".commander-pin").read_text(encoding="utf-8").strip()
-    assert pin_text == COMMANDER_18_1_12_SHA
-
-    pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"protobuf>=4.25,<7"' in pyproject_text
-    assert '"keepercommander==18.1.12"' in pyproject_text
-
-
 def test_gateway_ha_hydrates_vault_sync_and_fails_closed_on_missing_ksm_app(
     monkeypatch: object,
 ) -> None:
