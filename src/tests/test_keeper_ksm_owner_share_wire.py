@@ -19,7 +19,6 @@ from keeper_manifest.providers._commander_handlers import ksm
 from keeper_manifest.providers._commander_mixins.ksm import _KsmMixin
 
 APP = "AAAAAAAAAAAAAAAAAAAAAA"
-SECRET = "SHOULD_NOT_APPEAR"  # pragma: allowlist secret
 
 
 class _Provider(_KsmMixin):
@@ -68,7 +67,7 @@ def native(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     def share(*args: Any, **kwargs: Any) -> None:
         calls.append("share")
-        print(SECRET)
+        raise AssertionError("unsafe owner-share route invoked")
 
     command = SimpleNamespace(
         add_new_v5_app=add, share_app=share, get_app_record=KSMCommand.get_app_record
@@ -102,12 +101,12 @@ def _plan(owner: str | None) -> Plan:
 
 @pytest.mark.parametrize("has_share", [False, True])
 def test_owner_share_plan_refuses_before_app_create(
-    native: Any, has_share: bool, capsys: Any, caplog: Any
+    native: Any, has_share: bool, capsys: Any
 ) -> None:
     provider, command, calls = native
     if not has_share:
         del command.share_app
-    with pytest.raises(CapabilityError, match="no verified same-session native route") as exc:
+    with pytest.raises(CapabilityError, match="no verified same-session native route"):
         provider.apply_ksm_plan(
             _plan("admin@example.com"),
             manifest=KsmManifestV1.model_validate({"schema": KSM_FAMILY}),
@@ -116,7 +115,6 @@ def test_owner_share_plan_refuses_before_app_create(
     assert provider.get_params_calls == 0
     assert provider._params.record_cache == {}
     assert capsys.readouterr() == ("", "")
-    assert SECRET not in str(exc.value) + caplog.text
 
 
 def test_app_create_without_owner_share_uses_native_generated_uid(native: Any) -> None:
@@ -148,19 +146,16 @@ def test_owner_share_dry_run_never_calls_commander(native: Any, plan_route: bool
 
 @pytest.mark.parametrize("has_share", [False, True])
 def test_owner_share_email_refuses_without_sdk_or_secret_output(
-    native: Any, has_share: bool, capsys: Any, caplog: Any
+    native: Any, has_share: bool, capsys: Any
 ) -> None:
     provider, command, calls = native
     if not has_share:
         del command.share_app
-    with pytest.raises(
-        CapabilityError, match="no verified same-session native mutation route"
-    ) as exc:
+    with pytest.raises(CapabilityError, match="no verified same-session native mutation route"):
         provider._apply_ksm_app_owner_share(APP, "power-user@corp.example")
     assert calls == provider.run_cmd_calls == []
     assert provider.get_params_calls == 0
     assert capsys.readouterr() == ("", "")
-    assert SECRET not in str(exc.value) + caplog.text
 
 
 def test_owner_share_unresolved_uid_ref_still_skips(native: Any) -> None:
