@@ -146,6 +146,16 @@ version itself in `.release-please-manifest.json` and computes the next
 version from Conventional Commits on `main`, independent of what happens to
 land in `pyproject.toml` on the release branch.
 
+## Pre-release security & external pentest gate
+
+Before finalizing or publishing any **minor or major (`X.Y.0`)** release (for example `1.1.0` or `2.0.0`), maintainers must complete and record:
+
+1. **Internal security review** against the threat model in [threat-model.md](../security/threat-model.md), including the **Adversarial same-tenant user** STRIDE matrix and the **5-point invariant checklist for LLM security scans**.
+2. **External penetration test sign-off** covering new or modified mutation surfaces, same-tenant isolation boundaries, KSM/MCP credential handling, and any bumped Commander pin contracts — with all Critical and High findings remediated and re-tested prior to GA tag creation.
+3. **Live two-account adversarial smoke evidence** from `.github/workflows/live-adversarial-smoke.yml` on protected `main` (green run against dedicated victim/attacker KSM records with zero leftover objects).
+
+> **Patch release exemption (`1.0.x`):** Maintenance patch releases in the `1.0.x` line (including `1.0.1`) are **explicitly exempt** from the external pentest sign-off gate so security fixes and regression repairs are not blocked. Standard CI gates, `detect-secrets`, the offline two-user adversarial contract suite, and PR review still apply to every patch release.
+
 ## Hotfixes
 
 For an urgent fix to an already-released version, branch from the GA tag

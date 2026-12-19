@@ -45,4 +45,6 @@ Keeper Manifest is designed around fail-closed defaults that are covered by regr
 
 ## Threat Model
 
-See [`docs/security/threat-model.md`](./docs/security/threat-model.md) for the full threat model.
+See [`docs/security/threat-model.md`](./docs/security/threat-model.md) for the full threat model, including the **Adversarial same-tenant user** STRIDE matrix and the 5-point invariant checklist for LLM security scans.
+
+Minor and major (`X.Y.0`) releases are also subject to the mandatory pre-release security review and external pentest sign-off gate defined in [`docs/operations/RELEASING.md`](./docs/operations/RELEASING.md).

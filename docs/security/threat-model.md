@@ -175,6 +175,19 @@ Boundary G: Legacy Migration to Keeper Manifest.
 | Denial of service | Hosted Actions runner outage or quota exhaustion. | Remote CI unavailable. | All workflows pinned to `ubuntu-latest`; failures surface via standard GitHub Actions visibility. | Quota / outage handling is operational. |
 | Elevation of privilege | Runner labels run untrusted jobs with secrets. | Secret compromise. | Repo-scoped runners and explicit labels. | Runner hardening remains operational. |
 
+## STRIDE Matrix: Adversarial Same-Tenant User
+
+Threat actor: an authenticated, non-admin user inside the same Keeper tenant who can share folders or records into a victim operator's vault (for example, naming a shared folder `keeper-manifest`, embedding a forged `keeper_declarative_manager` marker on a shared record, or creating duplicate resource titles).
+
+| STRIDE | Threat | Impact | Current mitigation | Residual risk |
+|---|---|---|---|---|
+| Spoofing | Attacker shares a folder named `keeper-manifest` (or duplicate folder/app/record title) or plants a forged `keeper_declarative_manager` marker on a foreign-owned record. | Victim's `plan` or `apply` adopts, reads from, or writes into attacker-controlled vault space. | Name-to-UID lookups reject ambiguous matches and inbound shared folders; live `apply` refuses unpinned working folder names; mutations require fresh native owner evidence rather than a marker alone. Covered by offline contract tests and `.github/workflows/live-adversarial-smoke.yml`. | Pre-existing explicit UID pins remain the operator's responsibility to verify; offline-only flows cannot prove live ownership until online execution. |
+| Tampering | Attacker modifies a shared record's fields or custom marker after the victim's `plan` or before `apply`. | Victim overwrites or trusts attacker-altered state, or triggers unintended side effects. | Plan/apply paths re-check native ownership and target UIDs before mutation; dry-run/plan paths avoid mutating tenant state. | Concurrent backend mutations between final readback and write remain bounded by Commander API semantics. |
+| Repudiation | Attacker claims no involvement after polluting a victim's folder namespace or shared record. | Slower root-cause investigation during incident triage. | Keeper backend audit logs remain authoritative for cross-user share events; Keeper Manifest logs record resolved UIDs and refusal reasons. | Local CLI logs only capture the victim operator's view. |
+| Information disclosure | Victim's `plan`, `apply`, redactor, or error output leaks victim secrets or generated passwords back into logs/CI artifacts where another user can read them. | Credential exposure across tenant or public CI artifacts. | Structured secret redaction, `generate: true` readback checks without printing values, and belt-and-braces regex scans on live-smoke artifacts (1-day retention). | New fields or provider output shapes require redaction regression tests. |
+| Denial of service | Attacker creates colliding `keeper-manifest` or duplicate resource names to halt victim automation. | Victim `plan`/`apply` fails closed until resolved or explicitly pinned by UID. | Fail-closed refusal with actionable guidance to pin explicit UIDs (`KEEPER_DECLARATIVE_FOLDER=<uid>` / `--folder-uid`). | Operators must switch to pinned UIDs or remove the colliding share to recover availability. |
+| Elevation of privilege | Attacker tricks victim's privileged session or KSM sidecar into mutating resources, binding a KSM app, or executing actions outside victim-owned scope. | Cross-user data tampering or unauthorized credential binding. | Native ownership checks across vault, spec, KSM, sidecar, and PAM paths; mandatory minor/major (`X.Y.0`) external pentest gate per [RELEASING.md](../operations/RELEASING.md). | New provider handlers and Commander pin bumps require re-running the two-account adversarial checklist below. |
+
 ## Mitigations and Controls
 
 Implemented controls:
@@ -261,6 +274,16 @@ Required questions:
 - Does the path expose secrets in stdout, logs, artifacts, or errors?
 - Does failure stop closed or continue?
 - Does the test suite include the failure mode?
+
+### 5-Point Invariant Checklist for LLM Security Scans
+
+Every LLM-assisted security review (and manual audit of vault, spec, KSM, sidecar, PAM, or Commander-pin diffs) must explicitly check these five invariants:
+
+1. **Name → UID ambiguity**: Can duplicate folder, shared-folder, KSM app, or record names cause silent selection of the wrong target? Confirm lookups fail closed on ambiguity and refuse inbound shared folders where a user-owned target is expected.
+2. **Native ownership proof**: Does every mutation verify fresh native backend ownership (not solely a `keeper_declarative_manager` marker field that another same-tenant user can forge)?
+3. **Default / fallback targets**: Are there any implicit defaults (such as falling back to `keeper-manifest`, root vault, first match, or an ambient env/config path) that can route a write or secret read to an unintended target?
+4. **Dry-run / plan side effects**: Are `plan`, `--dry-run`, discovery, and read-only helpers strictly free of tenant mutations, folder creation, token minting, or secret materialization?
+5. **Readback parity with Commander source**: Do record/folder/ACL/password readbacks match the pinned `keepercommander` source contract (including field shapes, `generate: true` behavior, and owner cache semantics) rather than assumptions or stale mocks?
 
 Review artifacts:
 
