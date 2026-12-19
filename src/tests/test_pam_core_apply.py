@@ -1679,6 +1679,8 @@ def test_apply_pam_import_or_extend_restores_pinned_folder_uid_for_identity_chec
 
     def _discover_after():
         session._assert_identity()
+        # Simulate _maybe_resolve_project_resources_folder() mutating _folder_uid during discover().
+        state["_folder_uid"] = "SCAFFOLD_RES_UID"
         return []
 
     handler._discover = _discover_after
@@ -1692,6 +1694,7 @@ def test_apply_pam_import_or_extend_restores_pinned_folder_uid_for_identity_chec
     )
     assert seen_during_cmd == ["SCAFFOLD_RES_UID"]
     assert state["_folder_uid"] == "PINNED_INITIAL_FOLDER"
+    session._assert_identity()
 
     # Strictness preserved: unexpected folder_uid drift still raises.
     state["_folder_uid"] = "HIJACKED_FOLDER"

@@ -869,6 +869,9 @@ class _PamCoreApplyMixin:
                     next_action=exc.next_action,
                     context={**exc.context, "partial_outcomes": list(outcomes)},
                 ) from exc
+            finally:
+                if had_prev_folder_uid and callable(getattr(self, "_set_folder_uid", None)):
+                    self._set_folder_uid(prev_folder_uid)
             live_by_key, live_by_title = _index_live_records_for_title_matching(live_records)
 
             now = self._utc_timestamp()

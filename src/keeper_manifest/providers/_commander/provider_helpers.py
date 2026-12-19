@@ -1024,7 +1024,16 @@ def _pilot_project_batch(
                     from keeper_manifest.providers._commander_handlers import pam_core as _pc_mod
 
                     _pc_mod.keeper_api_module().sync_down(owner._get_keeper_params())
-                    owner._batch_observed_rows = owner._discover()
+                    _get_attr = getattr(owner, "_get_provider_attr", None)
+                    _set_fuid = getattr(owner, "_set_folder_uid", None)
+                    if callable(_get_attr) and callable(_set_fuid):
+                        _prev_fuid = _get_attr("_folder_uid")
+                        try:
+                            owner._batch_observed_rows = owner._discover()
+                        finally:
+                            _set_fuid(_prev_fuid)
+                    else:
+                        owner._batch_observed_rows = owner._discover()
                     prefetched = True
                 except Exception:
                     owner._batch_observed_rows = None

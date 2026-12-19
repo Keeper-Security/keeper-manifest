@@ -549,7 +549,16 @@ class _PamCoreGatewayMixin:
             getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)().sync_down(
                 self._get_keeper_params()
             )
-            rows = self._discover()
+            _get_attr = getattr(self, "_get_provider_attr", None)
+            _set_fuid = getattr(self, "_set_folder_uid", None)
+            if callable(_get_attr) and callable(_set_fuid):
+                _prev_fuid = _get_attr("_folder_uid")
+                try:
+                    rows = self._discover()
+                finally:
+                    _set_fuid(_prev_fuid)
+            else:
+                rows = self._discover()
         matches = [r for r in rows if r.keeper_uid == result.keeper_uid]
         row = matches[0] if len(matches) == 1 else None
         owned = bool(
