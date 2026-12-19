@@ -40,6 +40,32 @@ from keeper_manifest.providers.commander_cli import (
     build_pam_user_saas_plugin_set_entries,
 )
 
+GENERATE_PASSWORD_VALUE = "$GEN"
+
+
+def _with_generated_password(fields: list[Any], *, generate: bool) -> list[Any]:
+    """Ask Commander to generate the password for ``generate: true`` records.
+
+    Commander's ``record-add`` only generates a secret when a field value is
+    the ``$GEN`` token. A record-level ``generate: true`` with no password value
+    was otherwise sent without any password, so the record was created empty.
+    An explicit password (plain value or a resolved ref) is left untouched.
+    """
+    if not generate:
+        return fields
+    out: list[Any] = []
+    has_password = False
+    for field in fields:
+        if isinstance(field, dict) and field.get("type") == "password":
+            has_password = True
+            if not field.get("value"):
+                field = {**field, "value": [GENERATE_PASSWORD_VALUE]}
+        out.append(field)
+    if not has_password:
+        out.append({"type": "password", "value": [GENERATE_PASSWORD_VALUE]})
+    return out
+
+
 _INSTALL_COMMANDER_NEXT_ACTION = (
     "install Commander Python package in the same interpreter as the SDK"
 )
@@ -273,7 +299,9 @@ class _VaultRecordsMixin:
         record_data: dict[str, Any] = {
             "type": commander_vault_record_type(after.get("type") or "login"),
             "title": str(after.get("title") or ""),
-            "fields": list(after.get("fields") or []),
+            "fields": _with_generated_password(
+                list(after.get("fields") or []), generate=bool(after.get("generate"))
+            ),
             "custom": list(after.get("custom") or []),
         }
         notes = after.get("notes")
