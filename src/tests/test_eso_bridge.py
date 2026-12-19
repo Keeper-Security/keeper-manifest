@@ -1279,7 +1279,7 @@ def test_commander_native_identity_checked_on_owned_subprocess(
         "password": "subprocess-canary",  # pragma: allowlist secret
     }
     keeper.write_text(
-        f"#!{sys.executable}\n"
+        "#!/usr/bin/env python3\n"
         "import json, pathlib, sys\n"
         f"pathlib.Path({str(argv_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
         f"print({json.dumps(payload)!r})\n",

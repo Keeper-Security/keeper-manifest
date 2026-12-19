@@ -231,8 +231,8 @@ def _activate_ksm_login_helper(record_uid: str, *, ctx: click.Context | None = N
             "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"
         ),
     }
-    os.environ["KEEPER_MANIFEST_LOGIN_HELPER"] = "ksm"
-    os.environ["KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"] = record_uid
+    os.environ.setdefault("KEEPER_MANIFEST_LOGIN_HELPER", "ksm")
+    os.environ.setdefault("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", record_uid)
     if ctx is not None:
 
         def _restore() -> None:

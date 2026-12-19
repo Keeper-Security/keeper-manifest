@@ -403,6 +403,8 @@ def _p3a_post_native_shared_folder(tmp_path, monkeypatch, action, *, journalled=
     source = tmp_path / "source.yaml"
 
     def seed():
+        parent.subfolders[:] = ["SF1"]
+        root.subfolders[:] = ["FOLDER"]
         params.folder_cache["SF1"] = SimpleNamespace(
             type="shared_folder", uid="SF1", parent_uid="FOLDER", name="Shared", subfolders=[]
         )
@@ -426,6 +428,8 @@ def _p3a_post_native_shared_folder(tmp_path, monkeypatch, action, *, journalled=
         seed()
     if damage == "delete-scope":
         params.folder_cache["SF1"].parent_uid = ""
+        root.subfolders[:] = ["FOLDER", "SF1"]
+        parent.subfolders[:] = []
     if damage == "unowned":
         params.shared_folder_cache["SF1"]["owner_account_uid"] = "FOREIGN"
     if damage == "parent":
@@ -497,6 +501,16 @@ def _p3a_post_native_shared_folder(tmp_path, monkeypatch, action, *, journalled=
     monkeypatch.setattr(api, "communicate", communicate)
     monkeypatch.setattr(api, "generate_record_uid", lambda: "SF1")
     monkeypatch.setattr(native, "try_resolve_path", lambda p, name: (parent, name))
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda p: {
+            uid: str(meta.get("owner_account_uid") or "")
+            for uid, meta in p.shared_folder_cache.items()
+        },
+    )
     mixin = vault_mixin._VaultMixin
     h = _p3a_r3_vault(
         get_keeper_params=lambda: params,

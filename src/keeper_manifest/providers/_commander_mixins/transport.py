@@ -979,7 +979,7 @@ class _TransportMixin(_ServiceModeTransportMixin):
         pam_config_cache = getattr(self, "_pam_config_rows_cache", None)
         if isinstance(pam_config_cache, dict):
             pam_config_cache.clear()
-        self._pam_config_rows_cache = {}
+        self._pam_config_rows_cache: dict[str, list[dict[str, str]]] = {}
         self._keeper_params = None
         self._last_in_process_params = None
         self._stub_vault_sync_entry = None

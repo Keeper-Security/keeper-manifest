@@ -502,9 +502,7 @@ def _ksm_select_owned_sidecar(
     if not matches:
         return None
     if len(matches) != 1:
-        raise CapabilityError(
-            reason="KSM sidecar title is ambiguous; inspect vault and re-plan"
-        )
+        raise CapabilityError(reason="KSM sidecar title is ambiguous; inspect vault and re-plan")
     uid, rec, data = matches[0]
     if _ksm_sidecar_is_shared(params, uid, rec):
         raise CapabilityError(
@@ -529,9 +527,7 @@ def _ksm_load_sidecar_markers(params: Any, manifest_name: str | None) -> dict[st
         except (ValueError, TypeError):
             return {}
         if isinstance(parsed, Mapping) and isinstance(parsed.get("apps"), Mapping):
-            return {
-                str(k): dict(v) for k, v in parsed["apps"].items() if isinstance(v, Mapping)
-            }
+            return {str(k): dict(v) for k, v in parsed["apps"].items() if isinstance(v, Mapping)}
     return {}
 
 

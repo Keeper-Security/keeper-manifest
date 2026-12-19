@@ -111,10 +111,14 @@ def refuse_unrotated_age(doc: dict[str, Any], max_age_days: int = 90) -> list[Re
             reason = f"pamUser has no rotation_settings; max age is {max_age_days} days."
         elif isinstance(rotation_settings, dict):
             enabled = rotation_settings.get("enabled")
-            if enabled is None or enabled is False or (
-                isinstance(enabled, str) and enabled.strip().lower() in {"false", "off", "no"}
+            if (
+                enabled is None
+                or enabled is False
+                or (isinstance(enabled, str) and enabled.strip().lower() in {"false", "off", "no"})
             ):
-                reason = f"pamUser rotation_settings.enabled is off; max age is {max_age_days} days."
+                reason = (
+                    f"pamUser rotation_settings.enabled is off; max age is {max_age_days} days."
+                )
             else:
                 continue
         else:

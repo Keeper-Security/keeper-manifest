@@ -112,8 +112,14 @@ def _first_changed_field(
     keys = sorted(set(before) | set(after))
     for key in keys:
         if before.get(key) != after.get(key):
-            old_val = redacted_before.get(key) if isinstance(redacted_before, Mapping) else before.get(key)
-            new_val = redacted_after.get(key) if isinstance(redacted_after, Mapping) else after.get(key)
+            old_val = (
+                redacted_before.get(key)
+                if isinstance(redacted_before, Mapping)
+                else before.get(key)
+            )
+            new_val = (
+                redacted_after.get(key) if isinstance(redacted_after, Mapping) else after.get(key)
+            )
             return key, old_val, new_val
     return "fields", "live state", "manifest state"
 

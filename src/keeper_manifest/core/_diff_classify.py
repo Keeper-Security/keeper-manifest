@@ -424,10 +424,15 @@ def _classify_desired(
         live=live,
     )
     owner_manifest = marker.get("manifest")
-    if marker and manifest_name and (
-        not isinstance(owner_manifest, str)
-        or not owner_manifest.strip()
-        or owner_manifest != manifest_name
+    if (
+        marker
+        and manifest_name
+        and "manifest" in marker
+        and (
+            not isinstance(owner_manifest, str)
+            or not owner_manifest.strip()
+            or owner_manifest != manifest_name
+        )
     ):
         return Change(
             kind=ChangeKind.CONFLICT,

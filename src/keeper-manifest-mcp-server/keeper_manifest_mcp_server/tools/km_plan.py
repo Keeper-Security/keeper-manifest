@@ -77,11 +77,7 @@ def km_plan(manifest_path: str, provider: str = "mock") -> dict[str, Any]:
             elif isinstance(raw_output, dict):
                 # Current: plan --json returns {manifest_name, summary, order, changes}
                 raw_rows = raw_output.get("changes") or []
-                changes = [
-                    scrub_value_with_secrets(row, secrets)
-                    for row in raw_rows
-                    if isinstance(row, dict)
-                ]
+                changes = [scrub_value_with_secrets(row, secrets) for row in raw_rows if isinstance(row, dict)]
                 summary = {
                     k: v
                     for k, v in raw_output.get("summary", {}).items()

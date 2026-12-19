@@ -47,6 +47,7 @@ from keeper_manifest.providers.commander_cli import (
     build_pam_user_saas_plugin_set_entries,
 )
 
+
 def _has_explicit_password(fields: list[Any]) -> bool:
     """True when any password field already carries a non-empty value."""
     for field in fields:

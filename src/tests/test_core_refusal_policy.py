@@ -208,7 +208,9 @@ def test_policy_check_error_path_is_structured_and_redacted(
         {"enabled": None},
     ],
 )
-def test_refuse_unrotated_age_flags_empty_or_falsey_enabled(rotation_settings: dict[str, Any]) -> None:
+def test_refuse_unrotated_age_flags_empty_or_falsey_enabled(
+    rotation_settings: dict[str, Any],
+) -> None:
     from keeper_manifest.core.refusal import refuse_unrotated_age
 
     doc = {"users": [{"uid_ref": "u1", "type": "pamUser", "rotation_settings": rotation_settings}]}
