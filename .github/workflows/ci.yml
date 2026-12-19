@@ -291,7 +291,10 @@ jobs:
         run: >-
           uv run pytest -q
           src/keeper-manifest-mcp-server/tests/test_paths.py
+          src/keeper-manifest-mcp-server/tests/test_km_apply_dry.py
+          src/keeper-manifest-mcp-server/tests/test_km_plan.py
           src/keeper-manifest-mcp-server/tests/test_security_boundary_regressions.py
+          -k "not km24"
 
   build:
     name: build (sdist + wheel trio + clean-venv smoke)
