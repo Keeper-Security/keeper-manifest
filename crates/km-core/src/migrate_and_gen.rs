@@ -1837,6 +1837,7 @@ pub fn migrate_from_cloud_secrets(
 
 /// Build a validated `pam-environment.v1` stub YAML and read-only CyberArk import proposal JSON
 /// (matching Commander `CyberArkPAMImportCommand` kwargs and MCP `propose_cyberark_import`).
+#[allow(clippy::too_many_arguments)]
 pub fn build_cyberark_import_proposal(
     pvwa_host: &str,
     username: Option<&str>,

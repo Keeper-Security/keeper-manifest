@@ -138,6 +138,7 @@ fn compact_receipt_value(val: &Value, depth: usize) -> Value {
                 if k == "receipt" {
                     continue;
                 }
+                #[allow(clippy::if_same_then_else)]
                 if k == "summary" && v.is_object() {
                     out.insert(k.clone(), compact_receipt_value(v, depth + 1));
                 } else {
@@ -611,7 +612,7 @@ pub fn list_principals(
     let rows: Vec<Value> = principals
         .into_iter()
         .filter(|(_, e)| {
-            filter_norm.map_or(true, |kf| e.kind.eq_ignore_ascii_case(kf))
+            filter_norm.is_none_or(|kf| e.kind.eq_ignore_ascii_case(kf))
         })
         .map(|(uid, e)| {
             json!({
@@ -1062,7 +1063,7 @@ pub fn policy_check(doc: &Value, family: &str, is_sealed: bool) -> Value {
         );
     }
 
-    drop(push_violation);
+    let _ = push_violation;
 
     let errors = refusals.iter().filter(|v| v["severity"] == "error").count();
     let warnings = refusals.iter().filter(|v| v["severity"] == "warning").count();
@@ -1165,7 +1166,7 @@ pub fn propose_revoke(
         .iter()
         .filter(|n| {
             let matches_target = target_filter
-                .map_or(true, |tf| n.uid == tf || n.uid_ref.as_deref() == Some(tf));
+                .is_none_or(|tf| n.uid == tf || n.uid_ref.as_deref() == Some(tf));
             matches_target && (target_filter.is_some() || n.principals.contains(principal))
         })
         .map(|n| {
@@ -1691,7 +1692,7 @@ pub fn nhi_audit(records: &[LiveRecord], ksm_state: &Value, manifest_docs: &[Val
             add_finding("NHI-002", "high_risk_without_approval", "critical", r, format!("High-risk NHI '{}' lacks human-in-the-loop approval gating.", r.nhi_id));
         }
         if matches!(r.access_tier, "modifies" | "high_risk")
-            && r.rotation_schedule_days.map_or(true, |d| d == 0 || d > 90)
+            && r.rotation_schedule_days.is_none_or(|d| d == 0 || d > 90)
         {
             add_finding("NHI-003", "missing_or_weak_rotation_policy", "high", r, format!("NHI '{}' requires rotation <= 90 days.", r.nhi_id));
         }
@@ -1705,7 +1706,7 @@ pub fn nhi_audit(records: &[LiveRecord], ksm_state: &Value, manifest_docs: &[Val
             add_finding("NHI-006", "stale_or_expired_nhi", "medium", r, format!("NHI '{}' is dormant or expired.", r.nhi_id));
         }
     }
-    drop(add_finding);
+    let _ = add_finding;
 
     let mut by_category: BTreeMap<&str, usize> = [
         ("pam_users", 0),
@@ -3047,7 +3048,7 @@ mod tests {
             folder_uid: None,
             payload: serde_json::from_value(json!({"last_rotated": "2020-01-01T00:00:00Z"})).unwrap(),
             marker: None,
-            owned: None,
+            owned: false,
         };
         let ksm = json!({"apps": [{"app_uid": "APP1", "title": "CI App", "editable": true}], "shares": [{"app_uid": "APP1", "secret_uid": "S1", "editable": true}]});
         let nhi = nhi_audit(std::slice::from_ref(&rec), &ksm, &[]);

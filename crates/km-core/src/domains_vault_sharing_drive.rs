@@ -242,6 +242,7 @@ fn extract_keeper_uid(row: &Map<String, Value>, extra_keys: &[&str]) -> Option<S
     None
 }
 
+#[allow(clippy::type_complexity)]
 fn extract_live_collection(
     live: &Value,
     allowed_keys: &[&str],
@@ -3887,6 +3888,6 @@ mod tests {
         assert_eq!(plan_isolated.manifest_name, "team-alpha");
         assert_eq!(plan_isolated.deletes().len(), 0);
         assert_eq!(plan_isolated.noops().len(), 0);
-        assert!(plan_isolated.skips().len() >= 1);
+        assert!(!plan_isolated.skips().is_empty());
     }
 }

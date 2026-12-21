@@ -158,10 +158,10 @@ pub struct LiveRecord {
     pub payload: Map<String, Value>,
     #[serde(default)]
     pub marker: Option<Map<String, Value>>,
-    /// Optional native server ownership flag (`Some(false)` blocks destructive orphan delete
-    /// independently of editable marker metadata).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owned: Option<bool>,
+    /// Native server ownership flag (`false` blocks destructive orphan delete
+    /// independently of editable marker metadata; defaults to `false` when absent).
+    #[serde(default)]
+    pub owned: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -809,6 +809,7 @@ pub fn redact_value(val: &Value) -> Value {
                 let secret = is_secret_typed_field(map);
                 let mut out = Map::new();
                 for (k, v) in map {
+                    #[allow(clippy::if_same_then_else)]
                     if k == "value" && secret {
                         out.insert(k.clone(), redact_leaf_secret(v));
                     } else if is_secret_key_name(k) {
@@ -1213,12 +1214,10 @@ pub fn compute_vault_diff(
                         .as_ref()
                         .and_then(|m| m.get("uid_ref"))
                         .and_then(Value::as_str);
-                    match c_ref {
-                        Some(cr) if !cr.is_empty() && cr != uid_ref && desired_refs.contains(cr) => {
-                            false
-                        }
-                        _ => true,
-                    }
+                    !matches!(
+                        c_ref,
+                        Some(cr) if !cr.is_empty() && cr != uid_ref && desired_refs.contains(cr)
+                    )
                 })
                 .collect();
             if candidates.len() > 1 {
@@ -1384,11 +1383,11 @@ pub fn compute_vault_diff(
             .get("uid_ref")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        if live.owned == Some(false) {
+        if !live.owned {
             let mut ch = Change::new(ChangeKind::Conflict, m_uid, &live.resource_type, &live.title);
             ch.keeper_uid = Some(live.keeper_uid.clone());
             ch.reason = Some(
-                "refusing delete: live record explicitly reports owned=false despite matching marker"
+                "refusing delete: live record is not owned (owned=false) despite matching marker"
                     .to_string(),
             );
             changes.push(ch);
