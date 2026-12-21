@@ -55,5 +55,15 @@ License: MIT
 Copyright holder: Anthropic, PBC
 Project URL: https://github.com/modelcontextprotocol/python-sdk
 
+Name: meteorjson
+License: MPL-2.0 AND (Apache-2.0 OR MIT)
+Copyright holder: Trail of Bits (copyright holder not stated in package metadata; verify before release)
+Project URL: https://github.com/trailofbits/meteorjson
+
+Name: meteorjson-orjson
+License: MPL-2.0
+Copyright holder: Trail of Bits (copyright holder not stated in package metadata; verify before release)
+Project URL: https://github.com/trailofbits/meteorjson
+
 This notice is provided for attribution convenience and does not replace the
 license files distributed by the third-party projects.

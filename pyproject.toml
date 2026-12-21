@@ -44,6 +44,7 @@ dependencies = [
     "rich>=13.0",
     "jsonschema>=4.21",
     "keepercommander==18.2.0",
+    "meteorjson-orjson>=0.1.0,<1",
     "protobuf>=4.25,<7",
     "pyotp",
 ]
@@ -118,6 +119,9 @@ keeper-manifest-mcp-server = { workspace = true }
 keeper-manifest-drift-watch = { workspace = true }
 
 [tool.uv]
+override-dependencies = [
+    "orjson; sys_platform == 'never'",
+]
 constraint-dependencies = [
     "certifi>=2026.7.22",
     "jinja2>=3.1.6",
