@@ -962,7 +962,7 @@ fn plan_enterprise(
         changes.push(ch);
     }
 
-    for (_, rows) in &duplicate_live {
+    for rows in duplicate_live.values() {
         let first = &rows[0];
         let mut ch = Change::new(
             ChangeKind::Conflict,
@@ -1221,6 +1221,7 @@ fn index_desired_enterprise(doc: &Value) -> Vec<(String, EnterpriseObject)> {
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn index_live_enterprise(
     live_state: &Value,
     manifest_name: &str,
@@ -4559,6 +4560,7 @@ fn build_nhi_desired_payload(row: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn extract_nhi_live_collection(
     live_state: &Value,
 ) -> Result<(Vec<Map<String, Value>>, HashMap<String, usize>), KmError> {

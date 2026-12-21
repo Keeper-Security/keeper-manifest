@@ -80,7 +80,7 @@ pub fn compute_slice3_family_plan(
 // Shared Low-Level Helpers
 // ============================================================================
 
-fn non_empty_str<'a>(val: Option<&'a Value>) -> Option<&'a str> {
+fn non_empty_str(val: Option<&Value>) -> Option<&str> {
     val.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -164,7 +164,7 @@ fn normalise_value(val: &Value) -> Value {
             let mut norm: Vec<Value> = items.iter().map(normalise_value).collect();
             let all_scalars = norm.iter().all(|v| !v.is_object() && !v.is_array());
             if all_scalars {
-                norm.sort_by(|a, b| scalar_sort_string(a).cmp(&scalar_sort_string(b)));
+                norm.sort_by_key(scalar_sort_string);
             } else {
                 norm.sort_by_key(canonical_json_str);
             }
@@ -236,6 +236,7 @@ fn value_as_string_id(v: &Value) -> Option<String> {
 
 /// Index a live snapshot collection by `uid_ref` / `name` / identifier, plus return raw orphan rows
 /// so `allow_delete = true` can emit `DELETE` rows for omitted items.
+#[allow(clippy::type_complexity)]
 fn extract_live_collection(
     live: &Value,
     allowed_keys: &[&str],
@@ -1356,7 +1357,7 @@ fn parse_pam_live_records(live_state: &Value, manifest_name: &str) -> Vec<LiveRe
                 folder_uid: None,
                 payload: m.clone(),
                 marker: Some(marker),
-                owned: None,
+                owned: true,
             });
         }
         return out;

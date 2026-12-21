@@ -109,7 +109,7 @@ pub fn compute_slice4_family_plan(
 // Shared Low-Level Helpers
 // ============================================================================
 
-fn non_empty_str<'a>(val: Option<&'a Value>) -> Option<&'a str> {
+fn non_empty_str(val: Option<&Value>) -> Option<&str> {
     val.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -209,7 +209,7 @@ fn normalise_value(val: &Value) -> Value {
             let mut norm: Vec<Value> = items.iter().map(normalise_value).collect();
             let all_scalars = norm.iter().all(|v| !v.is_object() && !v.is_array());
             if all_scalars {
-                norm.sort_by(|a, b| scalar_sort_string(a).cmp(&scalar_sort_string(b)));
+                norm.sort_by_key(scalar_sort_string);
             } else {
                 norm.sort_by_key(canonical_json_str);
             }
@@ -282,6 +282,7 @@ fn extract_keeper_uid_from_row(live_row: &Map<String, Value>) -> Option<String> 
     None
 }
 
+#[allow(clippy::type_complexity)]
 fn extract_live_collection(
     live: &Value,
     allowed_keys: &[&str],
@@ -3086,13 +3087,11 @@ fn owned_email_payload(
     if payload.contains_key("_ownership")
         && !payload.contains_key("marker")
         && !payload.contains_key("_marker")
-    {
-        if payload.get("_current_owner").and_then(Value::as_bool) != Some(true)
-            || non_empty_str(payload.get("record_uid")).is_none()
+        && (payload.get("_current_owner").and_then(Value::as_bool) != Some(true)
+            || non_empty_str(payload.get("record_uid")).is_none())
         {
             return false;
         }
-    }
     if let Some(u) = uid_ref {
         if marker.get("uid_ref").and_then(Value::as_str) != Some(u) {
             return false;
@@ -3228,12 +3227,11 @@ fn plan_keeper_email(doc: &Value, live_state: &Value, file_stem: &str, allow_del
 
         matched_names.insert(live_name.clone());
         let record_uid = non_empty_str(live_payload.get("record_uid")).map(ToOwned::to_owned);
-        if live_payload.contains_key("_ownership")
+        if (live_payload.contains_key("_ownership")
             || live_payload.contains_key("marker")
             || live_payload.contains_key("_marker")
-            || record_uid.is_some()
-        {
-            if !owned_email_payload(
+            || record_uid.is_some())
+            && !owned_email_payload(
                 live_payload,
                 &manifest_name,
                 &diff_manifest_name,
@@ -3256,7 +3254,6 @@ fn plan_keeper_email(doc: &Value, live_state: &Value, file_stem: &str, allow_del
                 changes.push(ch);
                 continue;
             }
-        }
         if desired_payload.contains_key("secret_ref") && !live_payload.contains_key("secret_ref") {
             let mut ch = Change::new(
                 ChangeKind::Conflict,
