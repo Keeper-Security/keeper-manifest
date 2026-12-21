@@ -71,7 +71,7 @@ tasks:
         --optional-dependencies-dev-groups dev
         --known-first-party keeper_manifest
         --package-module-name-map PyJWT=jwt,protobuf=google
-        --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'
+        --per-rule-ignores 'DEP001=keeper_manifest_drift_watch|keeper_manifest_mcp_server|scripts|boto3|azure,DEP002=mcp|python-hcl2|meteorjson-orjson,DEP003=keeper_manifest_drift_watch|keeper_manifest_mcp_server'
 
   release:cut:
     desc: 'Cut a release branch + rc1 tag from main (usage: task release:cut -- 0.2.0)'
