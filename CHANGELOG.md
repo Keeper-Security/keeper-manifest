@@ -5,6 +5,19 @@ All notable changes for Keeper Manifest are recorded here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.0...keeper-manifest-v1.0.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **deps:** replace orjson with meteorjson to address CVE-2026-120506 ([#47](https://github.com/Keeper-Security/keeper-manifest/issues/47)) ([edc5686](https://github.com/Keeper-Security/keeper-manifest/commit/edc56862412a6cc291c97a705f13de98c1406184))
+* **security:** fail closed on ambiguous resource targets ([#44](https://github.com/Keeper-Security/keeper-manifest/issues/44)) ([b816ddf](https://github.com/Keeper-Security/keeper-manifest/commit/b816ddf0e25fe5b0b0b327caf14cf4579da41e50))
+* **security:** harden core, providers, CI/workflows, and smoke env isolation ([#48](https://github.com/Keeper-Security/keeper-manifest/issues/48)) ([f686478](https://github.com/Keeper-Security/keeper-manifest/commit/f6864784ec1fa09336dbf68228fd2dc56063453a))
+* **security:** resolve PR [#41](https://github.com/Keeper-Security/keeper-manifest/issues/41)/[#42](https://github.com/Keeper-Security/keeper-manifest/issues/42) regressions, remaining P1/P2 logic bugs, and 2-user adversarial gates ([#45](https://github.com/Keeper-Security/keeper-manifest/issues/45)) ([10d9e73](https://github.com/Keeper-Security/keeper-manifest/commit/10d9e737c77ef4b9246e72aa6c345e37cb81a413))
+* **vault:** fail closed on folder defaults and record ownership ([#42](https://github.com/Keeper-Security/keeper-manifest/issues/42)) ([fc98720](https://github.com/Keeper-Security/keeper-manifest/commit/fc98720b98bf294df1520f2464992fc1cc1dc3b5))
+* **vault:** generate a password for generate: true login records ([#41](https://github.com/Keeper-Security/keeper-manifest/issues/41)) ([d34c4e4](https://github.com/Keeper-Security/keeper-manifest/commit/d34c4e457c8c98e11fcd19c0efe5fc707db5551f))
+* **windows:** make core state, path, and process code work on native Windows ([#40](https://github.com/Keeper-Security/keeper-manifest/issues/40)) ([2d9d2dc](https://github.com/Keeper-Security/keeper-manifest/commit/2d9d2dce577beed1a08a0413cf769eb6e9cb7438))
+
 ## [1.0.0](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v1.0.0-rc3...keeper-manifest-v1.0.0) (2026-12-18)
 
 
