@@ -2573,7 +2573,7 @@ async fn apply_epm_family(
                             .after
                             .get("machine_id")
                             .and_then(Value::as_str)
-                            .or_else(|| change.uid_ref.as_deref())?;
+                            .or(change.uid_ref.as_deref())?;
                         snap.agents
                             .iter()
                             .find(|a| a.machine_id == m_id || a.agent_uid == m_id)
@@ -2649,7 +2649,7 @@ async fn apply_epm_family(
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                     })
-                    .or_else(|| change.uid_ref.as_deref())
+                    .or(change.uid_ref.as_deref())
                     .ok_or_else(|| {
                         KmError::capability("EPM approval action missing approval_uid", None)
                     })?;
@@ -2692,7 +2692,7 @@ async fn apply_epm_family(
                     .as_deref()
                     .filter(|s| !s.is_empty())
                     .or_else(|| change.before.get("approval_uid").and_then(Value::as_str))
-                    .or_else(|| change.uid_ref.as_deref())
+                    .or(change.uid_ref.as_deref())
                     .ok_or_else(|| {
                         KmError::capability("EPM approval delete missing approval_uid", None)
                     })?;
@@ -5797,7 +5797,7 @@ async fn dispatch_idp_gateway_action(
     parse_idp_gateway_response(
         &raw_resp,
         &ctx.record_key,
-        ctx.idp_record_key.as_ref().map(|z| &**z),
+        ctx.idp_record_key.as_deref(),
     )
 }
 
@@ -5930,6 +5930,7 @@ async fn discover_privileged_access(
         }
     }
 
+    #[allow(clippy::type_complexity)]
     let mut desired_membership_refs: HashMap<(String, String, String), (String, Map<String, Value>)> =
         HashMap::new();
     for item in doc
@@ -6104,7 +6105,7 @@ async fn discover_privileged_access(
                 .map(|(r, _)| r.clone())
                 .unwrap_or_else(|| effective_gname.clone());
             let gkey = (cfg_uid.clone(), effective_gname.to_ascii_lowercase());
-            if !groups_by_key.contains_key(&gkey) {
+            groups_by_key.entry(gkey).or_insert_with(|| {
                 let mut gout = Map::new();
                 if let Some((_, dm)) = g_desired {
                     if let Some(p) = dm.get("provider").and_then(Value::as_str) {
@@ -6128,8 +6129,8 @@ async fn discover_privileged_access(
                     gout.insert("group_id".to_string(), Value::String(group_id.clone()));
                     gout.insert("keeper_uid".to_string(), Value::String(group_id.clone()));
                 }
-                groups_by_key.insert(gkey, gout);
-            }
+                gout
+            });
 
             let members_opt = grow
                 .get("users")
@@ -8021,7 +8022,7 @@ async fn apply_ai_policy_native(
             .keeper_uid
             .as_deref()
             .filter(|s| !s.is_empty())
-            .or_else(|| change.uid_ref.as_deref())
+            .or(change.uid_ref.as_deref())
             .unwrap_or(&change.title);
 
         match change.kind {
@@ -8296,7 +8297,7 @@ async fn apply_ai_token_native(
             .keeper_uid
             .as_deref()
             .filter(|s| !s.is_empty())
-            .or_else(|| change.uid_ref.as_deref())
+            .or(change.uid_ref.as_deref())
             .unwrap_or(&change.title);
 
         match change.kind {
@@ -8630,7 +8631,7 @@ async fn apply_ai_rest(
             .keeper_uid
             .as_deref()
             .filter(|s| !s.is_empty())
-            .or_else(|| change.uid_ref.as_deref())
+            .or(change.uid_ref.as_deref())
             .unwrap_or(&change.title);
 
         match change.kind {
