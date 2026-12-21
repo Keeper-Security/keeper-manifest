@@ -294,6 +294,7 @@ async fn read_marked_vault_rows(
     Ok(rows)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write_marked_vault_row(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -660,7 +661,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
             .or_else(|| doc_node_rows.get(&uref.to_lowercase()));
         let mut row = Map::new();
         row.insert("keeper_uid".to_string(), Value::String(n.node_id.to_string()));
-        row.insert("uid_ref".to_string(), Value::String(uref));
+        row.insert("uid_ref".to_string(), Value::String(uref.clone()));
         row.insert("name".to_string(), Value::String(n.display_name.clone()));
         row.insert(
             "restrict_visibility".to_string(),
@@ -685,16 +686,6 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         if let Some((_, marker)) = sidecar_hit {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             row.insert("marker".to_string(), Value::Object(marker));
-        } else if doc_node_refs.contains_key(&n.display_name.to_lowercase())
-            && !(n.is_root || n.parent_id == 0)
-        {
-            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            let mut m = Map::new();
-            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            if !manifest_name.trim().is_empty() {
-                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
-            }
-            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -715,7 +706,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
             "keeper_uid".to_string(),
             Value::String(u.enterprise_user_id.to_string()),
         );
-        row.insert("uid_ref".to_string(), Value::String(uref));
+        row.insert("uid_ref".to_string(), Value::String(uref.clone()));
         row.insert("email".to_string(), Value::String(u.username.clone()));
         row.insert(
             "status".to_string(),
@@ -795,14 +786,6 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         if let Some((_, marker)) = sidecar.get_marker(&format!("user:{}", u.enterprise_user_id)) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             row.insert("marker".to_string(), Value::Object(marker));
-        } else if doc_user_refs.contains_key(&u.username.to_lowercase()) {
-            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            let mut m = Map::new();
-            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            if !manifest_name.trim().is_empty() {
-                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
-            }
-            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -987,14 +970,6 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         if let Some((_, marker)) = sidecar.get_marker(&format!("role:{}", r.role_id)) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             row.insert("marker".to_string(), Value::Object(marker));
-        } else if doc_role_refs.contains_key(&r.display_name.to_lowercase()) && !is_system_role {
-            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            let mut m = Map::new();
-            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            if !manifest_name.trim().is_empty() {
-                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
-            }
-            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -1012,7 +987,7 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
             .or_else(|| doc_team_rows.get(&uref.to_lowercase()));
         let mut row = Map::new();
         row.insert("keeper_uid".to_string(), Value::String(t.team_uid.clone()));
-        row.insert("uid_ref".to_string(), Value::String(uref));
+        row.insert("uid_ref".to_string(), Value::String(uref.clone()));
         row.insert("name".to_string(), Value::String(t.name.clone()));
         row.insert("restrict_edit".to_string(), Value::Bool(t.restrict_edit));
         row.insert(
@@ -1067,14 +1042,6 @@ async fn discover_enterprise(keeper: &Keeper, doc: &Value, manifest_name: &str) 
         if let Some((_, marker)) = sidecar.get_marker(&format!("team:{}", t.team_uid)) {
             row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             row.insert("marker".to_string(), Value::Object(marker));
-        } else if doc_team_refs.contains_key(&t.name.to_lowercase()) {
-            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            let mut m = Map::new();
-            m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
-            if !manifest_name.trim().is_empty() {
-                m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
-            }
-            row.insert("marker".to_string(), Value::Object(m));
         } else {
             row.insert("unmanaged_live".to_string(), Value::Bool(true));
         }
@@ -3610,20 +3577,24 @@ async fn discover_scim(
         }
         let mut row = Map::new();
         row.insert("keeper_uid".to_string(), Value::String(n.node_id.to_string()));
-        row.insert("uid_ref".to_string(), Value::String(uref));
+        row.insert("uid_ref".to_string(), Value::String(uref.clone()));
         row.insert("name".to_string(), Value::String(n.display_name.clone()));
         if !n.is_root && n.parent_id != 0 {
             if let Some(pref) = node_ref_by_id.get(&n.parent_id) {
                 row.insert("parent_uid_ref".to_string(), Value::String(pref.clone()));
             }
         }
-        row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+        if marked_uid_refs.contains(&uref.to_lowercase()) {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             if !manifest_name.trim().is_empty() {
                 m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
             }
             row.insert("marker".to_string(), Value::Object(m));
+        } else {
+            row.insert("unmanaged_live".to_string(), Value::Bool(true));
+        }
         nodes_out.push(Value::Object(row));
     }
 
@@ -3661,7 +3632,7 @@ async fn discover_scim(
         }
         let mut row = Map::new();
         row.insert("keeper_uid".to_string(), Value::String(r.role_id.to_string()));
-        row.insert("uid_ref".to_string(), Value::String(uref));
+        row.insert("uid_ref".to_string(), Value::String(uref.clone()));
         row.insert("name".to_string(), Value::String(r.display_name.clone()));
         if let Some(nref) = node_ref_by_id.get(&r.node_id) {
             row.insert("node_uid_ref".to_string(), Value::String(nref.clone()));
@@ -3675,13 +3646,17 @@ async fn discover_scim(
             "disable_offline_mode".to_string(),
             Value::Bool(disable_offline_mode),
         );
-        row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+        if marked_uid_refs.contains(&uref.to_lowercase()) {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             if !manifest_name.trim().is_empty() {
                 m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
             }
             row.insert("marker".to_string(), Value::Object(m));
+        } else {
+            row.insert("unmanaged_live".to_string(), Value::Bool(true));
+        }
         roles_out.push(Value::Object(row));
     }
 
@@ -3712,7 +3687,7 @@ async fn discover_scim(
         }
         let mut row = Map::new();
         row.insert("keeper_uid".to_string(), Value::String(t.team_uid.clone()));
-        row.insert("uid_ref".to_string(), Value::String(uref));
+        row.insert("uid_ref".to_string(), Value::String(uref.clone()));
         row.insert("name".to_string(), Value::String(t.name.clone()));
         if let Some(nref) = node_ref_by_id.get(&t.node_id) {
             row.insert("node_uid_ref".to_string(), Value::String(nref.clone()));
@@ -3727,13 +3702,17 @@ async fn discover_scim(
             Value::Bool(t.restrict_sharing),
         );
         row.insert("restrict_view".to_string(), Value::Bool(t.restrict_view));
-        row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+        if marked_uid_refs.contains(&uref.to_lowercase()) {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             if !manifest_name.trim().is_empty() {
                 m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
             }
             row.insert("marker".to_string(), Value::Object(m));
+        } else {
+            row.insert("unmanaged_live".to_string(), Value::Bool(true));
+        }
         teams_out.push(Value::Object(row));
     }
 
@@ -3777,7 +3756,7 @@ async fn discover_scim(
             "keeper_uid".to_string(),
             Value::String(u.enterprise_user_id.to_string()),
         );
-        row.insert("uid_ref".to_string(), Value::String(uref));
+        row.insert("uid_ref".to_string(), Value::String(uref.clone()));
         row.insert("email".to_string(), Value::String(u.username.clone()));
         if let Some(ref fnm) = u.full_name {
             if !fnm.is_empty() {
@@ -3800,13 +3779,17 @@ async fn discover_scim(
             "team_uid_refs".to_string(),
             Value::Array(team_refs.into_iter().map(Value::String).collect()),
         );
-        row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
+        if marked_uid_refs.contains(&uref.to_lowercase()) {
+            row.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             let mut m = Map::new();
             m.insert("manager".to_string(), Value::String(MANAGER_NAME.to_string()));
             if !manifest_name.trim().is_empty() {
                 m.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
             }
             row.insert("marker".to_string(), Value::Object(m));
+        } else {
+            row.insert("unmanaged_live".to_string(), Value::Bool(true));
+        }
         users_out.push(Value::Object(row));
     }
 
@@ -6141,6 +6124,7 @@ fn reconstruct_integrations_events_alerts(
         let route_idx = find_spec(&desired_routes, &used_route_specs);
         let alert_idx = find_spec(&desired_alerts, &used_alert_specs);
 
+        #[allow(clippy::if_same_then_else)]
         let classify_as_route = if matched_sidecar.is_some() {
             true
         } else if route_idx.is_some() && (alert_idx.is_none() || is_webhook_only) {
@@ -7336,6 +7320,59 @@ async fn apply_nhi_agent(
                         resolve_live_nhi_ksm_app(keeper, &cand.target, cand.explicit_ksm).await?
                     {
                         let app_uid = detail.uid.clone();
+                        let app_rec = keeper
+                            .vault()
+                            .records()
+                            .get(&app_uid)
+                            .await
+                            .map_err(|_| KmError::Ownership {
+                                reason: format!(
+                                    "refusing to mutate NHI KSM app '{app_uid}': unable to verify record ownership"
+                                ),
+                                uid_ref: change.uid_ref.clone(),
+                                next_action: Some(
+                                    "ensure the backing KSM application record is accessible and owned"
+                                        .to_string(),
+                                ),
+                            })?;
+                        if !app_rec.owner {
+                            return Err(KmError::Ownership {
+                                reason: format!(
+                                    "refusing to mutate unowned KSM application '{app_uid}' for NHI agent '{uid_ref}'"
+                                ),
+                                uid_ref: change.uid_ref.clone(),
+                                next_action: None,
+                            });
+                        }
+                        if let Some(marker) = crate::kpr::extract_marker_from_sdk_record(&app_rec) {
+                            if let Some(mgr) = marker.get("manager").and_then(Value::as_str) {
+                                if !mgr.trim().is_empty()
+                                    && !km_core::is_supported_marker_manager_name(mgr.trim())
+                                {
+                                    return Err(KmError::Ownership {
+                                        reason: format!(
+                                            "refusing to mutate KSM application '{app_uid}': managed by '{mgr}'"
+                                        ),
+                                        uid_ref: change.uid_ref.clone(),
+                                        next_action: None,
+                                    });
+                                }
+                            }
+                            if let Some(mname) = marker.get("manifest").and_then(Value::as_str) {
+                                if !mname.trim().is_empty()
+                                    && !plan.manifest_name.trim().is_empty()
+                                    && mname.trim() != plan.manifest_name.trim()
+                                {
+                                    return Err(KmError::Ownership {
+                                        reason: format!(
+                                            "refusing to mutate KSM application '{app_uid}': owned by manifest '{mname}'"
+                                        ),
+                                        uid_ref: change.uid_ref.clone(),
+                                        next_action: None,
+                                    });
+                                }
+                            }
+                        }
                         let (
                             desired_lock_ip,
                             explicit_lock_ip,
