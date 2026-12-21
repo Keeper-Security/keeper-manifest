@@ -232,6 +232,8 @@ def _validate_operator_plan_envelope(
 _OPERATOR_TUNING_ENV_PREFIX = "KEEPER_MANIFEST_OPERATOR_"
 _BENIGN_NON_AUTH_ENV_VARS = frozenset(
     {
+        "KEEPER_MANIFEST_CI",
+        "KEEPER_MANIFEST_COVERAGE",
         "KEEPER_MANIFEST_PREVIEW",
         "KEEPER_MANIFEST_DEMO_RUN_DIR",
     }

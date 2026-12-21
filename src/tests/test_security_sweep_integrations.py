@@ -279,6 +279,8 @@ def test_operator_build_env_isolates_bound_credentials_and_keeps_operator_tuning
         },
         base_env={
             "PATH": "/usr/bin",
+            "KEEPER_MANIFEST_CI": "1",
+            "KEEPER_MANIFEST_COVERAGE": "1",
             "KEEPER_MANIFEST_OPERATOR_MAX_STDOUT_BYTES": "1024",
             "KEEPER_MANIFEST_LOGIN_HELPER": "",
             "KSM_CONFIG": "   ",
@@ -286,6 +288,8 @@ def test_operator_build_env_isolates_bound_credentials_and_keeps_operator_tuning
     )
     assert env["PATH"] == "/usr/bin"
     assert env["KEEPER_MANIFEST_OPERATOR_MAX_STDOUT_BYTES"] == "1024"
+    assert "KEEPER_MANIFEST_CI" not in env
+    assert "KEEPER_MANIFEST_COVERAGE" not in env
     assert "KEEPER_MANIFEST_LOGIN_HELPER" not in env
     assert "KSM_CONFIG" not in env
     assert env["KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY"] == "0"
