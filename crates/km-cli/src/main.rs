@@ -712,7 +712,7 @@ async fn cmd_validate(
         }
 
         if emit_canonical && !as_json {
-            if let Ok(yaml_str) = serde_yaml::to_string(&src.raw_doc) {
+            if let Ok(yaml_str) = serde_yaml::to_string(&redact_value(&src.raw_doc)) {
                 println!("{yaml_str}");
             }
         }
@@ -755,7 +755,7 @@ async fn cmd_validate(
                 );
             }
             if emit_canonical {
-                if let Ok(yaml_str) = serde_yaml::to_string(&src.raw_doc) {
+                if let Ok(yaml_str) = serde_yaml::to_string(&redact_value(&src.raw_doc)) {
                     payload.insert("canonical_yaml".to_string(), Value::String(yaml_str));
                 }
             }
@@ -813,7 +813,7 @@ async fn cmd_validate(
             Err(e) => return emit_km_error_maybe_json(&e, as_json),
         };
         if emit_canonical && !as_json {
-            if let Ok(yaml_str) = serde_yaml::to_string(&src.raw_doc) {
+            if let Ok(yaml_str) = serde_yaml::to_string(&redact_value(&src.raw_doc)) {
                 println!("{yaml_str}");
             }
         }
@@ -844,7 +844,7 @@ async fn cmd_validate(
                 }),
             );
             if emit_canonical {
-                if let Ok(yaml_str) = serde_yaml::to_string(&src.raw_doc) {
+                if let Ok(yaml_str) = serde_yaml::to_string(&redact_value(&src.raw_doc)) {
                     payload.insert("canonical_yaml".to_string(), Value::String(yaml_str));
                 }
             }
@@ -859,7 +859,7 @@ async fn cmd_validate(
     }
 
     if emit_canonical && !as_json {
-        if let Ok(yaml_str) = serde_yaml::to_string(&src.raw_doc) {
+        if let Ok(yaml_str) = serde_yaml::to_string(&redact_value(&src.raw_doc)) {
             println!("{yaml_str}");
         }
     }
@@ -875,7 +875,7 @@ async fn cmd_validate(
             json!(["json_schema", "semantic_rules", "typed_model"]),
         );
         if emit_canonical {
-            if let Ok(yaml_str) = serde_yaml::to_string(&src.raw_doc) {
+            if let Ok(yaml_str) = serde_yaml::to_string(&redact_value(&src.raw_doc)) {
                 payload.insert("canonical_yaml".to_string(), Value::String(yaml_str));
             }
         }
@@ -1791,7 +1791,7 @@ async fn check_and_resolve_apply_credentials(
         has_credential_refs(&src.raw_doc)
     };
 
-    if needs_refs {
+    if needs_refs && !dry_run {
         let kpr_for_refs = if provider_mode == ProviderMode::LiveKpr {
             match KprProvider::connect(kpr_cfg).await {
                 Ok(p) => Some(p),
@@ -2690,7 +2690,7 @@ fn md_escape(s: &str) -> String {
     s.replace('\n', " ").replace('|', "\\|")
 }
 
-fn confirm_interactive(prompt: &str) -> bool {
+pub(crate) fn confirm_interactive(prompt: &str) -> bool {
     eprint!("{prompt} [y/N]: ");
     let _ = io::stderr().flush();
     let mut buf = String::new();

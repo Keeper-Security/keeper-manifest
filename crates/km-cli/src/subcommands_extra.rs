@@ -1596,7 +1596,7 @@ pub fn cmd_doctor(args: &DoctorArgs, provider: &str, kpr_cfg: &KprConnectConfig)
     let env_login_ready = std::env::var_os("KEEPER_USERNAME").is_some_and(|v| !v.is_empty());
     let live_auth_ready = kpr_file_ready || cmdr_file_ready || ksm_creds_ready || env_login_ready;
 
-    let ok = !(args.strict && !live_auth_ready);
+    let ok = !args.strict || live_auth_ready;
     let live_count = FAMILY_DESCRIPTORS
         .iter()
         .filter(|d| d.live_plan_apply_supported)
@@ -1898,8 +1898,8 @@ pub async fn cmd_discover(
 
     let mut starter = Map::new();
     starter.insert("schema".to_string(), Value::String(VAULT_FAMILY.to_string()));
-    if let Some(ref n) = args.name.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        starter.insert("name".to_string(), Value::String((*n).to_string()));
+    if let Some(n) = args.name.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        starter.insert("name".to_string(), Value::String(n.to_string()));
     }
     starter.insert("records".to_string(), Value::Array(unmanaged));
     let starter_val = redact_value(&Value::Object(starter));
@@ -2062,11 +2062,12 @@ pub async fn cmd_adopt(args: &AdoptArgs, provider: &str, kpr_cfg: &KprConnectCon
     }
 
     if !args.skip_sha256 {
+        let require_sig = !args.allow_unsigned_artifacts || args.require_output_signature;
         if let Err(e) = verify_bundle_directory(
             &clean_run_dir,
             pubkey_str.as_deref(),
-            !args.allow_unsigned_artifacts && args.require_output_signature,
-            args.require_output_signature,
+            require_sig,
+            require_sig,
         ) {
             return emit_err(&e);
         }
@@ -2150,6 +2151,16 @@ pub async fn cmd_adopt(args: &AdoptArgs, provider: &str, kpr_cfg: &KprConnectCon
                     targets.push((kuid, uid_ref, rtype));
                 }
             }
+        }
+        if !targets.is_empty()
+            && !args.auto_approve
+            && !crate::confirm_interactive(&format!(
+                "Adopt {} live record(s) into manifest '{mname}'?",
+                targets.len()
+            ))
+        {
+            eprintln!("aborted: pass --auto-approve to adopt non-interactively");
+            return EXIT_GENERIC;
         }
         let res = match kpr.adopt_records_live(&targets, &mname).await {
             Ok(v) => v,
@@ -2322,6 +2333,15 @@ pub async fn cmd_import(args: &ImportArgs, provider: &str, kpr_cfg: &KprConnectC
                 })
                 .collect();
             if !targets.is_empty() {
+                if !args.auto_approve
+                    && !crate::confirm_interactive(&format!(
+                        "Adopt {} live record(s) into manifest '{mname}'?",
+                        targets.len()
+                    ))
+                {
+                    eprintln!("aborted: pass --auto-approve to adopt non-interactively");
+                    return EXIT_GENERIC;
+                }
                 if let Err(e) = kpr.adopt_records_live(&targets, &mname).await {
                     return emit_err(&e);
                 }
@@ -2469,7 +2489,7 @@ pub async fn cmd_history(
     provider: &str,
     kpr_cfg: &KprConnectConfig,
 ) -> u8 {
-    if let Some(ref rec_uid) = args
+    if let Some(rec_uid) = args
         .record_uid
         .as_deref()
         .map(str::trim)
@@ -2979,6 +2999,7 @@ pub fn cmd_rehearse_report(args: &RehearseReportArgs) -> u8 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn enrich_report_domain_section(
     report_name: &str,
     opts: &ReportCommonArgs,
@@ -3393,13 +3414,13 @@ pub async fn cmd_report(
                     Ok(p) => p,
                     Err(e) => return emit_err(&e),
                 };
-                let eff_kpr = if let Some(ref tmc) = opts
+                let eff_kpr = if let Some(tmc) = opts
                     .target_mc
                     .as_ref()
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
                 {
-                    match base_kpr.with_target_mc(&Value::String((*tmc).to_string())).await {
+                    match base_kpr.with_target_mc(&Value::String(tmc.to_string())).await {
                         Ok(p) => p,
                         Err(e) => return emit_err(&e),
                     }
@@ -4139,7 +4160,7 @@ pub async fn cmd_spiffe_verify(args: &SpiffeVerifyArgs) -> u8 {
     }
     let has_declared_workloads = !exact_ids.is_empty() || !prefix_ids.is_empty();
     let workload_match_ok = has_declared_workloads
-        && (exact_ids.iter().any(|&id| id == sub)
+        && (exact_ids.contains(&sub)
             || prefix_ids.iter().any(|&pref| sub.starts_with(pref)));
     let sub_ok = td_valid && !sub.is_empty() && sub.starts_with(&expected_prefix) && workload_match_ok;
 
@@ -4272,6 +4293,21 @@ pub fn cmd_bundle(args: &BundleArgs) -> u8 {
             return EXIT_GENERIC;
         }
     };
+    if let Ok(doc) = load_raw_value(manifest_path) {
+        let plaintext = find_plaintext_credentials(&doc);
+        if !plaintext.is_empty() {
+            return emit_err(&KmError::capability(
+                format!(
+                    "refusing to bundle manifest containing {} plaintext credential field(s)",
+                    plaintext.len()
+                ),
+                Some(
+                    "replace inline secrets with `*_ksm_ref` references before creating a bundle"
+                        .to_string(),
+                ),
+            ));
+        }
+    }
     let rel_name = manifest_path
         .file_name()
         .and_then(|s| s.to_str())
@@ -5398,10 +5434,9 @@ fn collect_pam_env_ref_pairs(
                 .unwrap_or_else(|| format!("{}_{}", section.to_ascii_uppercase(), idx));
             let res_map = res_arr.and_then(|a| a.get(idx)).and_then(Value::as_object);
             for &(ref_key, resolved_key, suffix) in PAM_REF_FIELDS {
-                if !raw_map
+                if raw_map
                     .get(ref_key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty())
+                    .and_then(Value::as_str).is_none_or(|s| s.trim().is_empty())
                 {
                     continue;
                 }
@@ -5485,6 +5520,18 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
         eprintln!("error: missing child command to execute");
         return EXIT_CHANGES_OR_SCHEMA;
     }
+    let identity_trimmed = args.identity_id.trim();
+    if identity_trimmed.is_empty()
+        || identity_trimmed != args.identity_id
+        || identity_trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
+    {
+        return emit_err(&KmError::capability(
+            "invalid --identity value (must be non-empty without whitespace, control chars, or slashes)",
+            None,
+        ));
+    }
 
     let validated_doc = if let Some(ref mpath) = args.manifest_path {
         match load_validated_doc(mpath) {
@@ -5494,6 +5541,42 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
     } else {
         None
     };
+
+    if let Some(ref doc) = validated_doc {
+        let mut declared_identities: Vec<String> = Vec::new();
+        for key in ["allowed_identities", "identities", "agent_identities", "agents"] {
+            if let Some(arr) = doc.get(key).and_then(Value::as_array) {
+                for entry in arr {
+                    if let Some(s) = entry.as_str() {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            declared_identities.push(t.to_string());
+                        }
+                    } else if let Some(obj) = entry.as_object() {
+                        for id_key in ["id", "uid_ref", "name", "identity"] {
+                            if let Some(s) = obj.get(id_key).and_then(Value::as_str) {
+                                let t = s.trim();
+                                if !t.is_empty() {
+                                    declared_identities.push(t.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !declared_identities.is_empty()
+            && !declared_identities.iter().any(|id| id == identity_trimmed)
+        {
+            return emit_err(&KmError::capability(
+                format!(
+                    "identity '{}' is not permitted by manifest identity policy",
+                    redact_str(identity_trimmed)
+                ),
+                Some("pass an --identity listed in the manifest".to_string()),
+            ));
+        }
+    }
 
     if let Some(ref doc) = validated_doc {
         if let Some(records) = doc.get("records").and_then(Value::as_array) {
@@ -5803,7 +5886,7 @@ pub async fn cmd_ksm_ref(
                     .await
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|r| !is_internal_km_sidecar(&r))
+                    .filter(|r| !is_internal_km_sidecar(r))
                     .map(|r| {
                         json!({
                             "keeper_uid": r.keeper_uid,
@@ -6034,7 +6117,7 @@ pub async fn cmd_ksm_ref(
                     let pos = uid_refs
                         .iter()
                         .position(|u| u == &rec_ref)
-                        .or_else(|| if *auto_match && idx < ksm_uids.len() { Some(idx) } else { None });
+                        .or(if *auto_match && idx < ksm_uids.len() { Some(idx) } else { None });
                     let Some(i) = pos else { continue };
                     let Some(k_uid) = ksm_uids.get(i).or_else(|| ksm_uids.first()) else {
                         continue;
