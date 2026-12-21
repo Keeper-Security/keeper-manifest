@@ -62,7 +62,7 @@ resources:
     host: dsk-demo-f2-pg-01
     port: "5432"
     database_type: postgresql
-    ssl_verification: false
+    use_ssl: true
     pam_settings:
       options:
         connections: "on"
@@ -92,8 +92,8 @@ resources:
     shared_folder: resources
     directory_type: active_directory
     host: dsk-demo-f2-ldap-01
-    port: "389"
-    ssl_verification: false
+    port: "636"
+    use_ssl: true
 
   # ── Arbor Advisory Group ──────────────────────────────────────────────────────
 
@@ -137,7 +137,7 @@ resources:
     host: dsk-demo-f2-mysql-01
     port: "3306"
     database_type: mysql
-    ssl_verification: false
+    use_ssl: true
     pam_settings:
       options:
         connections: "on"

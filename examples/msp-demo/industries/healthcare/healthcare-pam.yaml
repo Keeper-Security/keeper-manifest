@@ -54,7 +54,7 @@ resources:
     host: dsk-demo-f2-mysql-01
     port: "3306"
     database_type: mysql
-    ssl_verification: false
+    use_ssl: true
     pam_settings:
       options:
         connections: "on"
@@ -103,7 +103,7 @@ resources:
     host: dsk-demo-f2-mysql-01
     port: "3306"
     database_type: mysql
-    ssl_verification: false
+    use_ssl: true
     pam_settings:
       options:
         connections: "on"
@@ -133,8 +133,8 @@ resources:
     shared_folder: resources
     directory_type: openldap
     host: dsk-demo-f2-ldap-01
-    port: "389"
-    ssl_verification: false
+    port: "636"
+    use_ssl: true
 
 users:
   - uid_ref: pamuser.cardeon.dashboard-admin

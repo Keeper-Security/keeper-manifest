@@ -16,6 +16,8 @@ Run this once after applying examples/demo/showcase/11-mcp-ksm.yaml to populate
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
 from pathlib import Path
@@ -77,22 +79,23 @@ def main() -> None:
                     print(f"  Warning: could not remove client: {exc}")
                 break
 
-    # Create a new client device and capture the one-time token
+    # Create a new client device and capture the one-time token without echoing it.
     print(f"Creating new client '{CLIENT_NAME}'...")
-    token_rows = KSMCommand.add_client(
-        params,
-        app_uid,
-        count=1,
-        unlock_ip=False,  # set unlock_ip=True only if the workstation IP is dynamic
-        first_access_expire_on=60 * 23,  # 23 hours to complete the first SDK exchange
-        access_expire_in_min=None,  # consider a finite expiry for non-demo tenants
-        client_name=CLIENT_NAME,
-        config_init=None,
-        silent=False,
-        client_type=1,
-    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        token_rows = KSMCommand.add_client(
+            params,
+            app_uid,
+            count=1,
+            unlock_ip=False,  # set unlock_ip=True only if the workstation IP is dynamic
+            first_access_expire_on=60 * 23,  # 23 hours to complete the first SDK exchange
+            access_expire_in_min=None,  # consider a finite expiry for non-demo tenants
+            client_name=CLIENT_NAME,
+            config_init=None,
+            silent=True,
+            client_type=1,
+        )
     if not token_rows:
-        sys.exit("add_client returned no token rows - check Commander output above")
+        sys.exit("add_client returned no token rows")
 
     token = None
     for row in token_rows if isinstance(token_rows, list) else [token_rows]:
@@ -101,9 +104,8 @@ def main() -> None:
             if token:
                 break
     if not token:
-        print(f"Raw token rows: {token_rows}")
         sys.exit("Could not extract oneTimeToken from add_client result")
-    print(f"Got one-time token: {token[:30]}...")
+    print("Acquired one-time token.")
 
     # Exchange the one-time token via the KSM Python SDK
     print(f"Initialising KSM config at {OUTPUT_PATH}...")

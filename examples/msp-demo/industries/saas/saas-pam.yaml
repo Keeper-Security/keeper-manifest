@@ -33,7 +33,7 @@ resources:
     host: dsk-demo-f2-pg-01
     port: "5432"
     database_type: postgresql
-    ssl_verification: false
+    use_ssl: true
     pam_settings:
       options:
         connections: "on"
@@ -87,7 +87,7 @@ resources:
     host: dsk-demo-f2-mysql-01
     port: "3306"
     database_type: mysql
-    ssl_verification: false
+    use_ssl: true
     pam_settings:
       options:
         connections: "on"

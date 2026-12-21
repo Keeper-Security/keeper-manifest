@@ -11,11 +11,10 @@ tasks:
     silent: true
 
   install:
-    desc: Sync the uv workspace, install local dev tooling hooks (prek), and generate agent rule files (rulesync)
+    desc: Sync the uv workspace and install local dev tooling hooks (prek)
     cmds:
       - uv sync --all-extras --dev
       - uv run prek install --hook-type pre-commit --hook-type commit-msg
-      - task: rulesync
 
   check:
     desc: Ruff lint + format, applying all autofixes
@@ -46,9 +45,11 @@ tasks:
       - uv run mkdocs build --strict
 
   rulesync:
-    desc: Regenerate agent rule/config files from .rulesync/ via rulesync
+    desc: Regenerate agent rule/config files from .rulesync/ via locally installed rulesync (lifecycle scripts disabled; never auto-fetched during task install)
+    env:
+      npm_config_ignore_scripts: "true"
     cmds:
-      - npx -y rulesync generate
+      - npm_config_ignore_scripts=true npx --no-install rulesync generate
 
   sbom:
     desc: Generate a CycloneDX SBOM (sbom.json)
@@ -62,6 +63,29 @@ tasks:
         else
           uv run cyclonedx-py -o sbom.json -F json
         fi
+
+  cve-audit:
+    desc: Local-only dependency CVE audit against uv.lock via pip-audit (never run on CI runners)
+    cmds:
+      - |
+        audit_tmp="$(mktemp -t km-cve-audit.XXXXXX.json)"
+        trap 'rm -f "$audit_tmp"' EXIT
+        uv run python scripts/security/mitigate_dependency_cves.py audit \
+          --lockfile uv.lock \
+          --pyproject pyproject.toml \
+          --pip-audit-bin uvx \
+          --output-json "$audit_tmp" \
+          --print-report
+
+  cve-mitigate:
+    desc: Local-only dependency CVE floor upgrade + uv lock mitigation (distinguishing unpatched upstream CVEs)
+    cmds:
+      - >
+        uv run python scripts/security/mitigate_dependency_cves.py mitigate
+        --repo-root .
+        --pip-audit-bin uvx
+        --uv-bin uv
+        --print-report
 
   deptry:
     desc: Unused/undeclared-dependency sweep (warn-only in CI)

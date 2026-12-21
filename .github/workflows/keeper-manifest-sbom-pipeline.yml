@@ -32,17 +32,65 @@ jobs:
       - name: Validate release tag
         env:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_REF: ${{ github.ref }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^(keeper-manifest-v|v)[0-9]+\.[0-9]+\.[0-9]+(-?rc[0-9]+)?$ ]] || {
             echo "::error::A stable or RC release tag is required"; exit 1;
           }
+          if [[ -n "${EVENT_NAME:-}" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+            [[ "${GH_REPO:-}" == "Keeper-Security/keeper-manifest" ]] || {
+              echo "::error::SBOM pipeline requires canonical repository context"; exit 1;
+            }
+            if [[ "${EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+              [[ "${WORKFLOW_REF:-}" == "refs/heads/main" ]] || {
+                echo "::error::Dispatch SBOM workflow from refs/heads/main only"; exit 1;
+              }
+            fi
+            object="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object')"
+            for _ in 1 2 3 4 5; do
+              kind="$(jq -r '.type' <<< "$object")"
+              tag_sha="$(jq -r '.sha' <<< "$object")"
+              [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid tag target SHA"; exit 1; }
+              if [[ "$kind" == commit ]]; then break; fi
+              [[ "$kind" == tag ]] || { echo "::error::Unsupported git tag object type: $kind"; exit 1; }
+              object="$(gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.object')"
+            done
+            [[ "$kind" == commit ]] || { echo "::error::Tag did not peel to a commit"; exit 1; }
+            main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')"
+            [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid main branch SHA"; exit 1; }
+            if [[ "$TAG" =~ -?rc[0-9]+$ ]]; then
+              base_ver="$(sed -E 's/^(keeper-manifest-v|v)([0-9]+\.[0-9]+\.[0-9]+)-?rc[0-9]+$/\2/' <<< "$TAG")"
+              on_main="$(gh api "repos/$GH_REPO/compare/$tag_sha...$main_sha" --jq '.status == "ahead" or .status == "identical"' 2>/dev/null || echo false)"
+              on_release="false"
+              if [[ "$on_main" != "true" ]]; then
+                rel_sha="$(gh api "repos/$GH_REPO/git/ref/heads/release/v${base_ver}" --jq '.object.sha' 2>/dev/null || true)"
+                if [[ "$rel_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                  on_release="$(gh api "repos/$GH_REPO/compare/$tag_sha...$rel_sha" --jq '.status == "ahead" or .status == "identical"' 2>/dev/null || echo false)"
+                fi
+              fi
+              [[ "$on_main" == "true" || "$on_release" == "true" ]] || {
+                echo "::error::RC tag $TAG is not reachable from main or release/v${base_ver}"; exit 1;
+              }
+            else
+              gh api "repos/$GH_REPO/releases/tags/$TAG" \
+                --jq 'if .draft == false and .prerelease == false then true else error("Stable SBOM requires a published GA release") end' >/dev/null
+              gh api "repos/$GH_REPO/compare/$tag_sha...$main_sha" \
+                --jq 'if .status == "ahead" or .status == "identical" then true else error("Stable tag is not on main history") end' >/dev/null
+            fi
+            if [[ -n "${RUNNER_TEMP:-}" ]]; then
+              printf '%s\n' "$tag_sha" > "$RUNNER_TEMP/authorized-sbom-tag-sha"
+            fi
+          fi
 
       - name: Check out release metadata
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
 
       - name: Derive version and track
         id: version
@@ -50,6 +98,13 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -euo pipefail
+          if [[ -n "${RUNNER_TEMP:-}" && -f "$RUNNER_TEMP/authorized-sbom-tag-sha" ]]; then
+            expected_sha="$(tr -d '[:space:]' < "$RUNNER_TEMP/authorized-sbom-tag-sha")"
+            actual_sha="$(git rev-parse HEAD)"
+            [[ "$actual_sha" == "$expected_sha" ]] || {
+              echo "::error::Checked-out tag commit ($actual_sha) does not match authorized tag ($expected_sha)"; exit 1;
+            }
+          fi
           python3 - <<'PY'
           import os
           import re
@@ -86,7 +141,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: ${{ github.event.release.tag_name || inputs.tag || github.sha }}
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
           path: source
 
       - name: Generate SBOM
@@ -96,6 +151,17 @@ jobs:
           component: keeper-manifest
           path: source
           version: ${{ needs.version.outputs.version }}
+
+      - name: Verify SBOM source commit matches authorized version
+        env:
+          AUTHORIZED_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          checked_short="$(git -C source rev-parse --short=7 HEAD)"
+          [[ "$AUTHORIZED_VERSION" == *"-${checked_short}" ]] || {
+            echo "::error::SBOM checkout commit (${checked_short}) diverged from authorized version (${AUTHORIZED_VERSION})"
+            exit 1
+          }
 
   # Privileged: holds the Manifest key. Never checks out the repository. Reads the SBOM file as data only.
   publish:

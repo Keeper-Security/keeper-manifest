@@ -65,6 +65,7 @@ runs:
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_MANIFEST_PATH: ${{ inputs.manifest-path }}
       run: |
+        set -euo pipefail
         case "$INPUT_COMMAND" in
           validate|plan|diff) ;;
           *)
@@ -84,23 +85,50 @@ runs:
         fi
         EXIT_CODE=$?
         set -e
-        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-        SUMMARY="$(python3 - "$OUTPUT_FILE" <<'PY'
+        if [[ "$INPUT_COMMAND" == "plan" ]]; then
+          if [[ "$EXIT_CODE" != "0" && "$EXIT_CODE" != "2" ]]; then
+            echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+            echo "::error::Offline Keeper Manifest plan failed (exit $EXIT_CODE); details suppressed"
+            exit "$EXIT_CODE"
+          fi
+          SUMMARY="$(python3 - "$OUTPUT_FILE" <<'PY'
         import json
         import sys
         try:
             with open(sys.argv[1], encoding="utf-8") as stream:
                 data = json.load(stream)
-            raw = data.get("summary", {}) if isinstance(data, dict) else {}
-            keys = ("create", "update", "delete", "conflict", "noop")
-            summary = {key: raw[key] for key in keys if isinstance(raw.get(key), int) and not isinstance(raw[key], bool)}
+            if not isinstance(data, dict) or not isinstance(data.get("summary"), dict):
+                raise ValueError("missing summary object")
+            raw = data["summary"]
+            required = ("create", "update", "delete", "conflict")
+            optional = ("noop", "skip")
+            if any(key not in raw for key in required):
+                raise ValueError("missing required count fields")
+            summary = {}
+            for key in (*required, *optional):
+                if key in raw:
+                    val = raw[key]
+                    if type(val) is not int or not 0 <= val <= 1_000_000_000:
+                        raise ValueError("invalid count")
+                    summary[key] = val
+            if summary["conflict"] > 0:
+                raise ValueError("conflicts require non-zero conflict exit")
             print(json.dumps(summary, separators=(",", ":")))
         except (OSError, ValueError, TypeError, AttributeError):
-            print("{}")
+            sys.exit(1)
         PY
-        )"
-        echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
-        printf 'Offline Keeper Manifest %s: exit %s; summary %s\n' "$INPUT_COMMAND" "$EXIT_CODE" "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          )" || {
+            echo "::error::Offline Keeper Manifest plan output missing or malformed; details suppressed"
+            exit 1
+          }
+          echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          echo "plan-summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+          printf 'Offline Keeper Manifest plan: exit %s; summary %s\n' "$EXIT_CODE" "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          exit "$EXIT_CODE"
+        fi
+
+        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+        printf 'Offline Keeper Manifest %s: exit %s\n' "$INPUT_COMMAND" "$EXIT_CODE" >> "$GITHUB_STEP_SUMMARY"
         if [[ "$EXIT_CODE" != "0" && "$EXIT_CODE" != "2" ]]; then
           echo "::error::Offline Keeper Manifest command failed (exit $EXIT_CODE)"
         fi

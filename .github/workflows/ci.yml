@@ -47,10 +47,14 @@ jobs:
       # individual false positives carry an explained `# nosec BXXX`.
       - name: Bandit static analysis
         run: |
-          uvx --with "bandit[toml]==1.9.4" bandit -c pyproject.toml -r \
+          uvx --with "bandit[toml]==1.9.4" bandit -q -c pyproject.toml \
+            -x src/tests,build,site,htmlcov,scripts/smoke/identity.py,scripts/smoke/scenarios.py \
+            -r \
             src/keeper_manifest \
             src/keeper-manifest-mcp-server/keeper_manifest_mcp_server \
-            src/keeper-manifest-drift-watch/keeper_manifest_drift_watch
+            src/keeper-manifest-drift-watch/keeper_manifest_drift_watch \
+            integrations \
+            scripts
 
   capability-audit:
     name: capability-audit (drift)

@@ -8,6 +8,9 @@ on:
       - 'manifests/**/*.yaml'
       - 'manifests/**/*.yml'
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -20,17 +23,18 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The composite action under .github/actions/keeper-manifest is shipped
-      # for downstream consumers; it pip-installs from
-      # git+https://github.com/Keeper-Security/keeper-manifest.git@<ref>.
-      # That doesn't work for this repo's own PR CI (private repo, ref may not
-      # exist yet). Install from the checked-out source instead.
+      # for downstream consumers; it pip-installs from a hash-locked file.
+      # For this repo's own PR CI, install from the locked checked-out source
+      # under a strictly read-only token (zero PR-write credentials).
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
           python-version: "3.11"
-      - run: uv sync
+      - run: uv sync --locked
       - run: uv run keeper-manifest --version
 
       - name: Keeper Manifest validate (template manifest)
@@ -52,9 +56,12 @@ jobs:
           import sys
           with open(sys.argv[1], encoding="utf-8") as stream:
               summary = json.load(stream)["summary"]
-          keys = ("create", "update", "delete", "conflict", "noop")
-          counts = {key: summary[key] for key in keys if key in summary}
-          if not counts or any(type(value) is not int or not 0 <= value <= 1000000000 for value in counts.values()):
+          required = ("create", "update", "delete", "conflict")
+          optional = ("noop", "skip")
+          if not isinstance(summary, dict) or any(key not in summary for key in required):
+              raise SystemExit(1)
+          counts = {key: summary[key] for key in (*required, *optional) if key in summary}
+          if any(type(value) is not int or not 0 <= value <= 1000000000 for value in counts.values()):
               raise SystemExit(1)
           print(json.dumps(counts, separators=(",", ":")))
           PY
@@ -74,4 +81,8 @@ jobs:
           PLAN_EXIT_CODE: ${{ steps.plan.outputs.exit-code }}
           PLAN_SUMMARY: ${{ steps.plan.outputs.plan-summary }}
         run: |
-          printf 'Offline template plan exit: %s\nSummary: %s\n' "$PLAN_EXIT_CODE" "$PLAN_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${PLAN_EXIT_CODE:-}" =~ ^[0-9]+$ ]]; then
+            printf 'Offline template plan exit: %s\nSummary: %s\n' "$PLAN_EXIT_CODE" "${PLAN_SUMMARY:-unavailable}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'Offline template plan failed before summary generation.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi

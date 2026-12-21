@@ -229,6 +229,80 @@ def _validate_operator_plan_envelope(
     return False, {}, f"keeper-manifest plan failed with exit_code={returncode}"
 
 
+_OPERATOR_TUNING_ENV_PREFIX = "KEEPER_MANIFEST_OPERATOR_"
+_BENIGN_NON_AUTH_ENV_VARS = frozenset(
+    {
+        "KEEPER_MANIFEST_PREVIEW",
+        "KEEPER_MANIFEST_DEMO_RUN_DIR",
+    }
+)
+_EXACT_CONFLICTING_AUTH_ENV_VARS = frozenset(
+    {
+        "KEEPER_CREDENTIAL",
+        "KSM_CONFIG_FILE",
+        "TF_VAR_ksm_config",
+    }
+)
+
+
+def _is_keeper_or_ksm_env_var(name: str) -> bool:
+    return (
+        name in _EXACT_CONFLICTING_AUTH_ENV_VARS
+        or name.startswith("KSM_")
+        or (name.startswith("KEEPER_") and not name.startswith(_OPERATOR_TUNING_ENV_PREFIX))
+    )
+
+
+def _is_conflicting_ambient_auth_var(name: str, value: str) -> bool:
+    cleaned = value.strip()
+    if not cleaned:
+        return False
+    if name in _BENIGN_NON_AUTH_ENV_VARS:
+        return False
+    # Disabling config autodiscovery explicitly ("0") is safe/hardened; any other value conflicts.
+    if name == "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY" and cleaned in {"0", "false", "no"}:
+        return False
+    return _is_keeper_or_ksm_env_var(name)
+
+
+def _build_operator_env(
+    credentials: Mapping[str, str],
+    *,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Build an isolated subprocess environment strictly from bound Secret credentials.
+
+    Rejects any non-empty ambient Keeper/KSM authentication, helper, config, or
+    scope environment variable (except parent-only ``KEEPER_MANIFEST_OPERATOR_*``
+    tuning settings and hardened/non-auth toggles) so ambient deployment env
+    cannot override or broaden the bound Secret identity.
+    """
+    source = os.environ if base_env is None else base_env
+    conflicts = sorted(
+        key
+        for key, value in source.items()
+        if isinstance(value, str) and _is_conflicting_ambient_auth_var(key, value)
+    )
+    if conflicts:
+        raise RuntimeError(
+            "conflicting ambient Keeper/KSM environment variable(s) present: "
+            + ", ".join(conflicts)
+        )
+    env = {key: value for key, value in source.items() if not _is_keeper_or_ksm_env_var(key)}
+    env.update(
+        {
+            "KEEPER_MANIFEST_ALLOW_CONFIG_AUTODISCOVERY": "0",
+            "KEEPER_EMAIL": credentials.get("email", ""),
+            "KEEPER_PASSWORD": credentials.get("password", ""),
+            "KEEPER_TOTP_SECRET": credentials.get("totpSecret", ""),
+        }
+    )
+    server = credentials.get("server", "")
+    if server:
+        env["KEEPER_SERVER"] = server
+    return env
+
+
 def _run_keeper_manifest_apply(
     manifest_yaml: str, credentials: dict[str, str], dry_run: bool
 ) -> dict[str, Any]:
@@ -249,14 +323,16 @@ def _run_keeper_manifest_apply(
             "error": scrubbed_exc,
         }
 
-    env = os.environ.copy()
-    env.update(
-        {
-            "KEEPER_EMAIL": credentials.get("email", ""),
-            "KEEPER_PASSWORD": credentials.get("password", ""),
-            "KEEPER_TOTP_SECRET": credentials.get("totpSecret", ""),
+    try:
+        env = _build_operator_env(credentials)
+    except RuntimeError as exc:
+        scrubbed_exc = _scrub_operator_diagnostic("plan", str(exc), credentials)
+        return {
+            "exit_code": 1,
+            "summary": {"error": scrubbed_exc},
+            "ok": False,
+            "error": scrubbed_exc,
         }
-    )
     with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
         f.write(manifest_yaml)
         manifest_path = f.name

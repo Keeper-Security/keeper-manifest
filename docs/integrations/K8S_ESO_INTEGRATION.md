@@ -27,6 +27,8 @@ eso_stores:
   - name: keeper-prod
     ks_uid: acme-ksm-config-secret
     namespace: external-secrets-system
+    allowed_namespaces:
+      - external-secrets-system
 
 external_secrets:
   - name: acme-database
@@ -42,6 +44,10 @@ external_secrets:
 ```
 
 `ks_uid` names the Kubernetes **Secret** containing base64 KSM configuration the generated `ClusterSecretStore` references (`ksm_config` key by convention).
+
+Every `eso_store` must declare a non-empty `allowed_namespaces` allowlist (emitting `spec.conditions[].namespaces` on the generated `ClusterSecretStore`). Set `allow_cluster_wide: true` (and omit `allowed_namespaces`) only when cluster-wide access from every namespace is intentionally required.
+
+`KEEPER_MANIFEST_KUBECONFIG` is honored by live `K8sEsoProvider` `kubectl get`/`kubectl apply` calls: when set, it must point to an existing file (empty or missing paths fail closed) and overrides ambient `KUBECONFIG` via both `--kubeconfig` and `KUBECONFIG` in the subprocess environment. When unset, `kubectl` uses standard `KUBECONFIG` / default kubeconfig resolution.
 
 ## What's supported today
 

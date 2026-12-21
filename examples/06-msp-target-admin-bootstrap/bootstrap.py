@@ -26,22 +26,9 @@ from keepercommander.config_storage.loader import load_config_properties
 from keepercommander.error import CommandError
 from keepercommander.params import KeeperParams
 
-
-def _bind_capture_device(msp_params: Any) -> dict[str, str]:
-    config = getattr(msp_params, "config", {}) or {}
-    device_token = (
-        getattr(msp_params, "device_token", None) or config.get("device_token") or ""
-    ).strip()
-    private_key = (
-        getattr(msp_params, "device_private_key", None) or config.get("private_key") or ""
-    ).strip()
-    if not device_token:
-        raise RuntimeError("empty device_token: log in with an approved MSP Commander device first")
-    if not private_key:
-        raise RuntimeError(
-            "missing private_key: MSP Commander config must include the device private key"
-        )
-    return {"device_token": device_token, "private_key": private_key}
+# Do NOT clone the parent MSP admin's device_token or private_key into the child
+# Managed Company config. Let Commander register a fresh device keypair for the
+# target admin and approve that child device via enterprise device approval.
 
 
 def _promote_to_admin(msp_params: Any, new_email: str, target_node_id: str) -> None:
@@ -211,17 +198,18 @@ def _rotate_expired_password_if_needed(
     email: str,
     one_time_password: str,
     server: str,
-    bound_device: dict[str, str],
+    bound_device: dict[str, str] | None = None,
 ) -> str:
     """Complete first-login mandatory expired-password reset via LoginV3Flow."""
     permanent_password = _generate_permanent_password()
     user_params = KeeperParams(server=server)
     user_params.user = email
     user_params.password = one_time_password
-    user_params.device_token = bound_device["device_token"]
-    user_params.device_private_key = bound_device["private_key"]
-    user_params.config["device_token"] = bound_device["device_token"]
-    user_params.config["private_key"] = bound_device["private_key"]
+    if bound_device:
+        user_params.device_token = bound_device["device_token"]
+        user_params.device_private_key = bound_device["private_key"]
+        user_params.config["device_token"] = bound_device["device_token"]
+        user_params.config["private_key"] = bound_device["private_key"]
 
     class _BootstrapLoginUi(login_steps.LoginUi):  # type: ignore[misc]
         def __init__(self) -> None:
@@ -264,29 +252,24 @@ def main() -> int:
         if "@" not in args.new_email or not args.new_email.rsplit("@", 1)[1]:
             raise RuntimeError("missing reserved domain: --new-email must include an email domain")
         msp_params = _load_session(args.msp_config)
-        bound_device = _bind_capture_device(msp_params)
         mc_id, msp_node_id = _resolve_target_mc(msp_params, args.target_mc_uid)
         mc_params = api.login_and_get_mc_params_login_v3(msp_params, mc_id)
-        mc_params.device_token = bound_device["device_token"]
-        mc_params.device_private_key = bound_device["private_key"]
-        mc_params.config["device_token"] = bound_device["device_token"]
-        mc_params.config["private_key"] = bound_device["private_key"]
         record_uid, one_time_password = _create_user_and_password(mc_params, args.new_email)
         _promote_to_admin(mc_params, args.new_email, _target_root_node_id(mc_params))
         server = getattr(msp_params, "server", "") or "keepersecurity.com"
-        password = _rotate_expired_password_if_needed(
+        _rotate_expired_password_if_needed(
             mc_params,
             email=args.new_email,
             one_time_password=one_time_password,
             server=server,
-            bound_device=bound_device,
+            bound_device=None,
         )
+        # Never persist plaintext master password or clone parent MSP device keys.
+        # Authenticate once interactively or approve a freshly registered device for
+        # this target-admin account instead.
         payload = {
             "user": args.new_email,
-            "password": password,
             "server": server,
-            "device_token": bound_device["device_token"],
-            "private_key": bound_device["private_key"],
         }
         sidecar = {
             "created_by": "keeper-manifest example 05 target-admin bootstrap",
