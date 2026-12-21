@@ -402,15 +402,19 @@ def test_km24_cancelling_active_call_tool_reaps_child_and_frees_slot(
         pid_path = pid_dir / "slow.pid"
         for _ in range(30):
             if pid_path.exists():
-                slow_pid = int(pid_path.read_text().strip())
-                break
+                raw_pid = pid_path.read_text().strip()
+                if raw_pid.isdigit():
+                    slow_pid = int(raw_pid)
+                    break
             await asyncio.sleep(0.02)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         cancel_elapsed = time.monotonic() - started
         if slow_pid <= 0 and pid_path.exists():
-            slow_pid = int(pid_path.read_text().strip())
+            raw_pid = pid_path.read_text().strip()
+            if raw_pid.isdigit():
+                slow_pid = int(raw_pid)
         alive_right_after_cancel = _pid_alive(slow_pid) if slow_pid > 0 else True
         followup = await server.call_tool("keeper-manifest.validate_manifest", {"manifest_path": str(fast_mf)})
         return cancel_elapsed, alive_right_after_cancel, followup
