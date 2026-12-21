@@ -144,9 +144,16 @@ jobs:
           ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
           path: source
 
+      - name: Check out SBOM actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/actions
+          path: ci-actions
+
       - name: Generate SBOM
-        # Resolved from Keeper-Security/github-workflows main.
-        uses: Keeper-Security/github-workflows/generate-sbom@cbee5b7721e467bfa328b0ec585d37b8b983da66
+        uses: ./ci-actions/.github/actions/generate-sbom
         with:
           component: keeper-manifest
           path: source
@@ -163,7 +170,7 @@ jobs:
             exit 1
           }
 
-  # Privileged: holds the Manifest key. Never checks out the repository. Reads the SBOM file as data only.
+  # Privileged: holds the Manifest key. Checks out only .github/actions (sparse, at the workflow's own SHA) for the vendored action; never the source tree.
   publish:
     name: publish SBOM
     needs: [ version, generate-keeper-manifest ]
@@ -180,10 +187,18 @@ jobs:
           name: sbom-${{ github.event.repository.name }}-keeper-manifest
           path: sbom-in/keeper-manifest
 
+      - name: Check out SBOM actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/actions
+          path: ci-actions
+
       - name: Publish SBOM
         id: keeper-manifest
-        # Bounded read retries; Keeper-Security/github-workflows PR #60.
-        uses: Keeper-Security/github-workflows/publish-sbom@44675718064616e6e77d23d275bcbbc7c767031d
+        # Bounded read retries (vendored from the former github-workflows publish-sbom).
+        uses: ./ci-actions/.github/actions/publish-sbom
         with:
           manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
           bom-dir: sbom-in/keeper-manifest
@@ -206,16 +221,23 @@ jobs:
       products: ${{ steps.plan.outputs.products }}
       count: ${{ steps.plan.outputs.count }}
     steps:
+      - name: Check out SBOM actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/actions
+          path: ci-actions
+
       - name: Build deploy plan
         id: plan
-        # Resolved from Keeper-Security/github-workflows main.
-        uses: Keeper-Security/github-workflows/resolve-products@cbee5b7721e467bfa328b0ec585d37b8b983da66
+        uses: ./ci-actions/.github/actions/resolve-products
         with:
           manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
           products: ${{ needs.version.outputs.track == 'prod' && 'KeeperManifest/PROD' || 'KeeperManifest/NEXT' }}
 
   # ------------------------------------------------ attach the verified SBOM to each product
-  # One matrix job per product. No checkout; attaches the assets through the Manifest API.
+  # One matrix job per product. Sparse checkout of .github/actions only; attaches the assets through the Manifest API.
   link:
     needs: [ publish, resolve-products ]
     runs-on: ubuntu-latest
@@ -226,9 +248,16 @@ jobs:
       matrix:
         product: ${{ fromJSON(needs.resolve-products.outputs.products) }}
     steps:
+      - name: Check out SBOM actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: .github/actions
+          path: ci-actions
+
       - name: Attach SBOM assets to product
-        # Resolved main includes the former fix/link-sbom-verify-name fix.
-        uses: Keeper-Security/github-workflows/link-sbom@cbee5b7721e467bfa328b0ec585d37b8b983da66
+        uses: ./ci-actions/.github/actions/link-sbom
         with:
           manifest-api-key: ${{ secrets.MANIFEST_TOKEN }}
           product-id: ${{ matrix.product.id }}
