@@ -17,6 +17,7 @@ import importlib.util
 import json
 import logging
 import os
+import shlex
 import sys
 import time
 from dataclasses import dataclass
@@ -485,7 +486,7 @@ def _upsert_admin_record(
     existing_uid = _find_admin_record_uid(params, smoke_profile.sdk_test_login_record_title)
     if existing_uid:
         try:
-            cli.do_command(params, f"rm --force {existing_uid}")
+            cli.do_command(params, f"rm --force -- {shlex.quote(existing_uid)}")
             log.info("removed existing admin record %s (rewrite)", existing_uid)
         except Exception as exc:
             log.warning("could not remove existing admin record: %s", exc)
@@ -731,7 +732,7 @@ def ensure_sdktest_identity(
     log.info("=== admin clears target 2FA ===")
     cli.do_command(
         admin_params,
-        f"enterprise-user --disable-2fa --force {smoke_profile.target_email}",
+        f"enterprise-user --disable-2fa --force -- {shlex.quote(smoke_profile.target_email)}",
     )
     log.info("admin cleared 2FA on %s", smoke_profile.target_email)
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,7 +78,7 @@ def ensure_sandbox(
         log.info("Creating shared folder %s", sandbox_config.sf_title)
         _do(
             admin_params,
-            f'mkdir -sf --manage-users --manage-records --can-edit --can-share "{sandbox_config.sf_title}"',
+            f"mkdir -sf --manage-users --manage-records --can-edit --can-share -- {shlex.quote(sandbox_config.sf_title)}",
         )
         sf_uid = _find_shared_folder_uid(admin_params, sandbox_config.sf_title)
         if not sf_uid:
@@ -93,7 +94,10 @@ def ensure_sandbox(
     existing_app = _find_ksm_app(admin_params, sandbox_config.ksm_app_name)
     if existing_app is None:
         log.info("Creating KSM application %s", sandbox_config.ksm_app_name)
-        _do(admin_params, f'secrets-manager app create "{sandbox_config.ksm_app_name}"')
+        _do(
+            admin_params,
+            f"secrets-manager app create -- {shlex.quote(sandbox_config.ksm_app_name)}",
+        )
         existing_app = _find_ksm_app(admin_params, sandbox_config.ksm_app_name)
         if existing_app is None:
             raise RuntimeError(
@@ -161,7 +165,7 @@ def teardown_sandbox(
             log.info("Removing sandbox shared-folder binding from %s", sandbox_config.ksm_app_name)
             _do(
                 admin_params,
-                f'secrets-manager share remove --app "{sandbox_config.ksm_app_name}" --secret {sf_uid}',
+                f"secrets-manager share remove --app={shlex.quote(sandbox_config.ksm_app_name)} --secret={shlex.quote(sf_uid)}",
             )
         except Exception as exc:
             if not _looks_like_missing_share(str(exc)):
@@ -170,7 +174,7 @@ def teardown_sandbox(
 
     if not keep_sf and sf_uid:
         log.info("Removing sandbox shared folder %s", sandbox_config.sf_title)
-        _do(admin_params, f'rmdir "{sandbox_config.sf_title}"')
+        _do(admin_params, f"rmdir -- {shlex.quote(sandbox_config.sf_title)}")
 
 
 def _sync_down(admin_params) -> None:
@@ -272,7 +276,7 @@ def _ensure_shared_to_user(admin_params, *, testuser_email: str, sandbox: Sandbo
 
     # Commander 18.x share-folder: folder ACL via -e; record ACL via -r (required with -d/-s).
     # -f skips confirmation prompts on the grant.
-    command = f'share-folder "{sandbox.sf_title}" -a grant -e {testuser_email} -p on -o on -r @existing -d on -s on -f'
+    command = f"share-folder -a grant -e {shlex.quote(testuser_email)} -p on -o on -r @existing -d on -s on -f -- {shlex.quote(sandbox.sf_title)}"
     try:
         output = _do(admin_params, command)
         if "already" in output.lower():
@@ -293,7 +297,7 @@ def _share_folder_info(admin_params, *, sandbox: SandboxConfig) -> str:
     sf_uid = _find_shared_folder_uid(admin_params, sandbox.sf_title)
     if not sf_uid:
         return ""
-    return _do(admin_params, f"get {sf_uid}")
+    return _do(admin_params, f"get -- {shlex.quote(sf_uid)}")
 
 
 def _share_info_mentions_user(info: str, email: str) -> bool:
@@ -314,9 +318,7 @@ def _find_ksm_app(admin_params, name: str) -> dict[str, str] | None:
 
 
 def _ensure_app_share(admin_params, *, sf_uid: str, sandbox: SandboxConfig) -> None:
-    command = (
-        f'secrets-manager share add --app "{sandbox.ksm_app_name}" --secret {sf_uid} --editable'
-    )
+    command = f"secrets-manager share add --app={shlex.quote(sandbox.ksm_app_name)} --secret={shlex.quote(sf_uid)} --editable"
     try:
         output = _do(admin_params, command)
         if "already" in output.lower():
@@ -328,15 +330,15 @@ def _ensure_app_share(admin_params, *, sf_uid: str, sandbox: SandboxConfig) -> N
 
 
 def _list_folder_entries(admin_params, folder_ref: str) -> list[dict[str, Any]]:
-    command = f"ls --format json -- {folder_ref}"
+    command = f"ls --format json -- {shlex.quote(folder_ref)}"
     payload = _do(admin_params, command)
     data = _loads_json(payload, command=command)
     return [entry for entry in _as_list(data) if isinstance(entry, dict)]
 
 
 def _record_marker(admin_params, record_uid: str) -> dict[str, Any] | None:
-    payload = _do(admin_params, f"get --format json -- {record_uid}")
-    data = _loads_json(payload, command=f"get --format json -- {record_uid}")
+    payload = _do(admin_params, f"get --format json -- {shlex.quote(record_uid)}")
+    data = _loads_json(payload, command=f"get --format json -- {shlex.quote(record_uid)}")
     if not isinstance(data, dict):
         return None
     raw = _extract_marker_field(data)

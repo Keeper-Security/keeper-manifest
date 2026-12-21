@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import logging
 import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import _state
 import identity
+
+from keeper_manifest.core.redact import redact_command_output
 
 log = logging.getLogger("sdk_smoke.smoke")
 
@@ -47,10 +50,16 @@ class TenantConstraintError(Exception):
     pass
 
 
-def _tail_text(text: str | None, *, max_lines: int = _state.SDK_OUTPUT_TAIL_LINES) -> str:
+def _tail_text(
+    text: str | None,
+    *,
+    max_lines: int = _state.SDK_OUTPUT_TAIL_LINES,
+    argv: Sequence[str] | str | None = None,
+) -> str:
     if not text:
         return "<empty>"
-    lines = text.splitlines()
+    redacted = redact_command_output(argv, text)
+    lines = redacted.splitlines()
     omitted = max(0, len(lines) - max_lines)
     tail = "\n".join(lines[-max_lines:])
     if omitted:
@@ -79,7 +88,7 @@ def _format_sdk_failure(
 
 
 def _quote_cmd(command: list[str]) -> str:
-    return " ".join(shlex.quote(part) for part in command)
+    return redact_command_output(command, " ".join(shlex.quote(part) for part in command))
 
 
 class SdkCommandError(Exception):
@@ -95,8 +104,8 @@ class SdkCommandError(Exception):
         self.args_list = list(args)
         self.command = list(command)
         self.returncode = returncode
-        self.stdout_tail = _tail_text(stdout)
-        self.stderr_tail = _tail_text(stderr)
+        self.stdout_tail = _tail_text(stdout, argv=self.command)
+        self.stderr_tail = _tail_text(stderr, argv=self.command)
         super().__init__(
             _format_sdk_failure(
                 "sdk command failed",

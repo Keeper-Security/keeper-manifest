@@ -15,14 +15,14 @@ ROCKY_PORT="${ROCKY_PORT:-22}"
 SSH_KEY="${SSH_KEY:-$HOME/.ssh/REPLACE_WITH_ROCKY_KEY}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-SSH="ssh -i $SSH_KEY -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -p $ROCKY_PORT ${ROCKY_USER}@${ROCKY_HOST}"
-SCP="scp -i $SSH_KEY -o StrictHostKeyChecking=accept-new -P $ROCKY_PORT"
+SSH=(ssh -i "$SSH_KEY" -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -p "$ROCKY_PORT" "${ROCKY_USER}@${ROCKY_HOST}")
+SCP=(scp -i "$SSH_KEY" -o StrictHostKeyChecking=yes -P "$ROCKY_PORT")
 
 echo "Deploying Keeper gateway self-heal to ${ROCKY_USER}@${ROCKY_HOST}:${ROCKY_PORT}"
 echo ""
 
 # Test connectivity
-if ! $SSH "echo ok" >/dev/null 2>&1; then
+if ! "${SSH[@]}" "echo ok" >/dev/null 2>&1; then
   echo "ERROR: Cannot reach Rocky. Ensure PAM tunnel is active."
   echo ""
   echo "  keeper pam tunnel start <tunnel-uid>"
@@ -33,14 +33,14 @@ fi
 echo "✓ SSH reachable"
 
 # Upload selfheal script
-$SCP "$DIR/keeper-gw-selfheal.sh" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.sh"
-$SCP "$DIR/keeper-gw-selfheal.service" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.service"
-$SCP "$DIR/keeper-gw-selfheal.timer" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.timer"
+"${SCP[@]}" "$DIR/keeper-gw-selfheal.sh" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.sh"
+"${SCP[@]}" "$DIR/keeper-gw-selfheal.service" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.service"
+"${SCP[@]}" "$DIR/keeper-gw-selfheal.timer" "${ROCKY_USER}@${ROCKY_HOST}:/tmp/keeper-gw-selfheal.timer"
 
 echo "✓ Files uploaded"
 
 # Install
-$SSH "
+"${SSH[@]}" "
   sudo cp /tmp/keeper-gw-selfheal.sh /usr/local/bin/keeper-gw-selfheal.sh
   sudo chmod +x /usr/local/bin/keeper-gw-selfheal.sh
   sudo cp /tmp/keeper-gw-selfheal.service /etc/systemd/system/keeper-gw-selfheal.service
