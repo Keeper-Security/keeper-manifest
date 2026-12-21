@@ -2854,6 +2854,11 @@ def _r3_cli_sharing_vault(monkeypatch):
                 "user_permissions": [],
             }
             self.params.subfolder_record_cache.setdefault(folder_uid, set()).add(uid)
+            from keepercommander.params import RecordOwner
+
+            owners = getattr(self.params, "record_owner_cache", None)
+            if isinstance(owners, dict):
+                owners[uid] = RecordOwner(True, b"self")
             return uid
 
         def ensure_shared_folder(

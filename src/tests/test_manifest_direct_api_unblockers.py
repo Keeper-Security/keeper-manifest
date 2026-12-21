@@ -1296,3 +1296,97 @@ def test_gateway_ha_same_process_apply_invalidates_sdk_and_provider_caches(
         assert [c.kind for c in changes_after] == [ChangeKind.NOOP]
     finally:
         gateway_helper.invalidate_gateway_cache()
+
+
+def test_ai_token_delete_enforces_allow_delete_and_calls_remove_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.providers.ai_token_provider import AiTokenProvider
+
+    removed: list[dict[str, Any]] = []
+
+    class FakeKSMWithRemove:
+        @staticmethod
+        def add_client(*_a: Any, **_kw: Any) -> None:
+            raise AssertionError("add_client must not be called on DELETE")
+
+        @staticmethod
+        def remove_client(
+            params: Any,
+            app_name_or_uid: Any,
+            client_names_and_hashes: Any,
+            force: bool = False,
+        ) -> None:
+            removed.append(
+                {
+                    "params": params,
+                    "app_name_or_uid": app_name_or_uid,
+                    "client_names_and_hashes": client_names_and_hashes,
+                    "force": force,
+                }
+            )
+
+    fake_ksm = ModuleType("keepercommander.commands.ksm")
+    fake_ksm.KSMCommand = FakeKSMWithRemove  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keepercommander.commands.ksm", fake_ksm)
+
+    provider = AiTokenProvider(
+        manifest_source={"tokens": [{"uid_ref": "t.1", "name": "Tok", "ksm_app_uid": "app-1"}]}
+    )
+    monkeypatch.setattr(
+        provider, "_get_keeper_params", lambda: SimpleNamespace(record_cache={"app-1": {}})
+    )
+    delete_change = _change(
+        kind=ChangeKind.DELETE,
+        uid_ref="t.1",
+        resource_type="ai_capability_token",
+        before={"name": "Tok", "ksm_app_uid": "app-1"},
+    )
+    plan_denied = _plan([delete_change])
+    with pytest.raises(CapabilityError, match="allow_delete"):
+        provider.apply_ai_token_plan(plan_denied, dry_run=False)
+    assert removed == []
+
+    plan_allowed = _plan([delete_change])
+    plan_allowed.allow_delete = True
+    outcomes = provider.apply_ai_token_plan(plan_allowed, dry_run=False)
+    assert outcomes[0].action == "delete"
+    assert outcomes[0].details["native"] == "KSMCommand.remove_client"
+    assert removed == [
+        {
+            "params": removed[0]["params"],
+            "app_name_or_uid": "app-1",
+            "client_names_and_hashes": ["Tok"],
+            "force": True,
+        }
+    ]
+
+    # Fails closed when remove_client is unavailable
+    class FakeKSMNoRemove:
+        @staticmethod
+        def add_client(*_a: Any, **_kw: Any) -> None:
+            pass
+
+    fake_ksm.KSMCommand = FakeKSMNoRemove  # type: ignore[attr-defined]
+    with pytest.raises(CapabilityError, match="remove_client"):
+        provider.apply_ai_token_plan(plan_allowed, dry_run=False)
+
+
+def test_agent_identity_live_apply_requires_app_uid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    provider = CommanderCliProvider()
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: SimpleNamespace(record_cache={}))
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
+    plan = _plan(
+        [
+            _change(
+                kind=ChangeKind.CREATE,
+                uid_ref="nhi.missing-app",
+                resource_type="nhi_agent",
+                after={"name": "BotWithoutApp"},
+            )
+        ]
+    )
+    with pytest.raises(CapabilityError, match="credential_ref|ksm_app_uid"):
+        provider.apply_nhi_plan(plan, dry_run=False)

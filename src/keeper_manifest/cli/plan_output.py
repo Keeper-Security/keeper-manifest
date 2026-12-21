@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -155,11 +156,23 @@ def _markdown_change_details(change: Change) -> str:
     if change.kind is ChangeKind.CONFLICT:
         return "Conflict"
     if change.kind is ChangeKind.UPDATE:
+        redacted_before = redact(change.before)
+        redacted_after = redact(change.after)
         for key in sorted(set(change.before) | set(change.after)):
             before = change.before.get(key)
             after = change.after.get(key)
             if before != after:
-                return f"{key}: {redact(before)} -> {redact(after)}"
+                r_before = (
+                    redacted_before.get(key)
+                    if isinstance(redacted_before, Mapping)
+                    else redact(before)
+                )
+                r_after = (
+                    redacted_after.get(key)
+                    if isinstance(redacted_after, Mapping)
+                    else redact(after)
+                )
+                return f"{key}: {r_before} -> {r_after}"
         return "Fields changed"
     return "No change"
 

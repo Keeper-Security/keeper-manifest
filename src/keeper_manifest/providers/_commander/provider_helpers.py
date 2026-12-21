@@ -384,12 +384,21 @@ def _is_retryable_keeper_session_error(exc: BaseException) -> bool:
         if cur is None:
             break
         result_code = getattr(cur, "result_code", None)
-        if isinstance(result_code, str) and result_code == _SESSION_EXPIRED_CODE:
+        if isinstance(result_code, str) and result_code in {
+            _SESSION_EXPIRED_CODE,
+            "bad_session_token",
+            "session_token",
+        }:
             return True
         parts.append(f"{type(cur).__name__}: {cur}")
         cur = cur.__cause__ or getattr(cur, "original_error", None)
     text = "\n".join(parts).casefold()
-    return _SESSION_EXPIRED_CODE in text or ("session token" in text and "expired" in text)
+    return (
+        _SESSION_EXPIRED_CODE in text
+        or "bad_session_token" in text
+        or "not logged in" in text
+        or ("session token" in text and "expired" in text)
+    )
 
 
 def _is_retryable_keeper_session_text(stdout: str | None, stderr: str | None) -> bool:
@@ -1024,17 +1033,40 @@ def _pilot_project_batch(
                     from keeper_manifest.providers._commander_handlers import pam_core as _pc_mod
 
                     _pc_mod.keeper_api_module().sync_down(owner._get_keeper_params())
-                    owner._batch_observed_rows = owner._discover()
+                    _get_attr = getattr(owner, "_get_provider_attr", None)
+                    _set_fuid = getattr(owner, "_set_folder_uid", None)
+                    if callable(_get_attr) and callable(_set_fuid):
+                        _prev_fuid = _get_attr("_folder_uid")
+                        try:
+                            owner._batch_observed_rows = owner._discover()
+                        finally:
+                            _set_fuid(_prev_fuid)
+                    else:
+                        owner._batch_observed_rows = owner._discover()
                     prefetched = True
                 except Exception:
                     owner._batch_observed_rows = None
             try:
-                for child, change, operation, result in returned:
+                # Verify same-batch pam_configuration producers first so their
+                # verified UIDs are registered in session.registry before
+                # downstream consumer rows check _relation_target(..., preflight=False).
+                ordered_returned = sorted(
+                    returned,
+                    key=lambda item: 0 if item[1].resource_type == "pam_configuration" else 1,
+                )
+                for child, change, operation, result in ordered_returned:
                     if not result.keeper_uid:
                         raise CapabilityError(
                             reason="project create has no returned stable UID; manual reconciliation required"
                         )
+                    session._assert_identity()
+                    if child.context.key() == session.context.key():
+                        child.runtime_context = session.runtime_context
+                    child._assert_identity()
                     evidence = owner._observe_project_row(change, result, session=child)
+                    if child.context.key() == session.context.key():
+                        session._assert_identity()
+                        child.runtime_context = session.runtime_context
                     if not evidence.ownership_matches or not evidence.desired_state_matches:
                         raise CapabilityError(
                             reason="project row requires fresh complete owned desired-state verification"

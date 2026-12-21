@@ -382,10 +382,18 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
     ),
     (
         re.compile(
-            r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE|ENCRYPTED) KEY-----.*",
+            r"-----BEGIN (?:[A-Z0-9 ]*(?:PRIVATE|ENCRYPTED) KEY|PGP PRIVATE KEY BLOCK)-----.*",
             re.IGNORECASE | re.DOTALL,
         ),
         REDACTED,
+    ),
+    (
+        re.compile(r"https://hooks\.slack\.com/services/[^\s\"'<>]+", re.IGNORECASE),
+        f"https://hooks.slack.com/services/{_INLINE_REDACTED}",
+    ),
+    (
+        re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@?#]*:)([^/\s@?#]+)(@)"),
+        lambda match: f"{match.group(1)}{_INLINE_REDACTED}{match.group(3)}",
     ),
     (
         re.compile(r"(?i)\b(otpauth://[^\s;]*?[?&]secret=)([A-Z2-7]+)(?=(&|[\s;]|$))"),
@@ -405,6 +413,48 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
             r"KSM_CONFIG|KEEPER_MANIFEST_KSM_CONFIG(?:_(?:BASE64|JSON))?)=)([^\s;]+)"
         ),
         _redact_env_assignment,
+    ),
+    (
+        re.compile(
+            # A leading `\b` alone would anchor on the secret keyword itself and
+            # therefore miss every prefixed / camelCase form (`DB_PASSWORD=`,
+            # `adminPassword=`, `GH_TOKEN=`). Absorb any identifier prefix into
+            # group 1 so it is echoed back verbatim while the value is redacted.
+            r"(?i)\b([A-Za-z0-9_.\[\]-]*(?:account[_-]?number|activation[_-]?code|"
+            r"admin[_-]?private[_-]?key|app(?:lication)?[_-]?key|"
+            r"access[_-]?key(?:[_-]?id)?|access[_-]?token|api[_-]?key|"
+            r"api[_-]?token|auth[_-]?key|auth[_-]?token|"
+            r"aws[_-]?access[_-]?key(?:[_-]?id)?|"
+            r"aws[_-]?secret(?:[_-]?access)?[_-]?key|bearer|backup[_-]?code|"
+            r"card[_-]?number|client[_-]?id|client[_-]?key|client[_-]?secret|"
+            r"clone[_-]?code|config[_-]?(?:base64|json)|credential|device[_-]?token|"
+            r"keeper[_-]?credential|ksm[_-]?config(?:[_-]?(?:base64|json))?|"
+            r"mfa[_-]?(?:code|seed)|"
+            r"cvc|cvv|encryption[_-]?key|"
+            r"gcp[_-]?service[_-]?account[_-]?key|license[_-]?key|"
+            r"oci[_-]?admin[_-]?private[_-]?key|one[_-]?time[_-]?code|"
+            r"onetimecode|otp(?:[_-]?(?:code|seed|secret))?|passphrase|"
+            r"pass[_-]?phrase|password|pem[_-]?key|pin(?:[_-]?code)?|"
+            r"private(?:[_-]?pem)?[_-]?key|product[_-]?key|"
+            r"recovery[_-]?(?:code|key|phrase)|refresh[_-]?token|"
+            r"routing[_-]?number|secret[_-]key|serial[_-]?number|"
+            r"service[_-]?account[_-]?key|session[_-]?token|signing[_-]?key|"
+            r"ssh[_-]?key|totp(?:[_-]?(?:code|seed|secret))?|"
+            r"(?:slack[_-]?)?webhook(?:[_-]?url)?)"
+            r"[\"']?\s*(?:=>|[:=])\s*)([\"'])([^\r\n\"']+)(\2)"
+        ),
+        lambda match: (
+            match.group(0)
+            if (
+                (
+                    _extract_assignment_key(match.group(1))
+                    and not _is_secret(_extract_assignment_key(match.group(1)))
+                )
+                or _INLINE_REDACTED in match.group(3)
+                or match.group(3).lower() in _NON_SECRET_LITERALS
+            )
+            else f"{match.group(1)}{match.group(2)}{_INLINE_REDACTED}{match.group(4)}"
+        ),
     ),
     (
         re.compile(
@@ -453,7 +503,21 @@ _PATTERNS: tuple[tuple[re.Pattern[str], _Replacement], ...] = (
         REDACTED,
     ),
     (
-        re.compile(r"(?i)\b((?:Authorization:\s*)?(?:Bearer|Token)\s+)([A-Za-z0-9._~+/=-]{3,})"),
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+        REDACTED,
+    ),
+    (
+        re.compile(r"\bxox[bpas]-[A-Za-z0-9-]{10,}\b"),
+        REDACTED,
+    ),
+    (
+        re.compile(r"\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}\b"),
+        REDACTED,
+    ),
+    (
+        re.compile(
+            r"(?i)\b((?:Authorization:\s*)?(?:Bearer|Token|Basic)\s+)([A-Za-z0-9._~+/=-]{3,})"
+        ),
         _redact_auth,
     ),
     (
@@ -521,7 +585,7 @@ def is_secret_field_type(field_type: str) -> bool:
     )
 
 
-def _is_secret_typed_field(value: dict[Any, Any]) -> bool:
+def _is_secret_typed_field(value: Mapping[Any, Any]) -> bool:
     field_type = _field_type_key(value.get("type"))
     if is_secret_field_type(field_type):
         return True
@@ -811,15 +875,16 @@ def scrub_diagnostic_context(
     def _walk(node: Any) -> Any:
         if isinstance(node, Mapping):
             as_dict = dict(node)
-            if _is_secret_typed_field(as_dict) and "value" in as_dict:
-                return {
-                    k: (_redact_field_value(v) if k == "value" else _walk(v))
-                    for k, v in as_dict.items()
-                }
-            return {
-                k: (_redact_secret_value(v) if isinstance(k, str) and _is_secret(k) else _walk(v))
-                for k, v in as_dict.items()
-            }
+            is_secret_typed = _is_secret_typed_field(as_dict) and "value" in as_dict
+            result: dict[Any, Any] = {}
+            for k, v in as_dict.items():
+                if is_secret_typed and k == "value":
+                    result[k] = _redact_field_value(v)
+                elif isinstance(k, str) and _is_secret(k):
+                    result[k] = _redact_secret_value(v)
+                else:
+                    result[k] = _walk(v)
+            return result
         if isinstance(node, list):
             return [_walk(item) for item in node]
         if isinstance(node, tuple):
@@ -848,14 +913,17 @@ def _redact_secret_value(value: Any) -> Any:
 
 def redact(value: Any) -> Any:
     """Deep-copy with any secret-flavored field replaced by the sentinel."""
-    if isinstance(value, dict):
-        if _is_secret_typed_field(value) and "value" in value:
-            return {
-                k: (_redact_field_value(v) if k == "value" else redact(v)) for k, v in value.items()
-            }
-        return {
-            k: (_redact_secret_value(v) if _is_secret(k) else redact(v)) for k, v in value.items()
-        }
+    if isinstance(value, Mapping):
+        is_secret_typed = _is_secret_typed_field(value) and "value" in value
+        result: dict[Any, Any] = {}
+        for k, v in value.items():
+            if is_secret_typed and k == "value":
+                result[k] = _redact_field_value(v)
+            elif isinstance(k, str) and _is_secret(k):
+                result[k] = _redact_secret_value(v)
+            else:
+                result[k] = redact(v)
+        return result
     if isinstance(value, list):
         return [redact(item) for item in value]
     if isinstance(value, tuple):

@@ -20,6 +20,7 @@ from keeper_manifest.core.outcome_helpers import (
     outcome,
 )
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import redact
 from keeper_manifest.providers._commander.provider_helpers import (
     _pilot_observation,
     _pilot_row,
@@ -319,10 +320,21 @@ class _PamCoreGatewayMixin:
 
     def _configuration_controller(self, params: Any, config_uid: str) -> str:
         """Read the exact synced config facade, or its native controller endpoint."""
-        getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)().sync_down(params)
+        api = getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)()
+        refresh = getattr(self, "_with_keeper_session_refresh", None)
+        attempt = 0
+
+        def _sync_active_params() -> Any:
+            nonlocal attempt
+            attempt += 1
+            active = params if attempt == 1 else self._get_keeper_params()
+            api.sync_down(active)
+            return active
+
+        active_params = refresh(_sync_active_params) if callable(refresh) else _sync_active_params()
         try:
             vault = commander_module("keepercommander.vault")
-            record = vault.KeeperRecord.load(params, config_uid)
+            record = vault.KeeperRecord.load(active_params, config_uid)
             if isinstance(record, vault.TypedRecord) and record.record_uid == config_uid:
                 facade_module = commander_module("keepercommander.commands.pam.config_facades")
                 facade = facade_module.PamConfigurationRecordFacade()
@@ -336,7 +348,7 @@ class _PamCoreGatewayMixin:
             helper = commander_module("keepercommander.commands.pam.config_helper")
             utils = commander_module("keepercommander.utils")
             response = helper.configuration_controller_get(
-                params, utils.base64_url_decode(config_uid)
+                active_params, utils.base64_url_decode(config_uid)
             )
             return self._relation_uid(response.controllerUid)
         except Exception as exc:
@@ -549,7 +561,16 @@ class _PamCoreGatewayMixin:
             getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)().sync_down(
                 self._get_keeper_params()
             )
-            rows = self._discover()
+            _get_attr = getattr(self, "_get_provider_attr", None)
+            _set_fuid = getattr(self, "_set_folder_uid", None)
+            if callable(_get_attr) and callable(_set_fuid):
+                _prev_fuid = _get_attr("_folder_uid")
+                try:
+                    rows = self._discover()
+                finally:
+                    _set_fuid(_prev_fuid)
+            else:
+                rows = self._discover()
         matches = [r for r in rows if r.keeper_uid == result.keeper_uid]
         row = matches[0] if len(matches) == 1 else None
         owned = bool(
@@ -878,6 +899,27 @@ class _PamCoreGatewayMixin:
             next_action="check network connectivity and retry",
         )
 
+    def _pam_config_rows_cache_key(self) -> str:
+        current_mc_id: Any = None
+        try:
+            import keepercommander.commands.msp as _msp_mod  # noqa: PLC0415
+
+            current_mc_id = getattr(_msp_mod, "current_mc_id", None)
+        except ImportError:
+            current_mc_id = None
+        source = self._get_manifest_source()
+        target_mc = source.get("target_mc") if isinstance(source, Mapping) else None
+        provider_ctx = ""
+        ctx_fn = self._get_provider_attr("_context_identity_for_params")
+        if callable(ctx_fn):
+            try:
+                provider_ctx = str(ctx_fn() or "")
+            except Exception:  # noqa: BLE001
+                provider_ctx = ""
+        mc_part = str(current_mc_id) if current_mc_id is not None else ""
+        target_part = str(target_mc) if target_mc is not None else ""
+        return f"mc={mc_part}|target={target_part}|ctx={provider_ctx}"
+
     def pam_config_rows(self) -> list[dict[str, str]]:
         """Return PAM configuration rows using Commander's JSON output.
 
@@ -887,11 +929,12 @@ class _PamCoreGatewayMixin:
         shared_folder: {name, uid}, gateway_uid, resource_record_uids,
         ...}, ...]}``.
 
-        Results are cached per session to avoid repeated network calls.
+        Results are cached per active MC context to avoid repeated network calls.
         """
+        cache_key = self._pam_config_rows_cache_key()
         cached = self._get_provider_attr("_pam_config_rows_cache")
-        if cached is not None:
-            return cached  # type: ignore[no-any-return]
+        if isinstance(cached, dict) and cache_key in cached:
+            return cached[cache_key]
 
         raw = self._run_cmd(["pam", "config", "list", "--format", "json"])
         data = _load_json(raw, command="pam config list --format json")
@@ -915,7 +958,9 @@ class _PamCoreGatewayMixin:
                     "shared_folder_uid": str(sf.get("uid") or "") if isinstance(sf, dict) else "",
                 }
             )
-        self._set_provider_attr("_pam_config_rows_cache", rows)
+        cache_map = dict(cached) if isinstance(cached, dict) else {}
+        cache_map[cache_key] = rows
+        self._set_provider_attr("_pam_config_rows_cache", cache_map)
         return rows
 
     # ── PROJECT EXPORT / SCAFFOLD READBACK ──────────────────────────────────────
@@ -1004,12 +1049,31 @@ class _PamCoreGatewayMixin:
     def validate_pam_discovery_folders(self, folder_uids: list[str]) -> tuple[Any, frozenset[str]]:
         """Read-only native preflight of every selected folder and descendant."""
         try:
-            params = self._get_keeper_params()
             api = getattr(_runtime_pam_core(), "keeper_api_module", keeper_api_module)()
-            api.sync_down(params)
+            refresh = getattr(self, "_with_keeper_session_refresh", None)
+            invalidate = getattr(self, "_invalidate_keeper_params", None)
+
+            def _sync_fresh_params() -> Any:
+                fresh = self._get_keeper_params()
+                api.sync_down(fresh)
+                return fresh
+
+            def _run_sync() -> Any:
+                return refresh(_sync_fresh_params) if callable(refresh) else _sync_fresh_params()
+
+            try:
+                params = _run_sync()
+            except CapabilityError:
+                raise
+            except Exception:
+                if not callable(invalidate):
+                    raise
+                invalidate()
+                params = _run_sync()
         except Exception as exc:
             raise CapabilityError(
-                reason="PAM discovery native folder authority unavailable"
+                reason="PAM discovery native folder authority unavailable",
+                context={"cause": redact(f"{type(exc).__name__}: {exc}")[:200]},
             ) from exc
         folders = getattr(params, "folder_cache", None)
         if not isinstance(folders, Mapping):
@@ -1055,7 +1119,9 @@ class _PamCoreGatewayMixin:
             else {}
         )
         for uid in seen:
-            _assert_pam_discovery_folder(params, uid, owner_uids=owner_uids)
+            _assert_pam_discovery_folder(
+                params, uid, owner_uids=owner_uids, allow_shared_members=True
+            )
         for uid in dict.fromkeys(folder_uids):
             kind = folders[uid].type
             LOGGER.info(

@@ -455,14 +455,39 @@ def _ksm_sidecar_title(manifest_name: str | None) -> str:
     return f"km_sidecar_index::ksm::{name}"
 
 
-def _ksm_load_sidecar_markers(params: Any, manifest_name: str | None) -> dict[str, dict[str, Any]]:
+def _ksm_sidecar_is_shared(params: Any, uid: str, rec: Mapping[str, Any]) -> bool:
+    if rec.get("shared") is True:
+        return True
+    shared_folders = getattr(params, "shared_folder_cache", None)
+    if isinstance(shared_folders, Mapping):
+        for sf in shared_folders.values():
+            if not isinstance(sf, Mapping):
+                continue
+            for entry in sf.get("records") or ():
+                r_uid = (
+                    entry.get("record_uid") or entry.get("uid")
+                    if isinstance(entry, Mapping)
+                    else entry
+                )
+                if str(r_uid or "") == uid:
+                    return True
+    return False
+
+
+def _ksm_select_owned_sidecar(
+    params: Any, manifest_name: str | None
+) -> tuple[str, Mapping[str, Any]] | None:
+    """Select the single owned, unshared KSM sidecar matching ``manifest_name``."""
     import json
+
+    from keeper_manifest.core.errors import CapabilityError
 
     record_cache = getattr(params, "record_cache", None)
     if not isinstance(record_cache, Mapping):
-        return {}
+        return None
     title = _ksm_sidecar_title(manifest_name)
-    for rec in record_cache.values():
+    matches: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
+    for uid, rec in record_cache.items():
         if not isinstance(rec, Mapping):
             continue
         raw = rec.get("data_unencrypted")
@@ -470,20 +495,39 @@ def _ksm_load_sidecar_markers(params: Any, manifest_name: str | None) -> dict[st
             continue
         try:
             data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
-        except Exception:  # noqa: BLE001
+        except (ValueError, TypeError):
             continue
-        if not isinstance(data, Mapping) or data.get("title") != title:
-            continue
-        notes = data.get("notes")
-        if isinstance(notes, str) and notes.strip():
-            try:
-                parsed = json.loads(notes)
-            except Exception:  # noqa: BLE001
-                continue
-            if isinstance(parsed, Mapping) and isinstance(parsed.get("apps"), Mapping):
-                return {
-                    str(k): dict(v) for k, v in parsed["apps"].items() if isinstance(v, Mapping)
-                }
+        if isinstance(data, Mapping) and data.get("title") == title:
+            matches.append((str(uid), rec, data))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise CapabilityError(reason="KSM sidecar title is ambiguous; inspect vault and re-plan")
+    uid, rec, data = matches[0]
+    if _ksm_sidecar_is_shared(params, uid, rec):
+        raise CapabilityError(
+            reason="KSM sidecar record is shared; refusing to trust or overwrite it"
+        )
+    owners = getattr(params, "record_owner_cache", None)
+    if not isinstance(owners, Mapping) or getattr(owners.get(uid), "owner", None) is not True:
+        raise CapabilityError(reason="KSM sidecar native record ownership is unproven")
+    return uid, data
+
+
+def _ksm_load_sidecar_markers(params: Any, manifest_name: str | None) -> dict[str, dict[str, Any]]:
+    import json
+
+    selected = _ksm_select_owned_sidecar(params, manifest_name)
+    if selected is None:
+        return {}
+    notes = selected[1].get("notes")
+    if isinstance(notes, str) and notes.strip():
+        try:
+            parsed = json.loads(notes)
+        except (ValueError, TypeError):
+            return {}
+        if isinstance(parsed, Mapping) and isinstance(parsed.get("apps"), Mapping):
+            return {str(k): dict(v) for k, v in parsed["apps"].items() if isinstance(v, Mapping)}
     return {}
 
 
@@ -511,22 +555,8 @@ def _ksm_save_sidecar_markers(
     except Exception:  # noqa: BLE001
         return False
 
-    record_cache = getattr(params, "record_cache", None)
-    existing_uid: str | None = None
-    if isinstance(record_cache, Mapping):
-        for uid, rec in record_cache.items():
-            if not isinstance(rec, Mapping):
-                continue
-            raw = rec.get("data_unencrypted")
-            if not raw:
-                continue
-            try:
-                data = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
-            except Exception:  # noqa: BLE001
-                continue
-            if isinstance(data, Mapping) and data.get("title") == title:
-                existing_uid = str(uid)
-                break
+    selected = _ksm_select_owned_sidecar(params, manifest_name)
+    existing_uid: str | None = selected[0] if selected is not None else None
 
     try:
         if (

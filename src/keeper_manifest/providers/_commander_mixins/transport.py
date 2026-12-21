@@ -907,6 +907,22 @@ class _TransportMixin(_ServiceModeTransportMixin):
 
             _record_obs_metric("commander_retries", 1, stage="transport", outcome="retried")
             self._invalidate_keeper_params()
+            session = getattr(self, "_apply_run_session", None)
+            if (
+                session is not None
+                and callable(getattr(session, "_runtime_resolver", None))
+                and session.runtime_context is not None
+            ):
+                old_runtime = session.runtime_context
+                self._get_keeper_params()
+                session._assert_identity()
+                new_runtime = session._runtime_resolver()
+                session.runtime_context = new_runtime
+                journal_ctxs = getattr(getattr(session, "journal", None), "_runtime_contexts", None)
+                if isinstance(journal_ctxs, dict):
+                    for op_id, recorded in list(journal_ctxs.items()):
+                        if recorded == old_runtime:
+                            journal_ctxs[op_id] = new_runtime
         return operation()
 
     def _context_identity_for_params(
@@ -967,6 +983,19 @@ class _TransportMixin(_ServiceModeTransportMixin):
                         pass
                 _invalidate_enterprise_session_cache(candidate)
         self._session_generation = int(getattr(self, "_session_generation", 0)) + 1
+        try:
+            import keepercommander.commands.msp as _msp_mod  # noqa: PLC0415
+
+            mc_params_dict = getattr(_msp_mod, "mc_params_dict", None)
+            if isinstance(mc_params_dict, dict):
+                mc_params_dict.clear()
+            _msp_mod.current_mc_id = None
+        except ImportError:
+            pass
+        pam_config_cache = getattr(self, "_pam_config_rows_cache", None)
+        if isinstance(pam_config_cache, dict):
+            pam_config_cache.clear()
+        self._pam_config_rows_cache: dict[str, list[dict[str, str]]] = {}
         self._keeper_params = None
         self._last_in_process_params = None
         self._stub_vault_sync_entry = None

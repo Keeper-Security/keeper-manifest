@@ -1521,3 +1521,301 @@ def test_p3a_sec_08_scalar_only_update_mismatched_edge_returns_uncertain(
     assert session_ok.journal._data["events"][-1]["phase"] == "verified"
     accepted_readers = {"dag"} if relation == "resource" else {"controller", "controller-facade"}
     assert any(post and reader in accepted_readers for reader, _, post in state_ok["reads"])
+
+
+def test_pilot_project_batch_verifies_pam_configuration_before_consumers(
+    tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.apply_state import ApplyStateRegistry
+    from keeper_manifest.core.interfaces import ApplyOutcome
+    from keeper_manifest.providers._commander.provider_helpers import (
+        _pilot_observation,
+        _pilot_project_batch,
+    )
+    from keeper_manifest.providers._commander_handlers import pam_core as pam_module
+    from tests.test_checkpoint import _p3a_r3_bind
+
+    observed_order: list[str] = []
+    seen_cfg_in_registry: list[str] = []
+    owner = SimpleNamespace(_get_manifest_source=lambda: {}, _get_keeper_params=lambda: object())
+    session = _p3a_r3_bind(owner, tmp_path, "keeper-pam:resources")
+    session.registry = ApplyStateRegistry()
+
+    def observe(change, result, *, session):
+        observed_order.append(change.resource_type)
+        if change.resource_type == "pamMachine":
+            view = session.registry.for_scope(session.context, "keeper-pam:configs")
+            seen_cfg_in_registry.append(view.resolve_ref("lab-cfg"))
+        return _pilot_observation(session, change, result, [result], owned=True, desired=True)
+
+    owner._observe_project_row = observe
+    monkeypatch.setattr(
+        pam_module, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    cfg_change = Change(ChangeKind.CREATE, "lab-cfg", "pam_configuration", "Lab Config")
+    mac_change = Change(ChangeKind.CREATE, "lab-mac", "pamMachine", "Lab Machine")
+    # Pass consumer BEFORE producer to verify producer-first observation ordering.
+    outcomes: list[ApplyOutcome] = []
+    with _pilot_project_batch(
+        owner,
+        Plan("smoke", [mac_change, cfg_change], ["lab-cfg", "lab-mac"]),
+        [mac_change, cfg_change],
+        outcomes,
+        dry_run=False,
+    ):
+        outcomes.append(ApplyOutcome("lab-mac", "MAC_UID_00000000000001", "create"))
+        outcomes.append(ApplyOutcome("lab-cfg", "CFG_UID_00000000000001", "create"))
+
+    assert observed_order == ["pam_configuration", "pamMachine"]
+    assert seen_cfg_in_registry == ["CFG_UID_00000000000001"]
+
+
+def test_apply_pam_import_or_extend_restores_pinned_folder_uid_for_identity_check(
+    tmp_path, monkeypatch
+) -> None:
+    """Scaffold folder selection must not mutate provider._folder_uid across _assert_identity."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from keeper_manifest.core.apply_state import DurableContextIdentity
+    from keeper_manifest.core.checkpoint import ApplyRunSession, RunJournal
+    from keeper_manifest.providers._commander_handlers._pam_core_apply import _PamCoreApplyMixin
+
+    state = {"_folder_uid": "PINNED_INITIAL_FOLDER"}
+    handler = _PamCoreApplyMixin()
+    handler._get_provider_attr = lambda name: state.get(name)
+    handler._set_folder_uid = lambda uid: state.__setitem__("_folder_uid", uid)
+    handler._set_last_resolved_folder_uid = Mock()
+    handler._set_resolved_resources_folder_uid = Mock()
+    handler._set_last_resolved_users_folder_uid = Mock()
+    handler._get_last_resolved_folder_uid = lambda: "SCAFFOLD_RES_UID"
+    handler._get_last_resolved_users_folder_uid = lambda: "SCAFFOLD_USR_UID"
+    handler._get_manifest_source = lambda: {
+        "pam_configurations": [{"mode": "reference_existing", "keeper_uid": "cfg"}]
+    }
+    handler._to_pam_import_json = lambda _src: {}
+    handler._all_gateways_reference_existing = lambda: False
+    handler._rotation_apply_is_enabled = lambda: False
+    handler._resolve_pam_config_by_keeper_uid = lambda _uid: {
+        "config_name": "cfg",
+        "existing_resources_folder_uid": "SCAFFOLD_RES_UID",
+        "existing_users_folder_uid": "SCAFFOLD_USR_UID",
+    }
+    handler._pam_apply_manifest_shared_folder_permissions = Mock()
+    handler._utc_timestamp = lambda: "2026-12-19T00:00:00Z"
+    params = SimpleNamespace(
+        account_uid_bytes=b"owner",
+        user="owner@example.test",
+        folder_cache={
+            "SCAFFOLD_RES_UID": SimpleNamespace(
+                uid="SCAFFOLD_RES_UID", type="shared_folder", parent_uid="", subfolders=[]
+            ),
+            "SCAFFOLD_USR_UID": SimpleNamespace(
+                uid="SCAFFOLD_USR_UID", type="shared_folder", parent_uid="", subfolders=[]
+            ),
+        },
+        shared_folder_cache={
+            "SCAFFOLD_RES_UID": {
+                "shared_folder_uid": "SCAFFOLD_RES_UID",
+                "owner_account_uid": "b3duZXI",
+                "users": [],
+                "teams": [],
+            },
+            "SCAFFOLD_USR_UID": {
+                "shared_folder_uid": "SCAFFOLD_USR_UID",
+                "owner_account_uid": "b3duZXI",
+                "users": [],
+                "teams": [],
+            },
+        },
+    )
+    handler._get_keeper_params = lambda: params
+    handler._get_cached_keeper_params = lambda: params
+    handler._apply_rotation_settings = lambda *_a: []
+    handler._apply_rotation_scripts = lambda *_a: []
+    handler._apply_resource_attachments = lambda *_a: []
+    handler._apply_pam_user_saas_plugins = lambda *_a: []
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.pam_core.keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers._pam_core_apply._pam_shared_folder_owner_uids",
+        lambda _p, _a=None: {"SCAFFOLD_RES_UID": "b3duZXI", "SCAFFOLD_USR_UID": "b3duZXI"},
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_handlers.pam_core.tempfile.mkdtemp",
+        lambda **kw: str(tmp_path),
+    )
+    seen_during_cmd: list[str] = []
+    handler._run_cmd = lambda _cmd: seen_during_cmd.append(state["_folder_uid"]) or "ok"
+
+    def _resolve_identity():
+        return DurableContextIdentity(
+            provider="commander",
+            principal="b3duZXI",
+            tenant_id="1",
+            folder_uid=state["_folder_uid"],
+            account_binding_verified=True,
+        )
+
+    import hashlib
+
+    source = tmp_path / "m.yaml"
+    source.write_text("schema: pam-environment.v1\n", encoding="utf-8")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    journal = RunJournal.open(source, digest)
+    session = ApplyRunSession(
+        journal,
+        None,
+        source,
+        digest,
+        _resolve_identity(),
+        "keeper-pam:resources",
+        _identity_resolver=_resolve_identity,
+    )
+
+    def _discover_after():
+        session._assert_identity()
+        # Simulate _maybe_resolve_project_resources_folder() mutating _folder_uid during discover().
+        state["_folder_uid"] = "SCAFFOLD_RES_UID"
+        return []
+
+    handler._discover = _discover_after
+    change = Change(ChangeKind.CREATE, "machine", "pam_machine", "Machine")
+    handler._apply_pam_import_or_extend(
+        Plan("Project", [change], ["machine"]),
+        [change],
+        dry_run=False,
+        checkpoint=None,
+        outcomes=[],
+    )
+    assert seen_during_cmd == ["SCAFFOLD_RES_UID"]
+    assert state["_folder_uid"] == "PINNED_INITIAL_FOLDER"
+    session._assert_identity()
+
+    # Strictness preserved: unexpected folder_uid drift still raises.
+    state["_folder_uid"] = "HIJACKED_FOLDER"
+    with pytest.raises(CapabilityError, match="account/context identity changed"):
+        session._assert_identity()
+
+
+def test_advance_verified_runtime_context_advances_only_when_identity_matches(tmp_path) -> None:
+    import hashlib
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.apply_state import DurableContextIdentity
+    from keeper_manifest.core.checkpoint import ApplyRunSession, RunJournal
+    from keeper_manifest.providers._commander_handlers._pam_core_apply import (
+        _advance_verified_runtime_context,
+    )
+
+    state = {"_folder_uid": "PINNED", "principal": "acct-1", "generation": 1}
+
+    def _durable():
+        return DurableContextIdentity(
+            provider="commander",
+            principal=state["principal"],
+            tenant_id="1",
+            folder_uid=state["_folder_uid"],
+            account_binding_verified=True,
+        )
+
+    def _runtime():
+        return ("commander", state["principal"], state["_folder_uid"], state["generation"])
+
+    source = tmp_path / "m.yaml"
+    source.write_text("schema: pam-environment.v1\n", encoding="utf-8")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    journal = RunJournal.open(source, digest)
+    old_runtime = _runtime()
+    session = ApplyRunSession(
+        journal,
+        None,
+        source,
+        digest,
+        _durable(),
+        "keeper-pam:resources",
+        runtime_context=old_runtime,
+        _identity_resolver=_durable,
+        _runtime_resolver=_runtime,
+    )
+    journal._runtime_contexts["op-1"] = old_runtime
+    owner = SimpleNamespace(
+        _apply_run_session=session,
+        _get_provider_attr=lambda name: state.get(name),
+        _set_folder_uid=lambda uid: state.__setitem__("_folder_uid", uid),
+        _get_keeper_params=lambda: None,
+    )
+
+    # Intentional refresh increments generation with identical principal/folder_uid -> advances.
+    state["generation"] = 2
+    state["_folder_uid"] = "TEMP_SCAFFOLD"
+    _advance_verified_runtime_context(owner, prev_folder_uid="PINNED", had_prev_folder_uid=True)
+    assert session.runtime_context == ("commander", "acct-1", "PINNED", 2)
+    assert journal._runtime_contexts["op-1"] == ("commander", "acct-1", "PINNED", 2)
+    assert state["_folder_uid"] == "TEMP_SCAFFOLD"
+
+    # Principal switch during refresh must fail closed without advancing runtime_context.
+    state["generation"] = 3
+    state["principal"] = "evil-acct"
+    with pytest.raises(CapabilityError, match="account/context identity changed"):
+        _advance_verified_runtime_context(owner, prev_folder_uid="PINNED", had_prev_folder_uid=True)
+    assert session.runtime_context == ("commander", "acct-1", "PINNED", 2)
+
+
+def test_pilot_project_batch_propagates_advanced_runtime_context_to_child_session(
+    tmp_path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.interfaces import ApplyOutcome, ContextIdentity
+    from keeper_manifest.providers._commander.provider_helpers import (
+        _pilot_observation,
+        _pilot_project_batch,
+    )
+    from keeper_manifest.providers._commander_handlers import pam_core as pam_module
+    from tests.test_checkpoint import _p3a_r3_bind
+
+    seen_child_rt: list[object] = []
+    owner = SimpleNamespace(_get_manifest_source=lambda: {}, _get_keeper_params=lambda: object())
+    session = _p3a_r3_bind(owner, tmp_path, "keeper-pam:resources")
+    old_rt = ContextIdentity(
+        provider="commander:1",
+        principal="synthetic-account",
+        tenant_id="synthetic-tenant",
+        folder_uid="FOLDER",
+        session_generation=0,
+    )
+    new_rt = ContextIdentity(
+        provider="commander:1",
+        principal="synthetic-account",
+        tenant_id="synthetic-tenant",
+        folder_uid="FOLDER",
+        session_generation=1,
+    )
+    session.runtime_context = old_rt
+    session._runtime_resolver = lambda: new_rt
+
+    def observe(change, result, *, session):
+        seen_child_rt.append(session.runtime_context)
+        return _pilot_observation(session, change, result, [result], owned=True, desired=True)
+
+    owner._observe_project_row = observe
+    monkeypatch.setattr(
+        pam_module, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    change = Change(ChangeKind.CREATE, "lab-mac", "pamMachine", "Lab Machine")
+    outcomes: list[ApplyOutcome] = []
+    with _pilot_project_batch(
+        owner, Plan("smoke", [change], ["lab-mac"]), [change], outcomes, dry_run=False
+    ):
+        # Simulate Commit 15 advancing the outer session's verified runtime_context.
+        session.runtime_context = new_rt
+        for op_id in list(session.journal._runtime_contexts):
+            session.journal._runtime_contexts[op_id] = new_rt
+        outcomes.append(ApplyOutcome("lab-mac", "MAC_UID_00000000000001", "create"))
+
+    assert seen_child_rt == [new_rt]

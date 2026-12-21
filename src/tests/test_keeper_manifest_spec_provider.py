@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -790,6 +791,147 @@ def test_cli_pull_emits_json_envelope(tmp_path: Any) -> None:
     assert len(entries) == 1
     assert entries[0]["uid_ref"] == "spec.cli-smoke"
     assert entries[0]["missing_in_vault"] is True
+
+
+def test_pull_cli_refuses_unsealed_plaintext_secret_and_redacts_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from click.testing import CliRunner
+
+    from keeper_manifest.cli.cmd_pull import pull_cmd
+
+    secret_val = "SuperPlaintextPullSecret99!"  # pragma: allowlist secret
+    leaked_yaml = (
+        "schema: keeper-vault.v1\n"
+        "name: leaked\n"
+        "records:\n"
+        "  - uid_ref: db\n"
+        "    title: DB\n"
+        "    type: login\n"
+        "    fields:\n"
+        "      - type: password\n"
+        f"        value: ['{secret_val}']\n"
+    )
+    spec_path = tmp_path / "specs.yaml"
+    spec_path.write_text(
+        textwrap.dedent(
+            """\
+            schema: keeper-manifest-spec.v1
+            name: pull-sec
+            specs:
+              - uid_ref: spec.leaked
+                title: "Leaked spec"
+                source_path: "out.yaml"
+                manifest_yaml: |
+                  schema: ai-token.v1
+                  name: ok
+                  tokens: []
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    class _FakePullProvider:
+        def pull(self, _manifest: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "uid_ref": "spec.leaked",
+                    "title": "Leaked spec",
+                    "source_path": "out.yaml",
+                    "manifest_yaml": leaked_yaml,
+                    "drift": True,
+                }
+            ]
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_pull.make_mock_provider",
+        lambda manifest_name: _FakePullProvider(),
+    )
+    runner = CliRunner()
+    res_write = runner.invoke(pull_cmd, [str(spec_path), "--provider", "mock", "--json"])
+    assert res_write.exit_code != 0
+    assert not (tmp_path / "out.yaml").exists()
+    assert "plaintext credential" in res_write.output
+
+    res_nowrite = runner.invoke(
+        pull_cmd, [str(spec_path), "--provider", "mock", "--no-write", "--json"]
+    )
+    assert res_nowrite.exit_code == 0
+    assert secret_val not in res_nowrite.output
+    assert "***redacted***" in res_nowrite.output
+
+    # Remote `sealed: true` must NOT bypass plaintext refusal or --json redaction.
+    spoofed_yaml = "sealed: true\n" + leaked_yaml
+
+    class _FakeSpoofedPullProvider:
+        def pull(self, _manifest: Any) -> list[dict[str, Any]]:
+            return [
+                {
+                    "uid_ref": "spec.leaked",
+                    "title": "Spoofed sealed spec",
+                    "source_path": "out.yaml",
+                    "manifest_yaml": spoofed_yaml,
+                    "drift": True,
+                }
+            ]
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_pull.make_mock_provider",
+        lambda manifest_name: _FakeSpoofedPullProvider(),
+    )
+    res_spoof_write = runner.invoke(pull_cmd, [str(spec_path), "--provider", "mock", "--json"])
+    assert res_spoof_write.exit_code != 0
+    assert not (tmp_path / "out.yaml").exists()
+    assert "plaintext credential" in res_spoof_write.output
+
+    res_spoof_json = runner.invoke(
+        pull_cmd, [str(spec_path), "--provider", "mock", "--no-write", "--json"]
+    )
+    assert res_spoof_json.exit_code == 0
+    assert secret_val not in res_spoof_json.output
+    assert "***redacted***" in res_spoof_json.output
+
+
+def test_pull_cmd_commander_uses_lazy_params_factory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``pull --provider commander`` wires a lazy KeeperParams factory and succeeds."""
+    from click.testing import CliRunner
+
+    from keeper_manifest.cli.cmd_pull import pull_cmd
+
+    spec_path = tmp_path / "spec.yaml"
+    spec_path.write_text(
+        "schema: keeper-manifest-spec.v1\nname: pull-test\nspecs:\n"
+        "  - uid_ref: spec.one\n    title: One\n"
+        "    manifest_yaml: |\n      schema: keeper-vault.v1\n      records: []\n",
+        encoding="utf-8",
+    )
+    fake_params = _FakeKeeperParams(folder_uid="fld-1", folder_records=[])
+    factory_calls = 0
+
+    def fake_factory() -> Any:
+        nonlocal factory_calls
+        factory_calls += 1
+        return fake_params
+
+    monkeypatch.setattr(
+        "keeper_manifest.cli.cmd_pull._load_commander_params_for_pull",
+        fake_factory,
+    )
+    monkeypatch.setattr(
+        CommanderSpecBackend,
+        "list_records",
+        lambda self: (self._params(), [])[1],
+    )
+
+    res = CliRunner().invoke(
+        pull_cmd,
+        [str(spec_path), "--provider", "commander", "--no-write", "--json"],
+        catch_exceptions=False,
+    )
+    assert res.exit_code == 0, res.output
+    assert factory_calls == 1
 
 
 def test_commander_spec_backend_resolves_folder_path_when_uid_unset(

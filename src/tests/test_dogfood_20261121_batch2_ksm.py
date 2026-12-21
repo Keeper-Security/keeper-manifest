@@ -332,6 +332,7 @@ def test_py14_ksm_sidecar_marker_written_and_scopes_warnings(
         p.record_cache["SIDECAR_UID_1"] = {
             "data_unencrypted": json.dumps({"title": rec.title, "notes": rec.notes})
         }
+        p.record_owner_cache["SIDECAR_UID_1"] = RecordOwner(True, b"current-account")
 
     rm_mod.add_record_to_folder = fake_add_record  # type: ignore[attr-defined]
     kc_mod.vault = vault_mod  # type: ignore[attr-defined]
@@ -436,3 +437,47 @@ def test_py14_ksm_diff_surfaces_warning_for_unverified_scopes_and_allowed_ips() 
     assert "warning:" in app_change.reason.lower()
     assert "scopes" in app_change.reason
     assert "allowed_ips" in app_change.reason
+
+
+def test_ksm_sidecar_refuses_shared_or_unowned_record() -> None:
+    from keepercommander.params import RecordOwner
+
+    from keeper_manifest.core.errors import CapabilityError
+    from keeper_manifest.providers._commander_handlers._ksm_helpers import (
+        _ksm_load_sidecar_markers,
+        _ksm_sidecar_title,
+    )
+
+    title = _ksm_sidecar_title("dogfood-ksm")
+    payload = json.dumps(
+        {
+            "title": title,
+            "notes": json.dumps({"apps": {"APP1": {"uid_ref": "a", "manifest": "dogfood-ksm"}}}),
+        }
+    )
+    unowned_params = SimpleNamespace(
+        record_cache={"S1": {"data_unencrypted": payload}},
+        record_owner_cache={"S1": RecordOwner(False, b"other")},
+    )
+    with pytest.raises(CapabilityError, match="unproven"):
+        _ksm_load_sidecar_markers(unowned_params, "dogfood-ksm")
+
+    shared_params = SimpleNamespace(
+        record_cache={"S1": {"data_unencrypted": payload, "shared": True}},
+        record_owner_cache={"S1": RecordOwner(True, b"self")},
+    )
+    with pytest.raises(CapabilityError, match="shared"):
+        _ksm_load_sidecar_markers(shared_params, "dogfood-ksm")
+
+    dup_params = SimpleNamespace(
+        record_cache={
+            "S1": {"data_unencrypted": payload},
+            "S2": {"data_unencrypted": payload},
+        },
+        record_owner_cache={
+            "S1": RecordOwner(True, b"self"),
+            "S2": RecordOwner(True, b"self"),
+        },
+    )
+    with pytest.raises(CapabilityError, match="ambiguous"):
+        _ksm_load_sidecar_markers(dup_params, "dogfood-ksm")

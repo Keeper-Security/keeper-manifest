@@ -126,6 +126,8 @@ class _BoundedStdin(anyio.AsyncFile[str]):
         if not raw:
             return ""
         payload = raw[:-1] if raw.endswith(b"\n") else raw
+        if payload.endswith(b"\r"):
+            payload = payload[:-1]
         try:
             ensure_payload_within_limit(
                 payload, max_bytes=limit, label="MCP frame", limit_name="KEEPER_MANIFEST_MCP_MAX_FRAME_BYTES"

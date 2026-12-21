@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -173,8 +174,9 @@ def test_apply_state_registry_outcomes_resolution_and_persistence(tmp_path: Path
     state_file = tmp_path / "state" / "apply-state.json"
     registry.save(state_file)
     assert state_file.exists()
-    mode = stat.S_IMODE(state_file.stat().st_mode)
-    assert mode == 0o600
+    if os.name != "nt":
+        mode = stat.S_IMODE(state_file.stat().st_mode)
+        assert mode == 0o600
 
     loaded = ApplyStateRegistry.load(state_file)
     assert loaded.mappings == registry.mappings
@@ -466,7 +468,8 @@ def test_p3a_registry_verified_scoped_positive_persists_and_resolves(tmp_path):
     registry.save(path)
     loaded = ApplyStateRegistry.load(path).for_scope(context, "keeper-vault:records")
     assert loaded.resolve_ref("candidate") == "UID-CANDIDATE"
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_p3a_registry_scoped_consumer_and_legacy_refs(tmp_path):
@@ -573,7 +576,8 @@ def test_p3a_registry_atomic_failure_restores_prior_state(tmp_path, monkeypatch)
     assert len(attempts) == 1
     assert path.read_bytes() == before
     assert set(tmp_path.iterdir()) == {path}
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 @pytest.mark.parametrize("delete_ref", ["db", "keeper-vault:records:db"])
@@ -864,7 +868,8 @@ def test_p3a_local_r2_publication_budget_counts_qualified_and_legacy_rows(
             reopened.for_scope(context, "keeper-vault:records").resolve_ref("new") == "CURRENT-UID"
         )
         assert reopened.for_scope(context, "keeper-vault:records").resolve_ref("legacy") == "legacy"
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
     assert set(tmp_path.iterdir()) == {path}
 
 
@@ -879,7 +884,8 @@ def test_p3a_local_r2_v1_row_budget_refuses_without_replacement(tmp_path, monkey
     with pytest.raises(ValueError, match="(?i)row|budget|limit"):
         ApplyStateRegistry.load(path)
     assert path.read_bytes() == before
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
     assert set(tmp_path.iterdir()) == {path}
 
 

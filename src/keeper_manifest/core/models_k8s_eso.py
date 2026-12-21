@@ -36,6 +36,7 @@ class EsoStore(_K8sEsoModel):
     name: NonEmptyString
     ks_uid: NonEmptyString
     namespace: NonEmptyString
+    allowed_namespaces: list[NonEmptyString] | None = None
 
 
 class ExternalSecretData(_K8sEsoModel):

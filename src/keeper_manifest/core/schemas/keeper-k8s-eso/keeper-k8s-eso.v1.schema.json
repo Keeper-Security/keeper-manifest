@@ -50,6 +50,12 @@
         },
         "namespace": {
           "$ref": "#/definitions/non_empty_string"
+        },
+        "allowed_namespaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/non_empty_string"
+          }
         }
       }
     },

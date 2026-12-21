@@ -26,7 +26,12 @@ from keeper_manifest.core.vault_graph import vault_record_apply_order
 from keeper_manifest.core.vault_models import VAULT_FAMILY, VaultManifestV1
 
 
-def _write_manifest(sf_uid: str, *, context: SmokeRunContext | None = None) -> Path:
+def _write_manifest(
+    sf_uid: str,
+    *,
+    context: SmokeRunContext | None = None,
+    gateway_uid: str | None = None,
+) -> Path:
     run_context = context if context is not None else _default_context()
     if _is_declarative_family():
         scenario = _active_vault_scenario()
@@ -38,7 +43,7 @@ def _write_manifest(sf_uid: str, *, context: SmokeRunContext | None = None) -> P
         document = scenario.build_manifest(run_context.title_prefix, grantee_hint)
         _preflight_manifest(document)
         return _write_temp_manifest(document, suffix=f".smoke-{scenario.name}.yaml")
-    document = _base_manifest(sf_uid, context=run_context)
+    document = _base_manifest(sf_uid, context=run_context, gateway_uid=gateway_uid)
     document["resources"] = _active_resources(run_context)
     _preflight_manifest(document)
     return _write_temp_manifest(document, suffix=f".smoke-{_state._ACTIVE_SCENARIO.name}.yaml")
@@ -109,9 +114,21 @@ def _write_empty_manifest(
     return _write_temp_manifest(document, suffix=".smoke-empty.yaml")
 
 
-def _base_manifest(sf_uid: str, *, context: SmokeRunContext | None = None) -> dict[str, Any]:
+def _base_manifest(
+    sf_uid: str,
+    *,
+    context: SmokeRunContext | None = None,
+    gateway_uid: str | None = None,
+) -> dict[str, Any]:
     del sf_uid
     run_context = context if context is not None else _default_context()
+    gateway_entry: dict[str, Any] = {
+        "uid_ref": _state.GATEWAY_UID_REF,
+        "name": run_context.profile.gateway_name,
+        "mode": "reference_existing",
+    }
+    if gateway_uid:
+        gateway_entry["keeper_uid"] = gateway_uid
     return {
         "version": "1",
         "name": run_context.project_name,
@@ -124,13 +141,7 @@ def _base_manifest(sf_uid: str, *, context: SmokeRunContext | None = None) -> di
                 "can_share": True,
             }
         },
-        "gateways": [
-            {
-                "uid_ref": _state.GATEWAY_UID_REF,
-                "name": run_context.profile.gateway_name,
-                "mode": "reference_existing",
-            }
-        ],
+        "gateways": [gateway_entry],
         "pam_configurations": [
             {
                 "uid_ref": _state.PAM_CONFIG_UID_REF,

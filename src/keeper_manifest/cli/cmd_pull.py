@@ -44,6 +44,8 @@ from keeper_manifest.core.models_keeper_manifest_spec import (
     resolve_source_path,
 )
 from keeper_manifest.core.redact import redact
+from keeper_manifest.core.resource_limits import yaml_loads_limited
+from keeper_manifest.core.sealed import find_credential_values
 from keeper_manifest.providers.keeper_manifest_spec_provider import (
     KeeperManifestSpecProvider,
     make_mock_provider,
@@ -53,6 +55,43 @@ EXIT_OK = 0
 EXIT_GENERIC = 1
 EXIT_SCHEMA = 2
 EXIT_CAPABILITY = 5
+
+
+def _parse_pulled_yaml(raw_yaml: str, *, label: str) -> Any:
+    return yaml_loads_limited(
+        raw_yaml.encode("utf-8"),
+        max_bytes=2 * 1024 * 1024,
+        max_depth=32,
+        label=label,
+        byte_limit_name="KEEPER_MANIFEST_MAX_BYTES",
+        depth_limit_name="KEEPER_MANIFEST_MAX_DEPTH",
+    )
+
+
+def _redact_yaml_entry(row: dict[str, Any]) -> dict[str, Any]:
+    """Return a JSON-safe copy of a pull entry without raw plaintext secret YAML."""
+    sanitized = dict(row)
+    raw_yaml = sanitized.get("manifest_yaml")
+    if isinstance(raw_yaml, str) and raw_yaml.strip():
+        try:
+            parsed = _parse_pulled_yaml(raw_yaml, label="pulled manifest_yaml")
+        except Exception:
+            sanitized["manifest_yaml"] = "***redacted***"
+        else:
+            if isinstance(parsed, dict) and find_credential_values(parsed):
+                sanitized["manifest_yaml"] = "***redacted***"
+            else:
+                sanitized["manifest_yaml"] = redact(raw_yaml)
+    return sanitized
+
+
+def _load_commander_params_for_pull() -> Any:
+    """Build an authenticated Commander session lazily for ``pull --provider commander``."""
+    from keeper_manifest.providers.commander_cli import CommanderCliProvider
+
+    effective_folder = os.environ.get("KEEPER_DECLARATIVE_FOLDER", "").strip()
+    cli = CommanderCliProvider(folder_uid=effective_folder)
+    return cli._get_keeper_params()
 
 
 @click.command("pull")
@@ -78,11 +117,18 @@ EXIT_CAPABILITY = 5
     default=False,
     help="Emit a stable JSON envelope on stdout (default: rich table summary).",
 )
+@click.option(
+    "--allow-plaintext-credentials",
+    is_flag=True,
+    default=False,
+    help="Allow writing pulled YAML that contains unsealed plaintext credential values.",
+)
 def pull_cmd(
     manifest_path: Path,
     provider_name: str,
     no_write: bool,
     as_json: bool,
+    allow_plaintext_credentials: bool,
 ) -> None:
     """Read manifests stored as Keeper vault records back to disk."""
     try:
@@ -99,8 +145,11 @@ def pull_cmd(
         provider = make_mock_provider(manifest_name=manifest.name)
     else:
         try:
+            effective_folder = os.environ.get("KEEPER_DECLARATIVE_FOLDER", "").strip() or None
             provider = KeeperManifestSpecProvider.from_commander(
                 manifest_name=manifest.name,
+                keeper_params_factory=_load_commander_params_for_pull,
+                folder_uid=effective_folder,
             )
         except CapabilityError as exc:
             click.echo(f"capability error: {redact(str(exc))}", err=True)
@@ -131,6 +180,25 @@ def pull_cmd(
         pending.append((row, target))
     if not no_write:
         for row, target in pending:
+            raw_yaml = str(row.get("manifest_yaml") or "")
+            if raw_yaml.strip() and not allow_plaintext_credentials:
+                try:
+                    parsed = _parse_pulled_yaml(
+                        raw_yaml,
+                        label=f"pulled manifest_yaml ({row['uid_ref']})",
+                    )
+                except Exception as exc:
+                    raise click.ClickException(
+                        f"refusing pulled YAML for {row['uid_ref']}: failed YAML validation ({exc})"
+                    ) from exc
+                if isinstance(parsed, dict):
+                    findings = find_credential_values(parsed)
+                    if findings:
+                        raise click.ClickException(
+                            f"refusing pulled YAML for {row['uid_ref']}: contains "
+                            f"{len(findings)} plaintext credential field(s); "
+                            "pass --allow-plaintext-credentials to override"
+                        )
             target.parent.mkdir(parents=True, exist_ok=True)
             # Re-check after creating directories, then replace a private
             # temporary file in the same directory to avoid partial writes.
@@ -143,10 +211,12 @@ def pull_cmd(
                 delete=False,
             ) as handle:
                 temp_path = Path(handle.name)
-                handle.write(str(row["manifest_yaml"]))
+                handle.write(raw_yaml)
+            os.chmod(temp_path, 0o600)
             os.replace(temp_path, target)
             written.append({"uid_ref": row["uid_ref"], "path": str(target)})
 
+    envelope_entries = [_redact_yaml_entry(row) for row in results]
     envelope = {
         "schema": "keeper-manifest.v1.envelope",
         "schema_version": "v1",
@@ -154,7 +224,7 @@ def pull_cmd(
         "result": {
             "family": KEEPER_MANIFEST_SPEC_FAMILY,
             "manifest_name": manifest.name,
-            "entries": results,
+            "entries": envelope_entries,
             "files_written": written,
         },
         "warnings": [

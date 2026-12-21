@@ -1076,3 +1076,32 @@ def test_c1b_03_credential_resolver_scrubs_autodiscovered_env_and_explicit_ksm_s
         assert secret not in json.dumps(resolve_exc.context, default=str)
         assert secret not in (resolve_exc.next_action or "")
         assert secret not in str(resolve_exc)
+
+
+def test_env_ref_blocks_sensitive_prefixes_by_default_and_allows_opt_in(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_synthetic_value_12345")
+    monkeypatch.delenv("KEEPER_MANIFEST_ALLOWED_ENV_PREFIXES", raising=False)
+    resolver = CredentialResolver()
+
+    with pytest.raises(CapabilityError, match="restricted sensitive prefix"):
+        resolver.resolve(EnvRef("GITHUB_TOKEN"))
+
+    monkeypatch.setenv("KEEPER_MANIFEST_ALLOWED_ENV_PREFIXES", "GITHUB_")
+    assert resolver.resolve(EnvRef("GITHUB_TOKEN")) == "ghp_synthetic_value_12345"
+
+
+def test_value_env_ref_rejects_unlabelled_non_secret_field_type(monkeypatch) -> None:
+    monkeypatch.setenv("CUSTOM_APP_SECRET", "synthetic-secret")
+    resolver = CredentialResolver()
+    doc = {"records": [{"fields": [{"type": "url", "value_env_ref": "CUSTOM_APP_SECRET"}]}]}
+
+    with pytest.raises(CapabilityError, match="non-secret field type"):
+        resolve_manifest_credentials(doc, resolver)
+
+    labelled = {
+        "records": [
+            {"fields": [{"type": "text", "label": "api_key", "value_env_ref": "CUSTOM_APP_SECRET"}]}
+        ]
+    }
+    out = resolve_manifest_credentials(labelled, resolver)
+    assert out["records"][0]["fields"][0]["value"] == ["synthetic-secret"]

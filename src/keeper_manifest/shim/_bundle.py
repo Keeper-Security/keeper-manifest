@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from keeper_manifest.core.path_guard import confined_path
 from keeper_manifest.shim._runtime import _as_path, _optional_path
 from keeper_manifest.shim._types import Bundle
 
@@ -32,8 +33,14 @@ def _load_bundle_helpers() -> tuple[
     return _load_bundle_manifest, _bundle_header_lines, _dry_run_lines, _generate_bundle
 
 
-def _bundle_output_dir(data: dict[str, Any], output_dir: str | Path | None) -> Path:
-    return _optional_path(output_dir) or Path(str(data.get("output_dir", "compliance-evidence/")))
+def _bundle_output_dir(
+    data: dict[str, Any], output_dir: str | Path | None, *, base_dir: Path | None = None
+) -> Path:
+    explicit = _optional_path(output_dir)
+    if explicit is not None:
+        return explicit
+    raw = str(data.get("output_dir", "compliance-evidence/"))
+    return confined_path(raw, base_dir or Path.cwd(), label="bundle output_dir")
 
 
 def _bundle_controls(data: dict[str, Any]) -> list[Any]:
@@ -53,7 +60,7 @@ def bundle(
     load_manifest, header_lines, dry_run_lines, generate_bundle = _load_bundle_helpers()
     manifest = _as_path(manifest_path)
     data = load_manifest(str(manifest))
-    resolved_output = _bundle_output_dir(data, output_dir)
+    resolved_output = _bundle_output_dir(data, output_dir, base_dir=manifest.parent)
     controls = _bundle_controls(data)
     lines = header_lines(data, str(resolved_output))
     if dry_run:

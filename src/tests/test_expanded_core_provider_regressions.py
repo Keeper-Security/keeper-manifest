@@ -328,10 +328,44 @@ def test_sharing_record_acl_removal_issues_revoke_and_nonlogin_refs_resolve():
             resource_type="secure_note",
             title="Note",
             payload={},
-            marker={"uid_ref": "note", "resource_type": "secure_note"},
+            marker={
+                "uid_ref": "note",
+                "resource_type": "secure_note",
+                "manager": "keeper-manifest",
+            },
+            owned=True,
         )
     ]
     assert handler._sharing_resolve_record_ref("keeper-vault:records:note") == "SECURE_NOTE"
+    # Fail closed when ownership or manager is missing/unproven
+    handler._discover_marker_records = lambda: [
+        LiveRecord(
+            keeper_uid="UNOWNED_NOTE",
+            resource_type="secure_note",
+            title="Note",
+            payload={},
+            marker={
+                "uid_ref": "note",
+                "resource_type": "secure_note",
+                "manager": "keeper-manifest",
+            },
+            owned=None,
+        )
+    ]
+    with pytest.raises(CapabilityError, match="ambiguous or unresolved"):
+        handler._sharing_resolve_record_ref("keeper-vault:records:note")
+    handler._discover_marker_records = lambda: [
+        LiveRecord(
+            keeper_uid="NO_MGR_NOTE",
+            resource_type="secure_note",
+            title="Note",
+            payload={},
+            marker={"uid_ref": "note", "resource_type": "secure_note"},
+            owned=True,
+        )
+    ]
+    with pytest.raises(CapabilityError, match="ownership/version"):
+        handler._sharing_resolve_record_ref("keeper-vault:records:note")
 
 
 def test_enterprise_user_delta_does_not_remove_undeclared_memberships():
@@ -682,7 +716,8 @@ def test_sharing_colon_refs_preserve_identity_and_ambiguity_refuses():
             title=ref,
             resource_type=typ,
             payload={},
-            marker={"uid_ref": ref, "resource_type": typ},
+            marker={"uid_ref": ref, "resource_type": typ, "manager": "keeper-manifest"},
+            owned=True,
         )
 
     rows = [row("WRONG", "db", "secure_note"), row("RIGHT", "team:db", "secure_note")]

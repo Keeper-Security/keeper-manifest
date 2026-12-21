@@ -298,3 +298,162 @@ def test_discover_never_creates_operator_folder_when_folder_uid_unset(
     with pytest.raises(CapabilityError, match="no folder_uid"):
         provider.discover()
     assert provider._folder_uid is None
+
+
+def test_resolver_allow_shared_permits_shared_folder_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.subfolder import BaseFolderNode, SharedFolderNode
+
+    node = SharedFolderNode()
+    node.uid = "SHAREDUID"
+    params = SimpleNamespace(
+        user="op@example.com",
+        folder_cache={"SHAREDUID": node},
+        shared_folder_cache={"SHAREDUID": {"owner_account_uid": "OTHER"}},
+    )
+    subfolder = SimpleNamespace(
+        get_folder_uids=lambda _params, _path: {"SHAREDUID"},
+        BaseFolderNode=BaseFolderNode,
+    )
+    monkeypatch.setattr(_vault_folders, "keeper_subfolder_module", lambda: subfolder)
+    import keeper_manifest.providers._commander_pace as pace
+
+    monkeypatch.setattr(pace, "sync_down_coalesced", lambda _params: None)
+    handler = _FakeFolderHandler(params)
+    with pytest.raises(FolderNotOwnedError):
+        handler.resolve_folder_uid_by_path("MyShared")
+    assert handler.resolve_folder_uid_by_path("MyShared", allow_shared=True) == "SHAREDUID"
+
+
+def test_classifier_rejects_malformed_marker_and_skips_unowned_collision() -> None:
+    from keeper_manifest.core._diff_classify import (
+        _classify_desired,
+        _raise_live_record_collisions,
+    )
+    from keeper_manifest.core.diff import ChangeKind
+    from keeper_manifest.core.metadata import encode_marker
+
+    malformed = LiveRecord(
+        keeper_uid="REC_MALFORMED",
+        title="Manual",
+        resource_type="login",
+        payload={},
+        marker={"note": "manual"},
+        owned=True,
+    )
+    res = _classify_desired(
+        uid_ref="rec.manual",
+        resource_type="login",
+        title="Manual",
+        payload={"login": "x"},
+        live=malformed,
+        by_title={},
+        adopt=False,
+        manifest_name="m1",
+    )
+    assert res.kind is ChangeKind.CONFLICT
+    assert "missing manager" in res.reason
+
+    owned_m1 = LiveRecord(
+        keeper_uid="R1",
+        title="T1",
+        resource_type="login",
+        payload={},
+        marker=encode_marker(uid_ref="shared-ref", manifest="m1", resource_type="login"),
+        owned=True,
+    )
+    unowned_forged = LiveRecord(
+        keeper_uid="R2",
+        title="T2",
+        resource_type="login",
+        payload={},
+        marker=encode_marker(uid_ref="shared-ref", manifest="m1", resource_type="login"),
+        owned=False,
+    )
+    owned_m2 = LiveRecord(
+        keeper_uid="R3",
+        title="T3",
+        resource_type="login",
+        payload={},
+        marker=encode_marker(uid_ref="shared-ref", manifest="m2", resource_type="login"),
+        owned=True,
+    )
+    # Neither an unowned forged marker nor another manifest's marker should collide.
+    _raise_live_record_collisions([owned_m1, unowned_forged, owned_m2])
+
+
+def test_delete_folder_rejects_nsf_records_and_uses_resolved_uid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.subfolder import BaseFolderNode, UserFolderNode
+
+    node = UserFolderNode()
+    node.uid = "REAL_UID"
+    node.subfolders = []
+    params = SimpleNamespace(
+        user="op@example.com",
+        folder_cache={"REAL_UID": node},
+        shared_folder_cache={},
+        subfolder_record_cache={"REAL_UID": []},
+        nested_share_folder_records={"REAL_UID": ["NSF_REC"]},
+    )
+    subfolder = SimpleNamespace(
+        get_folder_uids=lambda _params, _path: {"REAL_UID"},
+        BaseFolderNode=BaseFolderNode,
+    )
+    monkeypatch.setattr(_vault_folders, "keeper_subfolder_module", lambda: subfolder)
+    handler = _FakeFolderHandler(params)
+    with pytest.raises(CapabilityError, match="non-empty"):
+        handler.delete_folder(path_or_uid="glob*name")
+
+    params.nested_share_folder_records = {}
+    calls: list[list[str]] = []
+    handler._run_cmd = lambda args: calls.append(args) or ""
+    handler.delete_folder(path_or_uid="glob*name")
+    assert calls == [["rmdir", "-f", "REAL_UID"]]
+
+
+def test_delete_folder_shared_folder_fails_closed_when_ownership_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.subfolder import BaseFolderNode, SharedFolderNode
+
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    sf_node = SharedFolderNode()
+    sf_node.uid = "SF_UID_1"
+    sf_node.subfolders = []
+    params = SimpleNamespace(
+        user="op@example.com",
+        account_uid_bytes=b"my-acct-uid",
+        folder_cache={"SF_UID_1": sf_node},
+        shared_folder_cache={"SF_UID_1": {"shared_folder_uid": "SF_UID_1"}},
+        subfolder_record_cache={"SF_UID_1": []},
+        nested_share_folder_records={},
+    )
+    subfolder = SimpleNamespace(
+        get_folder_uids=lambda _params, _path: {"SF_UID_1"},
+        BaseFolderNode=BaseFolderNode,
+    )
+    monkeypatch.setattr(_vault_folders, "keeper_subfolder_module", lambda: subfolder)
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda _params: {"SF_UID_1": "other-owner"},
+    )
+    handler = _FakeFolderHandler(params)
+    with pytest.raises(CapabilityError, match="unverified or owned by another account"):
+        handler.delete_folder(path_or_uid="SF_UID_1")
+
+    def _boom(_params: Any) -> dict[str, str]:
+        raise RuntimeError("sync_down unavailable")
+
+    monkeypatch.setattr(_commander_cli_helpers, "_pam_shared_folder_owner_uids", _boom)
+    with pytest.raises(CapabilityError, match="ownership cannot be verified"):
+        handler.delete_folder(path_or_uid="SF_UID_1")
+
+    # SharedFolderNode missing from shared_folder_cache must still fail closed.
+    params.shared_folder_cache = {}
+    with pytest.raises(CapabilityError, match="ownership cannot be verified"):
+        handler.delete_folder(path_or_uid="SF_UID_1")

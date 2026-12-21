@@ -139,7 +139,11 @@ def run_smoke(
         return 0
 
     try:
-        manifest_path = _write_manifest(sf_uid, context=run_context)
+        manifest_path = _write_manifest(
+            sf_uid,
+            context=run_context,
+            gateway_uid=sb.get("gateway_uid"),
+        )
         empty_manifest_path = _write_empty_manifest(
             sf_uid,
             context=run_context,

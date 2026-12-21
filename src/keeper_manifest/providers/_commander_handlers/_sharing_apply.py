@@ -875,6 +875,13 @@ class _SharingApplyMixin:
             args.extend(["--expire-at", expiration_iso])
         args.append(shared_folder_uid)
         self._run_owned_sharing_update(shared_folder_uid, "sharing_shared_folder", args)
+        if grantee_kind == "team" and (not manage_records or not manage_users):
+            # Upstream Keeper Commander bug (commands/register.py:850-851): on
+            # initial team grant, ``bool("off")`` is True so manageRecords and
+            # manageUsers both default to True. Re-applying once after invalidating
+            # the cache hits the existing_teams branch, which compares == "on".
+            self._invalidate_tree_acl_index()
+            self._run_owned_sharing_update(shared_folder_uid, "sharing_shared_folder", args)
         self._invalidate_tree_acl_index()
 
     def _revoke_folder_grantee(

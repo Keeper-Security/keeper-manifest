@@ -580,3 +580,121 @@ def test_c1b_04_r3_slack_gate_provider_route_fails_closed_before_workflow_or_ale
         no_ent_provider.apply_slack_gate_plan(single_upd_plan, dry_run=False)
     assert workflow_mutations == []
     assert put_settings_calls == []
+
+
+def test_slack_gate_rejects_missing_approvers_before_posting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.integrations import slack_gate
+
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-token")  # pragma: allowlist secret
+    monkeypatch.delenv("SLACK_APPROVER_IDS", raising=False)
+    posted: list[str] = []
+    monkeypatch.setattr(
+        slack_gate, "_post_approval_request", lambda *args, **kwargs: posted.append("posted") or "1"
+    )
+
+    with pytest.raises(slack_gate.SlackGateError, match="SLACK_APPROVER_IDS"):
+        slack_gate.check_slack_gate("prod", "my-manifest", "C123")
+    monkeypatch.setenv("SLACK_APPROVER_IDS", " , , ")
+    with pytest.raises(slack_gate.SlackGateError, match="no valid approver IDs"):
+        slack_gate.check_slack_gate("prod", "my-manifest", "C123")
+    assert posted == []
+
+
+def test_slack_gate_rejects_bad_quorum_before_posting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.integrations import slack_gate
+
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-test-token")  # pragma: allowlist secret
+    monkeypatch.setenv("SLACK_APPROVER_IDS", "U1")
+    monkeypatch.setenv("SLACK_APPROVAL_QUORUM", "abc")
+    posted: list[str] = []
+    monkeypatch.setattr(
+        slack_gate, "_post_approval_request", lambda *args, **kwargs: posted.append("posted") or "1"
+    )
+
+    with pytest.raises(slack_gate.SlackGateError, match="SLACK_APPROVAL_QUORUM"):
+        slack_gate.check_slack_gate("prod", "my-manifest", "C123")
+    assert posted == []
+
+
+def test_slack_poll_reactions_rejection_beats_quorum(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import types
+
+    from keeper_manifest.integrations import slack_gate
+
+    class _Resp:
+        headers: dict[str, str] = {}
+
+        def json(self) -> dict[str, object]:
+            return {
+                "ok": True,
+                "message": {
+                    "reactions": [
+                        {"name": "white_check_mark", "users": ["U1", "U2"], "count": 2},
+                        {"name": "x", "users": ["U2"], "count": 1},
+                    ]
+                },
+            }
+
+    fake_requests = types.SimpleNamespace(get=lambda *a, **kw: _Resp())
+    monkeypatch.setitem(sys.modules, "requests", fake_requests)
+    assert (
+        slack_gate._poll_reactions(
+            "C1", "1.0", "tok", 1, "block", approver_ids={"U1", "U2"}, quorum=1
+        )
+        is False
+    )
+
+
+def test_slack_poll_reactions_handles_ratelimited_and_raises_other_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    from keeper_manifest.integrations import slack_gate
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(slack_gate.time, "sleep", lambda s: sleeps.append(s))
+
+    responses = iter(
+        [
+            types.SimpleNamespace(
+                headers={"Retry-After": "2"},
+                json=lambda: {"ok": False, "error": "ratelimited"},
+            ),
+            types.SimpleNamespace(
+                headers={},
+                json=lambda: {
+                    "ok": True,
+                    "message": {
+                        "reactions": [{"name": "white_check_mark", "users": ["U1"], "count": 1}]
+                    },
+                },
+            ),
+        ]
+    )
+    monkeypatch.setitem(
+        sys.modules, "requests", types.SimpleNamespace(get=lambda *a, **kw: next(responses))
+    )
+    assert (
+        slack_gate._poll_reactions("C1", "1.0", "tok", 1, "block", approver_ids={"U1"}, quorum=1)
+        is True
+    )
+    assert sleeps == [2.0]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "requests",
+        types.SimpleNamespace(
+            get=lambda *a, **kw: types.SimpleNamespace(
+                headers={}, json=lambda: {"ok": False, "error": "channel_not_found"}
+            )
+        ),
+    )
+    with pytest.raises(slack_gate.SlackGateError, match="channel_not_found"):
+        slack_gate._poll_reactions("C1", "1.0", "tok", 1, "block", approver_ids={"U1"}, quorum=1)

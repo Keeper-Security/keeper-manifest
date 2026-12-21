@@ -403,6 +403,8 @@ def _p3a_post_native_shared_folder(tmp_path, monkeypatch, action, *, journalled=
     source = tmp_path / "source.yaml"
 
     def seed():
+        parent.subfolders[:] = ["SF1"]
+        root.subfolders[:] = ["FOLDER"]
         params.folder_cache["SF1"] = SimpleNamespace(
             type="shared_folder", uid="SF1", parent_uid="FOLDER", name="Shared", subfolders=[]
         )
@@ -426,6 +428,8 @@ def _p3a_post_native_shared_folder(tmp_path, monkeypatch, action, *, journalled=
         seed()
     if damage == "delete-scope":
         params.folder_cache["SF1"].parent_uid = ""
+        root.subfolders[:] = ["FOLDER", "SF1"]
+        parent.subfolders[:] = []
     if damage == "unowned":
         params.shared_folder_cache["SF1"]["owner_account_uid"] = "FOREIGN"
     if damage == "parent":
@@ -497,6 +501,16 @@ def _p3a_post_native_shared_folder(tmp_path, monkeypatch, action, *, journalled=
     monkeypatch.setattr(api, "communicate", communicate)
     monkeypatch.setattr(api, "generate_record_uid", lambda: "SF1")
     monkeypatch.setattr(native, "try_resolve_path", lambda p, name: (parent, name))
+    from keeper_manifest.providers import _commander_cli_helpers
+
+    monkeypatch.setattr(
+        _commander_cli_helpers,
+        "_pam_shared_folder_owner_uids",
+        lambda p: {
+            uid: str(meta.get("owner_account_uid") or "")
+            for uid, meta in p.shared_folder_cache.items()
+        },
+    )
     mixin = vault_mixin._VaultMixin
     h = _p3a_r3_vault(
         get_keeper_params=lambda: params,
@@ -837,3 +851,62 @@ def test_vault_mutation_preflight_logs_only_verified_identity(
             assert caplog.messages == []
             assert seen_at_mutation == []
     assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("live_pw", "expect_ok"),
+    [("GeneratedPwValue20!!", True), ("", False), ("$GEN", False)],  # pragma: allowlist secret
+)
+def test_observe_journal_row_accepts_generated_password_and_rejects_empty_or_gen_token(
+    tmp_path, monkeypatch, live_pw: str, expect_ok: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from keeper_manifest.core.interfaces import ApplyOutcome, LiveRecord
+    from keeper_manifest.providers._commander_handlers import _vault_apply
+    from tests.test_checkpoint import _p3a_r3_bind, _p3a_r3_marker
+
+    params = SimpleNamespace(
+        record_owner_cache={"REC_GEN": SimpleNamespace(owner=True)},
+        record_cache={"REC_GEN": {}},
+    )
+    monkeypatch.setattr(
+        _vault_apply, "keeper_api_module", lambda: SimpleNamespace(sync_down=lambda p: None)
+    )
+    handler = _p3a_r3_vault(get_keeper_params=lambda: params)
+    handler._journal_manifest_name = "probe"
+    handler.discover_marker_records = lambda: [
+        LiveRecord(
+            "REC_GEN",
+            "GenRec",
+            "login",
+            "FOLDER",
+            {
+                "title": "GenRec",
+                "type": "login",
+                "fields": [{"type": "password", "label": "Password", "value": [live_pw]}],
+                "_vault_owner_verified": True,
+            },
+            _p3a_r3_marker("gen-row", "login"),
+            owned=True,
+        )
+    ]
+    _p3a_r3_bind(handler, tmp_path, "keeper-vault:records")
+    change = Change(
+        ChangeKind.CREATE,
+        "gen-row",
+        "login",
+        "GenRec",
+        after={
+            "title": "GenRec",
+            "type": "login",
+            "fields": [{"type": "password", "label": "Password", "generate": True}],
+        },
+    )
+    observation = handler._observe_journal_row(change, ApplyOutcome("gen-row", "REC_GEN", "create"))
+    assert observation.ownership_matches is True
+    assert observation.desired_state_matches is expect_ok
+    if expect_ok:
+        assert observation.outcome.details.get("readback_diff") is None
+    else:
+        assert "password" in observation.outcome.details["readback_diff"]["diff_fields"]

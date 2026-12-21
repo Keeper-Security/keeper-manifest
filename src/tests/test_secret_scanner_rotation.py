@@ -221,3 +221,110 @@ def test_handle_alert_allows_distinct_alerts(monkeypatch) -> None:
 
     assert result["action"] == "rotate"
     assert mock_tr.call_count == 2
+
+
+def test_handle_alert_replay_key_ignores_varying_delivery_id(monkeypatch) -> None:
+    """Varying X-GitHub-Delivery must not allow replaying an identical signed payload."""
+    payload = _make_payload()
+    sig = _sign(payload, SECRET)
+    monkeypatch.setenv("SECRET_SCANNER_WEBHOOK_SECRET", SECRET)
+
+    with patch(
+        "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
+        return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
+    ) as mock_tr:
+        first = handle_alert(payload, sig, MAPPINGS, dry_run=False, delivery_id="deliv-1")
+        replay = handle_alert(payload, sig, MAPPINGS, dry_run=False, delivery_id="deliv-2")
+
+    assert first["action"] == "rotate"
+    assert replay == {"action": "skip", "reason": "duplicate_delivery"}
+    mock_tr.assert_called_once()
+
+
+def test_handle_alert_rejects_whitespace_only_webhook_secret(monkeypatch) -> None:
+    import pytest
+
+    from keeper_manifest.integrations.secret_scanner_bridge import ScannerBridgeError
+
+    payload = _make_payload()
+    sig = _sign(payload, "   ")
+    monkeypatch.setenv("SECRET_SCANNER_WEBHOOK_SECRET", "   ")
+
+    with pytest.raises(ScannerBridgeError, match="not set"):
+        handle_alert(payload, sig, MAPPINGS, dry_run=True)
+
+
+def test_handle_alert_replay_key_canonicalizes_json(monkeypatch) -> None:
+    """Re-signed JSON with reordered keys and extra whitespace must be detected as a replay."""
+    import json
+
+    monkeypatch.setenv("SECRET_SCANNER_WEBHOOK_SECRET", SECRET)
+    first_raw = _make_payload()
+    parsed = json.loads(first_raw)
+    reordered = {k: parsed[k] for k in reversed(list(parsed.keys()))}
+    reformatted_raw = json.dumps(reordered, indent=4).encode("utf-8")
+    assert reformatted_raw != first_raw
+
+    with patch(
+        "keeper_manifest.integrations.secret_scanner_bridge.trigger_rotation",
+        return_value={"triggered": True, "uid_ref": "res.aws-prod-iam", "exit_code": 0},
+    ) as mock_tr:
+        first = handle_alert(first_raw, _sign(first_raw, SECRET), MAPPINGS, dry_run=False)
+        replay = handle_alert(
+            reformatted_raw, _sign(reformatted_raw, SECRET), MAPPINGS, dry_run=False
+        )
+
+    assert first["action"] == "rotate"
+    assert replay == {"action": "skip", "reason": "duplicate_delivery"}
+    mock_tr.assert_called_once()
+
+
+def test_scoped_rotation_manifest_deep_copies_and_narrows_applies_to(tmp_path) -> None:
+    import yaml
+
+    from keeper_manifest.integrations.secret_scanner_bridge import _scoped_rotation_manifest
+
+    src = tmp_path / "rotation.yaml"
+    src.write_text(
+        yaml.safe_dump(
+            {
+                "schema": "rotation-policy.v1",
+                "policies": [
+                    {
+                        "name": "shared-policy",
+                        "applies_to": ["res.aws-prod-iam", "res.other-secret"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    scoped_path, tmp_file = _scoped_rotation_manifest("res.aws-prod-iam", str(src))
+    try:
+        loaded = yaml.safe_load(tmp_file.read_text(encoding="utf-8"))
+        assert loaded["policies"][0]["applies_to"] == ["res.aws-prod-iam"]
+        # Original file unchanged
+        orig = yaml.safe_load(src.read_text(encoding="utf-8"))
+        assert orig["policies"][0]["applies_to"] == ["res.aws-prod-iam", "res.other-secret"]
+    finally:
+        assert scoped_path == str(tmp_file)
+        if tmp_file is not None:
+            tmp_file.unlink(missing_ok=True)
+
+
+def test_trigger_rotation_redacts_stderr_in_warning(caplog) -> None:
+    import logging
+
+    fake_result = MagicMock()
+    fake_result.returncode = 1
+    fake_result.stderr = "failed token=super-secret-value-123456"
+
+    with patch("subprocess.run", return_value=fake_result):
+        with caplog.at_level(
+            logging.WARNING, logger="keeper_manifest.integrations.secret_scanner_bridge"
+        ):
+            trigger_rotation("res.aws-prod-iam", manifest_path="/tmp/rotation.yaml")
+
+    combined = " ".join(r.message for r in caplog.records)
+    assert "super-secret-value-123456" not in combined

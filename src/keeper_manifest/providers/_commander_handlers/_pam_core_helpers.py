@@ -303,6 +303,16 @@ def _discover_folder_tree_in_memory(
             }
             record = _record_from_get(item, listing_entry=listing_entry)
             if record is not None:
+                owners_map = getattr(params, "record_owner_cache", None)
+                if isinstance(owners_map, Mapping):
+                    from dataclasses import replace  # noqa: PLC0415
+
+                    owner_verified = getattr(owners_map.get(rec_uid), "owner", None) is True
+                    record = replace(
+                        record,
+                        owned=owner_verified,
+                        payload={**record.payload, "_vault_owner_verified": owner_verified},
+                    )
                 records.append(record)
     records.sort(key=lambda r: (r.title.casefold(), r.keeper_uid))
     return records

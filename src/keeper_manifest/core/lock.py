@@ -221,7 +221,13 @@ def _open_lock_file_rw(lock_path: Path, display: str) -> BinaryIO:
                 f"Refusing hardlinked apply lock path '{display}' (nlink={lst.st_nlink})."
             )
 
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDWR
+        | os.O_CREAT
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
     try:
         fd = os.open(lock_path, flags, 0o600)
     except OSError as exc:
@@ -406,7 +412,12 @@ def _read_lock_info_from_path(lock_path: Path) -> LockInfo | None:
             return None
         if os.name != "nt" and lst.st_nlink != 1:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
         fd = os.open(lock_path, flags)
     except OSError:
         return None
@@ -448,6 +459,25 @@ def _pid_from_holder(holder: str) -> int | None:
 def _pid_exists(pid: int) -> bool:
     if pid <= 0:
         return False
+    if os.name == "nt":
+        # On Windows, os.kill(pid, 0) sends CTRL_C_EVENT to the target console
+        # process instead of performing a POSIX liveness probe.
+        import ctypes
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        error_access_denied = 5
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return int(kernel32.GetLastError()) == error_access_denied
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except OSError as exc:
@@ -473,7 +503,7 @@ def _process_start_stamp(pid: int) -> str | None:
             except (IndexError, ValueError):
                 pass
 
-    if os.name == "nt":
+    if sys.platform == "win32":
         return _windows_process_start_stamp(pid)
     return _posix_process_start_stamp(pid)
 

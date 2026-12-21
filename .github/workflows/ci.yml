@@ -267,6 +267,35 @@ jobs:
         # without --check locally and commit), or someone hand-edited one
         # of those files (they're generated; don't).
 
+  windows-unit:
+    name: windows-unit (paths, locks, state, MCP gates)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --all-packages --extra dev
+      - name: Run Windows path, lock, state, and adversarial contract tests
+        run: >-
+          uv run pytest -q
+          src/tests/test_apply_state_no_nofollow.py
+          src/tests/test_optimizations_and_apply_state.py
+          src/tests/test_apply_lock.py
+          src/tests/test_two_user_adversarial_contract.py
+      - name: Run MCP path and boundary unit tests
+        run: >-
+          uv run pytest -q
+          src/keeper-manifest-mcp-server/tests/test_paths.py
+          src/keeper-manifest-mcp-server/tests/test_km_apply_dry.py
+          src/keeper-manifest-mcp-server/tests/test_km_plan.py
+          src/keeper-manifest-mcp-server/tests/test_security_boundary_regressions.py
+          -k "not km24"
+
   build:
     name: build (sdist + wheel trio + clean-venv smoke)
     runs-on: ubuntu-latest

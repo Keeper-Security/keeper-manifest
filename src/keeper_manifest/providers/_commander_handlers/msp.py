@@ -144,7 +144,7 @@ class MspHandler:
                 managed_companies = msp_params.enterprise.get("managed_companies") or []
                 for comp in managed_companies:
                     comp_id = comp.get("mc_enterprise_id")
-                    comp_name = comp.get("name")
+                    comp_name = comp.get("mc_enterprise_name") or comp.get("name")
                     if comp_id is not None and (
                         str(comp_id) == mc_str
                         or (comp_name and str(comp_name).strip().casefold() == mc_norm)
@@ -314,6 +314,15 @@ class MspHandler:
                                 type(exc).__name__,
                             )
                             self._invalidate_keeper_params()
+                            try:
+                                import keepercommander.commands.msp as _msp_retry_mod  # noqa: PLC0415
+
+                                retry_mc_params = getattr(_msp_retry_mod, "mc_params_dict", None)
+                                if isinstance(retry_mc_params, dict):
+                                    retry_mc_params.clear()
+                                _msp_retry_mod.current_mc_id = None
+                            except ImportError:
+                                pass
                             msp_params = self._get_keeper_params()
                             if hasattr(msp_params, "server") and not getattr(
                                 msp_params, "server", None

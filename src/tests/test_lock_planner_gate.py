@@ -247,6 +247,19 @@ def test_check_plan_env_flag_unlock_does_not_bypass_for_different_manifest_path(
         )
 
 
+def test_env_flag_unlock_supports_windows_pathsep_and_drive_letters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keeper_manifest.core import locks as locks_module
+
+    monkeypatch.setattr(locks_module.os, "pathsep", ";")
+    env = {
+        "KEEPER_MANIFEST_UNLOCK": r"C:\manifests\other.yaml;C:\manifests\locked.yaml",
+    }
+    assert locks_module._env_flag_grants_bypass(r"C:\manifests\locked.yaml", env) is True
+    assert locks_module._env_flag_grants_bypass(r"C:\manifests\unlisted.yaml", env) is False
+
+
 def test_check_plan_workflow_approval_unlock_raises_not_yet_implemented() -> None:
     plan = _plan_with(_change(ChangeKind.UPDATE, "rec.cab"))
     intents = {"rec.cab": LockIntent(mode="enforce", unlock="workflow_approval", source="resource")}

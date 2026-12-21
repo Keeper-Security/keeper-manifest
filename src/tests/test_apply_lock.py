@@ -329,7 +329,7 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lock_module.sys, "platform", "linux")
 
     def fake_proc_stat(self: pathlib.Path, *args: object, **kwargs: object) -> str:
-        if str(self) == "/proc/12345/stat":
+        if self.as_posix() == "/proc/12345/stat":
             return "12345 (python) " + " ".join(["S", *[str(i) for i in range(1, 21)]])
         raise OSError("missing")
 
@@ -337,7 +337,7 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     assert lock_module._process_start_stamp(12345) == "linux-starttime:19"
 
     def bad_proc_stat(self: pathlib.Path, *args: object, **kwargs: object) -> str:
-        if str(self) == "/proc/12345/stat":
+        if self.as_posix() == "/proc/12345/stat":
             return "not a proc stat"
         raise OSError("missing")
 
@@ -348,6 +348,18 @@ def test_process_start_stamp_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pathlib.Path, "read_text", bad_proc_stat)
     monkeypatch.setattr(lock_module.subprocess, "run", lambda *_args, **_kwargs: Result())
     assert lock_module._process_start_stamp(12345).startswith("ps-lstart:")
+
+
+def test_process_start_stamp_win32_uses_wmic_creationdate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lock_module, "_pid_exists", lambda _pid: True)
+    monkeypatch.setattr(lock_module.sys, "platform", "win32")
+
+    class Result:
+        returncode = 0
+        stdout = "CreationDate=20260510100000.000000+000\r\n"
+
+    monkeypatch.setattr(lock_module.subprocess, "run", lambda *_args, **_kwargs: Result())
+    assert lock_module._process_start_stamp(12345) == "wmic-creationdate:20260510100000.000000+000"
 
 
 def test_lock_file_read_accepts_at_byte_cap(
@@ -522,6 +534,7 @@ def test_lock_waiters_contend_on_single_stable_inode(tmp_path: pathlib.Path) -> 
     assert set(observed_inodes) == {inodes[0]}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows prevents unlinking an open locked file")
 def test_lock_detects_external_replace_after_flock(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1020,8 +1033,9 @@ def test_p3a_sec_r4_07_typed_credentials_parse_and_public_apply(
     try:
         if refs:
             assert resolved != source
-            assert stat.S_IMODE(resolved.stat().st_mode) == 0o600
-            assert stat.S_IMODE(resolved.parent.stat().st_mode) == 0o700
+            if os.name != "nt":
+                assert stat.S_IMODE(resolved.stat().st_mode) == 0o600
+                assert stat.S_IMODE(resolved.parent.stat().st_mode) == 0o700
         try:
             parsed = read_manifest_document(resolved)
         except Exception as exc:
@@ -1037,3 +1051,63 @@ def test_p3a_sec_r4_07_typed_credentials_parse_and_public_apply(
         if resolved != source:
             resolved.unlink(missing_ok=True)
             resolved.parent.rmdir()
+
+
+def test_pid_exists_on_windows_uses_openprocess_not_os_kill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ctypes
+    from types import SimpleNamespace
+
+    closed: list[int] = []
+
+    class FakeKernel32:
+        def __init__(self, *, handle: int, exit_code: int, last_error: int = 0) -> None:
+            self._handle = handle
+            self._exit_code = exit_code
+            self._last_error = last_error
+
+        def OpenProcess(self, _access: int, _inherit: bool, _pid: int) -> int:
+            return self._handle
+
+        def GetLastError(self) -> int:
+            return self._last_error
+
+        def GetExitCodeProcess(self, _handle: int, out: object) -> int:
+            out._obj.value = self._exit_code  # type: ignore[attr-defined]
+            return 1
+
+        def CloseHandle(self, handle: int) -> None:
+            closed.append(handle)
+
+    monkeypatch.setattr(lock_module.os, "name", "nt")
+    monkeypatch.setattr(
+        lock_module.os,
+        "kill",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("os.kill must not run on Windows")),
+    )
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=FakeKernel32(handle=42, exit_code=259)),
+        raising=False,
+    )
+    assert lock_module._pid_exists(1234) is True
+    assert closed == [42]
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=FakeKernel32(handle=43, exit_code=0)),
+        raising=False,
+    )
+    assert lock_module._pid_exists(1234) is False
+
+    monkeypatch.setattr(
+        ctypes,
+        "windll",
+        SimpleNamespace(kernel32=FakeKernel32(handle=0, exit_code=0, last_error=5)),
+        raising=False,
+    )
+    assert lock_module._pid_exists(1234) is True

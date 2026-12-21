@@ -223,10 +223,26 @@ def _load_plan_context(ctx: click.Context, manifest_path: Path) -> PlanLoadBundl
     )
 
 
-def _activate_ksm_login_helper(record_uid: str) -> None:
-    """Wire KSM login-helper env vars without overriding operator exports."""
+def _activate_ksm_login_helper(record_uid: str, *, ctx: click.Context | None = None) -> None:
+    """Wire KSM login-helper env vars for this CLI invocation and restore on close."""
+    previous = {
+        "KEEPER_MANIFEST_LOGIN_HELPER": os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER"),
+        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID": os.environ.get(
+            "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID"
+        ),
+    }
     os.environ.setdefault("KEEPER_MANIFEST_LOGIN_HELPER", "ksm")
     os.environ.setdefault("KEEPER_MANIFEST_KSM_CREDS_RECORD_UID", record_uid)
+    if ctx is not None:
+
+        def _restore() -> None:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+        ctx.call_on_close(_restore)
 
 
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
@@ -271,7 +287,7 @@ def main(
     ctx.obj["folder_uid"] = folder_uid
     ctx.obj["ksm_creds_record_uid"] = ksm_creds_record_uid
     if ksm_creds_record_uid:
-        _activate_ksm_login_helper(ksm_creds_record_uid)
+        _activate_ksm_login_helper(ksm_creds_record_uid, ctx=ctx)
     _warn_if_ci_default_provider(ctx)
     ctx.obj["renderer"] = RichRenderer()
     ctx.obj["correlation_id"] = set_correlation_id()
@@ -306,7 +322,7 @@ def dispatch_main(
     ctx.obj["folder_uid"] = folder_uid
     ctx.obj["ksm_creds_record_uid"] = ksm_creds_record_uid
     if ksm_creds_record_uid:
-        _activate_ksm_login_helper(ksm_creds_record_uid)
+        _activate_ksm_login_helper(ksm_creds_record_uid, ctx=ctx)
     ctx.obj["renderer"] = RichRenderer()
     ctx.obj["correlation_id"] = set_correlation_id()
     log_event(

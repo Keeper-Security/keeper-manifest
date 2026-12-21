@@ -80,6 +80,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Scope privileged-access identity to its PAM configuration, reject duplicate
   name matches, and require native IDs for membership writes. Live user
   provision/deprovision now refuses pending authoritative SDK inventory.
+- Enforce `plan.allow_delete` and real removal/disable behavior across
+  `ai-token.v1` (`KSMCommand.remove_client`, failing closed when unavailable),
+  `keeper-tunnel.v1` (`disable_tunneling=True` / `connections="off"`), and
+  `nhi-agent.v1`/`ai-agent.v1` live apply (reject missing target app UID).
+- Stop coercing explicitly empty KEPM policy `collections: []` /
+  `target_groups: []` to wildcard `["*"]` on create while preserving the
+  omitted-key default.
+- Validate ServiceNow `ticket_id` syntax and exact single-record `number`
+  match in `ticket_gate` to block query injection.
+- Harden `secret_scanner_bridge`: lock replay cache access, hash raw payload
+  bytes unconditionally so varying `X-GitHub-Delivery` cannot bypass replay
+  protection, reject whitespace-only webhook secrets, deep-copy and narrow
+  `applies_to` in scoped rotation manifests, and redact subprocess stderr.
+- Harden `slack_gate`: evaluate rejection before approval quorum, fail closed
+  on non-`ok` `reactions.get` responses (with bounded `Retry-After` backoff on
+  `ratelimited`), and validate `SLACK_APPROVER_IDS` / `SLACK_APPROVAL_QUORUM`
+  before posting approval requests.
+- Add optional `allowed_namespaces` to `keeper-k8s-eso.v1` `EsoStore` to emit
+  `ClusterSecretStore.spec.conditions` namespace scoping, and fail closed with
+  `CapabilityError` on `kubectl get` timeout or non-zero exit in live reads.
 
 ### Changed
 
@@ -101,6 +121,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   synchronization to prevent default-branch cache poisoning.
 - Dispatch publication on the release tag and require its workflow ref and
   commit to match the authorized tag before executing source.
+- Key `_pam_config_rows_cache` by active MC context (`current_mc_id`,
+  `target_mc`, and provider context identity), read `mc_enterprise_name` before
+  `name` when resolving managed companies, and clear `mc_params_dict`,
+  `current_mc_id`, and PAM config row caches on session invalidation and
+  failed-switch retry.
+- Trigger Commander `RecordAddCommand(generate=True)` for field-level
+  `fields[].generate: true` (stripping the manifest-only key from serialized
+  data), and allow shared users/teams on explicitly UID-pinned,
+  server-owner-verified PAM shared folders while keeping name-based scaffold
+  checks strict.
 
 ## [0.4.2](https://github.com/Keeper-Security/keeper-manifest/compare/keeper-manifest-v0.4.1...keeper-manifest-v0.4.2) (2026-11-24)
 

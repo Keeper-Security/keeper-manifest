@@ -165,8 +165,12 @@ def _write(record: dict[str, Any], *, sink: str | None) -> None:
     # Audit records can carry redacted-but-sensitive child argv, so create the sink
     # owner-only rather than at the ambient umask (commonly 0o644), and refuse to
     # follow a symlink planted at the operator-supplied sink path on a shared host.
+    if not hasattr(os, "O_NOFOLLOW") and dest.is_symlink():
+        raise ValueError("audit sink path must not be a symlink")
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(dest, flags, 0o600)
+    if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(line + "\n")
 

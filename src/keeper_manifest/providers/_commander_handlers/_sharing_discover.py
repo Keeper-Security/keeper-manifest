@@ -461,6 +461,7 @@ class _SharingDiscoverMixin:
                     folder_uid=record.folder_uid,
                     payload=payload,
                     marker=marker,
+                    owned=record.owned,
                 )
             )
         return self._normalize_sharing_native_proof(rows)
@@ -732,6 +733,7 @@ class _SharingDiscoverMixin:
             if (record.marker or {}).get("uid_ref") == uid_ref
             and (record.marker or {}).get("resource_type") == record.resource_type
             and not record.resource_type.startswith("sharing_")
+            and (record.owned is True or record.payload.get("_vault_owner_verified") is True)
         ]
         if len(matches) != 1:
             raise CapabilityError(
@@ -739,9 +741,10 @@ class _SharingDiscoverMixin:
                 uid_ref=uid_ref,
             )
         marker = matches[0].marker or {}
-        if (
-            marker.get("manager") is not None and not is_accepted_manager(marker.get("manager"))
-        ) or marker.get("version") not in (None, "1"):
+        if not is_accepted_manager(marker.get("manager")) or marker.get("version") not in (
+            None,
+            "1",
+        ):
             raise CapabilityError(
                 reason="record reference ownership/version cannot be verified", uid_ref=uid_ref
             )

@@ -194,10 +194,18 @@ class K8sEsoProvider(Provider):
                 text=True,
                 timeout=_KUBECTL_TIMEOUT_SECONDS,
             )
-        except subprocess.TimeoutExpired:
-            return {}
+        except subprocess.TimeoutExpired as exc:
+            raise CapabilityError(
+                reason=f"kubectl get clustersecretstore timed out after {_KUBECTL_TIMEOUT_SECONDS}s",
+                next_action="inspect cluster/API server availability and retry",
+                resource_type="keeper-k8s-eso.v1",
+            ) from exc
         if result.returncode != 0:
-            return {}
+            raise CapabilityError(
+                reason=f"kubectl get clustersecretstore failed with exit code {result.returncode}",
+                next_action="inspect kubectl stderr and cluster/ESO CRD availability",
+                resource_type="keeper-k8s-eso.v1",
+            )
         return _items_by_key(json.loads(result.stdout or "{}"))
 
     def _read_live_external_secrets(
@@ -212,10 +220,24 @@ class K8sEsoProvider(Provider):
                 text=True,
                 timeout=_KUBECTL_TIMEOUT_SECONDS,
             )
-        except subprocess.TimeoutExpired:
-            return {}
+        except subprocess.TimeoutExpired as exc:
+            raise CapabilityError(
+                reason=(
+                    f"kubectl get externalsecret -n {namespace} timed out "
+                    f"after {_KUBECTL_TIMEOUT_SECONDS}s"
+                ),
+                next_action="inspect cluster/API server availability and retry",
+                resource_type="keeper-k8s-eso.v1",
+            ) from exc
         if result.returncode != 0:
-            return {}
+            raise CapabilityError(
+                reason=(
+                    f"kubectl get externalsecret -n {namespace} failed "
+                    f"with exit code {result.returncode}"
+                ),
+                next_action="inspect kubectl stderr and cluster/ESO CRD availability",
+                resource_type="keeper-k8s-eso.v1",
+            )
         return _items_by_key(json.loads(result.stdout or "{}"))
 
 

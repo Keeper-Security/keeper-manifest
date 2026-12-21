@@ -60,9 +60,19 @@ def _select_prebuilt_plan(
                     reason="supplied plan manifest identity does not match"
                 )
             result = prebuilt
+        prebuilt_plan_obj = result.to_plan() if isinstance(result, PreparedPlan) else result
+        if not options.allow_delete and (
+            getattr(prebuilt_plan_obj, "allow_delete", False) or prebuilt_plan_obj.deletes
+        ):
+            raise runtime.CapabilityError(
+                reason=(
+                    "supplied plan authorizes DELETE operations, which requires --allow-delete"
+                ),
+                next_action="re-run with --allow-delete or rebuild the plan without deletes",
+            )
         runtime._enforce_lock_gate(
             ctx,
-            result.to_plan() if isinstance(result, PreparedPlan) else result,
+            prebuilt_plan_obj,
             Path(ctx.obj.get("_prebuilt_manifest_path", ".")),
         )
         return result
@@ -276,7 +286,8 @@ def _run_apply_body(
 
     source_path = manifest_path
     source_workdir = manifest_workdir or source_path.parent
-    manifest_path = runtime._resolve_credential_refs_to_tmpfile(manifest_path)
+    if not options.dry_run and str(ctx.obj.get("provider", "mock")) != "mock":
+        manifest_path = runtime._resolve_credential_refs_to_tmpfile(manifest_path)
     if parent is not None:
         # Keep bounded captured/resolved bytes distinct from canonical policy identity.
         from keeper_manifest.core.manifest import read_manifest_document
@@ -637,6 +648,7 @@ def apply_envelope_manifest(
         raise runtime.CapabilityError(reason="supplied plans require a single manifest context")
     overrides = runtime._resolve_envelope_overrides(ctx, options)
     runtime._ensure_envelope_overrides(envelope, overrides, provider_name)
+    envelope_lock_intents = dict(ctx.obj.get("_merged_lock_intents") or {})
     entries: list[Any] = []
     cleanup_dirs: list[Path] = []
     cleanup_files: list[Path] = []
@@ -647,21 +659,43 @@ def apply_envelope_manifest(
             with runtime.apply_context_env(override):
                 context_manifest_path = runtime.materialize_context_manifest(manifest_path, context)
                 cleanup_dirs.append(context_manifest_path.parent)
-                resolved_path = runtime._resolve_credential_refs_to_tmpfile(context_manifest_path)
-                if resolved_path != context_manifest_path:
-                    cleanup_files.append(resolved_path)
                 is_sealed = runtime._enforce_plaintext_credentials_allowed(
-                    resolved_path,
+                    context_manifest_path,
                     allow_plaintext_credentials=options.allow_plaintext_credentials,
                 )
                 if is_sealed and not options.ack_sealed and not options.dry_run:
                     runtime._emit_sealed_manifest_ack_required()
                     sys.exit(runtime.EXIT_GENERIC)
+                if not options.dry_run and provider_name != "mock":
+                    resolved_path = runtime._resolve_credential_refs_to_tmpfile(
+                        context_manifest_path
+                    )
+                    if resolved_path != context_manifest_path:
+                        cleanup_files.append(resolved_path)
+                else:
+                    resolved_path = context_manifest_path
                 if state_from is not None and context.name == "vault":
                     runtime._maybe_seed_mock_from_state_manifest(ctx, state_from, resolved_path)
+                # Reset per-context lock intents so resource intents from a prior
+                # context never leak into the next one, while preserving strictest
+                # manifest-level lock mode (enforce > warn > off).
+                ctx.obj["_merged_lock_intents"] = dict(envelope_lock_intents)
                 plan_obj = runtime._build_plan(
                     ctx, resolved_path, allow_delete=options.allow_delete
                 )
+                if envelope_lock_intents:
+                    _mode_rank = {"off": 0, "warn": 1, "enforce": 2}
+                    merged_after = dict(ctx.obj.get("_merged_lock_intents") or {})
+                    for lock_key, env_intent in envelope_lock_intents.items():
+                        cur_intent = merged_after.get(lock_key)
+                        if cur_intent is None:
+                            merged_after[lock_key] = env_intent
+                        else:
+                            env_mode = str(getattr(env_intent, "mode", "off"))
+                            cur_mode = str(getattr(cur_intent, "mode", "off"))
+                            if _mode_rank.get(env_mode, 0) > _mode_rank.get(cur_mode, 0):
+                                merged_after[lock_key] = env_intent
+                    ctx.obj["_merged_lock_intents"] = merged_after
                 bundle = ctx.obj["_plan_bundle"]
                 entries.append(
                     runtime._EnvelopePlanEntry(

@@ -100,9 +100,9 @@ def test_ticket_gate_loopback_http_redirect_and_cleartext_private_rejection(
             if self.path.startswith("/rest/api/3/issue/"):
                 body = json.dumps({"fields": {"status": {"name": "Approved"}}}).encode("utf-8")
             elif self.path.startswith("/api/now/table/change_request"):
-                body = json.dumps({"result": [{"approval": "approved", "state": "3"}]}).encode(
-                    "utf-8"
-                )
+                body = json.dumps(
+                    {"result": [{"number": "CHG0042", "approval": "approved", "state": "3"}]}
+                ).encode("utf-8")
             else:
                 self.send_response(404)
                 self.end_headers()

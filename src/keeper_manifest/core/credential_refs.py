@@ -137,6 +137,40 @@ class EnvRef:
 CredentialRef = KsmRef | EnvRef
 
 
+_SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
+    "KEEPER_",
+    "KSM_",
+    "GITHUB_",
+    "GH_",
+    "AWS_",
+    "AZURE_",
+    "ARM_",
+    "GOOGLE_",
+    "GCP_",
+    "OPENAI_",
+    "ANTHROPIC_",
+    "SSH_",
+    "SLACK_",
+    "SERVICENOW_",
+    "TF_VAR_",
+    "VAULT_",
+    "GITLAB_",
+    "DATABASE_URL",
+    "STRIPE_",
+)
+
+
+def _env_var_allowed(var_name: str) -> bool:
+    upper = var_name.upper()
+    if not any(upper.startswith(prefix) for prefix in _SENSITIVE_ENV_PREFIXES):
+        return True
+    raw_allowed = os.environ.get("KEEPER_MANIFEST_ALLOWED_ENV_PREFIXES", "")
+    allowed_prefixes = tuple(
+        item.strip().upper() for item in raw_allowed.split(",") if item.strip()
+    )
+    return any(upper.startswith(prefix) for prefix in allowed_prefixes)
+
+
 @dataclass(frozen=True)
 class ResolutionPolicy:
     """Source permissions and caller purpose for one resolution operation."""
@@ -320,6 +354,16 @@ class CredentialResolver:
     _resolve_implementation = resolve
 
     def _resolve_env(self, ref: EnvRef) -> str:
+        if not _env_var_allowed(ref.var_name):
+            raise CapabilityError(
+                reason=(
+                    f"environment variable {ref.var_name!r} uses a restricted sensitive prefix"
+                ),
+                next_action=(
+                    "use a non-reserved env var name, switch to a KSM ref, "
+                    "or opt in explicitly via KEEPER_MANIFEST_ALLOWED_ENV_PREFIXES"
+                ),
+            )
         value = os.environ.get(ref.var_name)
         if not value:
             raise CapabilityError(
@@ -534,6 +578,28 @@ def _resolve_dict(d: dict[str, Any], resolver: CredentialResolver, path: str) ->
             continue
         notation = d.pop(ref_key)
         ref = parse_ref(notation)
+        field_type = str(d.get("type") or "").strip().casefold()
+        from keeper_manifest.core.redact import is_secret_field_type, is_secret_key
+
+        if not is_secret_field_type(field_type):
+            outer_secret_label = any(
+                isinstance(d.get(lk), str) and is_secret_key(d[lk])
+                for lk in ("label", "name", "key")
+            )
+            ref_secret_label = (
+                isinstance(ref, KsmRef) and isinstance(ref.label, str) and is_secret_key(ref.label)
+            )
+            if not outer_secret_label and not ref_secret_label:
+                raise CapabilityError(
+                    reason=(
+                        f"{ref_key} is not allowed on non-secret field type "
+                        f"{field_type!r} at {path or 'root'} without a secret label"
+                    ),
+                    next_action=(
+                        "use a secret field type (e.g. password/secret) or attach a "
+                        "secret-labelled field label so plan output remains redacted"
+                    ),
+                )
         resolved = resolver.resolve(ref)
         d["value"] = [resolved]
 

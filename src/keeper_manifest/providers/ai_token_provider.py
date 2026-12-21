@@ -138,6 +138,11 @@ class AiTokenProvider(KeeperRestProvider):
         for change in plan.changes:
             if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
                 continue
+            if change.kind is ChangeKind.DELETE and not getattr(plan, "allow_delete", False):
+                raise CapabilityError(
+                    reason="ai-token.v1 DELETE requires plan.allow_delete=True (--allow-delete)",
+                    next_action="re-run with --allow-delete to remove KSM clients",
+                )
             payload = change.after if change.kind is not ChangeKind.DELETE else change.before
             if not isinstance(payload, Mapping):
                 return None
@@ -180,6 +185,23 @@ class AiTokenProvider(KeeperRestProvider):
                         access_expire_in_min=ttl_min,
                         count=1,
                     )
+                    native_op = "KSMCommand.add_client"
+                else:
+                    if not hasattr(ksm_mod.KSMCommand, "remove_client"):
+                        raise CapabilityError(
+                            reason=(
+                                "ai-token.v1 DELETE requires KSMCommand.remove_client, "
+                                "which is unavailable in this keepercommander version"
+                            ),
+                            next_action="upgrade keepercommander or remove the KSM client manually",
+                        )
+                    ksm_mod.KSMCommand.remove_client(
+                        params,
+                        app_name_or_uid=app_uid,
+                        client_names_and_hashes=[client_name],
+                        force=True,
+                    )
+                    native_op = "KSMCommand.remove_client"
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=change.uid_ref or "",
@@ -188,7 +210,7 @@ class AiTokenProvider(KeeperRestProvider):
                         details={
                             "dry_run": False,
                             "family": AI_TOKEN_FAMILY,
-                            "native": "KSMCommand.add_client",
+                            "native": native_op,
                             "ksm_app_uid": app_uid,
                             "client_name": client_name,
                             "ttl_minutes": ttl_min,

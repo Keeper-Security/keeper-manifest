@@ -468,7 +468,12 @@ def _apply_agent_identity_plan(
                 )
             )
             continue
-        if app_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+        if not app_uid:
+            raise CapabilityError(
+                reason=f"{family} live apply requires a target credential_ref/ksm_app_uid/app_uid/record_uid",
+                next_action="set credential_ref or ksm_app_uid on the manifest entry before live apply",
+            )
+        if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
             ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
             params = provider._get_keeper_params()
             provider._with_keeper_session_refresh(

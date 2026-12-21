@@ -216,7 +216,10 @@ def _dispatch_plan_changes(
         if attr == "terraform":
             assert bundle.terraform is not None
             workdir = ctx.obj.get("_manifest_workdir") or manifest_path.parent
-            tf_plan = TerraformProvider(workdir=workdir).plan(bundle.terraform)
+            tf_plan = TerraformProvider(workdir=workdir).plan(
+                bundle.terraform,
+                offline=(str(ctx.obj.get("provider", "mock")) == "mock"),
+            )
             return list(tf_plan.changes), bundle.terraform
         if attr == "k8s_eso":
             assert bundle.k8s_eso is not None

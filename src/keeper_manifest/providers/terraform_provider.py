@@ -33,7 +33,12 @@ class TerraformProvider(Provider):
         """Keeper Manifest plan routing uses :meth:`plan`; generic discovery is empty."""
         return []
 
-    def plan(self, manifest: TerraformIntegrationManifestV1) -> Plan:
+    def plan(
+        self,
+        manifest: TerraformIntegrationManifestV1,
+        *,
+        offline: bool = False,
+    ) -> Plan:
         """Build a Terraform delivery plan for the manifest mappings.
 
         Renders desired HCL in memory and diffs it byte-for-byte against the
@@ -48,7 +53,7 @@ class TerraformProvider(Provider):
         file_missing = not target.is_file()
         hcl_changed = not file_missing and target.read_text(encoding="utf-8") != desired_hcl
 
-        if not initialized:
+        if offline or not initialized:
             if file_missing:
                 plan = _create_plan(manifest)
             elif hcl_changed:
