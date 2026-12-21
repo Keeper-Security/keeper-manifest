@@ -66,7 +66,6 @@ dev = [
     "ruff==0.15.10",
     "bandit>=1.9",
     "build",
-    "twine",
     "types-PyYAML",
     "types-jsonschema",
     "hypothesis",
@@ -75,7 +74,7 @@ dev = [
     "deptry",
     "mkdocs",
     "mkdocs-material",
-    "cyclonedx-bom",
+    "cyclonedx-bom>=9.0.2",
     "prek",
     "detect-secrets",
 ]
