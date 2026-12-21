@@ -303,6 +303,9 @@ async fn sync_vault_snapshot(
     let mut uid_by_ref = HashMap::new();
     let mut ref_by_uid = HashMap::new();
     for rec in &records {
+        if !rec.owner || !record_in_folder(rec, folder_uid) {
+            continue;
+        }
         uid_by_ref.insert(rec.uid.clone(), rec.uid.clone());
         if let Some(m) = extract_marker(rec) {
             if let Some(uref) = non_empty_str(m.get("uid_ref")) {
@@ -750,6 +753,7 @@ async fn apply_policy_artifact_change(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_pam_artifact_sidecar(
     keeper: &Keeper,
     fuid: &str,
@@ -1158,6 +1162,7 @@ async fn discover_pam_environment(
     let config_wire_names = PamConfigType::all_wire_names();
 
     // Index gateway marker records saved by prior live applies.
+    #[allow(clippy::type_complexity)]
     let mut gw_markers: HashMap<String, (Map<String, Value>, Map<String, Value>)> = HashMap::new();
     for rec in &snap.records {
         if !record_in_folder_set(rec, allowed_folders.as_ref(), folder_record_uids.as_ref()) {
@@ -1213,6 +1218,7 @@ async fn discover_pam_environment(
         payload.insert("name".to_string(), Value::String(gw.name.clone()));
         payload.insert("mode".to_string(), Value::String("create".to_string()));
         payload.insert("max_instances".to_string(), json!(gw.max_instances));
+        let marker_is_owned = marker_opt.is_some();
         live_records.push(LiveRecord {
             keeper_uid: gw.uid,
             title: gw.name,
@@ -1220,7 +1226,7 @@ async fn discover_pam_environment(
             folder_uid: folder_uid.map(str::to_string),
             payload,
             marker: marker_opt,
-            owned: None,
+            owned: marker_is_owned,
         });
     }
 
@@ -1280,7 +1286,7 @@ async fn discover_pam_environment(
                 folder_uid: rec.folder_uid.clone(),
                 payload,
                 marker,
-                owned: Some(rec.owner),
+                owned: rec.owner,
             });
         } else if matches!(
             rt_raw,
@@ -1347,7 +1353,7 @@ async fn discover_pam_environment(
                 folder_uid: rec.folder_uid.clone(),
                 payload,
                 marker,
-                owned: Some(rec.owner),
+                owned: rec.owner,
             });
         }
     }
@@ -1946,7 +1952,7 @@ pub(crate) fn build_deletion_edges_for_uids(
         let Some(ref data) = item.data else {
             continue;
         };
-        let (Some(ref tail), Some(ref head)) = (data.r#ref.as_ref(), data.parent_ref.as_ref())
+        let (Some(tail), Some(head)) = (data.r#ref.as_ref(), data.parent_ref.as_ref())
         else {
             continue;
         };
@@ -1998,7 +2004,7 @@ pub(crate) fn collect_live_acl_users_for_resource(
         let Some(ref data) = item.data else {
             continue;
         };
-        let (Some(ref tail), Some(ref head)) = (data.r#ref.as_ref(), data.parent_ref.as_ref())
+        let (Some(tail), Some(head)) = (data.r#ref.as_ref(), data.parent_ref.as_ref())
         else {
             continue;
         };
@@ -2851,15 +2857,11 @@ pub(crate) fn resolve_user_secrets_local_with_opts(
             env_ref,
             "private_key_env_ref",
         )?))
-    } else if let Some(pk) = non_empty_str(
+    } else { non_empty_str(
         after
             .get("private_pem_key")
             .or_else(|| after.get("private_key")),
-    ) {
-        Some(SecureString::from(pk.to_string()))
-    } else {
-        None
-    };
+    ).map(|pk| SecureString::from(pk.to_string())) };
 
     let password = if let Some(env_ref) = non_empty_str(after.get("password_env_ref")) {
         Some(SecureString::from(resolve_env_ref_value(
@@ -2879,11 +2881,7 @@ pub(crate) fn resolve_user_secrets_local_with_opts(
             env_ref,
             "otp_env_ref",
         )?))
-    } else if let Some(o) = non_empty_str(after.get("otp")) {
-        Some(SecureString::from(o.to_string()))
-    } else {
-        None
-    };
+    } else { non_empty_str(after.get("otp")).map(|o| SecureString::from(o.to_string())) };
 
     Ok(ResolvedUserSecrets {
         password,
@@ -6816,9 +6814,8 @@ async fn apply_rotation_policy(
                 fallback_configs
                     .iter()
                     .find(|c| {
-                        folder_uid.is_none_or(|f| f.is_empty() || c.folder_uid.as_deref() == Some(f))
+                        folder_uid.is_some_and(|f| !f.is_empty() && c.folder_uid.as_deref() == Some(f))
                     })
-                    .or_else(|| fallback_configs.first())
                     .map(|c| c.uid.clone())
             })
             .ok_or_else(|| {
