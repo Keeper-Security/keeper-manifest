@@ -1356,6 +1356,7 @@ fn parse_pam_live_records(live_state: &Value, manifest_name: &str) -> Vec<LiveRe
                 folder_uid: None,
                 payload: m.clone(),
                 marker: Some(marker),
+                owned: None,
             });
         }
         return out;

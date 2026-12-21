@@ -723,22 +723,31 @@ fn plan_automator(
         }
     }
 
-    let mut live_by_name: HashMap<String, Map<String, Value>> = HashMap::new();
+    let mut live_by_name: HashMap<String, Vec<Map<String, Value>>> = HashMap::new();
+    let mut live_by_id: HashMap<String, Map<String, Value>> = HashMap::new();
     let mut live_order: Vec<String> = Vec::new();
+    let mut push_live = |m: Map<String, Value>| {
+        if let Some(id) = m.get("automator_id").and_then(value_as_string_id) {
+            if !id.is_empty() {
+                live_by_id.insert(id, m.clone());
+            }
+        }
+        let key = m
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        if !key.is_empty() {
+            if !live_by_name.contains_key(&key) {
+                live_order.push(key.clone());
+            }
+            live_by_name.entry(key).or_default().push(m);
+        }
+    };
     if let Some(arr) = live_state.as_array() {
         for item in arr {
             if let Some(m) = item.as_object().and_then(normalize_live_automator_row) {
-                let key = m
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_lowercase();
-                if !key.is_empty() {
-                    if !live_by_name.contains_key(&key) {
-                        live_order.push(key.clone());
-                    }
-                    live_by_name.insert(key, m);
-                }
+                push_live(m);
             }
         }
     } else if let Some(lobj) = live_state.as_object().filter(|m| !m.is_empty()) {
@@ -748,33 +757,13 @@ fn plan_automator(
         if let Some(arr) = list_opt {
             for item in arr {
                 if let Some(m) = item.as_object().and_then(normalize_live_automator_row) {
-                    let key = m
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_lowercase();
-                    if !key.is_empty() {
-                        if !live_by_name.contains_key(&key) {
-                            live_order.push(key.clone());
-                        }
-                        live_by_name.insert(key, m);
-                    }
+                    push_live(m);
                 }
             }
         } else {
             for (_, v) in lobj {
                 if let Some(m) = v.as_object().and_then(normalize_live_automator_row) {
-                    let key = m
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_lowercase();
-                    if !key.is_empty() {
-                        if !live_by_name.contains_key(&key) {
-                            live_order.push(key.clone());
-                        }
-                        live_by_name.insert(key, m);
-                    }
+                    push_live(m);
                 }
             }
         }
@@ -782,6 +771,7 @@ fn plan_automator(
 
     let mut changes = Vec::new();
     let mut matched_keys = HashSet::new();
+    let mut matched_ids = HashSet::new();
 
     for item in &automators {
         let Some(raw) = item.as_object() else {
@@ -805,12 +795,51 @@ fn plan_automator(
             .unwrap_or_else(|| uid_ref.clone());
         let name_key = name.to_lowercase();
 
-        let Some(live_row) = live_by_name.get(&name_key) else {
-            let mut ch = Change::new(ChangeKind::Create, Some(uid_ref), "automator", name);
-            ch.after = payload;
-            ch.manifest_name = Some(manifest_name.clone());
-            changes.push(ch);
-            continue;
+        let explicit_id = payload
+            .get("automator_id")
+            .or_else(|| payload.get("keeper_uid"))
+            .and_then(value_as_string_id)
+            .filter(|s| !s.is_empty());
+
+        let live_row = if let Some(ref eid) = explicit_id {
+            let Some(found) = live_by_id.get(eid) else {
+                let mut ch = Change::new(ChangeKind::Conflict, Some(uid_ref), "automator", name);
+                ch.keeper_uid = Some(eid.clone());
+                ch.after = payload;
+                ch.reason = Some(format!(
+                    "explicit automator_id '{eid}' not found in live state; refusing name-based fallback"
+                ));
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
+                continue;
+            };
+            matched_ids.insert(eid.clone());
+            found
+        } else {
+            let candidates = live_by_name.get(&name_key).map(Vec::as_slice).unwrap_or(&[]);
+            if candidates.is_empty() {
+                let mut ch = Change::new(ChangeKind::Create, Some(uid_ref), "automator", name);
+                ch.after = payload;
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
+                continue;
+            }
+            if candidates.len() > 1 {
+                let mut ch = Change::new(ChangeKind::Conflict, Some(uid_ref), "automator", name.clone());
+                ch.before.insert("candidate_count".to_string(), json!(candidates.len()));
+                ch.after = payload;
+                ch.reason = Some(format!(
+                    "ambiguous live automators named '{name}' ({} matches); specify explicit automator_id",
+                    candidates.len()
+                ));
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
+                continue;
+            }
+            if let Some(lid) = candidates[0].get("automator_id").and_then(value_as_string_id) {
+                matched_ids.insert(lid);
+            }
+            &candidates[0]
         };
 
         matched_keys.insert(name_key);
@@ -846,44 +875,50 @@ fn plan_automator(
     }
 
     for key in &live_order {
-        if matched_keys.contains(key) {
-            continue;
-        }
-        if let Some(live_row) = live_by_name.get(key) {
-            let name = live_row
-                .get("name")
-                .and_then(value_as_string_id)
-                .unwrap_or_else(|| key.clone());
-            let uid_ref = live_row.get("uid_ref").and_then(value_as_string_id);
-            let keeper_uid = live_row
-                .get("automator_id")
-                .and_then(value_as_string_id);
-            let owned = row_owned_by_manifest(live_row, &manifest_name);
-            let (kind, reason) = if !owned {
-                (
-                    ChangeKind::Skip,
-                    Some(
-                        "unmanaged automator (skipped; no matching manifest ownership marker)"
-                            .to_string(),
-                    ),
-                )
-            } else if allow_delete {
-                (ChangeKind::Delete, None)
-            } else {
-                (
-                    ChangeKind::Skip,
-                    Some(
-                        "managed automator absent from manifest; pass allow_delete=True to remove"
-                            .to_string(),
-                    ),
-                )
-            };
-            let mut ch = Change::new(kind, uid_ref, "automator", name);
-            ch.keeper_uid = keeper_uid;
-            ch.before = live_row.clone();
-            ch.reason = reason;
-            ch.manifest_name = Some(manifest_name.clone());
-            changes.push(ch);
+        if let Some(rows) = live_by_name.get(key) {
+            for live_row in rows {
+                let keeper_uid = live_row
+                    .get("automator_id")
+                    .and_then(value_as_string_id);
+                if let Some(ref kid) = keeper_uid {
+                    if matched_ids.contains(kid) {
+                        continue;
+                    }
+                } else if matched_keys.contains(key) {
+                    continue;
+                }
+                let name = live_row
+                    .get("name")
+                    .and_then(value_as_string_id)
+                    .unwrap_or_else(|| key.clone());
+                let uid_ref = live_row.get("uid_ref").and_then(value_as_string_id);
+                let owned = row_owned_by_manifest(live_row, &manifest_name);
+                let (kind, reason) = if !owned {
+                    (
+                        ChangeKind::Skip,
+                        Some(
+                            "unmanaged automator (skipped; no matching manifest ownership marker)"
+                                .to_string(),
+                        ),
+                    )
+                } else if allow_delete {
+                    (ChangeKind::Delete, None)
+                } else {
+                    (
+                        ChangeKind::Skip,
+                        Some(
+                            "managed automator absent from manifest; pass allow_delete=True to remove"
+                                .to_string(),
+                        ),
+                    )
+                };
+                let mut ch = Change::new(kind, uid_ref, "automator", name);
+                ch.keeper_uid = keeper_uid;
+                ch.before = live_row.clone();
+                ch.reason = reason;
+                ch.manifest_name = Some(manifest_name.clone());
+                changes.push(ch);
+            }
         }
     }
 
@@ -4166,23 +4201,59 @@ fn plan_k8s_eso(doc: &Value, live_state: &Value, allow_delete: bool) -> Result<P
             .unwrap_or("external-secrets");
         stores_by_name.insert(name.to_string(), ns.to_string());
 
+        let allow_cluster_wide = sm
+            .get("allow_cluster_wide")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let allowed_namespaces: Vec<String> = sm
+            .get("allowed_namespaces")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if allow_cluster_wide && !allowed_namespaces.is_empty() {
+            return Err(KmError::schema(format!(
+                "eso_store '{name}' cannot set both allow_cluster_wide=true and allowed_namespaces"
+            )));
+        }
+        if !allow_cluster_wide && allowed_namespaces.is_empty() {
+            return Err(KmError::schema(format!(
+                "eso_store '{name}' must specify non-empty allowed_namespaces or explicit allow_cluster_wide: true"
+            )));
+        }
+
+        let mut spec = json!({
+            "provider": {
+                "keepersecurity": {
+                    "authRef": {
+                        "name": ks_uid,
+                        "key": "ksm_config",
+                        "namespace": ns
+                    }
+                }
+            }
+        });
+        if !allow_cluster_wide {
+            if let Some(spec_obj) = spec.as_object_mut() {
+                spec_obj.insert(
+                    "conditions".to_string(),
+                    json!([{ "namespaces": allowed_namespaces }]),
+                );
+            }
+        }
         let crd = json!({
             "apiVersion": "external-secrets.io/v1",
             "kind": "ClusterSecretStore",
             "metadata": {
                 "name": name
             },
-            "spec": {
-                "provider": {
-                    "keepersecurity": {
-                        "authRef": {
-                            "name": ks_uid,
-                            "key": "ksm_config",
-                            "namespace": ns
-                        }
-                    }
-                }
-            }
+            "spec": spec
         });
         let map = crd.as_object().cloned().unwrap_or_default();
         desired_resources.push((
@@ -5840,7 +5911,8 @@ mod tests {
                 {
                     "name": "keeper-acme-prod",
                     "ks_uid": "keeper-ksm-acme-prod",
-                    "namespace": "external-secrets"
+                    "namespace": "external-secrets",
+                    "allowed_namespaces": ["external-secrets"]
                 }
             ],
             "external_secrets": [

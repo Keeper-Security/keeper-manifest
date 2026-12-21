@@ -496,6 +496,21 @@ fn resolve_manifest_targets(inputs: &[PathBuf]) -> Result<Vec<PathBuf>, KmError>
 }
 
 fn collect_dir_manifests(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), KmError> {
+    collect_dir_manifests_inner(dir, out, 0)
+}
+
+fn collect_dir_manifests_inner(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: usize,
+) -> Result<(), KmError> {
+    const MAX_WALK_DEPTH: usize = 32;
+    if depth > MAX_WALK_DEPTH {
+        return Err(KmError::manifest(format!(
+            "directory nesting exceeds max depth ({MAX_WALK_DEPTH}): {}",
+            dir.display()
+        )));
+    }
     let entries = std::fs::read_dir(dir).map_err(|e| {
         KmError::manifest(format!("failed reading directory '{}': {e}", dir.display()))
     })?;
@@ -509,8 +524,17 @@ fn collect_dir_manifests(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), KmErr
         if name.starts_with('.') || name.ends_with(".checkpoint.json") || name == "bundle.json" {
             continue;
         }
-        if path.is_dir() {
-            collect_dir_manifests(&path, out)?;
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_dir_manifests_inner(&path, out, depth + 1)?;
+            continue;
+        }
+        if !meta.is_file() {
             continue;
         }
         let ext = path
@@ -815,6 +839,7 @@ async fn post_drift_webhook(
 
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     else {
         return false;

@@ -168,11 +168,21 @@ fn compute_session_fingerprint(client_info: &Value) -> String {
 pub async fn handle_rpc_request(req: Value, cfg: &McpServerConfig) -> Option<Value> {
     match req {
         Value::Array(batch) => {
+            const MAX_BATCH_SIZE: usize = 64;
             if batch.is_empty() {
                 return Some(JsonRpcResponse::error(
                     Value::Null,
                     JSONRPC_INVALID_REQUEST,
                     "JSON-RPC batch array must not be empty",
+                    "mcp.batch",
+                    &Value::Null,
+                ));
+            }
+            if batch.len() > MAX_BATCH_SIZE {
+                return Some(JsonRpcResponse::error(
+                    Value::Null,
+                    JSONRPC_INVALID_REQUEST,
+                    format!("JSON-RPC batch size {} exceeds maximum allowed ({MAX_BATCH_SIZE})", batch.len()),
                     "mcp.batch",
                     &Value::Null,
                 ));

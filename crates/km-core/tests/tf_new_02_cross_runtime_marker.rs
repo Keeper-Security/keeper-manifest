@@ -58,6 +58,7 @@ fn vault_diff_accepts_python_and_legacy_markers_and_rejects_foreign() {
             folder_uid: None,
             payload,
             marker: Some(make_marker("login.app", "km-coexist", "login", mgr)),
+            owned: None,
         }];
         let changes = compute_vault_diff(&manifest, &live, "km-coexist", true, false).unwrap();
         let plan = Plan::new("km-coexist", changes, Vec::new());
@@ -85,6 +86,7 @@ fn vault_diff_accepts_python_and_legacy_markers_and_rejects_foreign() {
         folder_uid: None,
         payload,
         marker: Some(make_marker("login.app", "km-coexist", "login", "terraform")),
+        owned: None,
     }];
     let changes = compute_vault_diff(&manifest, &foreign_live, "km-coexist", false, false).unwrap();
     let plan = Plan::new("km-coexist", changes, Vec::new());

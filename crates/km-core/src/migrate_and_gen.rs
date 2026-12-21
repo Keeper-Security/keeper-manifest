@@ -393,22 +393,22 @@ pub fn create_manifest_bundle(
 
 fn parse_ed25519_keypair(raw_key: &str) -> Result<Ed25519KeyPair, KmError> {
     let trimmed = raw_key.trim();
-    let stripped = if trimmed.starts_with("-----BEGIN") {
+    let stripped = zeroize::Zeroizing::new(if trimmed.starts_with("-----BEGIN") {
         trimmed
             .lines()
             .filter(|l| !l.trim_start().starts_with("-----"))
             .collect::<String>()
     } else {
         trimmed.to_string()
-    };
-    let bytes = decode_b64_flexible(&stripped).or_else(|_| {
+    });
+    let bytes = zeroize::Zeroizing::new(decode_b64_flexible(&stripped).or_else(|_| {
         hex::decode(stripped.trim()).map_err(|_| {
             cap_err(
                 "invalid Ed25519 signing key encoding",
                 "provide base64, PEM, or hex Ed25519 private key",
             )
         })
-    })?;
+    })?);
 
     if let Ok(kp) = Ed25519KeyPair::from_pkcs8(&bytes) {
         return Ok(kp);

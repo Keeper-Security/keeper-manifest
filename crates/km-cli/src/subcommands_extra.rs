@@ -1510,30 +1510,10 @@ fn write_secret_text_output(
                     KmError::manifest(format!("failed creating '{}': {e}", parent.display()))
                 })?;
             }
-            #[cfg(unix)]
-            {
-                use std::io::Write;
-                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-                let mut f = std::fs::OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(target)
-                    .map_err(|e| {
-                        KmError::manifest(format!("failed opening '{}': {e}", target.display()))
-                    })?;
-                f.write_all(content.as_bytes()).map_err(|e| {
-                    KmError::manifest(format!("failed writing '{}': {e}", target.display()))
-                })?;
-                let _ = std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o600));
-            }
-            #[cfg(not(unix))]
-            {
-                std::fs::write(target, content).map_err(|e| {
-                    KmError::manifest(format!("failed writing '{}': {e}", target.display()))
-                })?;
-            }
+            let mut f = km_schema::open_file_nofollow_write_0600(target, "secret output")?;
+            std::io::Write::write_all(&mut f, content.as_bytes()).map_err(|e| {
+                KmError::manifest(format!("failed writing '{}': {e}", target.display()))
+            })?;
         }
     } else {
         print!("{content}");
@@ -2228,7 +2208,17 @@ pub async fn cmd_import(args: &ImportArgs, provider: &str, kpr_cfg: &KprConnectC
         };
         return match res {
             Ok((yaml, summary)) => {
-                if let Err(e) = write_text_output(args.output_path.as_deref(), &yaml, args.dry_run) {
+                let out_txt = if args.allow_plaintext_output {
+                    yaml
+                } else {
+                    redact_yaml_document(&yaml)
+                };
+                let write_res = if args.allow_plaintext_output && args.output_path.is_some() {
+                    write_secret_text_output(args.output_path.as_deref(), &out_txt, args.dry_run)
+                } else {
+                    write_text_output(args.output_path.as_deref(), &out_txt, args.dry_run)
+                };
+                if let Err(e) = write_res {
                     return emit_err(&e);
                 }
                 if args.output_path.is_some() {
@@ -2257,9 +2247,14 @@ pub async fn cmd_import(args: &ImportArgs, provider: &str, kpr_cfg: &KprConnectC
                     let out_txt = if args.allow_plaintext_output {
                         yaml
                     } else {
-                        redact_str(&yaml)
+                        redact_yaml_document(&yaml)
                     };
-                    if let Err(e) = write_text_output(args.output_path.as_deref(), &out_txt, args.dry_run) {
+                    let write_res = if args.allow_plaintext_output && args.output_path.is_some() {
+                        write_secret_text_output(args.output_path.as_deref(), &out_txt, args.dry_run)
+                    } else {
+                        write_text_output(args.output_path.as_deref(), &out_txt, args.dry_run)
+                    };
+                    if let Err(e) = write_res {
                         return emit_err(&e);
                     }
                     EXIT_OK
@@ -3772,34 +3767,25 @@ fn parse_jwks_value_keys(val: &Value) -> Option<Vec<Value>> {
 }
 
 fn validate_spiffe_jwks_http_url(raw: &str) -> Result<reqwest::Url, KmError> {
-    let parsed = reqwest::Url::parse(raw.trim())
-        .map_err(|e| KmError::capability(format!("invalid JWKS URL: {e}"), None))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(KmError::capability(
-            format!("unsupported JWKS URL scheme '{}'", parsed.scheme()),
-            None,
-        ));
-    }
-    let host_str = parsed
+    let parsed = km_core::governance::validate_webhook_url(raw)?;
+    let allow_local = std::env::var("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK")
+        .ok()
+        .as_deref()
+        == Some("1");
+    let is_loopback = parsed
         .host_str()
-        .ok_or_else(|| KmError::capability("JWKS URL is missing host", None))?
-        .trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-
-    if matches!(
-        host_str.as_str(),
-        "169.254.169.254"
-            | "169.254.170.2"
-            | "100.100.100.200"
-            | "fd00:ec2::254"
-            | "metadata"
-            | "metadata.google.internal"
-    ) || host_str.starts_with("169.254.")
-        || host_str.starts_with("fe80:")
-    {
+        .map(|h| {
+            let bare = h.trim_matches(['[', ']']).trim_end_matches('.').to_ascii_lowercase();
+            bare == "localhost"
+                || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        })
+        .unwrap_or(false);
+    if parsed.scheme() != "https" && !(allow_local && is_loopback) {
         return Err(KmError::capability(
-            "JWKS URL targets blocked cloud metadata / link-local endpoint (SSRF guard)",
+            format!(
+                "JWKS URL must use https:// (got '{}://'); plaintext HTTP is forbidden",
+                parsed.scheme()
+            ),
             None,
         ));
     }
@@ -3809,9 +3795,11 @@ fn validate_spiffe_jwks_http_url(raw: &str) -> Result<reqwest::Url, KmError> {
 async fn fetch_spiffe_jwks_keys(jwks_url: &str) -> Result<Vec<Value>, KmError> {
     let trimmed = jwks_url.trim();
     if let Some(file_rest) = trimmed.strip_prefix("file://") {
-        let text = std::fs::read_to_string(file_rest).map_err(|e| {
-            KmError::capability(format!("failed reading JWKS file '{file_rest}': {e}"), None)
-        })?;
+        let text = km_schema::read_file_nofollow_bounded(
+            Path::new(file_rest),
+            1024 * 1024,
+            "JWKS file",
+        )?;
         let val: Value = serde_json::from_str(&text)
             .map_err(|e| KmError::capability(format!("invalid JWKS JSON in file: {e}"), None))?;
         return parse_jwks_value_keys(&val)
@@ -3819,9 +3807,7 @@ async fn fetch_spiffe_jwks_keys(jwks_url: &str) -> Result<Vec<Value>, KmError> {
     }
     let local_p = Path::new(trimmed);
     if local_p.is_file() {
-        let text = std::fs::read_to_string(local_p).map_err(|e| {
-            KmError::capability(format!("failed reading JWKS file '{}': {e}", local_p.display()), None)
-        })?;
+        let text = km_schema::read_file_nofollow_bounded(local_p, 1024 * 1024, "JWKS file")?;
         let val: Value = serde_json::from_str(&text)
             .map_err(|e| KmError::capability(format!("invalid JWKS JSON in file: {e}"), None))?;
         return parse_jwks_value_keys(&val)
@@ -3993,7 +3979,7 @@ pub async fn cmd_spiffe_verify(args: &SpiffeVerifyArgs) -> u8 {
     let raw_jwt = if let Some(ref tok) = args.jwt_token {
         tok.trim().to_string()
     } else if let Some(ref jf) = args.jwt_file {
-        match std::fs::read_to_string(jf) {
+        match km_schema::read_file_nofollow_bounded(jf, 64 * 1024, "jwt file") {
             Ok(s) => s.trim().to_string(),
             Err(e) => {
                 eprintln!("error: failed reading jwt file: {e}");
@@ -4114,25 +4100,48 @@ pub async fn cmd_spiffe_verify(args: &SpiffeVerifyArgs) -> u8 {
     let trust_domain = doc
         .get("trust_domain")
         .and_then(Value::as_str)
+        .map(str::trim)
         .unwrap_or("");
-    let expected_prefix = if trust_domain.is_empty() {
-        "spiffe://".to_string()
-    } else {
+    let td_valid = !trust_domain.is_empty()
+        && !trust_domain.contains(['/', '\\', '@', '?', '#', ' '])
+        && !trust_domain.contains("..")
+        && !trust_domain.chars().any(char::is_control);
+    let expected_prefix = if td_valid {
         format!("spiffe://{trust_domain}/")
+    } else {
+        String::new()
     };
-    let declared_spiffe_ids: Vec<&str> = doc
-        .get("workloads")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|w| w.get("spiffe_id").and_then(Value::as_str))
-                .filter(|s| !s.trim().is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let workload_match_ok =
-        declared_spiffe_ids.is_empty() || declared_spiffe_ids.iter().any(|&id| id == sub);
-    let sub_ok = !sub.is_empty() && sub.starts_with(&expected_prefix) && workload_match_ok;
+
+    let mut exact_ids: Vec<&str> = Vec::new();
+    let mut prefix_ids: Vec<&str> = Vec::new();
+    if let Some(arr) = doc.get("workloads").and_then(Value::as_array) {
+        for w in arr {
+            if let Some(id) = w.get("spiffe_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                exact_ids.push(id);
+            }
+        }
+    }
+    if let Some(arr) = doc.get("rules").and_then(Value::as_array) {
+        for r in arr {
+            if let Some(id) = r.get("spiffe_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let match_mode = r
+                    .get("match")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_else(|| "exact".to_string());
+                if match_mode == "prefix" {
+                    prefix_ids.push(id);
+                } else {
+                    exact_ids.push(id);
+                }
+            }
+        }
+    }
+    let has_declared_workloads = !exact_ids.is_empty() || !prefix_ids.is_empty();
+    let workload_match_ok = has_declared_workloads
+        && (exact_ids.iter().any(|&id| id == sub)
+            || prefix_ids.iter().any(|&pref| sub.starts_with(pref)));
+    let sub_ok = td_valid && !sub.is_empty() && sub.starts_with(&expected_prefix) && workload_match_ok;
 
     let now_ts = chrono::Utc::now().timestamp();
     let exp_ok = claims
@@ -4166,7 +4175,7 @@ pub async fn cmd_spiffe_verify(args: &SpiffeVerifyArgs) -> u8 {
     };
 
     let aud_ok = if expected_audiences.is_empty() {
-        true
+        false
     } else {
         let token_auds: Vec<&str> = match claims.get("aud") {
             Some(Value::String(s)) => vec![s.as_str()],
@@ -4272,14 +4281,30 @@ pub fn cmd_bundle(args: &BundleArgs) -> u8 {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("compliance-bundle");
-    let sk_opt = std::env::var(&args.signing_key_env)
+    let mut sk_opt = std::env::var(&args.signing_key_env)
         .ok()
         .filter(|s| !s.trim().is_empty());
 
-    let bundle_val = match create_manifest_bundle(bundle_name, &[(rel_name, bytes)], sk_opt.as_deref()) {
+    let bundle_val = match create_manifest_bundle(
+        bundle_name,
+        &[(rel_name, bytes)],
+        sk_opt.as_deref(),
+    ) {
         Ok(v) => v,
-        Err(e) => return emit_err(&e),
+        Err(e) => {
+            if let Some(ref mut sk) = sk_opt {
+                let zeros = "\0".repeat(sk.len());
+                sk.replace_range(.., &zeros);
+                std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+            }
+            return emit_err(&e);
+        }
     };
+    if let Some(ref mut sk) = sk_opt {
+        let zeros = "\0".repeat(sk.len());
+        sk.replace_range(.., &zeros);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
 
     if let Some(ref out_dir) = args.output_dir {
         if !args.dry_run {
@@ -4289,7 +4314,11 @@ pub fn cmd_bundle(args: &BundleArgs) -> u8 {
             }
             let bpath = out_dir.join("bundle.json");
             let pretty = serde_json::to_string_pretty(&bundle_val).unwrap_or_default();
-            if let Err(e) = std::fs::write(&bpath, pretty) {
+            let mut bf = match km_schema::open_file_nofollow_write_0600(&bpath, "bundle.json") {
+                Ok(f) => f,
+                Err(e) => return emit_err(&e),
+            };
+            if let Err(e) = std::io::Write::write_all(&mut bf, pretty.as_bytes()) {
                 eprintln!("error: failed writing '{}': {e}", bpath.display());
                 return EXIT_GENERIC;
             }
@@ -4666,6 +4695,12 @@ pub fn cmd_precommit(args: &PrecommitArgs) -> u8 {
                 return EXIT_OK;
             }
             let script = "#!/bin/sh\nset -e\nexec keeper-manifest pre-commit scan --path .\n";
+            if let Ok(meta) = std::fs::symlink_metadata(&hook_path) {
+                if meta.file_type().is_symlink() {
+                    eprintln!("error: refusing symlinked pre-commit hook path '{}'", hook_path.display());
+                    return EXIT_GENERIC;
+                }
+            }
             if let Err(e) = write_text_output(Some(&hook_path), script, false) {
                 return emit_err(&e);
             }
@@ -5593,8 +5628,25 @@ pub async fn cmd_run(args: &RunArgs, provider: &str, kpr_cfg: &KprConnectConfig)
     }
 
     let mut cmd = tokio::process::Command::new(&args.child_argv[0]);
-    cmd.args(&args.child_argv[1..])
-        .env("KEEPER_AGENT_IDENTITY", &args.identity_id);
+    cmd.args(&args.child_argv[1..]);
+    for sensitive_key in [
+        "KEEPER_PASSWORD",
+        "KEEPER_EMAIL",
+        "KEEPER_USERNAME",
+        "KEEPER_TOTP_SECRET",
+        "KEEPER_CONFIG",
+        "KEEPER_COMMANDER_CONFIG",
+        "KEEPER_DEVICE_SEED_CONFIG",
+        "KEEPER_MANIFEST_KSM_CONFIG",
+        "KEEPER_MANIFEST_KSM_CREDS_RECORD_UID",
+        "KEEPER_MANIFEST_AUDIT_HMAC_KEY",
+        "KEEPER_MANIFEST_MCP_SECRET",
+        "KEEPER_AI_SERVICE_TOKEN",
+        "KSM_CONFIG",
+    ] {
+        cmd.env_remove(sensitive_key);
+    }
+    cmd.env("KEEPER_AGENT_IDENTITY", &args.identity_id);
     for (k, v) in &injected_env {
         cmd.env(k, v);
     }
@@ -6413,7 +6465,7 @@ pub fn cmd_migrate(args: &MigrateArgs) -> u8 {
                         println!("{}", serde_json::to_string_pretty(&redact_value(&summary)).unwrap_or_default());
                         return EXIT_OK;
                     }
-                    match write_text_output(output_path.as_deref(), &redact_str(&yaml), *dry_run) {
+                    match write_text_output(output_path.as_deref(), &redact_yaml_document(&yaml), *dry_run) {
                         Ok(()) => EXIT_OK,
                         Err(e) => emit_err(&e),
                     }
@@ -6442,6 +6494,13 @@ pub fn cmd_migrate(args: &MigrateArgs) -> u8 {
     }
 }
 
+fn redact_yaml_document(yaml: &str) -> String {
+    match serde_yaml::from_str::<Value>(yaml) {
+        Ok(val) => serde_yaml::to_string(&redact_value(&val)).unwrap_or_else(|_| redact_str(yaml)),
+        Err(_) => redact_str(yaml),
+    }
+}
+
 fn finish_migration(
     res: Result<(String, Value), KmError>,
     output: Option<&Path>,
@@ -6453,9 +6512,14 @@ fn finish_migration(
             let safe_yaml = if allow_plaintext_output {
                 yaml
             } else {
-                redact_str(&yaml)
+                redact_yaml_document(&yaml)
             };
-            match write_text_output(output, &safe_yaml, dry_run) {
+            let write_res = if allow_plaintext_output && output.is_some() {
+                write_secret_text_output(output, &safe_yaml, dry_run)
+            } else {
+                write_text_output(output, &safe_yaml, dry_run)
+            };
+            match write_res {
                 Ok(()) => EXIT_OK,
                 Err(e) => emit_err(&e),
             }

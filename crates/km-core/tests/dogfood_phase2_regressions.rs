@@ -426,6 +426,7 @@ fn orphan_detect_sidecar_filtering_redaction_and_crypto_codegen_fixes() {
             folder_uid: None,
             payload: rbi_payload,
             marker: None,
+            owned: None,
         },
         LiveRecord {
             keeper_uid: "SIDECAR_UID_1".to_string(),
@@ -434,6 +435,7 @@ fn orphan_detect_sidecar_filtering_redaction_and_crypto_codegen_fixes() {
             folder_uid: None,
             payload: Map::new(),
             marker: None,
+            owned: None,
         },
         LiveRecord {
             keeper_uid: "MANAGED_OLD_1".to_string(),
@@ -442,6 +444,7 @@ fn orphan_detect_sidecar_filtering_redaction_and_crypto_codegen_fixes() {
             folder_uid: None,
             payload: Map::new(),
             marker: Some(encode_marker("rec.old", "old-manifest", "login", None)),
+            owned: None,
         },
         LiveRecord {
             keeper_uid: "MANAGED_ACTIVE_1".to_string(),
@@ -450,6 +453,7 @@ fn orphan_detect_sidecar_filtering_redaction_and_crypto_codegen_fixes() {
             folder_uid: None,
             payload: Map::new(),
             marker: Some(encode_marker("rec.active", "cur", "login", None)),
+            owned: None,
         },
     ];
     let local_docs = vec![(
@@ -500,6 +504,7 @@ fn orphan_detect_sidecar_filtering_redaction_and_crypto_codegen_fixes() {
         folder_uid: None,
         payload: Map::new(),
         marker: None,
+        owned: None,
     }];
     let vchanges = compute_vault_diff(&disc_vm, &brown_live, "disc", false, false).unwrap();
     assert_eq!(vchanges.len(), 1);

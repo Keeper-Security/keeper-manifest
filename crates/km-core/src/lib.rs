@@ -158,6 +158,10 @@ pub struct LiveRecord {
     pub payload: Map<String, Value>,
     #[serde(default)]
     pub marker: Option<Map<String, Value>>,
+    /// Optional native server ownership flag (`Some(false)` blocks destructive orphan delete
+    /// independently of editable marker metadata).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -647,6 +651,8 @@ pub fn is_secret_key_name(key: &str) -> bool {
         "sessiontoken",
         "datakey",
         "onetimecode",
+        "authorization",
+        "cookie",
     ];
     for t in &tokens {
         if SINGLE_WORD_SECRETS.contains(&t.as_str()) {
@@ -672,13 +678,21 @@ pub fn is_secret_key_name(key: &str) -> bool {
                 | "appkey"
                 | "clientkey"
                 | "transmissionkey"
+                | "sshkey"
+                | "encryptionkey"
+                | "hmackey"
+                | "treekey"
+                | "recordkey"
+                | "authheader"
+                | "httpbody"
+                | "setcookie"
         ) {
             return true;
         }
     }
     for win in tokens.windows(3) {
         let tri = format!("{}{}{}", win[0], win[1], win[2]);
-        if matches!(tri.as_str(), "onetimecode" | "privatepemkey") {
+        if matches!(tri.as_str(), "onetimecode" | "privatepemkey" | "serviceaccountkey") {
             return true;
         }
     }
@@ -745,12 +759,43 @@ fn redact_leaf_secret(v: &Value) -> Value {
 
 pub fn redact_str(input: &str) -> String {
     static INLINE_RE: OnceLock<Regex> = OnceLock::new();
-    let re = INLINE_RE.get_or_init(|| {
-        Regex::new(r#"(?i)\b(password|secret|token|api[_-]?key|clone[_-]?code)\s*([=:])\s*([^\s,;'"\}]+)"#)
+    static AUTH_RE: OnceLock<Regex> = OnceLock::new();
+    static USERINFO_RE: OnceLock<Regex> = OnceLock::new();
+    static PEM_RE: OnceLock<Regex> = OnceLock::new();
+    static TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+
+    let inline_re = INLINE_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)(["']?\b(?:password|passwd|secret|token|api[_-]?key|client[_-]?secret|private[_-]?key|clone[_-]?code|totp[_-]?secret)\b["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"]+)"#,
+        )
+        .unwrap()
+    });
+    let auth_re = AUTH_RE.get_or_init(|| {
+        Regex::new(r"(?i)(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)[^\s,;]+").unwrap()
+    });
+    let userinfo_re = USERINFO_RE.get_or_init(|| {
+        Regex::new(r"(https?://)[^/@\s]+@").unwrap()
+    });
+    let pem_re = PEM_RE.get_or_init(|| {
+        Regex::new(r"-----BEGIN (?:[A-Z0-9 ]* )?(?:PRIVATE|ENCRYPTED) KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]* )?(?:PRIVATE|ENCRYPTED) KEY-----|$)")
             .unwrap()
     });
-    re.replace_all(input, format!("$1$2{REDACTED_SENTINEL}"))
-        .into_owned()
+    let token_re = TOKEN_RE.get_or_init(|| {
+        Regex::new(r"\b(?:(?:AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|xox[baprs]-[0-9A-Za-z\-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|(?:US|EU|AU|JP|CA|GOV):[A-Za-z0-9_-]{20,})\b")
+            .unwrap()
+    });
+    let ots_re = OTS_RE.get_or_init(|| {
+        Regex::new(r"(https?://[^/\s]*keepersecurity[^/\s]*/[^#\s]*#)[A-Za-z0-9_\-=]{16,}")
+            .unwrap()
+    });
+
+    static OTS_RE: OnceLock<Regex> = OnceLock::new();
+    let step1 = pem_re.replace_all(input, REDACTED_SENTINEL);
+    let step2 = userinfo_re.replace_all(&step1, "$1<redacted>@");
+    let step3 = auth_re.replace_all(&step2, format!("$1{REDACTED_SENTINEL}"));
+    let step4 = inline_re.replace_all(&step3, format!("$1{REDACTED_SENTINEL}"));
+    let step5 = ots_re.replace_all(&step4, format!("$1{REDACTED_SENTINEL}"));
+    token_re.replace_all(&step5, REDACTED_SENTINEL).into_owned()
 }
 
 pub fn redact_value(val: &Value) -> Value {
@@ -1339,6 +1384,16 @@ pub fn compute_vault_diff(
             .get("uid_ref")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
+        if live.owned == Some(false) {
+            let mut ch = Change::new(ChangeKind::Conflict, m_uid, &live.resource_type, &live.title);
+            ch.keeper_uid = Some(live.keeper_uid.clone());
+            ch.reason = Some(
+                "refusing delete: live record explicitly reports owned=false despite matching marker"
+                    .to_string(),
+            );
+            changes.push(ch);
+            continue;
+        }
         check_marker_version(marker, m_uid.as_deref().unwrap_or(""))?;
 
         if allow_delete {
@@ -2773,7 +2828,7 @@ impl ApplyCheckpoint {
 
     pub fn load_or_new(manifest_path: &Path, manifest_name: &str) -> Self {
         let path = Self::sidecar_path(manifest_path);
-        let data = std::fs::read_to_string(&path)
+        let data = km_schema::read_file_nofollow_bounded(&path, 4 * 1024 * 1024, "checkpoint")
             .ok()
             .and_then(|s| serde_json::from_str::<ApplyCheckpointData>(&s).ok())
             .filter(|d| d.manifest_name == manifest_name)
@@ -2793,19 +2848,9 @@ impl ApplyCheckpoint {
         self.data.applied_uid_refs.insert(uid_ref.to_string());
         self.data.updated_at = utc_timestamp();
         if let Ok(json_str) = serde_json::to_string_pretty(&self.data) {
-            #[cfg(unix)]
-            {
-                use std::io::Write;
-                use std::os::unix::fs::OpenOptionsExt;
-                let mut opts = std::fs::OpenOptions::new();
-                opts.write(true).create(true).truncate(true).mode(0o600);
-                if let Ok(mut f) = opts.open(&self.path) {
-                    let _ = f.write_all(json_str.as_bytes());
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = std::fs::write(&self.path, json_str);
+            use std::io::Write;
+            if let Ok(mut f) = km_schema::open_file_nofollow_write_0600(&self.path, "checkpoint") {
+                let _ = f.write_all(json_str.as_bytes());
             }
         }
     }

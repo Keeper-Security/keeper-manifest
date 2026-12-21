@@ -435,15 +435,16 @@ fn resolve_safe_path(raw_path: &str, cfg: &McpServerConfig) -> Result<PathBuf, K
         candidate.to_path_buf()
     };
 
-    if let Some(ref root) = cfg.workspace_root {
-        for comp in candidate.components() {
-            if matches!(comp, Component::ParentDir) {
-                return Err(KmError::manifest(format!(
-                    "path traversal ('..') is forbidden outside workspace_root: {}",
-                    redact_str(raw_path)
-                )));
-            }
+    for comp in candidate.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err(KmError::manifest(format!(
+                "path traversal ('..') is forbidden: {}",
+                redact_str(raw_path)
+            )));
         }
+    }
+
+    if let Some(ref root) = cfg.workspace_root {
         let canon_root = std::fs::canonicalize(root).map_err(|e| {
             KmError::manifest(format!("workspace_root is inaccessible: {e}"))
         })?;
@@ -466,6 +467,15 @@ fn resolve_safe_path(raw_path: &str, cfg: &McpServerConfig) -> Result<PathBuf, K
             )));
         }
         return Ok(canon_target);
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(&joined) {
+        if meta.file_type().is_symlink() {
+            return Err(KmError::manifest(format!(
+                "refusing symlinked path: {}",
+                redact_str(raw_path)
+            )));
+        }
     }
 
     Ok(joined)
@@ -500,12 +510,21 @@ fn load_optional_manifest(
         return build_loaded_manifest(doc_obj.clone(), "<inline-document>", None).map(Some);
     }
     if let Some(inline_text) = arg_str(args, &["manifest_yaml", "manifest_json", "yaml", "content"]) {
+        if inline_text.len() > 2 * 1024 * 1024 {
+            return Err(KmError::manifest("inline manifest exceeds 2 MiB size limit"));
+        }
         let is_json = inline_text.trim_start().starts_with('{');
         let parsed = parse_raw_manifest_text(inline_text, is_json)?;
         return build_loaded_manifest(parsed, "<inline-manifest>", None).map(Some);
     }
     if let Some(b64_text) = arg_str(args, &["manifest_base64", "content_base64"]) {
+        if b64_text.len() > 3 * 1024 * 1024 {
+            return Err(KmError::manifest("inline base64 manifest exceeds 3 MiB size limit"));
+        }
         let decoded = decode_b64_utf8(b64_text)?;
+        if decoded.len() > 2 * 1024 * 1024 {
+            return Err(KmError::manifest("decoded base64 manifest exceeds 2 MiB size limit"));
+        }
         let is_json = decoded.trim_start().starts_with('{');
         let parsed = parse_raw_manifest_text(&decoded, is_json)?;
         return build_loaded_manifest(parsed, "<base64-manifest>", None).map(Some);
@@ -1830,9 +1849,14 @@ fn tool_propose_cyberark_import(args: &Value, cfg: &McpServerConfig) -> Result<V
         ));
     };
 
-    let (manifest_yaml, mut summary) = migrate_from_cyberark(&export_text)?;
+    let (raw_manifest_yaml, mut summary) = migrate_from_cyberark(&export_text)?;
+    let safe_manifest_yaml = match serde_yaml::from_str::<Value>(&raw_manifest_yaml) {
+        Ok(val) => serde_yaml::to_string(&redact_value(&val))
+            .unwrap_or_else(|_| redact_str(&raw_manifest_yaml)),
+        Err(_) => redact_str(&raw_manifest_yaml),
+    };
     if let Some(obj) = summary.as_object_mut() {
-        obj.insert("manifest_yaml".to_string(), Value::String(manifest_yaml));
+        obj.insert("manifest_yaml".to_string(), Value::String(safe_manifest_yaml));
         obj.insert("applied".to_string(), Value::Bool(false));
         obj.insert("mutation".to_string(), Value::Bool(false));
     }
@@ -1970,10 +1994,7 @@ async fn tool_nhi_audit(args: &Value, cfg: &McpServerConfig) -> Result<Value, Km
         } else {
             cfg.preloaded_ksm_state.clone()
         };
-        let ent = kpr
-            .enterprise_nhi_inventory()
-            .await
-            .unwrap_or_else(|_| json!({}));
+        let ent = kpr.enterprise_nhi_inventory().await?;
         (recs, ksm_val, Some(ent))
     } else {
         if docs.is_empty() && cfg.preloaded_records.is_empty() && cfg.preloaded_ksm_state.is_null()

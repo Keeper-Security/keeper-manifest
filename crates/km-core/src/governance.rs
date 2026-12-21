@@ -2727,6 +2727,11 @@ pub fn validate_webhook_url(raw: &str) -> Result<Url, KmError> {
             parsed.scheme()
         )));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(KmError::manifest(
+            "webhook URL must not contain embedded userinfo credentials",
+        ));
+    }
 
     let Some(host) = parsed.host() else {
         return Err(KmError::manifest("webhook URL is missing a host component"));
@@ -2812,29 +2817,7 @@ pub fn validate_webhook_url(raw: &str) -> Result<Url, KmError> {
 }
 
 fn read_audit_log_checked(log_path: &Path) -> Result<String, KmError> {
-    let meta = std::fs::symlink_metadata(log_path).map_err(|_| {
-        KmError::manifest(format!("audit log not found: {}", log_path.display()))
-    })?;
-    if meta.file_type().is_symlink() {
-        return Err(KmError::manifest(format!(
-            "refusing symlinked audit log: {}",
-            log_path.display()
-        )));
-    }
-    if !meta.is_file() {
-        return Err(KmError::manifest(format!(
-            "audit log is not a regular file: {}",
-            log_path.display()
-        )));
-    }
-    if meta.len() > DEFAULT_MAX_AUDIT_LOG_BYTES {
-        return Err(KmError::manifest(format!(
-            "audit log exceeds byte limit ({} > {DEFAULT_MAX_AUDIT_LOG_BYTES})",
-            meta.len()
-        )));
-    }
-    std::fs::read_to_string(log_path)
-        .map_err(|e| KmError::manifest(format!("failed reading audit log: {e}")))
+    km_schema::read_file_nofollow_bounded(log_path, DEFAULT_MAX_AUDIT_LOG_BYTES as usize, "audit log")
 }
 
 /// Append a redacted JSONL audit entry chained by `prev_hash` and signed with `Hmac<Sha256>`.
@@ -2904,26 +2887,9 @@ pub fn append_audit_chain_entry(
         })?;
     }
 
-    #[cfg(unix)]
     {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.create(true).append(true).mode(0o600);
-        let mut fh = opts
-            .open(log_path)
-            .map_err(|e| KmError::manifest(format!("failed opening audit log: {e}")))?;
-        fh.write_all(line.as_bytes())
-            .map_err(|e| KmError::manifest(format!("failed writing audit log: {e}")))?;
-    }
-    #[cfg(not(unix))]
-    {
-        use std::io::Write;
-        let mut fh = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path)
-            .map_err(|e| KmError::manifest(format!("failed opening audit log: {e}")))?;
+        let mut fh = km_schema::open_file_nofollow_append_0600(log_path, "audit log")?;
         fh.write_all(line.as_bytes())
             .map_err(|e| KmError::manifest(format!("failed writing audit log: {e}")))?;
     }
@@ -3081,6 +3047,7 @@ mod tests {
             folder_uid: None,
             payload: serde_json::from_value(json!({"last_rotated": "2020-01-01T00:00:00Z"})).unwrap(),
             marker: None,
+            owned: None,
         };
         let ksm = json!({"apps": [{"app_uid": "APP1", "title": "CI App", "editable": true}], "shares": [{"app_uid": "APP1", "secret_uid": "S1", "editable": true}]});
         let nhi = nhi_audit(std::slice::from_ref(&rec), &ksm, &[]);

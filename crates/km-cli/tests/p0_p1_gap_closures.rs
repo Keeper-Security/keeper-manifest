@@ -210,7 +210,31 @@ async fn spiffe_verify_ed25519_jwks_signature_and_offline_fail_closed() {
     let valid_jwt = sign_ed25519_jwt(&kp_good, &header, &valid_claims);
     let jwks_root_url = format!("http://127.0.0.1:{port}");
 
-    // 1. Valid Ed25519 JWT-SVID against local HTTP JWKS server -> exit 0
+    // 0. Plaintext HTTP loopback JWKS without opt-in env MUST fail closed.
+    let m_str_deny = manifest_no_inline.to_str().unwrap().to_string();
+    let valid_jwt_deny = valid_jwt.clone();
+    let jwks_url_deny = jwks_root_url.clone();
+    let tmp_path_deny = tmp.path().to_path_buf();
+    let deny_out = tokio::task::spawn_blocking(move || {
+        run_cli(
+            &tmp_path_deny,
+            &[
+                "spiffe-verify",
+                &m_str_deny,
+                "--jwt",
+                &valid_jwt_deny,
+                "--jwks-url",
+                &jwks_url_deny,
+                "--json",
+            ],
+            &[],
+        )
+    })
+    .await
+    .unwrap();
+    assert_ne!(deny_out.code, 0, "plaintext http:// JWKS must fail closed without local opt-in");
+
+    // 1. Valid Ed25519 JWT-SVID against local HTTP JWKS server (with explicit local test opt-in) -> exit 0
     let m_str = manifest_no_inline.to_str().unwrap().to_string();
     let valid_jwt_cl = valid_jwt.clone();
     let jwks_url_cl = jwks_root_url.clone();
@@ -227,7 +251,7 @@ async fn spiffe_verify_ed25519_jwks_signature_and_offline_fail_closed() {
                 &jwks_url_cl,
                 "--json",
             ],
-            &[],
+            &[("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK", "1")],
         )
     })
     .await
@@ -264,7 +288,7 @@ async fn spiffe_verify_ed25519_jwks_signature_and_offline_fail_closed() {
                 &jwks_url_2,
                 "--json",
             ],
-            &[],
+            &[("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK", "1")],
         )
     })
     .await
@@ -289,7 +313,7 @@ async fn spiffe_verify_ed25519_jwks_signature_and_offline_fail_closed() {
                 &jwks_url_3,
                 "--json",
             ],
-            &[],
+            &[("KEEPER_MANIFEST_ALLOW_LOCAL_WEBHOOK", "1")],
         )
     })
     .await
@@ -335,12 +359,40 @@ async fn spiffe_verify_ed25519_jwks_signature_and_offline_fail_closed() {
         offline_fail.code, offline_fail.stderr
     );
 
-    // 6. `--offline` WITH inline `jwks.keys` -> exit 0!
+    // 6a. `--offline` WITH inline `jwks.keys` but NO `workloads`/`rules` MUST fail closed (C1).
+    let manifest_empty_rules = tmp.path().join("spiffe-empty-rules.yaml");
+    let empty_doc = json!({
+        "schema": "spiffe-svid-binding.v1",
+        "trust_domain": "acme.internal",
+        "audience": "keeper-manifest",
+        "jwks": { "keys": [jwk_good.clone()] },
+    });
+    fs::write(
+        &manifest_empty_rules,
+        serde_yaml::to_string(&empty_doc).unwrap(),
+    )
+    .unwrap();
+    let empty_fail = run_cli(
+        tmp.path(),
+        &[
+            "spiffe-verify",
+            manifest_empty_rules.to_str().unwrap(),
+            "--jwt",
+            &valid_jwt,
+            "--offline",
+            "--json",
+        ],
+        &[],
+    );
+    assert_ne!(empty_fail.code, 0, "empty workloads/rules must fail closed");
+
+    // 6b. `--offline` WITH inline `jwks.keys` AND matching `rules[]` -> exit 0!
     let manifest_inline = tmp.path().join("spiffe-inline.yaml");
     let inline_doc = json!({
         "schema": "spiffe-svid-binding.v1",
         "trust_domain": "acme.internal",
         "audience": "keeper-manifest",
+        "rules": [{ "spiffe_id": "spiffe://acme.internal/ns/prod/sa/payments" }],
         "jwks": { "keys": [jwk_good] },
     });
     fs::write(

@@ -530,12 +530,19 @@ fn prepare_loaded_source(
         .to_string();
 
     let mut merged = read_raw_file(&all_paths[0])?;
+    let mut is_sealed = is_sealed_manifest(&merged, Some(&base_path));
     for extra in &all_paths[1..] {
         let overlay = read_raw_file(extra)?;
+        if is_sealed && !is_sealed_manifest(&overlay, Some(extra)) {
+            return Err(KmError::manifest(format!(
+                "refusing unsealed --include overlay '{}' on sealed manifest '{}'",
+                extra.display(),
+                base_path.display()
+            )));
+        }
         merged = dict_merge(&merged, &overlay);
+        is_sealed = is_sealed && is_sealed_manifest(&merged, Some(&base_path));
     }
-
-    let is_sealed = is_sealed_manifest(&merged, Some(&base_path));
     let (cleaned_doc, lock_intents) = extract_lock_intents(&merged)?;
 
     Ok(LoadedSource {
