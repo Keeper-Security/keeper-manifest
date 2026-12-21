@@ -11,7 +11,7 @@ have on disk, and the subset of Commander capabilities the SDK relies on.
 ## Target version
 
 | artefact | source | reference |
-| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records upstream source SHA `d765a1b4afeb495f3ca03a0283d354b62de22703` (`v18.1.12`); `keeper-manifest doctor` reports installed package version |
+| Python module (`keepercommander`) | the `keepercommander` pin in `pyproject.toml` | `.commander-pin` records upstream source SHA `f9710f7ccfeadec8821748702b222e289b3a188f` (`v18.2.0`); `keeper-manifest doctor` reports installed package version |
 | Bundled macOS `keeper` binary at `/Applications/Keeper Commander.app/Contents/Resources/app.asar/node_modules/.../keeper` | local workstation install | some operator workstations still have an older binary installed via the signed DMG |
 | Upstream repo | [`Keeper-Security/Commander`](https://github.com/Keeper-Security/Commander) | branch `release` is the canonical source-of-truth for this pin |
 
@@ -27,7 +27,7 @@ that gate even when the `keeper` binary itself is newer.
 ## Lockstep policy
 
 Keeper Manifest releases track the **Keeper Commander Python module minor line** declared in
-`pyproject.toml` (`keepercommander==18.1.12`). Each tagged Keeper Manifest release
+`pyproject.toml` (`keepercommander==18.2.0`). Each tagged Keeper Manifest release
 expects that Commander patch; mismatched installs risk silent argv drift on PAM
 verbs (`pam rotation edit`, `pam workflow create`, project import/extend flags).
 Bump procedure: upgrade Commander in a clean venv, run the verification gate plus smoke,
@@ -81,6 +81,8 @@ JSON shapes in enterprise discover. See
 18.1.11: pins `keepercommander==18.1.11` (`ff5baded1b53a905c0bbe4e5fcca5bde74436766`). Includes NSF ownership/collision defenses, PAM FILEDATA and Service Mode validation hardening, SSH rotation option-injection prevention, membership/self-share fixes, and federated KSM/login surfaces. See [Commander 18.1.11 Delta](COMMANDER_18.1.11_DELTA.md) for provider impact and integration boundaries.
 
 18.1.12: pins `keepercommander==18.1.12` (`d765a1b4afeb495f3ca03a0283d354b62de22703`), upgrading runtime `protobuf` to `6.33.6` (`>=6.33.5,<7`). Includes PAM config/USS non-clobber (`PM-1096`), `configure_resource` HTTP 500 fix (`KC-1551`), Service Mode command history fix (`KC-1547`), NSF `share-record`/revoke/team refresh fixes, KSM nested shared-folder lookup, and `record-duplicate`/`service-now-app-setup` inventory. See [Commander 18.1.12 Delta](COMMANDER_18.1.12_DELTA.md) for the 26-commit breakdown.
+
+18.2.0: pins `keepercommander==18.2.0` (`f9710f7ccfeadec8821748702b222e289b3a188f`). Includes the `register.py` team-grant `bool("off")` fix (`KC-1529`, PR #2510), `pam project delinea-import`, `pam project update` (`KC-1571`), `pamCloudResource` (`KC-1573..1576`), `--allow-copy`/`--allow-paste`, `--force-remove-share`, 50+ new `pam_settings.connection` keys, MSP cold-session hydration, JSON consistency, share-record owner cache sync, and security hardening fixes. See [Commander 18.2.0 Delta](COMMANDER_18.2.0_DELTA.md).
 
 18.1.9 (2026-11-05 recheck): pins `keepercommander==18.1.9` (`ba6c3a944ba359bbd3d8b3b261a30839f926f8ea`), wiring KC-1517 RBI `--allow-supply-user` and `--clipboard-buffer-size`, KC-1524 RDP `drive_redirection_path`, KC-1491 `pam project extend --resources-folder` / `--users-folder`, USS `--object-storage-bucket`, KC-1489 `pam action saas config --format json`, and KC-1442 `nsf-convert`. See [`COMMANDER_18.1.9_DELTA.md`](./COMMANDER_18.1.9_DELTA.md).
 
@@ -279,7 +281,7 @@ Status vocabulary:
 keeper --version  # verify the installed binary; `keeper-manifest doctor` reports runtime versions
 
 # 2. The Python module must match (install with pipx so CLI still works)
-python3 -m keepercommander --version  # expect 18.1.12 for this repo pin (verify with `keeper-manifest doctor`)
+python3 -m keepercommander --version  # expect 18.2.0 for this repo pin (verify with `keeper-manifest doctor`)
 
 # 3. JSON output must be wired for PAM listings
 keeper pam gateway list --format json | jq .gateways | head

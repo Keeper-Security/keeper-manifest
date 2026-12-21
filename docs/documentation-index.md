@@ -69,7 +69,7 @@ Keeper Manifest customer-facing documentation, grouped by the same journey as th
 
 ## Capabilities
 
-- [Capability Matrix - Commander d765a1b4 (detached)](capabilities/CAPABILITY_MATRIX.md)
+- [Capability Matrix - Commander f9710f7c (detached)](capabilities/CAPABILITY_MATRIX.md)
 - [Keeper Manifest - managed surfaces today](capabilities/CAPABILITY_STATUS.md)
 - [Commander dependency pin](capabilities/COMMANDER.md)
 - [Commander 18.1.0 Delta](capabilities/COMMANDER_18.1.0_DELTA.md)

@@ -1406,7 +1406,7 @@ requires-dist = [
     { name = "keeper-manifest", extras = ["integrations", "hcl", "spiffe", "slack", "langchain", "ksm", "mcp"], marker = "extra == 'full'", editable = "." },
     { name = "keeper-manifest-mcp-server", marker = "extra == 'mcp'", editable = "src/keeper-manifest-mcp-server" },
     { name = "keeper-secrets-manager-core", marker = "extra == 'ksm'", specifier = ">=17.2.0,<18" },
-    { name = "keepercommander", specifier = "==18.1.12" },
+    { name = "keepercommander", specifier = "==18.2.0" },
     { name = "langchain", marker = "extra == 'langchain'", specifier = ">=0.3,<2" },
     { name = "mcp", extras = ["cli"], marker = "extra == 'mcp'", specifier = ">=1.0.0,<2" },
     { name = "mkdocs", marker = "extra == 'dev'" },
@@ -1497,32 +1497,6 @@ requires-dist = [
 provides-extras = ["dev", "test"]
 
 [[package]]
-name = "keeper-mlkem"
-version = "1.0.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/60/6e/18aff45dca0f76cd767ec75879235ea7f465d480adde5cce591b4ff24eda/keeper_mlkem-1.0.2.tar.gz", hash = "sha256:52f472df2c7ebcad64770cdfbc1321bb4014009ec32f731a3faa2afd4870d837", size = 11555, upload-time = "2025-11-26T17:34:33.734Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/33/7e/208b3b1a29e9b795cc433b0c741ac2489e4024f9cd86464d55eac0f8e7ea/keeper_mlkem-1.0.2-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:61f9735928e41efa65482330344353b0f438b308d26569ae322cd7d544633486", size = 34165, upload-time = "2025-11-26T17:34:17.057Z" },
-    { url = "https://files.pythonhosted.org/packages/93/d7/4555e33fe951264a4748746b74060f0b31b672c6557e4db03681a9d66d74/keeper_mlkem-1.0.2-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:005ef3bdd6527163012d07c608e3968f39c2267bc9c951e5755b15325a6c6c60", size = 33327, upload-time = "2025-11-26T17:34:18.498Z" },
-    { url = "https://files.pythonhosted.org/packages/e0/37/12082e1dc40bae742b1276b47eb750cfbafd8c755abcff3f1081d51bb9c6/keeper_mlkem-1.0.2-cp311-cp311-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:49aca667cddb37d8c1e12fbffc6e7d91ae95a28f8b73de2a35ad762240563ff7", size = 36361, upload-time = "2025-11-26T17:34:19.611Z" },
-    { url = "https://files.pythonhosted.org/packages/50/d6/6b2296687a0d09c899e73b8878635e7a5d43df236159a9cc998daf65cb5a/keeper_mlkem-1.0.2-cp311-cp311-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:da2ea3bd24ce18e72c112dab47170ddb770afe91f2ae0eec68aed67774d19e12", size = 39073, upload-time = "2025-11-26T17:34:20.437Z" },
-    { url = "https://files.pythonhosted.org/packages/1d/32/2cbd232a1f4474faee55eb401dbcc4526150b06d342ce1f6afe9025b3d80/keeper_mlkem-1.0.2-cp311-cp311-win32.whl", hash = "sha256:943717489df2b788c96b5d77bb216db2db73206ad716a50f16339f3276f517f1", size = 21156, upload-time = "2025-11-26T17:34:21.205Z" },
-    { url = "https://files.pythonhosted.org/packages/ba/39/1a2cd15b1902efc5e4fbea5124a3452a718ee703f7ee1d8ee07eb4648192/keeper_mlkem-1.0.2-cp311-cp311-win_amd64.whl", hash = "sha256:aa691cd96054204ee7fbc5e90447c3c8c331708de5a118087a2b2246a9bcc6a8", size = 24307, upload-time = "2025-11-26T17:34:22.341Z" },
-    { url = "https://files.pythonhosted.org/packages/38/3e/a454bf2a9ce0c61b4e7f8d8a962b4dc2f873803926ccbb3cb067e907fce9/keeper_mlkem-1.0.2-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:5bf9cff62a59ee993942e66d37421adce1a9011af761767bff9fc6645ce55f55", size = 34038, upload-time = "2025-11-26T17:34:23.096Z" },
-    { url = "https://files.pythonhosted.org/packages/b4/8e/9cb4862f63a1edd23b30b4bcb6c646facff0b5c8ed98405e13c34a8977c6/keeper_mlkem-1.0.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:837d5efa1d71652c563f07aedee117be4f1a12327cd5364d27d64f97162f02f3", size = 33330, upload-time = "2025-11-26T17:34:23.902Z" },
-    { url = "https://files.pythonhosted.org/packages/2d/84/47276e66b32d9c60d393b3971219554a1543300d667f84b3eca51221e878/keeper_mlkem-1.0.2-cp312-cp312-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:b8a39c1b44016707cb47481cefd1dcea54e278b33f5505590f1a0474e1ac8b80", size = 36459, upload-time = "2025-11-26T17:34:24.754Z" },
-    { url = "https://files.pythonhosted.org/packages/c6/f6/67cd712c362a5e68a15822c5fb6e9698e48660c5f881e732ed03bfe534d4/keeper_mlkem-1.0.2-cp312-cp312-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:f2dd842469787a7adafa7767598a2bd7db0205d5f52d063a7471bf08dddb955a", size = 39193, upload-time = "2025-11-26T17:34:25.537Z" },
-    { url = "https://files.pythonhosted.org/packages/c9/8e/25b54c5b8e4df265f75c3bfda9f81f44fbb24d7be364a7a4f4a8cccb10fb/keeper_mlkem-1.0.2-cp312-cp312-win32.whl", hash = "sha256:cd07497e0ebd2881e117994baca83302e9ba4be4c328ee2aa1444687469aff27", size = 21155, upload-time = "2025-11-26T17:34:26.692Z" },
-    { url = "https://files.pythonhosted.org/packages/aa/ff/db08e8a09a1255469c936d02e5879e6efcbd5f005bfdff6810d20a8bb115/keeper_mlkem-1.0.2-cp312-cp312-win_amd64.whl", hash = "sha256:0646fa23e7a22af589e6bd3d6726566080ca49330d8d112b9b1457fe7c2a435b", size = 24315, upload-time = "2025-11-26T17:34:27.442Z" },
-    { url = "https://files.pythonhosted.org/packages/f7/4a/2c8b35fb6ead08798fe8134f028e094be33b1c0916bbc88a382c7c0ecddb/keeper_mlkem-1.0.2-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:c1c13f7d171405cc7bd6794a2df76dfb5345a9d738899b5ff854c5dc78011ad9", size = 34046, upload-time = "2025-11-26T17:34:28.252Z" },
-    { url = "https://files.pythonhosted.org/packages/51/c7/01c85e56b78f6aa7285754e530b46919d1267adb8ec578b0dfe01ab438a4/keeper_mlkem-1.0.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:551ef89a3fd1fd5c2635667309b08638288e6b0e1229c43b84c078e540f59447", size = 33333, upload-time = "2025-11-26T17:34:29.024Z" },
-    { url = "https://files.pythonhosted.org/packages/34/2a/69b89cad42a9e6c47a72462274c6cce916ace43623a796a49fd073f57b72/keeper_mlkem-1.0.2-cp313-cp313-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:8f5ab89f6e9c444375a3c97cabcfc8854ffad5532ffbef833363a88ec39dbaf0", size = 36391, upload-time = "2025-11-26T17:34:30.149Z" },
-    { url = "https://files.pythonhosted.org/packages/0b/fa/11ce9be94e7aff741da7032a0aac11b101439513c2d12f7ae3a590dda442/keeper_mlkem-1.0.2-cp313-cp313-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b07bdff79d6b9f2c188f4a8d083a8f26e34104611578650c998e361f17733a6a", size = 39134, upload-time = "2025-11-26T17:34:31.02Z" },
-    { url = "https://files.pythonhosted.org/packages/19/2d/a2ebc82ad282a6f0da9d369dda8152ec7a261a071029742758ee84d8ef63/keeper_mlkem-1.0.2-cp313-cp313-win32.whl", hash = "sha256:a6284163ff3c8cf033f79b990af5705ec4cb4b46a27dcb2f4785fa9fb184a8e9", size = 21151, upload-time = "2025-11-26T17:34:31.754Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/99/b1c8a191313ed3e1721ee53dc58d9ffbf6238b35ba0dfb743702e7eb7e7e/keeper_mlkem-1.0.2-cp313-cp313-win_amd64.whl", hash = "sha256:4a38f5c96eef8f23a5181bd0a09af50512cbbbab1303101faa6520f73e60dbe5", size = 24315, upload-time = "2025-11-26T17:34:32.59Z" },
-]
-
-[[package]]
 name = "keeper-pam-webrtc-rs"
 version = "2.1.22"
 source = { registry = "https://pypi.org/simple" }
@@ -1552,7 +1526,7 @@ wheels = [
 
 [[package]]
 name = "keepercommander"
-version = "18.1.12"
+version = "18.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "asciitree" },
@@ -1565,7 +1539,6 @@ dependencies = [
     { name = "flask-limiter" },
     { name = "fpdf2" },
     { name = "googleapis-common-protos" },
-    { name = "keeper-mlkem" },
     { name = "keeper-pam-webrtc-rs" },
     { name = "keeper-secrets-manager-core" },
     { name = "keyring" },
@@ -1590,9 +1563,9 @@ dependencies = [
     { name = "winrt-windows-security-credentials-ui", marker = "sys_platform == 'win32'" },
     { name = "zxcvbn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/07/27/e27b1eb77f950b23695e73a7730dcd4efb0f1933375311113b9d7780bfa4/keepercommander-18.1.12.tar.gz", hash = "sha256:db93635ca21ff9b65e9d182d40eb98255f57f3bf4a257088505875223a5993a9", size = 3652797, upload-time = "2026-12-02T20:20:46.96Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6e/7c/918369685b20f48a32527c8bf687f8d087f82b2e9d20bca260b938e680fe/keepercommander-18.2.0.tar.gz", hash = "sha256:7de13b08daac7d040d2bb812dd4f02c27bbd2e800a81c09a9d28b0a56dc1149e", size = 4239014, upload-time = "2026-12-17T05:45:02.337Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/fe/9721695da93130193c6743627a89acee7c41c7414fe888947a7ce7fe6891/keepercommander-18.1.12-py3-none-any.whl", hash = "sha256:7481e84b4d8eecaf849aa12de58a88ea8eb2104741894e742ae64abf0725ca5a", size = 3358224, upload-time = "2026-12-02T20:20:44.981Z" },
+    { url = "https://files.pythonhosted.org/packages/92/cb/58e01cb025ef8f3657189e6932cdc1b0b906282a24e269783b2959666b1e/keepercommander-18.2.0-py3-none-any.whl", hash = "sha256:d193e3958b6bf394052f51d047efdb3d7f6427b901977598b3d5a32ba73a1659", size = 3708517, upload-time = "2026-12-17T05:45:00.045Z" },
 ]
 
 [[package]]
