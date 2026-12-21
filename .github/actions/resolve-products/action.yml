@@ -1,0 +1,86 @@
+# Composite action: turn a list of Manifest leaf product names into the deploy plan. Each name is
+# <NAME>/<ENV>-<REGION> (for example KeeperTravel/DEV-US), where <ENV>-<REGION> is the Manifest
+# product version. The action looks up each product's current ID by name and version, so IDs are
+# never stored here. The caller decides which names to pass in.
+#
+# Usage:
+#   - id: plan
+#     uses: Keeper-Security/github-workflows/resolve-products@<ref>
+#     with:
+#       manifest-api-key: ${{ secrets.MANIFEST_API_KEY }}
+#       products: KeeperTravel/PROD-US,KeeperTravel/PROD-GOV
+#   # steps.plan.outputs.products -> JSON array of { environment, region, name, id }
+#   # steps.plan.outputs.count    -> number of deploys
+name: Resolve products
+description: Look up Manifest leaf product IDs by name and version and return the deploy plan
+
+inputs:
+  manifest-api-key:
+    description: Manifest API key, used to look up product IDs
+    required: true
+  products:
+    description: Required. Comma-separated leaf product names, <NAME>/<ENV>-<REGION>
+    required: true
+
+outputs:
+  products:
+    description: JSON array of { environment, region, name, id } for the deploy matrix
+    value: ${{ steps.resolve.outputs.products }}
+  count:
+    description: Number of deploys in the plan
+    value: ${{ steps.resolve.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve deploy plan
+      id: resolve
+      shell: bash
+      env:
+        MANIFEST_API_KEY: ${{ inputs.manifest-api-key }}
+        PRODUCTS: ${{ inputs.products }}
+      run: |
+        set -euo pipefail
+        fail() { echo "::error::$*"; exit 1; }
+        API="https://api.manifestcyber.com/v1"
+        ID_RE='^[A-Za-z0-9._-]+$'
+        [ -n "${MANIFEST_API_KEY:-}" ] || fail "manifest-api-key is empty"
+
+        # Keep the key out of the process list: curl reads the headers from a private file.
+        HEADERS=$(mktemp)
+        trap 'rm -f "$HEADERS"' EXIT
+        chmod 600 "$HEADERS"
+        printf 'Authorization: Bearer %s\n' "$MANIFEST_API_KEY" > "$HEADERS"
+
+        # Look up each name's ID by product (before the /) and version (after the /).
+        results=()
+        while IFS= read -r name; do
+          name=$(echo "$name" | xargs)
+          [ -n "$name" ] || continue
+          case "$name" in */*) ;; *) fail "Not in <NAME>/<ENV>-<REGION> form: $name" ;; esac
+          product=${name%%/*}
+          version=${name#*/}
+          environment=${version%-*}
+          region=${version##*-}
+          [[ $product =~ $ID_RE && $version =~ $ID_RE ]] || fail "Product and version must be plain tokens: $name"
+
+          json=$(curl -sS --fail --max-time 60 -H "@$HEADERS" -G "$API/search" \
+            --data-urlencode "search_for=$product" --data-urlencode "grouped=true" --data-urlencode "limit=1000") \
+            || fail "Manifest search failed for $name"
+          # Exactly one product must match. Two matches would make the deploy target a guess.
+          matches=$(jq -r --arg p "$product" --arg v "$version" \
+            '[.data.products[]? | select((.name | ascii_downcase) == ($p | ascii_downcase) and ((.version // "") | ascii_upcase) == ($v | ascii_upcase)) | ._id] | unique | .[]' <<< "$json")
+          count=$(printf '%s' "$matches" | grep -c . || true)
+          [ "$count" -eq 1 ] || fail "Expected one Manifest product for $name (version $version), found $count"
+          id=$matches
+          results+=("$(jq -nc --arg e "$environment" --arg r "$region" --arg n "$name" --arg i "$id" \
+            '{environment: $e, region: $r, name: $n, id: $i}')")
+        done < <(echo "$PRODUCTS" | tr ',' '\n')
+
+        [ "${#results[@]}" -gt 0 ] || fail "No products given"
+
+        products=$(printf '%s\n' "${results[@]}" | jq -sc '.')
+        echo "products=$products" >> "$GITHUB_OUTPUT"
+        echo "count=${#results[@]}" >> "$GITHUB_OUTPUT"
+        echo "Plan: ${#results[@]} deploys"
+        echo "$products" | jq -r '.[] | "  \(.name) -> \(.id)"'

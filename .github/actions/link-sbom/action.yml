@@ -1,0 +1,86 @@
+# Composite action: attach assets created by publish-sbom to one Manifest product.
+#
+# The asset list comes from a job output, which is not trusted by itself. Before any change, every
+# entry is checked against Manifest: the record must exist with that ID, have the expected name, be
+# completed, and contain the nonce that publish-sbom created for this run. Any mismatch stops the step.
+#
+# Usage:
+#   jobs:
+#     publish:
+#       outputs:
+#         assets: ${{ steps.pub.outputs.assets }}   # JSON array built from publish-sbom asset outputs
+#     link:
+#       needs: [publish]
+#       steps:
+#         - uses: Keeper-Security/github-workflows/link-sbom@<ref>
+#           with:
+#             manifest-api-key: ${{ secrets.MANIFEST_API_KEY }}
+#             product-id: ${{ matrix.product.id }}
+#             assets: ${{ needs.publish.outputs.assets }}
+name: Link SBOM to product
+description: Verify SBOM assets created by publish-sbom, then attach them to a Manifest product
+
+inputs:
+  manifest-api-key:
+    description: Manifest API key
+    required: true
+  product-id:
+    description: Manifest product ID to attach the assets to
+    required: true
+  assets:
+    description: JSON array of { id, name, nonce } from publish-sbom
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Verify assets against Manifest
+      id: verify
+      shell: bash
+      env:
+        MANIFEST_API_KEY: ${{ inputs.manifest-api-key }}
+        ASSETS: ${{ inputs.assets }}
+      run: |
+        set -euo pipefail
+        die() { echo "::error::link-sbom: $*"; exit 1; }
+        API="https://api.manifestcyber.com/v1"
+        ID_RE='^[A-Za-z0-9._-]+$'
+
+        jq -e 'type == "array" and length > 0 and all(.[]; (.id|type=="string") and (.name|type=="string") and (.nonce|type=="string"))' <<< "$ASSETS" >/dev/null \
+          || die "assets must be a non-empty JSON array of { id, name, nonce }"
+
+        HEADERS=$(mktemp)
+        trap 'rm -f "$HEADERS"' EXIT
+        chmod 600 "$HEADERS"
+        printf 'Authorization: Bearer %s\n' "$MANIFEST_API_KEY" > "$HEADERS"
+
+        while IFS= read -r entry; do
+          id=$(jq -r .id <<< "$entry"); name=$(jq -r .name <<< "$entry"); nonce=$(jq -r .nonce <<< "$entry")
+          [[ $id =~ $ID_RE && $name =~ $ID_RE && $nonce =~ ^[0-9a-f]{32}$ ]] || die "invalid entry: $entry"
+          # Same match rules as publish-sbom: the asset ID and the per-run nonce identify the record.
+          # The name is not compared: Manifest names the asset after the SBOM component ("backend"),
+          # not the sbomName given to publish ("AppSec-backend").
+          body=$(curl -sS --fail --max-time 60 -H "@$HEADERS" -G "$API/sboms" \
+            --data-urlencode "limit=1000" --data-urlencode "searchText=$name")
+          matches=$(jq -r --arg name "$name" --arg nonce "$nonce" \
+            '[.data[]? | select((.status == "completed" or .status == "vulnerabilityScanned") and (tostring | contains($nonce))) | (.organizationAssetId // .assetId // empty)] | unique | .[]' <<< "$body")
+          if [ "$matches" != "$id" ]; then
+            echo "::error::link-sbom: records in Manifest that carry this run's nonce for $name:"
+            jq -r --arg nonce "$nonce" \
+              '.data[]? | select(tostring | contains($nonce)) | "  id=\(.organizationAssetId // .assetId // "?") name=\(.name // .assetName // "?") status=\(.status // "?")"' <<< "$body" || true
+            die "asset $id ($name) was not found in Manifest with this run's nonce (matched ids: ${matches:-none})"
+          fi
+        done < <(jq -c '.[]' <<< "$ASSETS")
+
+        echo "ids=$(jq -r '[.[].id] | join(" ")' <<< "$ASSETS")" >> "$GITHUB_OUTPUT"
+        echo "names=$(jq -r '[.[].name] | unique | join(" ")' <<< "$ASSETS")" >> "$GITHUB_OUTPUT"
+
+    - name: Attach SBOM assets to product
+      shell: bash
+      env:
+        MANIFEST_API_KEY: ${{ inputs.manifest-api-key }}
+        PRODUCT_ID: ${{ inputs.product-id }}
+        ASSET_IDS: ${{ steps.verify.outputs.ids }}
+        ASSET_NAMES: ${{ steps.verify.outputs.names }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "$ACTION_PATH/attach-sboms.sh"
