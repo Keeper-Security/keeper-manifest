@@ -477,7 +477,6 @@ class MspHandler:
                 continue
 
             live_rows = self._discover_managed_companies()
-            existing = _msp_find_target(live_rows, change, name=name)
 
             if change.kind is ChangeKind.CREATE:
                 duplicate = next(
@@ -578,6 +577,7 @@ class MspHandler:
                 )
 
             elif change.kind is ChangeKind.UPDATE:
+                existing = _msp_find_target(live_rows, change, name=name)
                 _msp_guard_update_name_collision(
                     live_rows=live_rows,
                     change=change,
@@ -653,7 +653,7 @@ class MspHandler:
                 )
 
             elif change.kind is ChangeKind.DELETE:
-                if getattr(plan, "allow_delete", True) is False:
+                if getattr(plan, "allow_delete", False) is not True:
                     raise CapabilityError(
                         reason="MSP managed-company delete requires allow_delete=True",
                         uid_ref=change.uid_ref or name,
@@ -661,6 +661,7 @@ class MspHandler:
                         next_action="rerun plan/apply with --allow-delete before deleting MSP managed companies",
                     )
 
+                existing = _msp_find_target(live_rows, change, name=name)
                 kwargs = {"mc": _msp_target_mc(change, existing), "force": True}
                 mc_id = str(kwargs["mc"])
                 if dry_run:

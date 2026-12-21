@@ -487,6 +487,14 @@ class _PamCoreGatewayMixin:
                     raise CapabilityError(
                         reason="PAM delete lacks authoritative exact UID cache readback; refusing before effects"
                     )
+                owners = getattr(params, "record_owner_cache", None)
+                if (
+                    not isinstance(owners, Mapping)
+                    or getattr(owners.get(change.keeper_uid), "owner", None) is not True
+                ):
+                    raise OwnershipError(
+                        reason="PAM delete native record ownership is unproven; refusing before effects"
+                    )
             matches = [
                 r
                 for r in self._discover()
@@ -497,6 +505,18 @@ class _PamCoreGatewayMixin:
             ]
             if len(matches) != 1:
                 raise CapabilityError(reason="PAM resource lacks fresh exact scoped ownership")
+            if (
+                matches[0].owned is False
+                or matches[0].payload.get("_vault_owner_verified") is False
+            ):
+                raise OwnershipError(reason="PAM resource is not natively owned; refusing mutation")
+            if change.kind is ChangeKind.DELETE and (
+                "_vault_owner_verified" in matches[0].payload
+                and matches[0].payload["_vault_owner_verified"] is not True
+            ):
+                raise OwnershipError(
+                    reason="PAM delete native record ownership is unverified; refusing before effects"
+                )
             self._journal_prior = matches[0]
             return
         if change.kind in {ChangeKind.UPDATE, ChangeKind.DELETE}:
@@ -1213,7 +1233,28 @@ class _PamCoreGatewayMixin:
             path = f"/{parent_uid}/{leaf}" if parent_uid else f"/{leaf}"
             argv = ["mkdir", "-uf" if index < 2 else "-sf"]
             if index >= 2:
-                argv += ["--manage-users", "--manage-records", "--can-edit", "--can-share"]
+                # Honor declared default shared-folder permissions; default to least privilege.
+                src_getter = getattr(self, "_get_manifest_source", None)
+                manifest_src = src_getter() if callable(src_getter) else None
+                sf_blocks = (
+                    manifest_src.get("shared_folders")
+                    if isinstance(manifest_src, Mapping)
+                    else None
+                )
+                sf_block = (
+                    sf_blocks.get("resources" if index == 2 else "users")
+                    if isinstance(sf_blocks, Mapping)
+                    else None
+                )
+                if isinstance(sf_block, Mapping):
+                    for field_key, cli_flag in (
+                        ("manage_users", "--manage-users"),
+                        ("manage_records", "--manage-records"),
+                        ("can_edit", "--can-edit"),
+                        ("can_share", "--can-share"),
+                    ):
+                        if sf_block.get(field_key) is True:
+                            argv.append(cli_flag)
             self._run_cmd([*argv, path])
             api.sync_down(params)
             owner_uids = None

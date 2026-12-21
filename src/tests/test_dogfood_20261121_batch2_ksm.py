@@ -197,14 +197,16 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
         name="Client A",
         dry_run=False,
     )
+    cid = "DDDDDDDDDDDDDDDDDDDDDA"
+    rec_uid = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
     handler._ksm_apply_client_delete(
         Change(
             kind=ChangeKind.DELETE,
             uid_ref="client.a",
             resource_type="ksm_client",
             title="Client A",
-            keeper_uid="APP1|CID1",
-            before={"app_uid_ref": app_uid, "client_id": "CID1"},
+            keeper_uid=f"{app_uid}|{cid}",
+            before={"app_uid_ref": app_uid, "client_id": cid},
         ),
         name="Client A",
         dry_run=False,
@@ -217,7 +219,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             title="Share 1",
             after={
                 "app_uid_ref": "APP1",
-                "record_uid_ref": "REC12345678901234567890",
+                "record_uid_ref": rec_uid,
                 "editable": True,
             },
         ),
@@ -231,7 +233,7 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="share.1",
             resource_type="ksm_record_share",
             title="Share 1",
-            keeper_uid=f"{app_uid}|REC1",
+            keeper_uid=f"{app_uid}|{rec_uid}",
             before={"editable": False},
             after={"editable": True},
         ),
@@ -244,8 +246,8 @@ def test_py04_every_ksm_mutation_uses_with_mc_context(monkeypatch: pytest.Monkey
             uid_ref="share.1",
             resource_type="ksm_record_share",
             title="Share 1",
-            keeper_uid=f"{app_uid}|REC1",
-            before={"app_uid_ref": app_uid, "record_uid_ref": "REC1"},
+            keeper_uid=f"{app_uid}|{rec_uid}",
+            before={"app_uid_ref": app_uid, "record_uid_ref": rec_uid},
         ),
         name="Share 1",
         dry_run=False,

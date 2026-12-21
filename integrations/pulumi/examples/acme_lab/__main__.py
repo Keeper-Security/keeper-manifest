@@ -14,6 +14,7 @@ env = PamEnvironment(
     dry_run=False,
     env_vars=pulumi.secret(
         {
+            "KEEPER_MANIFEST_PROVIDER": "commander",
             "KEEPER_EMAIL": os.environ.get("KEEPER_EMAIL", ""),
             "KEEPER_PASSWORD": os.environ.get("KEEPER_PASSWORD", ""),
             "KEEPER_TOTP_SECRET": os.environ.get("KEEPER_TOTP_SECRET", ""),

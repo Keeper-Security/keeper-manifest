@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
 import json as _json
 import logging
+import re
 from collections.abc import Callable, Mapping
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
@@ -148,13 +150,47 @@ class EmailConfigHandler:
             payload = {**(change.before or {}), **(change.after or {})}
             self._check_email_destination(payload)
             self._check_email_name(params, change.title, change.keeper_uid)
+            secret_ref = payload.get("secret_ref")
+            if secret_ref:
+                _record_uid_from_secret_ref(str(secret_ref))
         if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
             self._verified_email_record(params, change)
+
+    def _verify_email_secret_source(self, params: Any, record_uid: str) -> None:
+        _require_canonical_email_record_uid(record_uid)
+        cache = getattr(params, "record_cache", None)
+        if not _is_live_commander_params(params) and not isinstance(cache, Mapping):
+            return
+        if not isinstance(cache, Mapping) or record_uid not in cache:
+            raise CapabilityError(
+                reason="email secret_ref record UID is absent from the native vault snapshot",
+                resource_type=_RESOURCE_TYPE,
+                next_action="verify the canonical record UID exists in the signed-in vault",
+                context={"record_uid": record_uid},
+            )
+        if not _native_email_owner(params, record_uid):
+            raise CapabilityError(
+                reason="email secret_ref record must be natively owned by the signed-in account",
+                resource_type=_RESOURCE_TYPE,
+                next_action="use a secret record owned by the signed-in account",
+                context={"record_uid": record_uid},
+            )
+        vault = importlib.import_module("keepercommander.vault")
+        native_record = _email_sdk_call(vault.KeeperRecord.load, params, record_uid)
+        if native_record is None or getattr(native_record, "record_uid", None) != record_uid:
+            raise CapabilityError(
+                reason="email secret_ref native record identity could not be verified",
+                resource_type=_RESOURCE_TYPE,
+                next_action="refresh native vault state and verify the canonical record UID",
+                context={"record_uid": record_uid},
+            )
 
     def _resolve_verified_email_secret(self, params: Any, change: Change, secret_ref: str) -> str:
         # The apply helper may sync a cold vault after our plan preflight.
         self._refresh_email_vault(params)
         self._preflight_email_change(params, change)
+        record_uid = _record_uid_from_secret_ref(secret_ref)
+        self._verify_email_secret_source(params, record_uid)
         return self.resolve_email_secret_ref(secret_ref)
 
     def discover_email_configs(self, manifest_source: Any) -> dict[str, Any]:
@@ -514,8 +550,7 @@ class EmailConfigHandler:
         self._save_email_marker(params, observed, change)
         return str(uid)
 
-    def resolve_email_secret_ref(self, secret_ref: str) -> str:
-        record_uid = _record_uid_from_secret_ref(secret_ref)
+    def _resolve_email_secret_uid(self, record_uid: str) -> str:
         record_payload = _load_record_payload(self._run_cmd, record_uid)
         secret = _extract_secret_from_record(record_payload)
         if not secret:
@@ -526,6 +561,13 @@ class EmailConfigHandler:
                 context={"record_uid": record_uid},
             )
         return secret
+
+    def resolve_email_secret_ref(self, secret_ref: str) -> str:
+        record_uid = _record_uid_from_secret_ref(secret_ref)
+        params = _email_sdk_call(self._get_keeper_params)
+        self._ensure_email_vault_ready(params)
+        self._verify_email_secret_source(params, record_uid)
+        return self._resolve_email_secret_uid(record_uid)
 
 
 def _raw_email_marker(record: Any) -> dict[str, Any]:
@@ -622,6 +664,34 @@ def _normalise_email_config_row(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _require_canonical_email_record_uid(uid: str) -> str:
+    if not isinstance(uid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{22}", uid):
+        raise CapabilityError(
+            reason=(
+                "email secret_ref requires an exact canonical 22-character record UID; "
+                "titles and paths are not accepted"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action="use keeper-vault:records:<22-char-canonical-UID> for email secrets",
+        )
+    try:
+        canonical = (
+            base64.urlsafe_b64encode(base64.urlsafe_b64decode(uid + "==")).decode().rstrip("=")
+        )
+    except Exception:  # noqa: BLE001
+        canonical = ""
+    if canonical != uid:
+        raise CapabilityError(
+            reason=(
+                "email secret_ref requires an exact canonical 22-character record UID; "
+                "non-canonical encodings are not accepted"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action="use keeper-vault:records:<22-char-canonical-UID> for email secrets",
+        )
+    return uid
+
+
 def _record_uid_from_secret_ref(secret_ref: str) -> str:
     if not secret_ref.startswith(_SECRET_REF_PREFIX):
         raise CapabilityError(
@@ -636,10 +706,11 @@ def _record_uid_from_secret_ref(secret_ref: str) -> str:
             resource_type=_RESOURCE_TYPE,
             next_action="use keeper-vault:records:<UID>",
         )
-    return parts[2]
+    return _require_canonical_email_record_uid(parts[2])
 
 
 def _load_record_payload(run_cmd: Any, record_uid: str) -> dict[str, Any]:
+    _require_canonical_email_record_uid(record_uid)
     stdout = _email_sdk_call(run_cmd, ["get", record_uid, "--format", "json"])
     if not stdout or not stdout.strip():
         raise CapabilityError(
@@ -658,12 +729,27 @@ def _load_record_payload(run_cmd: Any, record_uid: str) -> dict[str, Any]:
             context={"record_uid": record_uid},
         ) from None
     if isinstance(payload, list):
-        payload = payload[0] if payload else {}
+        if len(payload) != 1:
+            raise CapabilityError(
+                reason="keeper get did not return a single exact record",
+                resource_type=_RESOURCE_TYPE,
+                next_action="verify canonical record UID and Commander output format",
+                context={"record_uid": record_uid},
+            )
+        payload = payload[0]
     if not isinstance(payload, dict):
         raise CapabilityError(
             reason="keeper get output is not a JSON object",
             resource_type=_RESOURCE_TYPE,
             next_action="verify record UID and Commander output format",
+            context={"record_uid": record_uid},
+        )
+    returned_uid = payload.get("record_uid") or payload.get("uid")
+    if not isinstance(returned_uid, str) or returned_uid != record_uid:
+        raise CapabilityError(
+            reason="keeper get returned a missing or mismatched record UID",
+            resource_type=_RESOURCE_TYPE,
+            next_action="use an exact canonical vault record UID; title/path resolution is refused",
             context={"record_uid": record_uid},
         )
     return payload

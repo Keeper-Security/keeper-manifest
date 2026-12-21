@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from base64 import urlsafe_b64encode
 from collections.abc import Mapping
 from dataclasses import replace
@@ -16,6 +17,7 @@ from keeper_manifest.core.metadata import (
     encode_marker,
     is_accepted_manager,
 )
+from keeper_manifest.providers import _commander_facade
 from keeper_manifest.providers._commander.provider_helpers import (
     _pilot_session,
 )
@@ -23,7 +25,6 @@ from keeper_manifest.providers._commander_cli_helpers import (
     _load_json,
     _pam_shared_folder_owner_uids,
 )
-from keeper_manifest.providers._commander_facade import keeper_api_module
 from keeper_manifest.providers._commander_handlers._sharing_helpers import (
     _DUAL_KEY_DEFAULTS_CONFLICT_REASON,
     _SHARED_FOLDER_DEFAULT_SPECS,
@@ -43,6 +44,8 @@ from keeper_manifest.providers.commander_cli import (
 )
 from keeper_manifest.providers.commander_version import supports_tree_format_json_shares
 from keeper_manifest.providers.tree_share_discovery import build_acl_index_from_tree_json
+
+_SIDECAR_UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 class _SharingDiscoverMixin:
@@ -81,7 +84,7 @@ class _SharingDiscoverMixin:
 
         def read() -> tuple[Any, Mapping[str, str]]:
             params = get_params()
-            api = keeper_api_module()
+            api = _commander_facade.keeper_api_module()
             api.sync_down(params)
             owners: Mapping[str, str] = {}
             if include_shared:
@@ -645,6 +648,40 @@ class _SharingDiscoverMixin:
             cache.append(new_sidecar)
         return sidecar_uid
 
+    def _verify_sidecar_record_owned(
+        self,
+        sidecar_uid: str,
+        *,
+        uid_ref: str | None,
+        resource_type: str | None,
+    ) -> None:
+        if not _SIDECAR_UID_RE.fullmatch(sidecar_uid):
+            raise CapabilityError(
+                reason="sharing sidecar UID is invalid; refusing rm --force",
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+            )
+        params, _ = self._sharing_native_snapshot(include_shared=False)
+        record_cache = getattr(params, "record_cache", None)
+        owner_cache = getattr(params, "record_owner_cache", None)
+        owner_entry = owner_cache.get(sidecar_uid) if isinstance(owner_cache, Mapping) else None
+        if (
+            not isinstance(record_cache, Mapping)
+            or sidecar_uid not in record_cache
+            or getattr(owner_entry, "owner", None) is not True
+        ):
+            raise CapabilityError(
+                reason="sharing sidecar native ownership is unverified; refusing rm --force",
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+            )
+
+    @staticmethod
+    def _rm_force_sidecar_argv(sidecar_uid: str) -> list[str]:
+        if sidecar_uid.startswith("-"):
+            return ["rm", "--force", "--", sidecar_uid]
+        return ["rm", "--force", sidecar_uid]
+
     def _sharing_delete_sidecar(self, uid_ref: str | None, resource_type: str | None) -> None:
         if not uid_ref or not resource_type:
             return
@@ -655,7 +692,12 @@ class _SharingDiscoverMixin:
         ):
             prior_sidecar_uid = str((prior.payload or {}).get("_sidecar_uid") or "")
             if prior_sidecar_uid:
-                self._run_cmd(["rm", "--force", prior_sidecar_uid])
+                self._verify_sidecar_record_owned(
+                    prior_sidecar_uid,
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                )
+                self._run_cmd(self._rm_force_sidecar_argv(prior_sidecar_uid))
                 for cached_row in list(sidecars):
                     if (
                         str((cached_row.payload or {}).get("_sidecar_uid") or "")
@@ -675,7 +717,12 @@ class _SharingDiscoverMixin:
         target_sidecar = matches[0]
         sidecar_uid = str(target_sidecar.payload.get("_sidecar_uid") or "")
         if sidecar_uid:
-            self._run_cmd(["rm", "--force", sidecar_uid])
+            self._verify_sidecar_record_owned(
+                sidecar_uid,
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+            )
+            self._run_cmd(self._rm_force_sidecar_argv(sidecar_uid))
             if target_sidecar in sidecars:
                 sidecars.remove(target_sidecar)
 

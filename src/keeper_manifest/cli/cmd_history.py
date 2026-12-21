@@ -15,6 +15,8 @@ from typing import Any
 
 import click
 
+from keeper_manifest.core.redact import redact
+
 _KEEPER_MANIFEST_RE = re.compile(r"keeper[-_]manifest", re.IGNORECASE)
 _MANIFEST_PATH_RE = re.compile(r"([\w./-]+\.(?:ya?ml|json))", re.IGNORECASE)
 _OPERATION_RE = re.compile(r"\b(apply|plan|error|validate|diff|import)\b", re.IGNORECASE)
@@ -38,7 +40,7 @@ def _run_audit_log_report() -> list[dict[str, Any]]:
 
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "audit-log report failed").strip()
-        raise click.ClickException(detail)
+        raise click.ClickException(str(redact(detail)))
     try:
         parsed = json.loads(result.stdout or "[]")
     except json.JSONDecodeError as exc:

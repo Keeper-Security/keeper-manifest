@@ -726,34 +726,29 @@ def _ksm_run_remove_clients(
     *,
     force: bool,
 ) -> None:
-    remove_all = any(item in {"*", "all"} for item in client_identifiers)
-    if remove_all:
-        if not hasattr(ksm_command, "remove_all_clients"):
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_all_clients",
-                reason="Commander KSMCommand has no remove_all_clients API",
-                next_action=(
-                    "need KSMCommand.remove_all_clients(params, app_name_or_uid, force); "
-                    "manual fallback: keeper secrets-manager client remove --app "
-                    "<app_uid> --client all --force"
-                ),
-            )
-        ksm_command.remove_all_clients(params, app_uid, force)
-    else:
-        if not hasattr(ksm_command, "remove_client"):
-            raise CapabilityError.from_command(
-                family="keeper-ksm.v1",
-                command="KSMCommand.remove_client",
-                reason="Commander KSMCommand has no remove_client API",
-                next_action=(
-                    "need KSMCommand.remove_client(params, app_name_or_uid, "
-                    "client_names_and_hashes, force); manual fallback: keeper "
-                    "secrets-manager client remove --app <app_uid> --client "
-                    "<name_or_id> --force"
-                ),
-            )
-        ksm_command.remove_client(params, app_uid, client_identifiers, force=force)
+    from keeper_manifest.providers._commander.ksm import _require_ksm_client_delete_id
+
+    if len(client_identifiers) != 1:
+        raise CapabilityError.from_command(
+            family="keeper-ksm.v1",
+            command="KSMCommand.remove_client",
+            reason="KSM client deletion requires exactly one validated full client_id",
+            next_action="specify a single full client_id; bulk or wildcard deletion is refused",
+        )
+    validated_id = _require_ksm_client_delete_id(client_identifiers[0])
+    if not hasattr(ksm_command, "remove_client"):
+        raise CapabilityError.from_command(
+            family="keeper-ksm.v1",
+            command="KSMCommand.remove_client",
+            reason="Commander KSMCommand has no remove_client API",
+            next_action=(
+                "need KSMCommand.remove_client(params, app_name_or_uid, "
+                "client_names_and_hashes, force); manual fallback: keeper "
+                "secrets-manager client remove --app <app_uid> --client "
+                "<client_id> --force"
+            ),
+        )
+    ksm_command.remove_client(params, app_uid, [validated_id], force=force)
     if hasattr(commander_api, "sync_down"):
         commander_api.sync_down(params)
 

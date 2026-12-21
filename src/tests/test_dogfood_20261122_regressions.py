@@ -26,6 +26,7 @@ from keeper_manifest.cli._report import runner as keeper_runner
 from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.domains.enterprise.enterprise_diff import compute_enterprise_diff
 from keeper_manifest.core.domains.enterprise.models_enterprise import load_enterprise_manifest
+from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.providers._commander.enterprise import (
     _enterprise_role_managed_nodes_and_privileges_from_params,
 )
@@ -75,7 +76,9 @@ def test_tf_new_01_main_tf_isolates_destroy_hook_and_stabilizes_plan_digest() ->
 
 
 def test_tf_new_01_bridge_rejects_mismatched_destroy_manifest_name(tmp_path: Path) -> None:
-    stub = tmp_path / "km-stub"
+    bin_dir = tmp_path / "km-bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "keeper-manifest"
     stub.write_text(
         "#!/usr/bin/env python3\n"
         "import json, sys\n"
@@ -596,13 +599,15 @@ def test_py_11_discover_enterprise_syncs_empty_record_cache_for_sidecar(
         if "-n" in args
         else []
     )
+    if owner is not True:
+        with pytest.raises(CapabilityError, match="ownership is unproven"):
+            prov.discover_enterprise()
+        assert sync_called["n"] == 1
+        return
     live = prov.discover_enterprise()
     assert sync_called["n"] == 1
     eng = next(n for n in live["nodes"] if n["name"] == "Engineering")
-    if owner is True:
-        assert eng["marker"]["manifest"] == "02_py11_cycle"
-    else:
-        assert "marker" not in eng
+    assert eng["marker"]["manifest"] == "02_py11_cycle"
 
     # Cold --allow-delete against empty manifest must plan DELETE (not SKIP) for owned node
     empty_manifest = load_enterprise_manifest({"schema": "keeper-enterprise.v1", "nodes": []})
@@ -610,7 +615,7 @@ def test_py_11_discover_enterprise_syncs_empty_record_cache_for_sidecar(
         empty_manifest, live, manifest_name="02_py11_cycle", allow_delete=True
     )
     eng_change = next(c for c in changes if c.keeper_uid == "1002")
-    assert eng_change.kind is (ChangeKind.DELETE if owner is True else ChangeKind.SKIP)
+    assert eng_change.kind is ChangeKind.DELETE
 
 
 # ── PY-15 (vault-health ignores own sharing markers) ────────────────────────

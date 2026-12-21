@@ -564,6 +564,48 @@ _SAFE_ESO_UID_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234
 _SAFE_ESO_UID_CHAR_MAP: dict[str, str] = {ch: ch for ch in _SAFE_ESO_UID_CHARS}
 
 
+_COMMANDER_SAFE_ENV_EXACT = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "TERM",
+        "VIRTUAL_ENV",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+    }
+)
+_COMMANDER_SAFE_ENV_PREFIXES = ("LC_", "SSL_CERT_", "KEEPER_")
+_COMMANDER_STRIP_EXACT = frozenset({"KEEPER_CREDENTIAL", "KEEPER_MANIFEST_LOGIN_HELPER"})
+
+
+def _commander_subprocess_env() -> dict[str, str]:
+    """Return a scrubbed environment for Commander fallback subprocesses."""
+    env: dict[str, str] = {}
+    for key, value in os.environ.items():
+        upper = key.upper()
+        if upper in _COMMANDER_STRIP_EXACT:
+            continue
+        if upper in _COMMANDER_SAFE_ENV_EXACT or any(
+            upper.startswith(prefix) for prefix in _COMMANDER_SAFE_ENV_PREFIXES
+        ):
+            env[key] = value
+    return env
+
+
 def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     """Fetch a native UID via Commander, rejecting any title/path resolution."""
     if _validate_eso_segment(uid_ref, label="uid_ref") is not None:
@@ -584,7 +626,7 @@ def _resolve_via_commander(uid_ref: str) -> dict[str, str] | None:
     else:
         eff_timeout = float(_COMMANDER_TIMEOUT_SECONDS)
 
-    env = os.environ.copy()
+    env = _commander_subprocess_env()
     # Typed JSON output merges editable record data over record_uid in the SDK.
     # Legacy projection builds identity separately instead of merging that data.
     cmd = ["keeper", "get", "--format", "json", "--legacy", "--", safe_uid]
@@ -689,9 +731,19 @@ def _resolve_uid_ref(uid_ref: str) -> dict[str, str] | None:
             return result
         if _DEADLINE_EXCEEDED.get():
             return None
+        if not _KSM_BACKEND_FAILED.get():
+            # KSM is healthy and simply did not return this UID (e.g. not shared
+            # with the KSM app). Never fall through to broader Commander authority.
+            return None
         if os.environ.get("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK") != "1":
             logger.warning(
                 "KSM fetch failed for '%s'; refusing ambient Commander fallback",
+                _sanitize_log(uid_ref),
+            )
+            return None
+        if not os.environ.get("ESO_BRIDGE_CLIENT_SCOPES", "").strip():
+            logger.warning(
+                "KSM fetch failed for '%s'; refusing Commander fallback without ESO_BRIDGE_CLIENT_SCOPES",
                 _sanitize_log(uid_ref),
             )
             return None

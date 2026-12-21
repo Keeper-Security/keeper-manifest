@@ -19,6 +19,7 @@ GitOps auto-apply (``--auto-apply``):
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import subprocess
@@ -274,6 +275,15 @@ def drift_watch_cmd(
         if not _git_working_tree_is_clean():
             raise click.ClickException(_DIRTY_TREE_ERROR)
 
+    if auto_apply:
+        raise click.ClickException(
+            "--auto-apply is not implemented in drift-watch watch_loop yet; refusing to run"
+        )
+    if git_poll:
+        raise click.ClickException(
+            "--git-poll is not implemented in drift-watch watch_loop yet; refusing to run"
+        )
+
     logging.basicConfig(
         level=_logging_level(verbose),
         format="%(asctime)s %(levelname)s %(message)s",
@@ -306,8 +316,9 @@ def drift_watch_cmd(
         dedup_ttl_seconds=dedup_ttl_seconds,
     )
     config_data: dict[str, Any] = dict(config_kwargs)
-    # Degrade gracefully: older keeper-manifest-drift-watch distributions may not
-    # accept all kwargs. Strip unknown keys one by one until WatchConfig accepts.
+    # Match WatchConfig's declared signature instead of blindly popping keys on
+    # TypeError, so unrelated constructor errors fail loudly and safety flags
+    # are never silently dropped.
     _optional_keys = (
         "state_file",
         "dedup_ttl_seconds",
@@ -315,15 +326,18 @@ def drift_watch_cmd(
         "require_clean_git",
         "git_poll",
     )
-    for _attempt in range(len(_optional_keys) + 1):
-        try:
-            cfg = WatchConfig(**config_data)
-            break
-        except TypeError:
-            for key in _optional_keys:
-                if key in config_data:
-                    config_data.pop(key)
-                    break
-            else:
-                raise
+    sig = inspect.signature(WatchConfig)
+    accepts_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if not accepts_var_kw:
+        unsupported = [
+            key for key in _optional_keys if key in config_data and key not in sig.parameters
+        ]
+        if "require_clean_git" in unsupported and auto_apply and require_clean_git and not dry_run:
+            raise click.ClickException(
+                "installed keeper-manifest-drift-watch does not support require_clean_git; "
+                "refusing --auto-apply without clean-tree enforcement"
+            )
+        for key in unsupported:
+            config_data.pop(key, None)
+    cfg = WatchConfig(**config_data)
     watch_loop(cfg)

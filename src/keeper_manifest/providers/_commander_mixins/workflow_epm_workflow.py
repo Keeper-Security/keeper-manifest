@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
+import re
 import sys
 from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
@@ -116,6 +118,86 @@ _CONNECTION_COMMAND_MODULE = "keepercommander.commands.tunnel_and_connections"
 _UPGRADE_KEEPERCOMMANDER = (
     "upgrade keepercommander to 18.0.0+ and verify Commander session permissions"
 )
+_CANONICAL_WF_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+
+
+def _require_canonical_workflow_uid(
+    value: Any,
+    *,
+    label: str,
+    family: str,
+    change: Change,
+) -> str:
+    from keeper_manifest.providers.commander_cli import _ref_leaf  # noqa: PLC0415
+
+    text = str(value or "").strip()
+    for prefix in (
+        "keeper-vault:records:",
+        "pam-environment:pam_configurations:",
+        "pam-environment:resources:",
+    ):
+        text = _ref_leaf(text, prefix)
+    if _CANONICAL_WF_UID_RE.fullmatch(text):
+        try:
+            raw = base64.urlsafe_b64decode((text + "==").encode("ascii"))
+            if len(raw) == 16:
+                return text
+        except Exception:  # noqa: BLE001
+            pass
+    raise CapabilityError(
+        reason=(
+            f"{family} requires a non-empty canonical 22-character {label}; "
+            "titles, nested-share paths, and non-canonical identifiers are refused"
+        ),
+        uid_ref=change.uid_ref,
+        resource_type=change.resource_type,
+        next_action=f"pin an exact 22-character owned Keeper UID for {label}",
+    )
+
+
+def _preflight_owned_workflow_uids(
+    provider: Any,
+    uid_pairs: tuple[tuple[str, str], ...],
+    *,
+    family: str,
+    change: Change,
+) -> Any:
+    from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+        _coalesced_sync_down,
+        _ensure_vault_session_synced,
+        _is_live_commander_params,
+    )
+
+    checked = [
+        (
+            label,
+            _require_canonical_workflow_uid(raw_uid, label=label, family=family, change=change),
+        )
+        for label, raw_uid in uid_pairs
+    ]
+
+    def _check() -> Any:
+        params = provider._get_keeper_params()
+        if _is_live_commander_params(params):
+            _coalesced_sync_down(params, force=True)
+        elif not bool(getattr(params, "record_cache", None)):
+            _ensure_vault_session_synced(params)
+        owners = getattr(params, "record_owner_cache", None)
+        for label, uid in checked:
+            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
+            if getattr(owner_entry, "owner", None) is not True:
+                raise CapabilityError(
+                    reason=(
+                        f"{family} {label} {uid!r} native ownership is unverified "
+                        "in record_owner_cache"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action=f"use a {label} record owned by the signed-in Keeper account",
+                )
+        return params
+
+    return provider._with_keeper_session_refresh(_check)
 
 
 def apply_workflow_gate_plan(
@@ -210,11 +292,24 @@ def apply_workflow_gate_plan(
             if dry_run:
                 outcomes.append(_workflow_dry_run_outcome(change, kwargs, "create"))
                 continue
+            created_uid = _require_canonical_workflow_uid(
+                kwargs.get("record"),
+                label="record_uid",
+                family="workflow-gate.v1",
+                change=change,
+            )
+            kwargs["record"] = created_uid
+            verified_params = _preflight_owned_workflow_uids(
+                provider,
+                (("record_uid", created_uid),),
+                family="workflow-gate.v1",
+                change=change,
+            )
             buf_out = io.StringIO()
             with contextlib.redirect_stdout(buf_out):
                 _run_commander_verb(
-                    provider._with_keeper_session_refresh,
-                    provider._get_keeper_params,
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
                     command_module=_WORKFLOW_COMMAND_MODULE,
                     command_name="WorkflowCreateCommand",
                     kwargs=kwargs,
@@ -232,7 +327,6 @@ def apply_workflow_gate_plan(
                     resource_type=change.resource_type,
                     next_action="verify user emails exist in the Keeper enterprise and retry",
                 )
-            created_uid = str(kwargs["record"])
             live_approvers, live_needed = _read_verified_workflow_gate_state(
                 provider,
                 record_uid=created_uid,
@@ -326,12 +420,25 @@ def apply_workflow_gate_plan(
                 )
                 continue
 
+            record_uid = _require_canonical_workflow_uid(
+                record_uid,
+                label="record_uid",
+                family="workflow-gate.v1",
+                change=change,
+            )
+            update_kwargs["record"] = record_uid
+            verified_params = _preflight_owned_workflow_uids(
+                provider,
+                (("record_uid", record_uid),),
+                family="workflow-gate.v1",
+                change=change,
+            )
             last_verified: tuple[list[str], int] | None = None
 
             if to_add:
                 _run_commander_verb(
-                    provider._with_keeper_session_refresh,
-                    provider._get_keeper_params,
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
                     command_module=_WORKFLOW_COMMAND_MODULE,
                     command_name="WorkflowAddApproversCommand",
                     kwargs={"record": record_uid, "user": list(to_add)},
@@ -382,8 +489,8 @@ def apply_workflow_gate_plan(
 
             if has_param_updates:
                 _run_commander_verb(
-                    provider._with_keeper_session_refresh,
-                    provider._get_keeper_params,
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
                     command_module=_WORKFLOW_COMMAND_MODULE,
                     command_name="WorkflowUpdateCommand",
                     kwargs=update_kwargs,
@@ -419,8 +526,8 @@ def apply_workflow_gate_plan(
 
             if to_remove:
                 _run_commander_verb(
-                    provider._with_keeper_session_refresh,
-                    provider._get_keeper_params,
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
                     command_module=_WORKFLOW_COMMAND_MODULE,
                     command_name="WorkflowDeleteApproversCommand",
                     kwargs={"record": record_uid, "user": list(to_remove)},
@@ -478,9 +585,22 @@ def apply_workflow_gate_plan(
             if dry_run:
                 outcomes.append(_workflow_dry_run_outcome(change, kwargs, "delete"))
                 continue
+            del_uid = _require_canonical_workflow_uid(
+                kwargs.get("record"),
+                label="record_uid",
+                family="workflow-gate.v1",
+                change=change,
+            )
+            kwargs["record"] = del_uid
+            verified_params = _preflight_owned_workflow_uids(
+                provider,
+                (("record_uid", del_uid),),
+                family="workflow-gate.v1",
+                change=change,
+            )
             _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
+                lambda fn: fn(),
+                lambda verified_params=verified_params: verified_params,
                 command_module=_WORKFLOW_COMMAND_MODULE,
                 command_name="WorkflowDeleteCommand",
                 kwargs=kwargs,
@@ -493,7 +613,7 @@ def apply_workflow_gate_plan(
             outcomes.append(
                 ApplyOutcome(
                     uid_ref=change.uid_ref or "",
-                    keeper_uid=str(kwargs["record"]),
+                    keeper_uid=del_uid,
                     action="delete",
                     details={"dry_run": False, "kwargs": kwargs},
                 )
@@ -560,9 +680,37 @@ def apply_connection_profile_m_plan(
             if dry_run:
                 outcomes.append(_workflow_dry_run_outcome(change, kwargs, action))
                 continue
+            conn_rec_uid = _require_canonical_workflow_uid(
+                kwargs.get("record"),
+                label="record_uid",
+                family="pam-connection-profile.v1",
+                change=change,
+            )
+            kwargs["record"] = conn_rec_uid
+            conn_pairs: list[tuple[str, str]] = [("record_uid", conn_rec_uid)]
+            for key_name, label_name in (
+                ("config", "config_uid"),
+                ("admin", "admin_user_uid"),
+                ("launch_user", "launch_user_uid"),
+            ):
+                if kwargs.get(key_name) not in (None, ""):
+                    cleaned_val = _require_canonical_workflow_uid(
+                        kwargs[key_name],
+                        label=label_name,
+                        family="pam-connection-profile.v1",
+                        change=change,
+                    )
+                    kwargs[key_name] = cleaned_val
+                    conn_pairs.append((label_name, cleaned_val))
+            verified_params = _preflight_owned_workflow_uids(
+                provider,
+                tuple(conn_pairs),
+                family="pam-connection-profile.v1",
+                change=change,
+            )
             _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
+                lambda fn: fn(),
+                lambda verified_params=verified_params: verified_params,
                 command_module=_CONNECTION_COMMAND_MODULE,
                 command_name="PAMConnectionEditCommand",
                 kwargs=kwargs,
@@ -575,7 +723,7 @@ def apply_connection_profile_m_plan(
             outcomes.append(
                 ApplyOutcome(
                     uid_ref=change.uid_ref or "",
-                    keeper_uid=str(kwargs["record"]),
+                    keeper_uid=conn_rec_uid,
                     action=action,
                     details={"dry_run": False, "kwargs": kwargs},
                 )
@@ -602,9 +750,29 @@ def apply_connection_profile_m_plan(
                 if dry_run:
                     outcomes.append(_workflow_dry_run_outcome(change, del_kwargs, "delete"))
                     continue
+                checked_del_rec = _require_canonical_workflow_uid(
+                    rec_uid,
+                    label="record_uid",
+                    family="pam-connection-profile.v1",
+                    change=change,
+                )
+                checked_del_cfg = _require_canonical_workflow_uid(
+                    cfg_uid,
+                    label="config_uid",
+                    family="pam-connection-profile.v1",
+                    change=change,
+                )
+                del_kwargs["record"] = checked_del_rec
+                del_kwargs["configuration"] = checked_del_cfg
+                verified_params = _preflight_owned_workflow_uids(
+                    provider,
+                    (("record_uid", checked_del_rec), ("config_uid", checked_del_cfg)),
+                    family="pam-connection-profile.v1",
+                    change=change,
+                )
                 _run_commander_verb(
-                    provider._with_keeper_session_refresh,
-                    provider._get_keeper_params,
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
                     command_module=_CONNECTION_COMMAND_MODULE,
                     command_name="PAMConnectionEditCommand",
                     kwargs=del_kwargs,
@@ -617,7 +785,7 @@ def apply_connection_profile_m_plan(
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=change.uid_ref or "",
-                        keeper_uid=str(rec_uid),
+                        keeper_uid=checked_del_rec,
                         action="delete",
                         details={"dry_run": False, "kwargs": del_kwargs},
                     )

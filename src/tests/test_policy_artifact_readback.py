@@ -63,7 +63,14 @@ def test_policy_discovery_reads_stored_payload_instead_of_desired():
     provider = SimpleNamespace(
         _folder_uid="SCOPE",
         _get_keeper_params=lambda: SimpleNamespace(
-            record_cache=cache, subfolder_record_cache={"SCOPE": set(cache)}
+            record_cache=cache,
+            subfolder_record_cache={"SCOPE": set(cache)},
+            folder_cache={
+                "SCOPE": SimpleNamespace(
+                    uid="SCOPE", name="Scope", parent_uid="", type="user_folder"
+                )
+            },
+            record_owner_cache={uid: SimpleNamespace(owner=True) for uid in cache},
         ),
     )
     source = {
@@ -94,7 +101,14 @@ def test_roadmap_apply_refuses_before_any_writes(family):
 def test_policy_artifact_crud_readback_and_ownership(monkeypatch):
     import keeper_manifest.providers._commander_mixins.policy_artifacts as module
 
-    params = SimpleNamespace(record_cache={}, subfolder_record_cache={"SCOPE": set()})
+    params = SimpleNamespace(
+        record_cache={},
+        subfolder_record_cache={"SCOPE": set()},
+        folder_cache={
+            "SCOPE": SimpleNamespace(uid="SCOPE", name="Scope", parent_uid="", type="user_folder")
+        },
+        record_owner_cache={},
+    )
     records = {}
 
     class Record:
@@ -107,6 +121,7 @@ def test_policy_artifact_crud_readback_and_ownership(monkeypatch):
     def persist(params, record, *args):
         records[record.record_uid] = record
         params.subfolder_record_cache["SCOPE"].add(record.record_uid)
+        params.record_owner_cache[record.record_uid] = SimpleNamespace(owner=True)
         params.record_cache[record.record_uid] = {
             "data_unencrypted": json.dumps(
                 {"custom": [{"label": f.label, "value": f.value} for f in record.custom]}
@@ -232,6 +247,10 @@ def test_artifact_discovery_is_declared_folder_scoped():
     params = SimpleNamespace(
         record_cache={"IN": cached, "OUT": cached},
         subfolder_record_cache={"SCOPE": {"IN"}, "OTHER": {"OUT"}},
+        folder_cache={
+            "SCOPE": SimpleNamespace(uid="SCOPE", name="Scope", parent_uid="", type="user_folder")
+        },
+        record_owner_cache={"IN": SimpleNamespace(owner=True), "OUT": SimpleNamespace(owner=True)},
     )
     provider = SimpleNamespace(_folder_uid="SCOPE", _get_keeper_params=lambda: params)
     source = {
@@ -321,7 +340,14 @@ def test_actual_policy_family_model_apply_discover_diff_roundtrip(monkeypatch, f
     }
     model, diff, discover, block = routes[family]
     manifest = model.model_validate({"schema": family, **document})
-    params = SimpleNamespace(record_cache={}, subfolder_record_cache={"SCOPE": set()})
+    params = SimpleNamespace(
+        record_cache={},
+        subfolder_record_cache={"SCOPE": set()},
+        folder_cache={
+            "SCOPE": SimpleNamespace(uid="SCOPE", name="Scope", parent_uid="", type="user_folder")
+        },
+        record_owner_cache={},
+    )
     records = {}
 
     class Record:
@@ -334,6 +360,7 @@ def test_actual_policy_family_model_apply_discover_diff_roundtrip(monkeypatch, f
     def persist(params, record, *args):
         records[record.record_uid] = record
         params.subfolder_record_cache["SCOPE"].add(record.record_uid)
+        params.record_owner_cache[record.record_uid] = SimpleNamespace(owner=True)
         params.record_cache[record.record_uid] = {
             "data_unencrypted": json.dumps(
                 {"custom": [{"label": f.label, "value": f.value} for f in record.custom]}

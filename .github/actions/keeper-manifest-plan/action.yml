@@ -17,9 +17,17 @@ inputs:
     required: false
     default: 'false'
   post_comment:
-    description: Post safe numeric counts to the pull request.
+    description: Deprecated; must remain false. Publish PR comments from a separate trusted job via keeper-manifest-plan-comment.
     required: false
     default: 'false'
+  upload_plan_artifact:
+    description: Upload validated numeric counts JSON artifact for a separate trusted commenting job.
+    required: false
+    default: 'false'
+  plan_artifact_name:
+    description: Artifact name used when upload_plan_artifact is true.
+    required: false
+    default: keeper-manifest-plan-counts
 outputs:
   plan_clean:
     description: Validated numeric counts or safe status only.
@@ -36,10 +44,19 @@ runs:
     - name: Enforce offline review boundary
       env:
         INPUT_PROVIDER: ${{ inputs.provider }}
+        INPUT_POST_COMMENT: ${{ inputs.post_comment }}
       shell: bash
       run: |
         set -euo pipefail
         [ "$INPUT_PROVIDER" = mock ] || { echo "::error::PR review action is mock-only"; exit 1; }
+        [ "${INPUT_POST_COMMENT:-false}" = false ] || {
+          echo "::error::In-job PR commenting is refused; upload the counts artifact and run keeper-manifest-plan-comment in a separate trusted job"
+          exit 1
+        }
+        if [ -n "${GH_TOKEN-}" ] || [ -n "${GITHUB_TOKEN-}" ]; then
+          echo "::error::Untrusted PR plan execution must not receive GitHub API tokens"
+          exit 1
+        fi
         for env_name in ${!KEEPER_@} KSM_CONFIG; do
           [ -z "${!env_name-}" ] || { echo "::error::Offline review must not receive Keeper credentials or configuration"; exit 1; }
         done
@@ -123,6 +140,9 @@ runs:
         change_count=$((create_count + update_count + delete_count + conflict_count))
         plan_clean=false
         if [ "$plan_exit" -eq 0 ] && [ "$change_count" -eq 0 ]; then plan_clean=true; fi
+        counts_json="$RUNNER_TEMP/keeper-manifest-plan-counts.json"
+        printf '{"create":%s,"update":%s,"delete":%s,"conflict":%s,"plan_exit":%s}\n' \
+          "$create_count" "$update_count" "$delete_count" "$conflict_count" "$plan_exit" > "$counts_json"
         plan_md="$RUNNER_TEMP/keeper-manifest-plan.md"
         {
           echo '<!-- keeper-manifest-plan -->'
@@ -135,45 +155,18 @@ runs:
           echo "plan_clean=$plan_clean"
           echo "conflict_count=$conflict_count"
           echo "change_count=$change_count"
+          echo "counts_json=$counts_json"
           echo "plan_markdown=$plan_md"
           echo "plan_exit=$plan_exit"
         } >> "$GITHUB_OUTPUT"
-    - name: Post PR comment
-      if: ${{ inputs.post_comment == 'true' && github.event_name == 'pull_request' }}
-      env:
-        GH_TOKEN: ${{ github.token }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        PLAN_MARKDOWN: ${{ steps.plan.outputs.plan_markdown }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        [ -n "${PR_NUMBER:-}" ] || exit 0
-        [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid pull request identity"; exit 1; }
-        umask 077
-        comments_json="$(mktemp)"
-        payload="$(mktemp)"
-        trap 'rm -f "$comments_json" "$payload"' EXIT
-        if ! gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" > "$comments_json" 2>/dev/null; then
-          echo "::warning::Could not list PR comments; details suppressed"
-          exit 0
-        fi
-        if ! jq -e 'type == "array" and all(.[]; type == "object")' "$comments_json" >/dev/null 2>&1; then
-          echo "::error::Invalid comment response; details suppressed"; exit 1
-        fi
-        comment_id="$(jq -er '[.[] | select(.user.login == "github-actions[bot]") | select((.body // "") | contains("<!-- keeper-manifest-plan -->")) | .id] | last // empty' "$comments_json" 2>/dev/null || true)"
-        if ! jq -n --rawfile body "$PLAN_MARKDOWN" '{body: $body}' > "$payload" 2>/dev/null; then
-          echo "::error::Safe report unavailable"; exit 1
-        fi
-        if [[ "$comment_id" =~ ^[1-9][0-9]*$ ]]; then
-          endpoint="repos/$GITHUB_REPOSITORY/issues/comments/$comment_id"
-          method=PATCH
-        else
-          endpoint="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
-          method=POST
-        fi
-        if ! gh api -X "$method" "$endpoint" --input "$payload" >/dev/null 2>&1; then
-          echo "::warning::Could not publish safe plan summary; details suppressed"
-        fi
+    - name: Upload validated plan counts artifact
+      if: ${{ inputs.upload_plan_artifact == 'true' && steps.plan.outputs.counts_json != '' }}
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: ${{ inputs.plan_artifact_name }}
+        path: ${{ runner.temp }}/keeper-manifest-plan-counts.json
+        if-no-files-found: error
+        retention-days: 3
     - name: Fail on conflicts
       if: ${{ steps.plan.outputs.conflict_count != '0' || steps.plan.outputs.plan_exit == '4' }}
       shell: bash
@@ -184,4 +177,4 @@ runs:
       if: ${{ always() }}
       shell: bash
       run: |
-        rm -f -- "$RUNNER_TEMP/keeper-manifest-plan.md"
+        rm -f -- "$RUNNER_TEMP/keeper-manifest-plan.md" "$RUNNER_TEMP/keeper-manifest-plan-counts.json"

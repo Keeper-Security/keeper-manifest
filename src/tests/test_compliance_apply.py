@@ -853,11 +853,20 @@ def test_a2_01_evidence_stream_webhook_uses_valid_audit_alert_and_recipient_verb
     edit_parser = AuditAlertEdit().get_parser()
     recipient_parser = AuditAlertRecipients().get_parser()
 
-    provider = _ComplianceProvider(tmp_path, stdout="alert-ev-1")
+    provider = _ComplianceProvider(tmp_path, stdout="1")
     provider._get_keeper_params = lambda: SimpleNamespace(  # type: ignore[attr-defined]
         enterprise={},
         license={"enterprise_id": 1},
         user="audit-user",
+    )
+    monkeypatch.setattr(
+        AuditSettingMixin,
+        "load_settings",
+        staticmethod(
+            lambda _params, reload=False: {
+                "AuditAlertFilter": [{"id": 1, "name": "CC6 Stream"}] if provider.calls else []
+            }
+        ),
     )
     monkeypatch.setattr(
         AuditSettingMixin,
@@ -870,12 +879,12 @@ def test_a2_01_evidence_stream_webhook_uses_valid_audit_alert_and_recipient_verb
         staticmethod(
             lambda _params, target: {
                 "id": 1,
-                "name": str(target),
+                "name": "CC6 Stream",
                 "filter": {},
                 "recipients": [
                     {
                         "id": 1,
-                        "name": f"{target}-webhook",
+                        "name": "CC6 Stream-webhook",
                         "webhook": {"url": "https://old.example.test/hook"},
                     }
                 ],
@@ -913,7 +922,7 @@ def test_a2_01_evidence_stream_webhook_uses_valid_audit_alert_and_recipient_verb
 
     assert create_recipient_argv[:2] == ["audit-alert", "recipient"]
     parsed_recip = recipient_parser.parse_args(create_recipient_argv[2:])
-    assert parsed_recip.target == "CC6 Stream"
+    assert parsed_recip.target == "1"
     assert parsed_recip.action == "add"
     assert parsed_recip.webhook == webhook_url
 
@@ -926,7 +935,7 @@ def test_a2_01_evidence_stream_webhook_uses_valid_audit_alert_and_recipient_verb
                 uid_ref="stream.cc6",
                 resource_type="evidence_export_schedule",
                 title="CC6 Stream",
-                keeper_uid="CC6 Stream",
+                keeper_uid="1",
                 before={"title": "CC6 Stream", "webhook_url": "https://old.example.test/hook"},
                 after={
                     "title": "CC6 Stream",
@@ -945,9 +954,9 @@ def test_a2_01_evidence_stream_webhook_uses_valid_audit_alert_and_recipient_verb
     assert edit_argv[:2] == ["audit-alert", "edit"]
     assert "--webhook" not in edit_argv
     parsed_edit = edit_parser.parse_args(edit_argv[2:])
-    assert parsed_edit.target == "CC6 Stream"
+    assert parsed_edit.target == "1"
     parsed_update_recip = recipient_parser.parse_args(update_recipient_argv[2:])
-    assert parsed_update_recip.target == "CC6 Stream"
+    assert parsed_update_recip.target == "1"
     assert parsed_update_recip.action == "edit"
     assert parsed_update_recip.webhook == webhook_url
 
@@ -1032,7 +1041,7 @@ def test_c1b_04_evidence_stream_webhook_update_reconciles_owned_recipient_agains
                     uid_ref="stream.soc2",
                     resource_type="evidence_export_schedule",
                     title=alert_name,
-                    keeper_uid=alert_name,
+                    keeper_uid="1",
                     before={"title": alert_name, "webhook_url": prev_url},
                     after={"title": alert_name, "webhook_url": target_url},
                 )
@@ -1067,7 +1076,7 @@ def test_c1b_04_evidence_stream_webhook_update_reconciles_owned_recipient_agains
                 uid_ref="stream.soc2",
                 resource_type="evidence_export_schedule",
                 title=renamed_alert,
-                keeper_uid=alert_name,
+                keeper_uid="1",
                 before={"title": alert_name, "webhook_url": new_url_2},
                 after={"title": renamed_alert, "webhook_url": renamed_url},
             )
@@ -1101,7 +1110,7 @@ def test_c1b_04_evidence_stream_webhook_update_reconciles_owned_recipient_agains
                 uid_ref="stream.nohook",
                 resource_type="evidence_export_schedule",
                 title="NoHookYet",
-                keeper_uid="NoHookYet",
+                keeper_uid="9",
                 before={"title": "NoHookYet"},
                 after={"title": "NoHookYet", "webhook_url": new_url_1},
             )
@@ -1138,7 +1147,7 @@ def test_c1b_04_evidence_stream_webhook_update_reconciles_owned_recipient_agains
                 uid_ref="stream.ambig",
                 resource_type="evidence_export_schedule",
                 title="AmbiguousAlert",
-                keeper_uid="AmbiguousAlert",
+                keeper_uid="10",
                 before={"title": "AmbiguousAlert", "webhook_url": old_url},
                 after={"title": "AmbiguousAlert", "webhook_url": new_url_2},
             )
@@ -1251,7 +1260,7 @@ def test_c1b_04_r3_provider_route_refuses_duplicate_owned_recipients_and_rename_
         uid_ref="stream.offline",
         resource_type="evidence_export_schedule",
         title=desired_name,
-        keeper_uid=name,
+        keeper_uid="1",
         before={"title": name, "webhook_url": old_url},
         after={"title": desired_name, "webhook_url": new_url},
     )
@@ -1331,7 +1340,7 @@ def test_c1b_04_r3_provider_route_refuses_duplicate_url_matches_before_any_write
                 uid_ref="stream.url_ambig",
                 resource_type="evidence_export_schedule",
                 title="RenamedUrlAmbig",
-                keeper_uid=alert_name,
+                keeper_uid="2",
                 before={"title": alert_name, "webhook_url": old_url},
                 after={"title": "RenamedUrlAmbig", "webhook_url": new_url},
             )
@@ -1402,7 +1411,7 @@ def test_c1b_04_r3_provider_route_refuses_rename_collision_and_duplicate_alert_n
                 uid_ref="stream.a",
                 resource_type="evidence_export_schedule",
                 title="AlertB",
-                keeper_uid="AlertA",
+                keeper_uid="1",
                 before={"title": "AlertA", "webhook_url": old_url},
                 after={"title": "AlertB", "webhook_url": new_url},
             )
@@ -1417,7 +1426,7 @@ def test_c1b_04_r3_provider_route_refuses_rename_collision_and_duplicate_alert_n
     assert command_calls == []
     assert [a["name"] for a in alerts] == ["AlertA", "AlertB"]
 
-    # Duplicate source alert names ("AlertA" x2) must also fail closed before any write.
+    # Duplicate source alert names ("AlertA" x2) or non-numeric alert name must fail closed before any write.
     alerts[1]["name"] = "AlertA"
     audit_alerts.AuditSettingMixin.SETTINGS = None
     dup_source_plan = build_plan(
@@ -1436,7 +1445,7 @@ def test_c1b_04_r3_provider_route_refuses_rename_collision_and_duplicate_alert_n
         ["stream.a"],
     )
 
-    with pytest.raises(CapabilityError, match="ambiguous|multiple"):
+    with pytest.raises(CapabilityError, match="ambiguous|multiple|numeric alert ID"):
         _Provider().apply_evidence_stream_plan(dup_source_plan)
 
     assert writes == []
@@ -1458,7 +1467,7 @@ def test_c1b_04_r3_provider_route_lookup_auth_and_session_failures_fail_closed_a
                 uid_ref="stream.fc",
                 resource_type="evidence_export_schedule",
                 title="RenamedFC",
-                keeper_uid="SourceFC",
+                keeper_uid="1",
                 before={"title": "SourceFC", "webhook_url": old_url},
                 after={"title": "RenamedFC", "webhook_url": new_url},
             )
@@ -1688,7 +1697,7 @@ def test_c1b_04_r3_provider_route_lifecycle_rename_zero_hook_and_cold_live_hydra
                     uid_ref="stream.a",
                     resource_type="evidence_export_schedule",
                     title="AlertA",
-                    keeper_uid="AlertA",
+                    keeper_uid="1",
                     before={"title": "AlertA", "webhook_url": prev_u},
                     after={"title": "AlertA", "webhook_url": next_u},
                 )
@@ -1717,7 +1726,7 @@ def test_c1b_04_r3_provider_route_lifecycle_rename_zero_hook_and_cold_live_hydra
                 uid_ref="stream.a",
                 resource_type="evidence_export_schedule",
                 title="AlertB",
-                keeper_uid="AlertA",
+                keeper_uid="1",
                 before={"title": "AlertA", "webhook_url": url_2},
                 after={"title": "AlertB", "webhook_url": renamed_url},
             )
@@ -1742,7 +1751,7 @@ def test_c1b_04_r3_provider_route_lifecycle_rename_zero_hook_and_cold_live_hydra
                 uid_ref="stream.zero",
                 resource_type="evidence_export_schedule",
                 title="ZeroHookAlert",
-                keeper_uid="ZeroHookAlert",
+                keeper_uid="2",
                 before={"title": "ZeroHookAlert"},
                 after={"title": "ZeroHookAlert", "webhook_url": url_1},
             )

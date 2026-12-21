@@ -14,21 +14,17 @@ spec:
       restartPolicy: Never
       containers:
         - name: keeper-manifest-sync
-          # Pinned by digest (multi-arch index), not mutable tag, so a repointed
-          # "3.11.11-slim-bookworm" tag can't silently change what this hook runs.
-          image: python:3.11.11-slim-bookworm@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5
+          # Use a pre-built, hash-locked runtime image built from examples/deploy/Dockerfile
+          # (no runtime `pip install` while credentials are present in env).
+          # Replace with your verified registry image digest.
+          image: ghcr.io/your-org/keeper-manifest@sha256:REPLACE_WITH_BUILT_IMAGE_DIGEST
           command:
             - /bin/sh
             - -c
             - |
               set -euo pipefail
-              # -c pins every transitive dependency to the exact version tracked in
-              # this repo's examples/deploy/requirements-pinned.txt, so a compromised/confused
-              # transitive package can't silently resolve to a malicious newer release
-              # at container start. Populate the ConfigMap from that file at release time.
-              pip install --quiet --no-cache-dir -c /pinned-deps/requirements-pinned.txt "keeper-manifest==0.1.0"
               keeper-manifest validate /manifests/environment.yaml
-              keeper-manifest apply /manifests/environment.yaml --auto-approve
+              keeper-manifest apply /manifests/environment.yaml --provider commander --auto-approve
           resources:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {cpu: "1", memory: 512Mi}
@@ -40,9 +36,9 @@ spec:
           volumeMounts:
             - name: manifests
               mountPath: /manifests
-            - name: pinned-deps
-              mountPath: /pinned-deps
           env:
+            - name: KEEPER_MANIFEST_PROVIDER
+              value: "commander"
             - name: KEEPER_EMAIL
               valueFrom:
                 secretKeyRef:
@@ -67,10 +63,6 @@ spec:
         - name: manifests
           configMap:
             name: keeper-manifest-manifests
-        - name: pinned-deps
-          configMap:
-            # Populate from this repo's examples/deploy/requirements-pinned.txt at release time.
-            name: keeper-manifest-pinned-deps
 # ---
 # Kubernetes Secret for Keeper credentials (populate from KSM or external secret)
 # apiVersion: v1

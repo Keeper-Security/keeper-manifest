@@ -72,7 +72,7 @@ def test_reusable_action_suppresses_secret_output_and_rejects_live_apply(tmp_pat
     fake.write_text(
         "#!/bin/bash\n"
         'printf "%s\\n" "$@" > "$INVOKED_WITH"\n'
-        'echo \'{"summary":{"create":1,"token":"SENTINEL_SECRET"}}\'\n'
+        'echo \'{"summary":{"create":1,"update":0,"delete":0,"conflict":0,"token":"SENTINEL_SECRET"}}\'\n'
         'echo "SENTINEL_SECRET" >&2\n'
         "exit 2\n"
     )
@@ -96,7 +96,7 @@ def test_reusable_action_suppresses_secret_output_and_rejects_live_apply(tmp_pat
         "config/vault.yaml",
         "--json",
     ]
-    assert 'plan-summary={"create":1}' in output.read_text()
+    assert 'plan-summary={"create":1,"update":0,"delete":0,"conflict":0}' in output.read_text()
     assert "SENTINEL_SECRET" not in (
         result.stdout + result.stderr + output.read_text() + summary.read_text()
     )

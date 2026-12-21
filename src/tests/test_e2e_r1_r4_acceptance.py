@@ -306,10 +306,11 @@ def test_t1_f7_uss_object_storage_bucket_end_to_end() -> None:
     props = schema["$defs"]["secrets_sync_config"]["properties"]
     assert "object_storage_bucket" in props
 
+    net_uid = "NET_UID_01_AAAAAAAAAAA"
     cfg = SecretsSyncConfig.model_validate(
         {
             "uid_ref": "uss.prod",
-            "network_uid": "NET_UID_01",
+            "network_uid": net_uid,
             "enabled": True,
             "vault_name": "prod-kv",
             "object_storage_bucket": "acme-uss-overflow-bucket",
@@ -338,8 +339,8 @@ def test_t1_f7_uss_object_storage_bucket_end_to_end() -> None:
         manifest,
         {
             "configs": {
-                "NET_UID_01": {
-                    "network_uid": "NET_UID_01",
+                net_uid: {
+                    "network_uid": net_uid,
                     "enabled": True,
                     "dry_run": False,
                     "vault_name": "prod-kv",
@@ -355,7 +356,7 @@ def test_t1_f7_uss_object_storage_bucket_end_to_end() -> None:
         kind=ChangeKind.CREATE,
         uid_ref="uss.prod",
         resource_type="secrets_sync_config",
-        title="NET_UID_01",
+        title=net_uid,
         after=cfg.model_dump(exclude_none=True),
     )
     kwargs = _uss_add_kwargs(create_change)
@@ -1552,7 +1553,14 @@ def test_t3_f6_f12_library_provider_extend_folders_and_0600_perms(
     manifest_source = {
         "version": "1",
         "name": "lib-pam",
-        "pam_configurations": [{"uid_ref": "cfg1", "title": "Cfg1", "environment": "local"}],
+        "pam_configurations": [
+            {
+                "uid_ref": "cfg1",
+                "keeper_uid": "CFG_UID_1_AAAAAAAAAAAA",
+                "title": "Cfg1",
+                "environment": "local",
+            }
+        ],
         "resources": [],
     }
     adapter._apply_pam_project(
@@ -1703,6 +1711,7 @@ def test_t3_f11_f12_scanner_and_eso_temp_file_permissions(
                     "name": "keeper-store",
                     "ks_uid": "KSM_APP_UID_1",
                     "namespace": "keeper-system",
+                    "allowed_namespaces": ["keeper-system"],
                 }
             ],
             "external_secrets": [

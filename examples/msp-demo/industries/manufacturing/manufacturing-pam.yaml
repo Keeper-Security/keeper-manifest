@@ -53,8 +53,8 @@ resources:
     shared_folder: resources
     directory_type: openldap
     host: dsk-demo-f2-ldap-01
-    port: "389"
-    ssl_verification: false
+    port: "636"
+    use_ssl: true
 
   - uid_ref: res.irongate.erp-portal
     type: pamRemoteBrowser
@@ -110,8 +110,8 @@ resources:
     shared_folder: resources
     directory_type: active_directory
     host: dsk-demo-f2-ldap-01
-    port: "389"
-    ssl_verification: false
+    port: "636"
+    use_ssl: true
 
   - uid_ref: res.tethys.historian
     type: pamMachine

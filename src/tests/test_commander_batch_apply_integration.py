@@ -67,8 +67,13 @@ def test_batch_commands_scope_skips_non_mutations_from_queue(
         assert len(provider._queued_cmds) == 0
 
 
-def test_sidecar_caching_optimizes_redundant_calls(provider: CommanderCliProvider) -> None:
+def test_sidecar_caching_optimizes_redundant_calls(
+    provider: CommanderCliProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify sidecar caching avoids duplicate _discover_sharing_sidecars() calls during apply."""
+    from types import SimpleNamespace
+
     mock_sidecars = [
         LiveRecord(
             keeper_uid="sidecar1_uid",
@@ -79,6 +84,17 @@ def test_sidecar_caching_optimizes_redundant_calls(provider: CommanderCliProvide
             marker={"uid_ref": "ref1", "resource_type": "sharing_share_folder"},
         )
     ]
+
+    owned_params = SimpleNamespace(
+        record_cache={"sidecar1_uid": {"record_uid": "sidecar1_uid"}},
+        record_owner_cache={"sidecar1_uid": SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: owned_params)
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
 
     mock_discover = MagicMock(return_value=mock_sidecars)
     provider._discover_sharing_sidecars = mock_discover

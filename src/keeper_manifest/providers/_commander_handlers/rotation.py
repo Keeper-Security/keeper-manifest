@@ -19,11 +19,22 @@ from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import conflict_outcome, noop_outcome, outcome
 from keeper_manifest.core.planner import Plan
+from keeper_manifest.core.redact import (
+    extract_structured_secrets,
+    redact_command_output,
+    scrub_diagnostic_context,
+)
 from keeper_manifest.providers._commander.pam_extended import (
+    _DR_MODULE,
+    _DR_REMOVE_CLASS,
+    _PAM_EXTENDED_DISCOVERY_RULE,
     _PAM_EXTENDED_ROTATION_SCHEDULE,
     _PAM_EXTENDED_SUPPORTED_TYPES,
     _pam_extended_change_name,
+    _pam_extended_clean_ref,
     _pam_extended_command_spec,
+    _pam_extended_discovery_gateway,
+    _pam_extended_payload_value,
     _pam_extended_plan_changes,
     _pam_extended_schedule_record_uid,
 )
@@ -32,6 +43,204 @@ from keeper_manifest.providers._commander.rotation import (
     _rotation_command_kwargs,
     _rotation_plan_changes,
 )
+
+_CANONICAL_ROTATION_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+
+
+def _require_canonical_rotation_uid(
+    value: Any,
+    *,
+    field_name: str,
+    change: Change,
+) -> str:
+    text = str(value or "").strip()
+    if not _CANONICAL_ROTATION_UID_RE.fullmatch(text):
+        raise CapabilityError(
+            reason=(
+                f"rotation apply requires a canonical 22-character Keeper UID for "
+                f"{field_name} (got {value!r}); refusing title/path fallback"
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=f"set {field_name} to an owned 22-character Keeper record UID",
+        )
+    return text
+
+
+def _verify_owned_record_uids(
+    params: Any,
+    uids: list[tuple[str, str]],
+    *,
+    change: Change,
+) -> None:
+    if params is None:
+        raise CapabilityError(
+            reason="rotation apply requires an authenticated Keeper Commander session",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="authenticate Keeper Commander before running apply",
+        )
+    record_cache = getattr(params, "record_cache", None)
+    owner_cache = getattr(params, "record_owner_cache", None)
+    for label, uid in uids:
+        owner_entry = owner_cache.get(uid) if isinstance(owner_cache, Mapping) else None
+        if (
+            not isinstance(record_cache, Mapping)
+            or uid not in record_cache
+            or getattr(owner_entry, "owner", None) is not True
+        ):
+            raise CapabilityError(
+                reason=(
+                    f"rotation apply refused: {label} {uid!r} is missing from record_cache "
+                    "or not proven owned by the authenticated account"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action=f"verify {label} {uid!r} exists and is owned by the current account",
+            )
+
+
+def _strict_rotation_record_uid(change: Change) -> str:
+    after = change.after if isinstance(change.after, Mapping) else {}
+    before = change.before if isinstance(change.before, Mapping) else {}
+    candidates: set[str] = set()
+    for raw in (
+        after.get("record_uid_ref"),
+        after.get("record_uid"),
+        before.get("record_uid_ref"),
+        before.get("record_uid"),
+        change.keeper_uid,
+    ):
+        if raw not in (None, ""):
+            cleaned = _pam_extended_clean_ref(raw).strip()
+            if cleaned:
+                candidates.add(cleaned)
+    if not candidates:
+        raise CapabilityError(
+            reason="rotation-policy.v1 apply requires a canonical 22-character record_uid_ref",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="set record_uid_ref to the 22-character PAM record UID",
+        )
+    if len(candidates) > 1:
+        raise CapabilityError(
+            reason="rotation-policy.v1 record_uid_ref mismatch between planned keeper_uid and payload",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="re-plan from live state before applying rotation policies",
+        )
+    return _require_canonical_rotation_uid(
+        next(iter(candidates)),
+        field_name="record_uid_ref",
+        change=change,
+    )
+
+
+def _discovery_rule_target_id(change: Change) -> str:
+    after = change.after if isinstance(change.after, Mapping) else {}
+    before = change.before if isinstance(change.before, Mapping) else {}
+    candidates = {
+        str(val).strip()
+        for val in (after.get("rule_id"), before.get("rule_id"), change.keeper_uid)
+        if val not in (None, "")
+    }
+    if not candidates:
+        raise CapabilityError(
+            reason=(
+                f"discovery_rule {change.kind.value} requires rule_id in the manifest "
+                "(or keeper_uid from live discovery); refusing to target discovery rules by name."
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=(
+                "Run 'pam action discover rule list --gateway <gateway>' "
+                "to list existing rule IDs, then add rule_id: <id> "
+                "to the discovery_rule in your manifest."
+            ),
+        )
+    if len(candidates) > 1:
+        raise CapabilityError(
+            reason=f"discovery_rule {change.kind.value} has conflicting rule_id values",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="re-plan from live state so keeper_uid and rule_id agree",
+        )
+    rule_id = next(iter(candidates))
+    if not rule_id or rule_id.startswith("-") or "\x00" in rule_id:
+        raise CapabilityError(
+            reason=f"invalid discovery_rule rule_id {rule_id!r}",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="supply a valid Commander discovery rule ID",
+        )
+    return rule_id
+
+
+def _read_gateway_discovery_rules(
+    params: Any,
+    *,
+    gateway: str,
+    configuration_uid: str | None,
+    change: Change,
+) -> list[dict[str, Any]]:
+    import contextlib as _ctx
+    import io as _io
+    import json as _json
+
+    try:
+        dr_mod = importlib.import_module(_DR_MODULE)
+        list_cls = getattr(dr_mod, "PAMGatewayActionDiscoverRuleListCommand")
+    except (ImportError, AttributeError):
+        raise CapabilityError(
+            reason=(
+                "PAM discovery rule apply requires PAMGatewayActionDiscoverRuleListCommand "
+                "for preflight and post-mutation readback verification"
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="upgrade keepercommander to 18.0.0+ with discovery rule list support",
+        ) from None
+
+    list_kwargs: dict[str, Any] = {"gateway": gateway, "format": "json"}
+    if configuration_uid:
+        list_kwargs["configuration_uid"] = configuration_uid
+    buf = _io.StringIO()
+    err_buf = _io.StringIO()
+    with _ctx.redirect_stdout(buf), _ctx.redirect_stderr(err_buf):
+        ret = list_cls().execute(params, **list_kwargs)
+    parsed: Any = ret
+    if parsed is None:
+        raw_out = buf.getvalue().strip()
+        if raw_out:
+            try:
+                parsed = _json.loads(raw_out)
+            except ValueError:
+                safe_out = redact_command_output(None, raw_out)
+                raise CapabilityError(
+                    reason=f"PAM discovery rule list readback returned non-JSON output: {safe_out}",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="verify the gateway is online and supports JSON rule readback",
+                ) from None
+    if isinstance(parsed, Mapping):
+        if parsed.get("message") and "rules" not in parsed:
+            safe_msg = redact_command_output(None, str(parsed.get("message")))
+            raise CapabilityError(
+                reason=f"PAM discovery rule list readback failed: {safe_msg}",
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="verify the gateway and single PAM configuration UID",
+            )
+        rules = parsed.get("rules")
+        if isinstance(rules, list):
+            return [dict(item) for item in rules if isinstance(item, Mapping)]
+    raise CapabilityError(
+        reason="PAM discovery rule list readback did not return a rules list",
+        uid_ref=change.uid_ref,
+        resource_type=change.resource_type,
+        next_action="verify the gateway is online and PAM discovery rule readback is available",
+    )
+
 
 # ---------------------------------------------------------------------------
 # Module-level helpers (moved from the mixin module)
@@ -203,12 +412,14 @@ class RotationHandler:
                 continue
 
             kwargs = _rotation_command_kwargs(change)
+            extra_secrets = tuple(extract_structured_secrets([change.before, change.after, kwargs]))
+            safe_kwargs = scrub_diagnostic_context(dict(kwargs), extra_secrets=extra_secrets)
             if dry_run:
                 outcomes.append(
                     outcome(
                         change,
                         "update",
-                        {"dry_run": True, "kwargs": kwargs},
+                        {"dry_run": True, "kwargs": safe_kwargs},
                         keeper_uid=change.keeper_uid or record_uid_ref,
                         uid_ref=change.uid_ref or record_uid_ref,
                     )
@@ -222,25 +433,60 @@ class RotationHandler:
                         PAMCreateRecordRotationCommand,
                     )
                 except (ImportError, AttributeError) as exc:
+                    safe_exc = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
                     raise CapabilityError(
-                        reason=f"Commander PAMCreateRecordRotationCommand is unavailable: {exc}",
+                        reason=f"Commander PAMCreateRecordRotationCommand is unavailable: {safe_exc}",
                         uid_ref=change.uid_ref or record_uid_ref,
                         resource_type=change.resource_type,
                         next_action=(
                             "upgrade keepercommander to a version that provides "
                             "keepercommander.commands.discoveryrotation.PAMCreateRecordRotationCommand"
                         ),
-                    ) from exc
+                    ) from None
                 command_cls = PAMCreateRecordRotationCommand
+
+            canonical_record_uid = _strict_rotation_record_uid(change)
+            kwargs = dict(kwargs)
+            kwargs["record_name"] = canonical_record_uid
+            uids_to_verify: list[tuple[str, str]] = [("record_uid_ref", canonical_record_uid)]
+            for kw_key, label in (
+                ("resource", "resource_uid_ref"),
+                ("config", "config_uid_ref"),
+                ("admin", "admin_uid_ref"),
+            ):
+                if kwargs.get(kw_key) not in (None, ""):
+                    cleaned = _pam_extended_clean_ref(kwargs[kw_key]).strip()
+                    validated = _require_canonical_rotation_uid(
+                        cleaned,
+                        field_name=label,
+                        change=change,
+                    )
+                    kwargs[kw_key] = validated
+                    uids_to_verify.append((label, validated))
+            safe_kwargs = scrub_diagnostic_context(dict(kwargs), extra_secrets=extra_secrets)
+            attempted_write = False
 
             def _run_rotation(
                 change: Any = change,
                 command_cls: Any = command_cls,
                 kwargs: Any = kwargs,
-                record_uid_ref: Any = record_uid_ref,
+                canonical_record_uid: str = canonical_record_uid,
+                uids_to_verify: list[tuple[str, str]] = uids_to_verify,
             ) -> Any:
+                nonlocal attempted_write
+                if attempted_write:
+                    raise CapabilityError(
+                        reason=(
+                            "rotation-policy.v1 apply cannot be replayed after an uncertain "
+                            "write attempt"
+                        ),
+                        uid_ref=change.uid_ref or canonical_record_uid,
+                        resource_type=change.resource_type,
+                        next_action="inspect live PAM rotation settings and re-plan before retrying",
+                    )
                 params = self._get_keeper_params()
                 _sync_down_with_rotation_cache_stash(params)
+                _verify_owned_record_uids(params, uids_to_verify, change=change)
                 command = command_cls()
                 if not hasattr(command, "execute"):
                     raise CapabilityError(
@@ -248,7 +494,7 @@ class RotationHandler:
                             "Commander PAMCreateRecordRotationCommand has no "
                             "execute(params, **kwargs) API"
                         ),
-                        uid_ref=change.uid_ref or record_uid_ref,
+                        uid_ref=change.uid_ref or canonical_record_uid,
                         resource_type=change.resource_type,
                         next_action=(
                             "need PAMCreateRecordRotationCommand.execute(params, "
@@ -256,6 +502,7 @@ class RotationHandler:
                             "rotation_profile, resource, config, enable, disable, force)"
                         ),
                     )
+                attempted_write = True
                 return command.execute(params, **kwargs)
 
             try:
@@ -263,24 +510,25 @@ class RotationHandler:
             except CapabilityError:
                 raise
             except Exception as exc:
+                safe_exc = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
                 raise CapabilityError(
-                    reason=(f"rotation-policy.v1 apply failed: {type(exc).__name__}: {exc}"),
-                    uid_ref=change.uid_ref or record_uid_ref,
+                    reason=f"rotation-policy.v1 apply failed: {type(exc).__name__}: {safe_exc}",
+                    uid_ref=change.uid_ref or canonical_record_uid,
                     resource_type=change.resource_type,
                     next_action=(
-                        "verify the PAM record UID/path, optional resource/config UIDs, "
+                        "verify the PAM record UID, optional resource/config UIDs, "
                         "schedule payload, and Commander session permissions"
                     ),
-                    context={"kwargs": kwargs},
-                ) from exc
+                    context={"kwargs": safe_kwargs},
+                ) from None
 
             outcomes.append(
                 outcome(
                     change,
                     "update",
-                    {"dry_run": False, "kwargs": kwargs},
-                    keeper_uid=record_uid_ref,
-                    uid_ref=change.uid_ref or record_uid_ref,
+                    {"dry_run": False, "kwargs": safe_kwargs},
+                    keeper_uid=canonical_record_uid,
+                    uid_ref=change.uid_ref or canonical_record_uid,
                 )
             )
         return outcomes
@@ -500,9 +748,72 @@ class RotationHandler:
                     ),
                 )
 
+            if (
+                change.kind is ChangeKind.DELETE
+                and not dry_run
+                and getattr(plan, "allow_delete", False) is not True
+            ):
+                raise CapabilityError(
+                    reason=(
+                        f"{change.resource_type} DELETE requires plan.allow_delete=True "
+                        "(--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or name,
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting PAM extended rules",
+                )
+
+            if change.resource_type == _PAM_EXTENDED_DISCOVERY_RULE and change.kind in (
+                ChangeKind.UPDATE,
+                ChangeKind.DELETE,
+            ):
+                verified_rule_id = _discovery_rule_target_id(change)
+            else:
+                verified_rule_id = ""
+
             # _pam_extended_command_spec raises CapabilityError for rotation_schedule
             # (already guarded above) and unsupported types.
             module_name, class_name, kwargs, argv = _pam_extended_command_spec(change)
+            if (
+                change.resource_type == _PAM_EXTENDED_DISCOVERY_RULE
+                and change.kind is ChangeKind.DELETE
+            ):
+                gateway = _pam_extended_discovery_gateway(change)
+                cfg_raw = _pam_extended_payload_value(
+                    change,
+                    "config_uid_ref",
+                    "configuration_uid",
+                    "config_uid",
+                    "pam_configuration_uid",
+                    "pam_configuration_uid_ref",
+                )
+                cfg_clean = (
+                    _pam_extended_clean_ref(cfg_raw).strip() if cfg_raw not in (None, "") else None
+                )
+                kwargs = {"gateway": gateway, "rule_id": verified_rule_id}
+                argv = [
+                    "pam",
+                    "action",
+                    "discover",
+                    "rule",
+                    "remove",
+                    "--gateway",
+                    gateway,
+                    "--rule-id",
+                    verified_rule_id,
+                ]
+                if cfg_clean:
+                    kwargs["configuration_uid"] = cfg_clean
+                    argv += ["--configuration-uid", cfg_clean]
+                module_name = _DR_MODULE
+                class_name = _DR_REMOVE_CLASS
+            elif (
+                change.resource_type == _PAM_EXTENDED_DISCOVERY_RULE
+                and change.kind is ChangeKind.UPDATE
+            ):
+                kwargs = dict(kwargs)
+                kwargs["rule_id"] = verified_rule_id
+
             if dry_run:
                 outcomes.append(
                     outcome(
@@ -517,7 +828,7 @@ class RotationHandler:
                             },
                             "commander_argv": argv,
                         },
-                        keeper_uid=change.keeper_uid or "",
+                        keeper_uid=verified_rule_id or change.keeper_uid or "",
                         uid_ref=change.uid_ref or name,
                     )
                 )
@@ -526,7 +837,7 @@ class RotationHandler:
             if not version_checked:
                 self._ensure_keepercommander_version_for_apply()
                 version_checked = True
-            self._run_pam_discovery_rule_in_process(
+            resolved_keeper_uid = self._run_pam_discovery_rule_in_process(
                 module_name=module_name,
                 class_name=class_name,
                 kwargs=kwargs,
@@ -543,7 +854,7 @@ class RotationHandler:
                         },
                         "commander_argv": argv,
                     },
-                    keeper_uid=change.keeper_uid or "",
+                    keeper_uid=resolved_keeper_uid or verified_rule_id or change.keeper_uid or "",
                     uid_ref=change.uid_ref or name,
                 )
             )
@@ -556,40 +867,62 @@ class RotationHandler:
         class_name: str,
         kwargs: dict[str, Any],
         change: Change,
-    ) -> None:
-        """Execute a PAM discovery rule command in-process.
-
-        The wired classes are:
-
-        * ``PAMGatewayActionDiscoverRuleAddCommand`` - sends the statement to the
-          gateway router for validation, then writes the rule into the PAM
-          configuration DAG.  Requires the gateway to be online.
-        * ``PAMGatewayActionDiscoverRuleRemoveCommand`` - removes by name.
-        * ``PAMGatewayActionDiscoverRuleUpdateCommand`` - updates by rule ID.
-        """
+    ) -> str:
+        """Execute a PAM discovery rule (or extended PAM) command in-process with readback."""
         import contextlib
         import io
         import logging
 
         stdout = ""
         stderr = ""
+        extra_secrets = tuple(extract_structured_secrets([change.before, change.after, kwargs]))
+        uids_to_verify: list[tuple[str, str]] = []
+        for kw_key, label in (
+            ("record_name", "record_uid"),
+            ("config", "configuration_uid"),
+            ("configuration_uid", "configuration_uid"),
+            ("machine_uid", "machine_uid_ref"),
+            ("user_uid", "user_uid_ref"),
+        ):
+            if kwargs.get(kw_key) not in (None, ""):
+                validated = _require_canonical_rotation_uid(
+                    kwargs[kw_key],
+                    field_name=label,
+                    change=change,
+                )
+                kwargs[kw_key] = validated
+                uids_to_verify.append((label, validated))
 
-        def run_once() -> Any:
-            nonlocal stdout, stderr
+        is_discovery_rule = change.resource_type == _PAM_EXTENDED_DISCOVERY_RULE
+        attempted_write = False
+
+        def run_once() -> str:
+            nonlocal stdout, stderr, attempted_write
+            if attempted_write:
+                raise CapabilityError(
+                    reason=(
+                        f"PAM extended apply via {class_name} cannot be replayed after an "
+                        "uncertain write attempt"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="inspect live PAM discovery rules / schedules and re-plan before retrying",
+                )
             params = self._get_keeper_params()
             try:
                 module = importlib.import_module(module_name)
                 command_cls = getattr(module, class_name)
             except (ImportError, AttributeError) as exc:
+                safe_exc = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
                 raise CapabilityError(
-                    reason=f"Commander pam discovery rule command {module_name}.{class_name} is unavailable: {exc}",
+                    reason=f"Commander pam discovery rule command {module_name}.{class_name} is unavailable: {safe_exc}",
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
                     next_action=(
                         "upgrade keepercommander to a release that provides the requested "
                         "PAM discovery rule command"
                     ),
-                ) from exc
+                ) from None
 
             command = command_cls()
             if not hasattr(command, "execute"):
@@ -602,14 +935,48 @@ class RotationHandler:
 
             from keepercommander import api
 
+            api.sync_down(params)
+            if uids_to_verify:
+                _verify_owned_record_uids(params, uids_to_verify, change=change)
+
+            prior_rule_ids: set[str] = set()
+            if is_discovery_rule:
+                before_rules = _read_gateway_discovery_rules(
+                    params,
+                    gateway=str(kwargs.get("gateway") or ""),
+                    configuration_uid=(
+                        str(kwargs["configuration_uid"])
+                        if kwargs.get("configuration_uid") not in (None, "")
+                        else None
+                    ),
+                    change=change,
+                )
+                prior_rule_ids = {
+                    str(r.get("rule_id") or "").strip()
+                    for r in before_rules
+                    if str(r.get("rule_id") or "").strip()
+                }
+                if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
+                    target_rule_id = str(kwargs.get("rule_id") or "").strip()
+                    if target_rule_id not in prior_rule_ids:
+                        raise CapabilityError(
+                            reason=(
+                                f"PAM discovery rule {target_rule_id!r} was not found on "
+                                f"gateway {kwargs.get('gateway')!r} before {change.kind.value}"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="re-plan from live gateway discovery rules before applying",
+                        )
+
             buf_out = io.StringIO()
             buf_err = io.StringIO()
             err_log_handler = logging.StreamHandler(buf_err)
             err_log_handler.setLevel(logging.WARNING)
             root_logger = logging.getLogger()
             root_logger.addHandler(err_log_handler)
+            attempted_write = True
             try:
-                api.sync_down(params)
                 with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                     result = command.execute(params, **kwargs)
                     if isinstance(result, (bytes, str, dict, list)):
@@ -623,34 +990,137 @@ class RotationHandler:
                 stderr = buf_err.getvalue()
                 root_logger.removeHandler(err_log_handler)
 
-            # PAMGatewayActionDiscoverRuleAddCommand prints success/failure to stdout
-            # rather than raising.  Check for the FAIL colour marker so we surface
-            # a clean error instead of silently succeeding.
-            combined = (stdout + stderr).lower()
-            if "rule was not added" in combined or "could not find the gateway" in combined:
+            combined = (stdout + "\n" + stderr).lower()
+            if any(
+                marker in combined
+                for marker in (
+                    "rule was not added",
+                    "rule was not removed",
+                    "rules have not been removed",
+                    "rule was not updated",
+                    "could not find the gateway",
+                    "multiple configuration",
+                    "either --rule-id or --remove-all are required",
+                    "rule id does not exist",
+                    "is not part of this application/gateway",
+                )
+            ):
+                safe_out = redact_command_output(
+                    None, (stdout.strip() or stderr.strip())[-2000:], extra_secrets=extra_secrets
+                )
+                safe_err = redact_command_output(None, stderr[-1000:], extra_secrets=extra_secrets)
                 raise CapabilityError(
                     reason=(
                         f"PAM discovery rule command {class_name} failed - "
-                        f"gateway '{kwargs.get('gateway')}': {stdout.strip() or stderr.strip()}"
+                        f"gateway '{kwargs.get('gateway')}': {safe_out}"
                     ),
                     uid_ref=change.uid_ref,
                     resource_type=change.resource_type,
                     next_action=(
-                        "verify the gateway is online and the --gateway name/UID matches; "
+                        "verify the gateway is online and the --gateway / --rule-id values match; "
                         "check discovery rule command help for statement syntax"
                     ),
-                    context={"stdout": stdout[-2000:], "stderr": stderr[-1000:]},
+                    context={"stdout": safe_out, "stderr": safe_err},
                 )
-            return result
+
+            if not is_discovery_rule:
+                return str(kwargs.get("record_name") or change.keeper_uid or "")
+
+            after_rules = _read_gateway_discovery_rules(
+                params,
+                gateway=str(kwargs.get("gateway") or ""),
+                configuration_uid=(
+                    str(kwargs["configuration_uid"])
+                    if kwargs.get("configuration_uid") not in (None, "")
+                    else None
+                ),
+                change=change,
+            )
+            after_by_id = {
+                str(r.get("rule_id") or "").strip(): r
+                for r in after_rules
+                if str(r.get("rule_id") or "").strip()
+            }
+            if change.kind is ChangeKind.CREATE:
+                created_ids = sorted(set(after_by_id) - prior_rule_ids)
+                if len(created_ids) != 1:
+                    raise CapabilityError(
+                        reason=(
+                            f"PAM discovery rule CREATE readback failed on gateway "
+                            f"{kwargs.get('gateway')!r}: expected 1 new rule_id, found {len(created_ids)}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="inspect gateway discovery rules in Keeper Commander and re-plan",
+                    )
+                return created_ids[0]
+
+            target_rule_id = str(kwargs.get("rule_id") or "").strip()
+            if change.kind is ChangeKind.DELETE:
+                if target_rule_id in after_by_id:
+                    raise CapabilityError(
+                        reason=(
+                            f"PAM discovery rule DELETE readback failed: rule {target_rule_id!r} "
+                            "is still present after remove"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="inspect gateway discovery rules in Keeper Commander and retry",
+                    )
+                return target_rule_id
+
+            updated_row = after_by_id.get(target_rule_id)
+            if updated_row is None:
+                raise CapabilityError(
+                    reason=(
+                        f"PAM discovery rule UPDATE readback failed: rule {target_rule_id!r} "
+                        "missing after update"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="inspect gateway discovery rules in Keeper Commander and re-plan",
+                )
+            expected_action = str(kwargs.get("rule_action") or "").strip().lower()
+            live_action = str(updated_row.get("action") or "").strip().lower()
+            if expected_action and live_action and live_action != expected_action:
+                raise CapabilityError(
+                    reason=(
+                        f"PAM discovery rule UPDATE readback mismatch on {target_rule_id!r}: "
+                        f"expected action {expected_action!r}, got {live_action!r}"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="inspect gateway discovery rule state in Keeper Commander",
+                )
+            if kwargs.get("priority") is not None and updated_row.get("priority") is not None:
+                if int(updated_row["priority"]) != int(kwargs["priority"]):
+                    raise CapabilityError(
+                        reason=(
+                            f"PAM discovery rule UPDATE readback mismatch on {target_rule_id!r}: "
+                            f"expected priority {kwargs['priority']!r}, got {updated_row['priority']!r}"
+                        ),
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="inspect gateway discovery rule state in Keeper Commander",
+                    )
+            return target_rule_id
 
         try:
-            self._with_keeper_session_refresh(run_once)
+            return str(self._with_keeper_session_refresh(run_once) or "")
         except CapabilityError:
             raise
         except Exception as exc:
+            safe_exc = redact_command_output(None, str(exc), extra_secrets=extra_secrets)
+            safe_out = redact_command_output(None, stdout[-2000:], extra_secrets=extra_secrets)
+            safe_err = redact_command_output(None, stderr[-1000:], extra_secrets=extra_secrets)
+            safe_kw = scrub_diagnostic_context(
+                {k: v for k, v in kwargs.items() if k != "statement"},
+                extra_secrets=extra_secrets,
+            )
             raise CapabilityError(
                 reason=(
-                    f"PAM discovery rule apply failed via {class_name}: {type(exc).__name__}: {exc}"
+                    f"PAM discovery rule apply failed via {class_name}: "
+                    f"{type(exc).__name__}: {safe_exc}"
                 ),
                 uid_ref=change.uid_ref,
                 resource_type=change.resource_type,
@@ -659,11 +1129,11 @@ class RotationHandler:
                     "and the statement CIDR is reachable from the gateway"
                 ),
                 context={
-                    "kwargs": {k: v for k, v in kwargs.items() if k != "statement"},
-                    "stdout": stdout[-2000:],
-                    "stderr": stderr[-1000:],
+                    "kwargs": safe_kw,
+                    "stdout": safe_out,
+                    "stderr": safe_err,
                 },
-            ) from exc
+            ) from None
 
     # ------------------------------------------------------------------ #
     # Discover / readback helpers                                          #
@@ -689,12 +1159,12 @@ class RotationHandler:
             pam_pb2 = importlib.import_module("keepercommander.proto.pam_pb2")
             km_utils = importlib.import_module("keepercommander.utils")
         except (ImportError, AttributeError) as exc:
+            safe_exc = redact_command_output(None, str(exc))
             raise CapabilityError.from_command(
                 family="rotation-policy.v1",
-                reason=f"Commander rotation schedule listing is unavailable: {exc}",
+                reason=f"Commander rotation schedule listing is unavailable: {safe_exc}",
                 next_action="upgrade keepercommander or use --provider mock for offline planning",
-                exc=exc,
-            ) from exc
+            ) from None
 
         try:
             params = self._get_keeper_params()

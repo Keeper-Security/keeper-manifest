@@ -11,6 +11,10 @@ from keeper_manifest.core.diff import ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.metadata import MANAGER_NAME, MARKER_VERSION, is_accepted_manager
 from keeper_manifest.core.outcome_helpers import outcome
+from keeper_manifest.providers._commander_cli_helpers import (
+    _assert_pam_discovery_folder,
+    _pam_shared_folder_owner_uids,
+)
 
 ARTIFACT_FAMILIES = frozenset(
     {
@@ -67,6 +71,63 @@ def owned(marker: Mapping[str, Any], identity: tuple[str, str, str]) -> bool:
     )
 
 
+def _assert_artifact_folder_owned(params: Any, folder_uid: str) -> None:
+    """Require native folder ownership (personal root ancestry or server ownerAccountUid)."""
+    folders = getattr(params, "folder_cache", None)
+    if not isinstance(folders, Mapping) or folder_uid not in folders:
+        raise CapabilityError(
+            reason="policy artifact native folder ownership authority is unavailable",
+            next_action="set --folder-uid to an owned artifact folder with native readback",
+        )
+    pending = [folder_uid]
+    proof_scope: set[str] = set()
+    while pending:
+        uid = pending.pop()
+        if uid in proof_scope:
+            continue
+        proof_scope.add(uid)
+        node = folders.get(uid)
+        parent = getattr(node, "parent_uid", None) or getattr(node, "shared_folder_uid", None)
+        if isinstance(parent, str) and parent and parent not in proof_scope:
+            pending.append(parent)
+    owner_uids = (
+        _pam_shared_folder_owner_uids(params)
+        if any(
+            getattr(folders.get(uid), "type", None) in {"shared_folder", "shared_folder_folder"}
+            for uid in proof_scope
+        )
+        else {}
+    )
+    try:
+        _assert_pam_discovery_folder(
+            params, folder_uid, owner_uids=owner_uids, allow_shared_members=True
+        )
+    except CapabilityError:
+        raise
+    except Exception as exc:
+        raise CapabilityError(
+            reason=f"policy artifact folder ownership is unproven: {exc}",
+            next_action="use an owned folder for policy artifacts",
+        ) from exc
+
+
+def _assert_artifact_record_owned(params: Any, uid: str, *, uid_ref: str | None = None) -> None:
+    """Require explicit native record ownership (record_owner_cache[uid].owner is True)."""
+    owners = getattr(params, "record_owner_cache", None)
+    if not isinstance(owners, Mapping):
+        raise CapabilityError(
+            reason="policy artifact native record ownership authority is unavailable",
+            uid_ref=uid_ref,
+            next_action="sync vault ownership metadata before reading or mutating artifacts",
+        )
+    if getattr(owners.get(uid), "owner", None) is not True:
+        raise CapabilityError(
+            reason="policy artifact native record ownership is unproven",
+            uid_ref=uid_ref,
+            next_action="only artifacts natively owned by the current account may be managed",
+        )
+
+
 def _hydrate_vault_for_artifacts(provider: Any, params: Any) -> None:
     ensure_vault = getattr(provider, "_ensure_vault_synced", None)
     if callable(ensure_vault):
@@ -115,6 +176,12 @@ def discover(
             reason="declared policy artifact folder readback is unavailable",
             next_action="set --folder-uid to an observable artifact folder",
         )
+    _assert_artifact_folder_owned(params, str(folder_uid))
+    if not isinstance(getattr(params, "record_owner_cache", None), Mapping):
+        raise CapabilityError(
+            reason="policy artifact native record ownership authority is unavailable",
+            next_action="sync vault ownership metadata before discovering artifacts",
+        )
     scoped_uids = set(folder_cache[folder_uid])
     rows = []
     snapshot: dict[str, Any] = {}
@@ -132,6 +199,7 @@ def discover(
                     reason="policy artifact identity is duplicate or corrupt",
                     next_action="repair owned artifact metadata before planning",
                 )
+            _assert_artifact_record_owned(params, str(uid), uid_ref=ref)
             seen_refs.add(ref)
             row = {
                 **marker["payload"],
@@ -194,6 +262,8 @@ def apply(
             reason="declared policy artifact folder readback is unavailable",
             next_action="set --folder-uid to an observable artifact folder",
         )
+    if not dry_run or validate_only:
+        _assert_artifact_folder_owned(params, str(folder_uid))
     scoped_uids = (
         set(folder_cache.get(folder_uid, ())) if isinstance(folder_cache, Mapping) else set()
     )
@@ -218,6 +288,7 @@ def apply(
                 uid_ref=change.uid_ref,
                 next_action="rediscover the owned artifact before applying",
             )
+        _assert_artifact_record_owned(params, str(change.keeper_uid), uid_ref=change.uid_ref)
     if validate_only:
         return []
     if dry_run:
@@ -240,6 +311,27 @@ def apply(
             continue
         uid = change.keeper_uid
         if change.kind is ChangeKind.DELETE:
+            params.sync_data = True
+            api.sync_down(params)
+            _assert_artifact_folder_owned(params, str(folder_uid))
+            live_folder_uids = set(
+                getattr(params, "subfolder_record_cache", {}).get(folder_uid, ())
+            )
+            live_raw = getattr(params, "record_cache", {}).get(uid, {})
+            live_marker = marker_from_data(
+                live_raw.get("data_unencrypted") if isinstance(live_raw, Mapping) else None
+            )
+            if (
+                uid not in live_folder_uids
+                or not owned(live_marker, identity)
+                or live_marker.get("uid_ref") != change.uid_ref
+            ):
+                raise CapabilityError(
+                    reason="policy artifact ownership is unverified",
+                    uid_ref=change.uid_ref,
+                    next_action="rediscover the owned artifact before applying",
+                )
+            _assert_artifact_record_owned(params, str(uid), uid_ref=change.uid_ref)
             provider._run_cmd(["rm", "--force", str(uid)])
             params.sync_data = True
             api.sync_down(params)
@@ -249,6 +341,9 @@ def apply(
                 )
         else:
             if change.kind is ChangeKind.CREATE:
+                params.sync_data = True
+                api.sync_down(params)
+                _assert_artifact_folder_owned(params, str(folder_uid))
                 record = vault.TypedRecord()
                 uid = utils.generate_uid()
                 record.record_uid = uid
@@ -258,8 +353,29 @@ def apply(
                 )
                 payload = {"uid_ref": change.uid_ref, **(change.after or {})}
             else:
+                params.sync_data = True
+                api.sync_down(params)
+                _assert_artifact_folder_owned(params, str(folder_uid))
+                live_folder_uids = set(
+                    getattr(params, "subfolder_record_cache", {}).get(folder_uid, ())
+                )
+                live_raw = getattr(params, "record_cache", {}).get(uid, {})
+                live_marker = marker_from_data(
+                    live_raw.get("data_unencrypted") if isinstance(live_raw, Mapping) else None
+                )
+                if (
+                    uid not in live_folder_uids
+                    or not owned(live_marker, identity)
+                    or live_marker.get("uid_ref") != change.uid_ref
+                ):
+                    raise CapabilityError(
+                        reason="policy artifact ownership is unverified",
+                        uid_ref=change.uid_ref,
+                        next_action="rediscover the owned artifact before applying",
+                    )
+                _assert_artifact_record_owned(params, str(uid), uid_ref=change.uid_ref)
                 record = vault.KeeperRecord.load(params, uid)
-                previous = marker_from_data(params.record_cache[uid].get("data_unencrypted"))
+                previous = live_marker
                 payload = {**previous["payload"], **(change.after or {})}
             marker = {
                 "manager": MANAGER_NAME,
@@ -293,6 +409,8 @@ def apply(
                     uid_ref=change.uid_ref,
                     next_action="inspect the artifact before retrying",
                 )
+            _assert_artifact_folder_owned(params, str(folder_uid))
+            _assert_artifact_record_owned(params, str(uid), uid_ref=change.uid_ref)
         results.append(
             outcome(
                 change,

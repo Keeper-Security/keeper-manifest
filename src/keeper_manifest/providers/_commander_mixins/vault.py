@@ -305,10 +305,10 @@ class _VaultMixin:
         self,
         *,
         path: str,
-        manage_records: bool = True,
-        manage_users: bool = True,
-        can_edit: bool = True,
-        can_share: bool = True,
+        manage_records: bool = False,
+        manage_users: bool = False,
+        can_edit: bool = False,
+        can_share: bool = False,
     ) -> str:
         return self._vault_handler().create_shared_folder(
             path=path,

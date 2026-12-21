@@ -547,7 +547,7 @@ def _classify_orphans(
                 )
             )
             continue
-        if (
+        if getattr(live, "owned", None) is False or (
             "_vault_owner_verified" in live.payload
             and live.payload["_vault_owner_verified"] is not True
         ):

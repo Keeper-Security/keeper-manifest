@@ -225,6 +225,10 @@ class _VaultApplyMixin:
                         self._vault_apply_record_type_reject()
                     patch = dict(change.after or {})
                     if change.resource_type == _VAULT_SHARED_FOLDER_RESOURCE_TYPE:
+                        self._require_vault_shared_folder_owner(
+                            keeper_uid,
+                            uid_ref=change.uid_ref,
+                        )
                         membership = self._vault_apply_shared_folder_membership_update(
                             keeper_uid,
                             before_members=change.before.get("members"),
@@ -657,6 +661,62 @@ class _VaultApplyMixin:
             details["readback_diff"] = readback_diff
         result = replace(result, keeper_uid=uid, details=details)
         return _pilot_observation(session, change, result, rows, owned=owned, desired=desired)
+
+    def _require_vault_shared_folder_owner(
+        self,
+        keeper_uid: str,
+        *,
+        uid_ref: str | None = None,
+    ) -> None:
+        """Enforce native shared-folder ownership unconditionally before UPDATE mutations."""
+        from keeper_manifest.providers._commander_cli_helpers import (  # noqa: PLC0415
+            _pam_shared_folder_owner_uids,
+        )
+        from keeper_manifest.providers._commander_handlers._sharing_discover import (  # noqa: PLC0415
+            _SharingDiscoverMixin,
+        )
+
+        checked_uid = str(keeper_uid or "").strip()
+        if (
+            not checked_uid
+            or "/" in checked_uid
+            or "\\" in checked_uid
+            or checked_uid.startswith("@")
+        ):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                reason=(
+                    "shared_folder keeper_uid must be a non-empty folder UID; "
+                    "paths and non-UID selectors are refused"
+                ),
+                uid_ref=uid_ref or "",
+                resource_type=_VAULT_SHARED_FOLDER_RESOURCE_TYPE,
+                next_action="pin an exact shared-folder UID owned by the signed-in account",
+            )
+
+        def check() -> None:
+            params = self._get_keeper_params()
+            api = keeper_api_module()
+            api.sync_down(params)
+            owner_uids = _pam_shared_folder_owner_uids(params)
+            if not _SharingDiscoverMixin._sharing_native_folder_owned(
+                params,
+                checked_uid,
+                "sharing_shared_folder",
+                owner_uids,
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    reason=(
+                        f"shared folder {checked_uid!r} native ownership is unverified; "
+                        "refusing UPDATE"
+                    ),
+                    uid_ref=uid_ref or "",
+                    resource_type=_VAULT_SHARED_FOLDER_RESOURCE_TYPE,
+                    next_action="update only shared folders owned by the signed-in Keeper account",
+                )
+
+        self._with_keeper_session_refresh(check)
 
     def _journal_shared_folder_authority(self, *, absent_owned_uid: str = "") -> tuple[Any, Any]:
         """Hydrate native caches; a sidecar or a successful write is not authority."""

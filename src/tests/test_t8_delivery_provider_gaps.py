@@ -136,6 +136,7 @@ def _k8s_manifest() -> K8sEsoManifestV1:
                     "name": "keeper-prod",
                     "ks_uid": "ksm-config",
                     "namespace": "apps",
+                    "allowed_namespaces": ["apps"],
                 }
             ],
             "external_secrets": [
@@ -365,8 +366,12 @@ def test_commander_library_adapter_plan_outcomes_and_helper_edges(
             manifest_source={},
         )
 
-    assert _first_pam_config_name({"pam_configuration": {"title": "Primary"}}) == "Primary"
-    assert _first_pam_config_name({"pam_configuration": [{"name": "List Config"}]}) == "List Config"
+    assert _first_pam_config_name({"pam_configuration": {"title": "Primary"}}) is None
+    assert _first_pam_config_name({"pam_configuration": [{"name": "List Config"}]}) is None
+    assert (
+        _first_pam_config_name({"pam_configuration": [{"keeper_uid": "CFG_UID_1_AAAAAAAAAAAA"}]})
+        == "CFG_UID_1_AAAAAAAAAAAA"
+    )
     assert _first_pam_config_name({"pam_configuration": []}) is None
     assert _record_cache(types.SimpleNamespace(record_cache={"UID": {"title": "Cached"}})) == [
         ("UID", {"title": "Cached"})
@@ -521,7 +526,10 @@ def test_commander_library_sdk_apply_pam_project_create_extend_and_failure(
     monkeypatch.setattr(
         library_provider,
         "to_pam_import_json",
-        lambda _source: {"pam_configuration": [{"title": "Cfg"}], "records": []},
+        lambda _source: {
+            "pam_configuration": [{"keeper_uid": "CFG_UID_1_AAAAAAAAAAAA", "title": "Cfg"}],
+            "records": [],
+        },
     )
 
     keepercommander = types.ModuleType("keepercommander")
@@ -571,7 +579,7 @@ def test_commander_library_sdk_apply_pam_project_create_extend_and_failure(
     assert extend_result == {"record_uid": "EXTENDED_UID"}
     assert calls[0]["project_name"] == "project"
     assert calls[0]["dry_run"] is True
-    assert calls[1]["config"] == "Cfg"
+    assert calls[1]["config"] == "CFG_UID_1_AAAAAAAAAAAA"
     assert calls[1]["dry_run"] is False
     assert not Path(calls[0]["file_name"]).exists()
     assert not Path(calls[1]["file_name"]).exists()

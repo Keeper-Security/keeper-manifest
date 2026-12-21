@@ -31,6 +31,7 @@ from keeper_manifest.providers._commander.ksm import (
     _ksm_share_keeper_uids,
     _ksm_upstream_gap_next_action,
     _looks_like_keeper_uid,
+    _require_ksm_client_delete_id,
 )
 from keeper_manifest.providers._commander_handlers._ksm_helpers import (
     _ksm_seed_app_uid_map_from_plan,
@@ -471,17 +472,26 @@ class _KsmApplyMixin:
         if not app_uid or not client_ids:
             raise CapabilityError.from_command(
                 family="keeper-ksm.v1",
-                reason="KSM client delete requires app_uid_ref and client identifier",
+                reason="KSM client delete requires app_uid_ref and a validated full client_id",
                 uid_ref=change.uid_ref or name,
                 resource_type=change.resource_type,
                 next_action=(
-                    "set app_uid_ref plus client_id/client_name, or set "
-                    "change.keeper_uid as `<app_uid>|<client_id>`"
+                    "set app_uid_ref plus full client_id, or set "
+                    "change.keeper_uid as `<app_uid>|<client_id>` (client_id/client_name fallback is refused)"
                 ),
             )
+        if len(client_ids) != 1:
+            raise CapabilityError.from_command(
+                family="keeper-ksm.v1",
+                reason="KSM client delete requires exactly one unambiguous full client_id",
+                uid_ref=change.uid_ref or name,
+                resource_type=change.resource_type,
+                next_action="re-plan against live KSM state so keeper_uid matches client_id",
+            )
+        validated_client_id = _require_ksm_client_delete_id(client_ids[0])
         self._run_in_mc_if_needed(
             self._resolve_target_mc(),
-            lambda: self.ksm_client_remove(app_uid, client_ids, force=True),
+            lambda: self.ksm_client_remove(app_uid, [validated_client_id], force=True),
         )
         return outcome(
             change,
@@ -489,10 +499,10 @@ class _KsmApplyMixin:
             {
                 "dry_run": False,
                 "app_uid": app_uid,
-                "client_identifiers": client_ids,
+                "client_identifiers": [validated_client_id],
                 "removed": True,
             },
-            keeper_uid=change.keeper_uid or f"{app_uid}|{client_ids[0]}",
+            keeper_uid=change.keeper_uid or f"{app_uid}|{validated_client_id}",
         )
 
     def _ksm_apply_app_delete(

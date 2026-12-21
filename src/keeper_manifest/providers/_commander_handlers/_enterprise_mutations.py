@@ -56,6 +56,118 @@ def enterprise_node_command_class() -> Any:
 _ENTERPRISE_RESULT_LOCK = threading.RLock()
 
 
+def _verify_enterprise_delete_target(
+    enterprise: Any,
+    *,
+    kind: str,
+    identifier: str,
+    uid_ref: str | None,
+) -> None:
+    """Verify exact UID existence and absence of UID/name collisions before delete."""
+    if kind == "team":
+        _verify_enterprise_team_target(enterprise, identifier, uid_ref=uid_ref)
+        return
+
+    if not isinstance(enterprise, Mapping):
+        raise CapabilityError(
+            reason="enterprise delete authoritative readback is unavailable",
+            uid_ref=uid_ref,
+        )
+
+    folded = identifier.casefold()
+    if kind == "node":
+        nodes = enterprise.get("nodes")
+        if not isinstance(nodes, list) or any(not isinstance(row, Mapping) for row in nodes):
+            raise CapabilityError(
+                reason="node deletion requires complete child and membership readback",
+                uid_ref=uid_ref,
+            )
+        matches = [row for row in nodes if str(row.get("node_id") or "") == identifier]
+        if len(matches) != 1 or not matches[0].get("parent_id"):
+            raise CapabilityError(
+                reason="root or unverified enterprise node cannot be deleted",
+                uid_ref=uid_ref,
+            )
+        if any(
+            str(row.get("node_id") or "") != identifier
+            and str((row.get("data") or {}).get("displayname") or row.get("name") or "").casefold()
+            == folded
+            for row in nodes
+            if row.get("data") is None or isinstance(row.get("data"), Mapping)
+        ):
+            raise CapabilityError(
+                reason="enterprise node native ID is ambiguous with another node name",
+                uid_ref=uid_ref,
+            )
+        if any(str(row.get("parent_id")) == identifier for row in nodes) or any(
+            str(row.get("node_id")) == identifier
+            for collection_key in ("users", "teams", "roles")
+            for row in enterprise.get(collection_key, [])
+            if isinstance(row, Mapping)
+        ):
+            raise CapabilityError(
+                reason="nonempty enterprise node has child objects or memberships",
+                uid_ref=uid_ref,
+            )
+        return
+
+    if kind == "role":
+        roles = enterprise.get("roles")
+        if not isinstance(roles, list) or any(
+            not isinstance(row, Mapping)
+            or (row.get("data") is not None and not isinstance(row.get("data"), Mapping))
+            for row in roles
+        ):
+            raise CapabilityError(
+                reason="enterprise role native ID readback is unavailable",
+                uid_ref=uid_ref,
+            )
+        if sum(str(row.get("role_id") or "") == identifier for row in roles) != 1:
+            raise CapabilityError(
+                reason="enterprise role native ID is missing or ambiguous",
+                uid_ref=uid_ref,
+            )
+        if any(
+            str(row.get("role_id") or "") != identifier
+            and str((row.get("data") or {}).get("displayname") or row.get("name") or "").casefold()
+            == folded
+            for row in roles
+        ):
+            raise CapabilityError(
+                reason="enterprise role native ID is ambiguous with another role name",
+                uid_ref=uid_ref,
+            )
+        return
+
+    if kind == "user":
+        users = enterprise.get("users")
+        aliases = enterprise.get("user_aliases", [])
+        if (
+            not isinstance(users, list)
+            or not isinstance(aliases, list)
+            or any(not isinstance(row, Mapping) for row in [*users, *aliases])
+        ):
+            raise CapabilityError(
+                reason="enterprise user native ID readback is unavailable",
+                uid_ref=uid_ref,
+            )
+        if sum(str(row.get("enterprise_user_id") or "") == identifier for row in users) != 1:
+            raise CapabilityError(
+                reason="enterprise user native ID is missing or ambiguous",
+                uid_ref=uid_ref,
+            )
+        if any(
+            str(row.get("enterprise_user_id") or "") != identifier
+            and str(row.get("username") or "").casefold() == folded
+            for row in [*users, *aliases]
+        ):
+            raise CapabilityError(
+                reason="enterprise user native ID is ambiguous with another username or alias",
+                uid_ref=uid_ref,
+            )
+        return
+
+
 class EnterpriseMutationMixin:
     """Keep native result validation and exact identity checks with mutations."""
 
@@ -125,47 +237,41 @@ class EnterpriseMutationMixin:
                 reason="enterprise deletion requires an exact verified native UID",
                 uid_ref=change.uid_ref,
             )
-        identifier = str(
-            change.keeper_uid
-            or (change.before or {}).get("email" if kind == "user" else "name")
-            or change.title
-            or ""
-        )
-        if not identifier:
+        identifier = str(change.keeper_uid).strip()
+        if not identifier or identifier.startswith("@"):
             raise CapabilityError(
                 reason="enterprise delete requires an existing object identifier",
                 uid_ref=change.uid_ref,
             )
         if kind == "node" and not ctx.dry_run:
-            enterprise = getattr(ctx.active_params(), "enterprise", None)
-            if not isinstance(enterprise, dict) or not isinstance(enterprise.get("nodes"), list):
-                raise CapabilityError(
-                    reason="node deletion requires complete child and membership readback",
-                    uid_ref=change.uid_ref,
-                )
-            nodes = enterprise["nodes"]
-            matches = [row for row in nodes if str(row.get("node_id")) == identifier]
-            if len(matches) != 1 or not matches[0].get("parent_id"):
-                raise CapabilityError(
-                    reason="root or unverified enterprise node cannot be deleted",
-                    uid_ref=change.uid_ref,
-                )
-            if any(str(row.get("parent_id")) == identifier for row in nodes) or any(
-                str(row.get("node_id")) == identifier
-                for key in ("users", "teams", "roles")
-                for row in enterprise.get(key, [])
-            ):
-                raise CapabilityError(
-                    reason="nonempty enterprise node has child objects or memberships",
-                    uid_ref=change.uid_ref,
-                )
+            _verify_enterprise_delete_target(
+                getattr(ctx.active_params(), "enterprise", None),
+                kind="node",
+                identifier=identifier,
+                uid_ref=change.uid_ref,
+            )
         if ctx.dry_run:
             return outcome(change, "delete", {"dry_run": True, "identifier": identifier})
         self._ensure_keepercommander_version_for_apply()
         command = command_class()()
+        started = False
 
         def run_delete() -> None:
+            nonlocal started
+            if started:
+                raise CapabilityError(
+                    reason="enterprise delete result is uncertain; automatic replay refused",
+                    uid_ref=change.uid_ref,
+                )
             params = ctx.active_params()
+            keeper_api_module().query_enterprise(params)
+            _verify_enterprise_delete_target(
+                getattr(params, "enterprise", None),
+                kind=kind,
+                identifier=identifier,
+                uid_ref=change.uid_ref,
+            )
+            started = True
             self._execute_enterprise_checked(
                 params,
                 lambda: command.execute(
@@ -198,6 +304,16 @@ class EnterpriseMutationMixin:
                     reason="enterprise delete readback: exact planned UID is still present",
                     uid_ref=change.uid_ref,
                 )
+            if kind == "team":
+                queued_rows = enterprise.get("queued_teams") or []
+                if isinstance(queued_rows, list) and any(
+                    isinstance(row, Mapping) and str(row.get("team_uid")) == identifier
+                    for row in queued_rows
+                ):
+                    raise CapabilityError(
+                        reason="enterprise delete readback: exact planned UID is still present",
+                        uid_ref=change.uid_ref,
+                    )
 
         self._with_keeper_session_refresh(run_delete)
         return outcome(change, "delete", {"identifier": identifier})

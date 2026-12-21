@@ -121,6 +121,7 @@ def _render_eso_manifest(file_path: Path, candidates: list[CredentialCandidate])
                     "name": "keeper-secret-store",
                     "ks_uid": "replace-with-ksm-config-secret",
                     "namespace": namespace,
+                    "allowed_namespaces": [namespace],
                 }
             ],
             "external_secrets": [

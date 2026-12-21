@@ -457,19 +457,15 @@ def _load_ai_token_manifest(path: Path) -> AiTokenManifestV1:
 
 
 def _find_token(manifest: AiTokenManifestV1, *, identity_id: str) -> AiCapabilityToken:
-    """Return the AiCapabilityToken matching ``identity_id``.
-
-    Matching rules (first match wins):
-    1. A token whose ``name`` equals ``identity_id``.
-    2. If the manifest has exactly one token and the manifest ``name`` equals
-       ``identity_id``, return that single token.
-    """
-    for token in manifest.tokens:
-        if token.name == identity_id:
-            return token
-
-    if len(manifest.tokens) == 1 and manifest.name == identity_id:
-        return manifest.tokens[0]
+    """Return the AiCapabilityToken whose ``name`` uniquely matches ``identity_id``."""
+    exact_matches = [token for token in manifest.tokens if token.name == identity_id]
+    if len(exact_matches) > 1:
+        raise CapabilityError(
+            reason=f"duplicate token name {identity_id!r} in manifest {manifest.name!r}",
+            next_action="ensure every token entry in the ai-token.v1 manifest has a unique name",
+        )
+    if exact_matches:
+        return exact_matches[0]
 
     if not manifest.tokens:
         raise CapabilityError(

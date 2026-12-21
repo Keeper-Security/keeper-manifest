@@ -280,19 +280,26 @@ class Automation:
             and commits[-1]["sha"] == head,
             "truncated or inconsistent compare commits",
         )
-        for commit in commits:
+
+        def _require_bot_commit(commit: dict, label: str) -> None:
             verification = commit["commit"]["verification"]
             require(
                 verification["verified"] is True and verification["reason"] == "valid",
-                "unsigned/unverified release commit",
+                f"unsigned/unverified {label}",
             )
+            author_login = (commit.get("author") or {}).get("login")
+            committer_login = (commit.get("committer") or {}).get("login")
+            require(
+                author_login == "github-actions[bot]"
+                and committer_login in {"web-flow", "github-actions[bot]"},
+                f"non-bot {label} author/committer",
+            )
+
+        for commit in commits:
+            _require_bot_commit(commit, "release commit")
         latest = self.api(f"commits/{head}")
-        require(
-            latest["sha"] == head
-            and latest["commit"]["verification"]["verified"] is True
-            and latest["commit"]["verification"]["reason"] == "valid",
-            "latest commit is not GitHub verified",
-        )
+        require(latest["sha"] == head, "latest commit is not GitHub verified")
+        _require_bot_commit(latest, "latest commit")
         paths = sorted(ALLOWLIST - {"CHANGELOG.md"})
         before = {path: self.contents(path, base) for path in paths}
         after = {path: self.contents(path, head) for path in paths}

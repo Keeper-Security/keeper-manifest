@@ -50,6 +50,7 @@ def _post_approval_request(
         json={"channel": channel, "text": text, "mrkdwn": True},
         timeout=SLACK_API_TIMEOUT_SECONDS,
     )
+    resp.raise_for_status()
     data = resp.json()
     if not data.get("ok"):
         raise SlackGateError(f"Slack post failed: {data.get('error', 'unknown')}")
@@ -79,6 +80,7 @@ def _poll_reactions(
             params={"channel": channel, "timestamp": message_ts},
             timeout=SLACK_API_TIMEOUT_SECONDS,
         )
+        resp.raise_for_status()
         data = resp.json()
         if data.get("ok"):
             reactions = data.get("message", {}).get("reactions", [])

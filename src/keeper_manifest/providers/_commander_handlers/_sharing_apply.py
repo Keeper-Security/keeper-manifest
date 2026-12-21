@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import logging
+import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
@@ -40,6 +42,30 @@ from keeper_manifest.providers._commander_pace import (
 from keeper_manifest.providers.commander_cli import (
     _commander_on_off,
 )
+
+_CANONICAL_SHARING_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+
+
+def _require_canonical_sharing_record_uid(
+    record_uid: Any,
+    *,
+    change: Change | None = None,
+) -> str:
+    if isinstance(record_uid, str) and _CANONICAL_SHARING_UID_RE.fullmatch(record_uid):
+        try:
+            raw = base64.urlsafe_b64decode((record_uid + "==").encode("ascii"))
+            if len(raw) == 16:
+                return record_uid
+        except Exception:  # noqa: BLE001
+            pass
+    raise CapabilityError.from_command(
+        family="keeper-vault-sharing.v1",
+        command="share-record",
+        reason="record share requires a canonical 22-character Keeper record UID",
+        uid_ref=change.uid_ref if change is not None else "",
+        resource_type=change.resource_type if change is not None else "sharing_record_share",
+        next_action="resolve record_uid_ref to an exact 22-character owned vault record UID",
+    )
 
 
 class _SharingApplyMixin:
@@ -703,8 +729,22 @@ class _SharingApplyMixin:
             )
             return
         if kind == "record":
+            if "record_uid" in (change.after or {}) and not payload.get("record_uid_ref"):
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
+                    command="share-folder",
+                    reason="shared-folder record ACL row requires record_uid_ref",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="set record_uid_ref to a scoped keeper-vault:records:<uid_ref>",
+                )
             record_uid_ref = _require_payload_str(payload, "record_uid_ref", change)
-            record_uid = self._route_resolve_record_ref(record_uid_ref)
+            resolved_record_uid = self._route_resolve_record_ref(record_uid_ref)
+            record_uid = (
+                self._require_native_sharing_record_owner(resolved_record_uid, change=change)
+                if self._has_in_process_keeper_params()
+                else resolved_record_uid
+            )
             permissions = payload.get("permissions") or {}
             self._route_share_record_to_shared_folder(
                 shared_folder_uid=sf_uid,
@@ -789,9 +829,72 @@ class _SharingApplyMixin:
                 if not _sharing_missing_folder_error(exc):
                     raise
 
+    def _has_in_process_keeper_params(self) -> bool:
+        owner = getattr(self, "_state_owner", None) or self
+        return callable(getattr(owner, "_get_keeper_params", None))
+
+    def _require_native_sharing_record_owner(
+        self,
+        record_uid: str,
+        *,
+        change: Change | None = None,
+    ) -> str:
+        checked_uid = _require_canonical_sharing_record_uid(record_uid, change=change)
+        owner = getattr(self, "_state_owner", None) or self
+        get_params = getattr(owner, "_get_keeper_params", None)
+        if not callable(get_params):
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                command="share-record",
+                reason="record share requires an in-process Keeper session to verify record ownership",
+                uid_ref=change.uid_ref if change is not None else "",
+                resource_type=(
+                    change.resource_type if change is not None else "sharing_record_share"
+                ),
+                next_action="authenticate Keeper Commander session before mutating record shares",
+            )
+
+        def check() -> None:
+            params = get_params()
+            api = keeper_api_module()
+            api.sync_down(params)
+            owners = getattr(params, "record_owner_cache", None)
+            rec_owner = owners.get(checked_uid) if isinstance(owners, Mapping) else None
+            cache = getattr(params, "record_cache", None)
+            if (
+                getattr(rec_owner, "owner", None) is not True
+                or not isinstance(cache, Mapping)
+                or checked_uid not in cache
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-vault-sharing.v1",
+                    command="share-record",
+                    reason=(
+                        f"record {checked_uid!r} native ownership is unverified in "
+                        "record_owner_cache; refusing share-record mutation"
+                    ),
+                    uid_ref=change.uid_ref if change is not None else "",
+                    resource_type=(
+                        change.resource_type if change is not None else "sharing_record_share"
+                    ),
+                    next_action="share or revoke only vault records owned by the signed-in account",
+                )
+
+        refresh = getattr(owner, "_with_keeper_session_refresh", None)
+        if callable(refresh):
+            refresh(check)
+        else:
+            check()
+        return checked_uid
+
     def _sharing_apply_record_share(self, payload: dict[str, Any], *, change: Change) -> None:
-        record_uid = self._route_resolve_record_ref(
+        resolved_uid = self._route_resolve_record_ref(
             _require_payload_str(payload, "record_uid_ref", change)
+        )
+        record_uid = (
+            self._require_native_sharing_record_owner(resolved_uid, change=change)
+            if self._has_in_process_keeper_params()
+            else resolved_uid
         )
         user_email = _require_payload_str(payload, "user_email", change)
         payload["record_uid"] = record_uid
@@ -806,12 +909,30 @@ class _SharingApplyMixin:
         )
 
     def _sharing_revoke_record_share(self, payload: dict[str, Any], *, change: Change) -> None:
-        record_uid = str(payload.get("record_uid") or "")
+        record_uid = str(payload.get("record_uid") or "").strip()
         if not record_uid and payload.get("record_uid_ref"):
-            record_uid = self._route_resolve_record_ref(str(payload["record_uid_ref"]))
-        user_email = str(payload.get("user_email") or "")
-        if record_uid and user_email:
-            self._route_revoke_record_share_from_user(record_uid=record_uid, user_email=user_email)
+            record_uid = str(
+                self._route_resolve_record_ref(str(payload["record_uid_ref"])) or ""
+            ).strip()
+        user_email = str(payload.get("user_email") or "").strip()
+        if not record_uid or not user_email:
+            raise CapabilityError.from_command(
+                family="keeper-vault-sharing.v1",
+                command="share-record",
+                reason=(
+                    "cannot revoke record share: sidecar/before payload is missing "
+                    "record_uid or user_email"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="inspect the live record share in Keeper Commander before deleting sidecar state",
+            )
+        checked_uid = (
+            self._require_native_sharing_record_owner(record_uid, change=change)
+            if self._has_in_process_keeper_params()
+            else record_uid
+        )
+        self._route_revoke_record_share_from_user(record_uid=checked_uid, user_email=user_email)
 
     # ------------------------------------------------------------------
     # Commander share/revoke primitives
@@ -828,6 +949,7 @@ class _SharingApplyMixin:
         recursive: bool = False,
         expiration_iso: str | None = None,
     ) -> None:
+        checked_uid = self._require_native_sharing_record_owner(record_uid)
         args = ["share-record", "-a", "grant", "-e", user_email, "-f"]
         if contacts_only:
             args.append("--contacts-only")
@@ -839,11 +961,12 @@ class _SharingApplyMixin:
             args.append("-R")
         if expiration_iso is not None:
             args.extend(["--expire-at", expiration_iso])
-        args.append(record_uid)
+        args.append(checked_uid)
         self._run_cmd(args)
 
     def _revoke_record_share_from_user(self, *, record_uid: str, user_email: str) -> None:
-        self._run_cmd(["share-record", "-a", "revoke", "-e", user_email, record_uid])
+        checked_uid = self._require_native_sharing_record_owner(record_uid)
+        self._run_cmd(["share-record", "-a", "revoke", "-e", user_email, checked_uid])
 
     def _share_folder_to_grantee(
         self,
@@ -875,13 +998,6 @@ class _SharingApplyMixin:
             args.extend(["--expire-at", expiration_iso])
         args.append(shared_folder_uid)
         self._run_owned_sharing_update(shared_folder_uid, "sharing_shared_folder", args)
-        if grantee_kind == "team" and (not manage_records or not manage_users):
-            # Upstream Keeper Commander bug (commands/register.py:850-851): on
-            # initial team grant, ``bool("off")`` is True so manageRecords and
-            # manageUsers both default to True. Re-applying once after invalidating
-            # the cache hits the existing_teams branch, which compares == "on".
-            self._invalidate_tree_acl_index()
-            self._run_owned_sharing_update(shared_folder_uid, "sharing_shared_folder", args)
         self._invalidate_tree_acl_index()
 
     def _revoke_folder_grantee(

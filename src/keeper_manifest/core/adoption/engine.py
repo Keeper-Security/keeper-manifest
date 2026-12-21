@@ -472,9 +472,13 @@ def _build_manifest_yaml(
 
 
 def _write_output_manifest(output: Path, content: str, console: Console) -> bool:
+    from keeper_manifest.core.path_guard import atomic_write_text
+
     try:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(content, encoding="utf-8")
+        if output.is_symlink():
+            console.print("[red]error:[/] refusing to write manifest YAML to a symlink")
+            return False
+        atomic_write_text(output, content, mode=0o600)
     except OSError as exc:
         console.print(f"[red]error:[/] cannot write manifest YAML: {type(exc).__name__}")
         return False

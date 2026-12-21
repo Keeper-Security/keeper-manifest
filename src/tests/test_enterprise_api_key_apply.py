@@ -160,7 +160,7 @@ def test_enterprise_api_key_apply_create_calls_generate_with_roles(
         {
             "params": "PARAMS",
             "name": "SIEM API",
-            "roles": "SIEM:2,CSPM:1",
+            "integrations": "SIEM:2,CSPM:1",
             "expires": "30d",
             "format": "json",
         }
@@ -173,6 +173,7 @@ def test_enterprise_api_key_apply_delete_calls_revoke_force(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[dict[str, Any]] = []
+    revoked = False
 
     class FakeGenerate:
         def execute(self, params: object, **kwargs: Any) -> None:
@@ -180,9 +181,20 @@ def test_enterprise_api_key_apply_delete_calls_revoke_force(
 
     class FakeRevoke:
         def execute(self, params: object, **kwargs: Any) -> None:
+            nonlocal revoked
             calls.append({"params": params, **kwargs})
+            revoked = True
+
+    class FakeList:
+        def execute(self, params: object, **kwargs: Any) -> list[dict[str, Any]]:
+            row = _live_row()
+            if revoked:
+                row["status"] = "Revoked"
+                row["active"] = False
+            return [row]
 
     _install_fake_api_key_module(monkeypatch, generate=FakeGenerate, revoke=FakeRevoke)
+    sys.modules["keepercommander.commands.enterprise_api_keys"].ApiKeyListCommand = FakeList  # type: ignore[attr-defined]
     provider = _provider(monkeypatch)
     owned_row = {
         **_live_row(),
@@ -202,7 +214,7 @@ def test_enterprise_api_key_apply_delete_calls_revoke_force(
 
     outcomes = provider.apply_enterprise_api_key_plan(_plan(changes), dry_run=False)
 
-    assert calls == [{"params": "PARAMS", "token_id": 12345, "force": True}]
+    assert calls == [{"params": "PARAMS", "name": "SIEM API", "force": True}]
     assert outcomes[0].action == "delete"
 
 

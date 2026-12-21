@@ -220,6 +220,15 @@ def _setup_fake_cli_workspace(tmp_path, monkeypatch, cli_body: str):
     monkeypatch.setenv("PYTHONPATH", new_pp)
     monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setenv("KEEPER_MANIFEST_WORKSPACE_ROOT", str(ws_dir))
+    # Production intentionally blocks PYTHONPATH in child CLI envs; opt in for
+    # this test fixture's synthetic `keeper_manifest.cli` module only.
+    from keeper_manifest_mcp_server import providers_gate
+
+    monkeypatch.setattr(
+        providers_gate,
+        "_SAFE_SUBPROCESS_ENV_EXACT",
+        providers_gate._SAFE_SUBPROCESS_ENV_EXACT | {"PYTHONPATH"},
+    )
     return ws_dir
 
 
@@ -764,3 +773,43 @@ def test_s3c_ct03_mcp_propose_cyberark_import_isolates_providers_and_sdk(
     assert not [m for m in sys.modules if m.startswith("keeper_manifest.providers.")]
     assert "keepercommander" not in sys.modules
     assert not [m for m in sys.modules if m.startswith("keepercommander.")]
+
+
+def test_mcp_security_sweep_env_allowlist_scope_and_bounded_extract(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#6 Medium: live-mode env allowlist, reject non-null list_principals scope, bounded read."""
+    from keeper_manifest_mcp_server.providers_gate import _sanitized_subprocess_env
+    from keeper_manifest_mcp_server.redact import extract_manifest_secrets
+    from keeper_manifest_mcp_server.tools.manifest_inspect import list_principals
+
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ALLOW_LIVE_PROVIDERS", "1")
+    monkeypatch.setenv("KEEPER_EMAIL", "svc@example.com")
+    monkeypatch.setenv("KSM_CONFIG_BASE64", "abc")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "aws-secret")  # pragma: allowlist secret
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp-secret")  # pragma: allowlist secret
+    monkeypatch.setenv("PYTHONPATH", "/tmp/evil")
+    monkeypatch.setenv("PYTHONSTARTUP", "/tmp/evil.py")
+    monkeypatch.setenv("KEEPER_MANIFEST_MCP_ARBITRARY", "leak")
+
+    live_env = _sanitized_subprocess_env()
+    assert live_env.get("KEEPER_EMAIL") == "svc@example.com"
+    assert live_env.get("KSM_CONFIG_BASE64") == "abc"
+    for blocked in (
+        "AWS_SECRET_ACCESS_KEY",
+        "GITHUB_TOKEN",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "KEEPER_MANIFEST_MCP_ARBITRARY",
+    ):
+        assert blocked not in live_env
+
+    # list_principals rejects non-null scope rather than silently discarding it.
+    resp = list_principals(scope="prod")
+    assert "error" in resp and "scope" in resp["error"]
+
+    # extract_manifest_secrets rejects oversized files via read_text_limited.
+    big = tmp_path / "big.yaml"
+    big.write_bytes(b"a: " + b"x" * (4 * 1024 * 1024 + 16))
+    assert extract_manifest_secrets(big) == ()

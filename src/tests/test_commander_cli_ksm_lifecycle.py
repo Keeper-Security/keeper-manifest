@@ -17,6 +17,7 @@ from keeper_manifest.providers.commander_cli import CommanderCliProvider
 from tests._fakes.commander import FakeKeeperParams, FakeKsmCommand
 
 APP_UID = "AAAAAAAAAAAAAAAAAAAAAA"
+REC_UID = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
 
 
 def _owned_params() -> FakeKeeperParams:
@@ -28,12 +29,29 @@ def _owned_params() -> FakeKeeperParams:
 class _LifecycleKsmCommand(FakeKsmCommand):
     remove_calls: list[dict[str, Any]] = []
     update_share_calls: list[dict[str, Any]] = []
+    shares_state: dict[str, bool] = {REC_UID: False}
 
     @classmethod
     def reset(cls) -> None:
         super().reset()
         cls.remove_calls = []
         cls.update_share_calls = []
+        cls.shares_state = {REC_UID: False}
+
+    @classmethod
+    def get_app_info(cls, _params: FakeKeeperParams, app_uids: list[str] | str) -> list[Any]:
+        uids = [app_uids] if isinstance(app_uids, str) else list(app_uids)
+        return [
+            types.SimpleNamespace(
+                appRecordUid=uid,
+                shares=[
+                    types.SimpleNamespace(secretUid=suid, editable=edit)
+                    for suid, edit in cls.shares_state.items()
+                ],
+                clients=[],
+            )
+            for uid in uids
+        ]
 
     @classmethod
     def remove_v5_app(
@@ -66,6 +84,8 @@ class _LifecycleKsmCommand(FakeKsmCommand):
                 "is_editable": is_editable,
             }
         )
+        for suid in secret_uids:
+            cls.shares_state[suid] = bool(is_editable)
 
     @staticmethod
     def resolve_secret_uids(_params: FakeKeeperParams, secret_uids: list[str]) -> list[str]:
@@ -150,16 +170,16 @@ def test_ksm_app_share_update_calls_commander_update_app_share(monkeypatch) -> N
     _install_fake_ksm_module(monkeypatch, _LifecycleKsmCommand, owned_app_uids=(APP_UID,))
     provider = _provider(params)
 
-    provider.ksm_app_share_update(APP_UID, ["REC_UID"], editable=True)
+    provider.ksm_app_share_update(APP_UID, [REC_UID], editable=True)
 
     assert _LifecycleKsmCommand.update_share_calls == [
         {
-            "secret_uids": ["REC_UID"],
+            "secret_uids": [REC_UID],
             "app_name_or_uid": APP_UID,
             "is_editable": True,
         }
     ]
-    assert params.sync_calls == 1
+    assert params.sync_calls == 2
 
 
 def test_apply_ksm_plan_deletes_app_and_updates_share(monkeypatch) -> None:
@@ -174,7 +194,7 @@ def test_apply_ksm_plan_deletes_app_and_updates_share(monkeypatch) -> None:
             uid_ref="share:keeper-ksm:apps:app.api:keeper-vault:records:rec.db",
             resource_type="ksm_record_share",
             title="app -> rec",
-            keeper_uid=f"{APP_UID}|REC_UID",
+            keeper_uid=f"{APP_UID}|{REC_UID}",
             before={"editable": False},
             after={"editable": True},
         ),
@@ -191,7 +211,7 @@ def test_apply_ksm_plan_deletes_app_and_updates_share(monkeypatch) -> None:
     outcomes = provider.apply_ksm_plan(Plan("ksm", changes, []))
 
     assert [outcome.action for outcome in outcomes] == ["update", "delete"]
-    assert _LifecycleKsmCommand.update_share_calls[0]["secret_uids"] == ["REC_UID"]
+    assert _LifecycleKsmCommand.update_share_calls[0]["secret_uids"] == [REC_UID]
     assert _LifecycleKsmCommand.update_share_calls[0]["is_editable"] is True
     assert _LifecycleKsmCommand.remove_calls[0]["app_name_or_uid"] == APP_UID
 
@@ -266,7 +286,7 @@ def test_apply_ksm_plan_record_share_create_calls_add_app_share(monkeypatch) -> 
             before={},
             after={
                 "app_uid_ref": f"keeper-ksm:apps:{APP_UID}",
-                "record_uid_ref": "keeper-vault:records:REC_UID",
+                "record_uid_ref": f"keeper-vault:records:{REC_UID}",
                 "editable": True,
             },
         ),
@@ -275,7 +295,7 @@ def test_apply_ksm_plan_record_share_create_calls_add_app_share(monkeypatch) -> 
     assert outcomes[0].action == "create"
     assert _LifecycleKsmCommand.share_calls == [
         {
-            "secret_uids": ["REC_UID"],
+            "secret_uids": [REC_UID],
             "app_name_or_uid": APP_UID,
             "is_editable": True,
         }

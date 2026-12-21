@@ -126,10 +126,15 @@ def extract_manifest_secrets(path: Any) -> tuple[str, ...]:
     from pathlib import Path
 
     from keeper_manifest.core.redact import extract_structured_secrets
-    from keeper_manifest.core.resource_limits import yaml_loads_limited
+    from keeper_manifest.core.resource_limits import read_text_limited, yaml_loads_limited
 
     try:
-        raw = Path(path).read_text(encoding="utf-8")
+        raw = read_text_limited(
+            Path(path),
+            max_bytes=4 * 1024 * 1024,
+            label="MCP manifest",
+            limit_name="MCP_MANIFEST_MAX_BYTES",
+        )
         doc = yaml_loads_limited(
             raw,
             max_bytes=4 * 1024 * 1024,

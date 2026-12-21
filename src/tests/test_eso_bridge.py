@@ -730,6 +730,9 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
         "        if mode == 'hang':\n"
         "            time.sleep(2.2)\n"
         "            return []\n"
+        "        if mode == 'fast_fail':\n"
+        "            time.sleep(0.25)\n"
+        "            raise RuntimeError('upstream KSM API HTTP 500')\n"
         "        time.sleep(0.25)\n"
         "        return []\n",
         encoding="utf-8",
@@ -790,9 +793,14 @@ def test_km25_request_deadline_reaps_stdin_ksm_worker_and_shares_fallback_budget
             )
             assert not _eso_pid_alive(ksm_pid), "timed-out KSM worker subprocess was not reaped"
 
-            # 2. Opted-in Commander fallback shares the remaining monotonic request budget.
-            monkeypatch.setenv("FAKE_KSM_BEHAVIOR", "fast_empty")
+            # 2. Opted-in Commander fallback shares the remaining monotonic request budget
+            #    when KSM backend actually fails AND ESO_BRIDGE_CLIENT_SCOPES is configured.
+            monkeypatch.setenv("FAKE_KSM_BEHAVIOR", "fast_fail")
             monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
+            monkeypatch.setenv(
+                "ESO_BRIDGE_CLIENT_SCOPES",
+                json.dumps({_TEST_BRIDGE_TOKEN: {"EEEEEEEEEEEEEEEEEEEEEA": ["password"]}}),
+            )
             started2 = time.monotonic()
             st2, _, body2 = _http_request(
                 port, "GET", "/secrets/EEEEEEEEEEEEEEEEEEEEEA", timeout=2.8
@@ -1006,15 +1014,28 @@ def test_km25_ksm_backend_failure_returns_502_while_empty_is_404_and_optin_falls
         assert cmd_calls == []
 
         # 4. Explicit fallback opt-in (`ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK=1`) recovers via Commander
+        #    ONLY when KSM fails AND ESO_BRIDGE_CLIENT_SCOPES is configured
         #    (200 on Commander hit, 404 on Commander miss rather than stale 502).
         monkeypatch.setenv("FAKE_KSM_502_MODE", "raise")
         monkeypatch.setenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", "1")
+        monkeypatch.setenv(
+            "ESO_BRIDGE_CLIENT_SCOPES",
+            json.dumps(
+                {
+                    _TEST_BRIDGE_TOKEN: {
+                        "DDDDDDDDDDDDDDDDDDDDDQ": ["password"],
+                        "FFFFFFFFFFFFFFFFFFFFFQ": ["password"],
+                    }
+                }
+            ),
+        )
         st_fb_ok, _, body_fb_ok = _http_request(port, "GET", "/secrets/DDDDDDDDDDDDDDDDDDDDDQ")
         assert st_fb_ok == 200
         assert body_fb_ok == {"value": "cmd-fallback-value"}
         st_fb_miss, _, _ = _http_request(port, "GET", "/secrets/FFFFFFFFFFFFFFFFFFFFFQ")
         assert st_fb_miss == 404
         assert cmd_calls == ["DDDDDDDDDDDDDDDDDDDDDQ", "FFFFFFFFFFFFFFFFFFFFFQ"]
+        monkeypatch.delenv("ESO_BRIDGE_CLIENT_SCOPES", raising=False)
 
         # 5. In-process KSM failure (`__file__` absent) without fallback opt-in -> 502.
         monkeypatch.delenv("ESO_BRIDGE_ALLOW_COMMANDER_FALLBACK", raising=False)

@@ -6,6 +6,8 @@ import importlib
 import io
 import json
 import logging
+import os
+import re
 import tempfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -26,10 +28,12 @@ from keeper_manifest.core.outcome_helpers import (
 )
 from keeper_manifest.core.path_guard import confined_path
 from keeper_manifest.core.planner import Plan
-from keeper_manifest.core.url_guard import require_safe_url
+from keeper_manifest.core.url_guard import require_safe_url, validate_outbound_url
 from keeper_manifest.providers._commander_mixins._shared import (
     _ensure_keepercommander_version_for_apply,
 )
+
+_CANONICAL_RECORD_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 
 # ---------------------------------------------------------------------------
 # Module-level pure helpers (no provider state)
@@ -146,6 +150,36 @@ def _scim_target(change: Change) -> str:
     )
 
 
+def _automator_target(change: Change) -> str:
+    target = _consistent_uid(
+        {
+            "planned_uid": change.keeper_uid,
+            "before_uid": (change.before or {}).get("keeper_uid"),
+            "before_id": (change.before or {}).get("automator_id"),
+            "after_uid": (change.after or {}).get("keeper_uid"),
+            "after_id": (change.after or {}).get("automator_id"),
+        },
+        "planned_uid",
+        "before_uid",
+        "before_id",
+        "after_uid",
+        "after_id",
+    )
+    if target is not None and target.isdecimal() and int(target) > 0:
+        return str(int(target))
+    raise CapabilityError.from_command(
+        family="integrations-identity.v1",
+        command="AutomatorEditCommand",
+        reason=(
+            "keeper-integrations-identity.v1 automator update/delete requires a positive "
+            "numeric automator_id / keeper_uid; refusing name fallback"
+        ),
+        uid_ref=change.uid_ref or "",
+        resource_type=change.resource_type,
+        next_action="refresh automator discovery output and set numeric keeper_uid before update/delete",
+    )
+
+
 def _automator_edit_kwargs(*, target: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "target": target,
@@ -186,18 +220,69 @@ def _sso_protocol_to_type(protocol: Any) -> str:
     return "saml"
 
 
-def _sso_target(change: Change, payload: Mapping[str, Any]) -> str:
-    for value in (
-        change.keeper_uid,
-        payload.get("keeper_uid"),
-        payload.get("uid_ref"),
-        payload.get("name"),
-        change.uid_ref,
-        change.title,
-    ):
-        if value not in (None, ""):
-            return str(value)
-    return ""
+def _sso_target(change: Change, payload: Mapping[str, Any] | None = None) -> str:
+    _ = payload
+    target = _consistent_uid(
+        {
+            "planned_uid": change.keeper_uid,
+            "before_uid": (change.before or {}).get("keeper_uid"),
+            "before_sp_id": (change.before or {}).get("sp_id"),
+            "before_sso_id": (change.before or {}).get("sso_service_provider_id"),
+            "after_uid": (change.after or {}).get("keeper_uid"),
+            "after_sp_id": (change.after or {}).get("sp_id"),
+            "after_sso_id": (change.after or {}).get("sso_service_provider_id"),
+        },
+        "planned_uid",
+        "before_uid",
+        "before_sp_id",
+        "before_sso_id",
+        "after_uid",
+        "after_sp_id",
+        "after_sso_id",
+    )
+    if target is not None and target.isdecimal() and int(target) > 0:
+        return str(int(target))
+    raise CapabilityError.from_command(
+        family="integrations-identity.v1",
+        command="SsoCloudSetCommand",
+        reason=(
+            "keeper-integrations-identity.v1 sso_providers update/delete requires a positive "
+            "numeric sp_id / keeper_uid; refusing name fallback"
+        ),
+        uid_ref=change.uid_ref or "",
+        resource_type=change.resource_type,
+        next_action="refresh sso-cloud discovery and set numeric keeper_uid before update/delete",
+    )
+
+
+def _email_config_target_uid(change: Change) -> str:
+    target = _consistent_uid(
+        {
+            "planned_uid": change.keeper_uid,
+            "before_uid": (change.before or {}).get("keeper_uid"),
+            "before_rec": (change.before or {}).get("record_uid"),
+            "after_uid": (change.after or {}).get("keeper_uid"),
+            "after_rec": (change.after or {}).get("record_uid"),
+        },
+        "planned_uid",
+        "before_uid",
+        "before_rec",
+        "after_uid",
+        "after_rec",
+    )
+    if target is not None and _CANONICAL_RECORD_UID_RE.fullmatch(target.strip()):
+        return target.strip()
+    raise CapabilityError.from_command(
+        family="integrations-identity.v1",
+        command="EmailConfigDeleteCommand",
+        reason=(
+            "keeper-integrations-identity.v1 outbound_email update/delete requires a canonical "
+            "22-character Keeper record UID (keeper_uid); refusing name fallback"
+        ),
+        uid_ref=change.uid_ref or "",
+        resource_type=change.resource_type,
+        next_action="re-plan with the canonical 22-character email-config record UID",
+    )
 
 
 def _sso_settings_from_payload(payload: Mapping[str, Any]) -> list[str]:
@@ -213,7 +298,12 @@ def _sso_idp_type(payload: Mapping[str, Any]) -> str:
     return raw or "generic"
 
 
-def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path, bool]:
+def _resolve_sso_metadata_path(
+    change: Change,
+    metadata_url: str,
+    *,
+    manifest_dir: Path | None = None,
+) -> tuple[Path, bool]:
     parsed = urlparse(metadata_url)
     if parsed.scheme in {"http", "https"}:
         try:
@@ -222,6 +312,14 @@ def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path,
             # targets: the response body is uploaded into the tenant as SSO
             # metadata, which makes a loopback/RFC1918 fetch a semi-blind SSRF
             # with an exfiltration sink from inside the CI network boundary.
+            validate_outbound_url(
+                metadata_url,
+                allow_http=False,
+                allow_localhost=False,
+                allow_private_targets=False,
+                context="keeper-integrations-identity.v1 sso-cloud metadata_url",
+                allowed_schemes=frozenset({"https"}),
+            )
             safe_url = require_safe_url(
                 metadata_url,
                 context="keeper-integrations-identity.v1 sso-cloud metadata_url",
@@ -245,26 +343,39 @@ def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path,
                     resource_type=change.resource_type,
                     next_action="host smaller metadata at metadata_url or use a local file path",
                 )
+        except CapabilityError:
+            raise
         except (URLError, OSError, ValueError) as exc:
             raise CapabilityError.from_command(
                 family="integrations-identity.v1",
                 command="SsoCloudUploadMetadataCommand",
                 reason=(
                     "keeper-integrations-identity.v1 sso-cloud metadata download failed: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 ),
                 uid_ref=change.uid_ref or "",
                 resource_type=change.resource_type,
-                next_action="use a reachable https:// metadata_url or a local file path",
-            ) from exc
+                next_action="use a reachable public https:// metadata_url or a workspace-relative file path",
+            ) from None
         handle = tempfile.NamedTemporaryFile(delete=False, suffix=".xml")
         handle.write(data)
         handle.flush()
         handle.close()
         return Path(handle.name), True
 
+    if parsed.scheme:
+        raise CapabilityError.from_command(
+            family="integrations-identity.v1",
+            command="SsoCloudUploadMetadataCommand",
+            reason=f"unsupported sso-cloud metadata_url scheme {parsed.scheme!r}; use https:// or a relative file path",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="set metadata_url to an https:// URL or a symlink-free path inside the manifest directory",
+        )
+
+    base_dir = (manifest_dir if manifest_dir is not None else Path.cwd()).expanduser().resolve()
     try:
-        path = confined_path(metadata_url, Path.cwd(), label="SSO metadata path")
+        path = confined_path(metadata_url, base_dir, label="SSO metadata path")
     except ValueError as exc:
         raise CapabilityError.from_command(
             family="integrations-identity.v1",
@@ -272,16 +383,34 @@ def _resolve_sso_metadata_path(change: Change, metadata_url: str) -> tuple[Path,
             reason=str(exc),
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
-            next_action="use a relative metadata path inside the manifest workspace or an https:// URL",
-        ) from exc
-    if not path.is_file():
+            next_action="use a relative metadata path inside the manifest directory or an https:// URL",
+        ) from None
+
+    # Walk every component from base_dir without following symlinks so a symlink
+    # inside the manifest directory cannot redirect --idp-metadata-file outside it.
+    raw_rel = Path(os.fspath(metadata_url))
+    cursor = base_dir
+    for part in raw_rel.parts:
+        if part in ("", "."):
+            continue
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudUploadMetadataCommand",
+                reason=f"refusing symbolic link in SSO metadata path: {metadata_url}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="replace the symbolic link with a regular XML file inside the manifest directory",
+            )
+    if path.is_symlink() or not path.is_file():
         raise CapabilityError.from_command(
             family="integrations-identity.v1",
             command="SsoCloudUploadMetadataCommand",
             reason=f"keeper-integrations-identity.v1 sso-cloud metadata file not found: {metadata_url}",
             uid_ref=change.uid_ref or "",
             resource_type=change.resource_type,
-            next_action="set metadata_url to an existing file path or https:// URL",
+            next_action="set metadata_url to an existing regular file path inside the manifest directory or an https:// URL",
         )
     return path, False
 
@@ -724,15 +853,11 @@ def _run_command(
     def _run() -> Any:
         nonlocal started
         params = provider._get_keeper_params()
-        if (
-            started
-            and change.kind is ChangeKind.CREATE
-            and module_name == "keepercommander.commands.audit_alerts"
-        ):
-            # A new alert has no durable ownership marker. An uncertain CREATE
-            # or recipient write cannot be replayed in a refreshed session.
+        if started and change.kind is ChangeKind.CREATE:
+            # A new integration object has no durable ownership marker yet. An
+            # uncertain CREATE write cannot be replayed in a refreshed session.
             raise CapabilityError(
-                reason="new audit alert write cannot be replayed; inspect and re-plan"
+                reason=f"new {change.resource_type} write cannot be replayed; inspect and re-plan"
             )
         if before_execute is not None:
             before_execute(params)

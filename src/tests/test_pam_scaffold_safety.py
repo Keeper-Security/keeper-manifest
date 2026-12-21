@@ -466,6 +466,7 @@ def test_explicit_folder_uids_do_not_bypass_apply_ownership_checks(monkeypatch, 
     handler._all_gateways_reference_existing = lambda: False
     handler._get_keeper_params = lambda: params
     handler._resolve_pam_config_by_keeper_uid = lambda uid: {
+        "config_uid": "config",
         "config_name": "cfg",
         "existing_resources_folder_uid": "res",
         "existing_users_folder_uid": (

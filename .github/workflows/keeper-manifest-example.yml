@@ -26,12 +26,34 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/keeper-manifest-plan
         with:
           manifest_path: examples/pamMachine.yaml
           provider: mock
           allow_delete: "false"
           post_comment: "false"
+          upload_plan_artifact: ${{ vars.KEEPER_MANIFEST_PR_COMMENT == 'true' && 'true' || 'false' }}
+
+  # Separate trusted job: never checks out PR head code; reads only validated numeric counts.
+  keeper-manifest-plan-comment:
+    name: keeper-manifest publish safe PR counts
+    needs: keeper-manifest-plan
+    if: ${{ always() && github.event_name == 'pull_request' && vars.KEEPER_MANIFEST_PR_COMMENT == 'true' && github.event.pull_request.head.repo.full_name == github.repository && (needs.keeper-manifest-plan.result == 'success' || needs.keeper-manifest-plan.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted base composite only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/actions/keeper-manifest-plan-comment
+          persist-credentials: false
+      - uses: ./.github/actions/keeper-manifest-plan-comment
 
   keeper-manifest-drift:
     name: keeper-manifest scheduled drift
@@ -43,6 +65,8 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/keeper-manifest-drift
         with:
           manifest_path: ${{ vars.KEEPER_MANIFEST_DRIFT_MANIFEST || 'env.yaml' }}

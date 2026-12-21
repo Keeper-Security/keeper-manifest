@@ -583,7 +583,7 @@ def test_commander_apply_identity_calls_domain_scim_and_api_key(
         {
             "params": "PARAMS",
             "name": "Okta API",
-            "roles": "SIEM:1",
+            "integrations": "SIEM:1",
             "expires": "30d",
             "format": "json",
         }
@@ -1058,9 +1058,14 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
 ) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
 
+    live_automators: list[Any] = [types.SimpleNamespace(automatorId=777, name="Old automator")]
+
     class FakeCreate:
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("create", {"params": params, **kwargs}))
+            live_automators.append(
+                types.SimpleNamespace(automatorId=778, name=str(kwargs.get("name") or ""))
+            )
 
     class FakeEdit:
         def execute(self, params: object, **kwargs: Any) -> None:
@@ -1070,10 +1075,14 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
         def execute(self, params: object, **kwargs: Any) -> None:
             calls.append(("delete", {"params": params, **kwargs}))
 
+    params = types.SimpleNamespace(automators=live_automators)
     automator_module = types.ModuleType("keepercommander.commands.automator")
     automator_module.AutomatorCreateCommand = FakeCreate
     automator_module.AutomatorEditCommand = FakeEdit
     automator_module.AutomatorDeleteCommand = FakeDelete
+    automator_module.AutomatorMixin = types.SimpleNamespace(
+        ensure_loaded=lambda p, reload=False: None
+    )
     monkeypatch.setitem(sys.modules, "keepercommander.commands.automator", automator_module)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_mixins.integrations."
@@ -1082,6 +1091,7 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
     )
 
     provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     plan = build_plan(
         "acme-identity",
         [
@@ -1102,28 +1112,29 @@ def test_commander_apply_identity_automator_create_edit_and_delete(
                 uid_ref="id.auto.old",
                 resource_type="identity_automator",
                 title="Old automator",
-                keeper_uid="auto-777",
+                keeper_uid="777",
                 before={"name": "Old automator"},
             ),
         ],
         ["id.auto.device", "id.auto.old"],
     )
+    plan.allow_delete = True
 
     outcomes = provider.apply_identity_plan(plan, dry_run=False)
 
     assert calls == [
-        ("create", {"params": "PARAMS", "name": "Device automator", "node": "12345"}),
+        ("create", {"params": params, "name": "Device automator", "node": "12345"}),
         (
             "edit",
             {
-                "params": "PARAMS",
-                "target": "Device automator",
+                "params": params,
+                "target": "778",
                 "name": "Device automator",
                 "url": "https://automator.example.test",
                 "skill": ["device", "team"],
             },
         ),
-        ("delete", {"params": "PARAMS", "target": "auto-777", "force": True}),
+        ("delete", {"params": params, "target": "777", "force": True}),
     ]
     assert [outcome.action for outcome in outcomes] == ["create", "delete"]
 
@@ -1230,7 +1241,7 @@ def test_commander_apply_identity_dry_run_remaining_domain_scim_automator_paths(
                 uid_ref="id.auto.old",
                 resource_type="identity_automator",
                 title="Old automator",
-                keeper_uid="auto-777",
+                keeper_uid="777",
                 before={"name": "Old automator"},
             ),
             Change(
@@ -1238,7 +1249,7 @@ def test_commander_apply_identity_dry_run_remaining_domain_scim_automator_paths(
                 uid_ref="id.auto.device",
                 resource_type="identity_automator",
                 title="Device automator",
-                keeper_uid="auto-888",
+                keeper_uid="888",
                 after={
                     "name": "Device automator",
                     "url": "https://automator.example.test",
@@ -1265,11 +1276,11 @@ def test_commander_apply_identity_dry_run_remaining_domain_scim_automator_paths(
     }
     assert by_would["scim_delete"].details["kwargs"] == {"target": "456", "force": True}
     assert by_would["automator_delete"].details["kwargs"] == {
-        "target": "auto-777",
+        "target": "777",
         "force": True,
     }
     assert by_would["automator_edit"].details["kwargs"] == {
-        "target": "auto-888",
+        "target": "888",
         "name": "Device automator",
         "url": "https://automator.example.test",
         "skill": ["device"],
@@ -1383,6 +1394,7 @@ def test_commander_apply_events_live_delete_paths_and_audit_alert_update_dry_run
         ],
         ["route.old", "events.alert.old"],
     )
+    delete_plan.allow_delete = True
 
     outcomes = provider.apply_events_plan(delete_plan, dry_run=False)
 
@@ -1495,6 +1507,7 @@ def test_commander_apply_identity_live_domain_and_scim_delete_edit_paths(
         ],
         ["old.example.com", "id.scim.old", "id.scim.okta"],
     )
+    plan.allow_delete = True
 
     outcomes = provider.apply_identity_plan(plan, dry_run=False)
 
@@ -1528,8 +1541,14 @@ def test_commander_apply_identity_live_automator_update(
         def execute(self, params: object, **kwargs: Any) -> None:
             edit_calls.append({"params": params, **kwargs})
 
+    params = types.SimpleNamespace(
+        automators=[types.SimpleNamespace(automatorId=888, name="Device automator")]
+    )
     automator_module = types.ModuleType("keepercommander.commands.automator")
     automator_module.AutomatorEditCommand = FakeAutomatorEdit
+    automator_module.AutomatorMixin = types.SimpleNamespace(
+        ensure_loaded=lambda p, reload=False: None
+    )
     monkeypatch.setitem(sys.modules, "keepercommander.commands.automator", automator_module)
     monkeypatch.setattr(
         "keeper_manifest.providers._commander_mixins.integrations."
@@ -1537,6 +1556,7 @@ def test_commander_apply_identity_live_automator_update(
         lambda: None,
     )
     provider = _provider(monkeypatch)
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     plan = build_plan(
         "acme-identity",
         [
@@ -1545,7 +1565,7 @@ def test_commander_apply_identity_live_automator_update(
                 uid_ref="id.auto.device",
                 resource_type="identity_automator",
                 title="Device automator",
-                keeper_uid="auto-888",
+                keeper_uid="888",
                 after={
                     "name": "Device automator",
                     "url": "https://automator.example.test",
@@ -1560,8 +1580,8 @@ def test_commander_apply_identity_live_automator_update(
 
     assert edit_calls == [
         {
-            "params": "PARAMS",
-            "target": "auto-888",
+            "params": params,
+            "target": "888",
             "name": "Device automator",
             "url": "https://automator.example.test",
             "skill": ["device"],
@@ -1595,6 +1615,7 @@ def test_commander_apply_integration_api_key_delete_dispatches_enterprise_helper
         ],
         ["events.api.old"],
     )
+    plan.allow_delete = True
 
     outcomes = provider.apply_events_plan(plan, dry_run=False)
 

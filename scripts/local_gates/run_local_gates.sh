@@ -12,6 +12,14 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 uv run --all-packages ruff check .
 uv run --all-packages ruff format --check .
+uv run --all-packages bandit -q -c pyproject.toml \
+  -x src/tests,build,site,htmlcov,scripts/smoke/identity.py,scripts/smoke/scenarios.py \
+  -r \
+  src/keeper_manifest \
+  src/keeper-manifest-mcp-server/keeper_manifest_mcp_server \
+  src/keeper-manifest-drift-watch/keeper_manifest_drift_watch \
+  integrations \
+  scripts
 uv run --all-packages mypy -p keeper_manifest
 uv run --all-packages mypy -p keeper_manifest_mcp_server
 uv run --all-packages mypy -p keeper_manifest_drift_watch

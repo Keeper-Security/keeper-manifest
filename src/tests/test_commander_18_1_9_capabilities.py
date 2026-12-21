@@ -252,7 +252,37 @@ def test_run_pam_project_in_process_forwards_extend_folders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = types.SimpleNamespace(session_token="tok")
+    params = types.SimpleNamespace(
+        session_token="tok",
+        user="owner@example.test",
+        account_uid_bytes=b"owner",
+        server_owner_uids={"RES_FOLDER_1": "b3duZXI", "USR_FOLDER_2": "b3duZXI"},
+        folder_cache={
+            "RES_FOLDER_1": types.SimpleNamespace(
+                uid="RES_FOLDER_1", name="Res", parent_uid="", type="shared_folder"
+            ),
+            "USR_FOLDER_2": types.SimpleNamespace(
+                uid="USR_FOLDER_2", name="Usr", parent_uid="", type="shared_folder"
+            ),
+        },
+        shared_folder_cache={
+            "RES_FOLDER_1": {
+                "shared_folder_uid": "RES_FOLDER_1",
+                "owner_account_uid": "b3duZXI",
+                "owner_username": "owner@example.test",
+                "users": [],
+                "teams": [],
+            },
+            "USR_FOLDER_2": {
+                "shared_folder_uid": "USR_FOLDER_2",
+                "owner_account_uid": "b3duZXI",
+                "owner_username": "owner@example.test",
+                "users": [],
+                "teams": [],
+            },
+        },
+        record_cache={"Cfg1": {"record_uid": "Cfg1", "version": 6}},
+    )
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
 
@@ -262,8 +292,22 @@ def test_run_pam_project_in_process_forwards_extend_folders(
         def execute(self, params_arg: Any, **kwargs: Any) -> None:
             calls.append({"params": params_arg, **kwargs})
 
-    import keepercommander.commands.pam_import.extend as extend_mod
+    class FakeTypedRecord:
+        version = 6
+        record_uid = "Cfg1"
 
+    import keepercommander.api as api_mod
+    import keepercommander.commands.pam_import.extend as extend_mod
+    import keepercommander.commands.pam_import.record_loader as record_loader_mod
+    import keepercommander.vault as vault_mod
+
+    monkeypatch.setattr(api_mod, "sync_down", lambda _p: None)
+    monkeypatch.setattr(vault_mod, "TypedRecord", FakeTypedRecord)
+    monkeypatch.setattr(record_loader_mod, "load_pam_record", lambda _p, _u: FakeTypedRecord())
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins._transport_exec._pam_shared_folder_owner_uids",
+        lambda active, _api=None: dict(active.server_owner_uids),
+    )
     monkeypatch.setattr(extend_mod, "PAMProjectExtendCommand", FakePAMProjectExtendCommand)
 
     provider._run_pam_project_in_process(
@@ -410,6 +454,7 @@ def test_pam_core_apply_bundle_extend_appends_resources_and_users_folders(
 
 
 def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
+    net_uid = "NET123_AAAAAAAAAAAAAAA"
     manifest = load_secrets_sync_manifest(
         {
             "schema": "keeper-secrets-sync.v1",
@@ -417,7 +462,7 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
             "configs": [
                 {
                     "uid_ref": "aws-sync",
-                    "network_uid": "NET123",
+                    "network_uid": net_uid,
                     "enabled": True,
                     "dry_run": False,
                     "vault_name": "prod-vault",
@@ -431,8 +476,8 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
 
     # Matching live -> NOOP
     live_match = {
-        "NET123": {
-            "record_uid": "NET123",
+        net_uid: {
+            "record_uid": net_uid,
             "enabled": True,
             "dry_run_enabled": False,
             "vault_name": "prod-vault",
@@ -444,8 +489,8 @@ def test_uss_object_storage_bucket_schema_model_diff_and_kwargs() -> None:
 
     # Drifted live -> UPDATE
     live_drift = {
-        "NET123": {
-            "record_uid": "NET123",
+        net_uid: {
+            "record_uid": net_uid,
             "enabled": True,
             "dry_run_enabled": False,
             "vault_name": "prod-vault",

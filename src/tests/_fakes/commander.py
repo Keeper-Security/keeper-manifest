@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 
@@ -34,6 +35,7 @@ class FakeKeeperParams:
 
     def __init__(self) -> None:
         self.record_cache: dict[str, dict[str, Any]] = {}
+        self.record_owner_cache: dict[str, Any] = {}
         self.session_token = "fake-session-token"
         self.server = "keepersecurity.com"
         self.sync_calls = 0
@@ -46,6 +48,7 @@ class FakeKeeperParams:
         record_type: str = "login",
         fields: list[dict[str, Any]] | None = None,
         custom: list[dict[str, Any]] | None = None,
+        owned: bool = True,
     ) -> None:
         """Add a normal vault record to the fake Commander cache."""
         self.record_cache[uid] = fake_record_cache_entry(
@@ -55,8 +58,9 @@ class FakeKeeperParams:
             fields=fields,
             custom=custom,
         )
+        self.record_owner_cache[uid] = SimpleNamespace(owner=owned)
 
-    def add_app(self, *, uid: str, title: str) -> None:
+    def add_app(self, *, uid: str, title: str, owned: bool = True) -> None:
         """Add a KSM application record to the fake Commander cache."""
         self.record_cache[uid] = fake_record_cache_entry(
             uid=uid,
@@ -64,6 +68,7 @@ class FakeKeeperParams:
             record_type="app",
             version=5,
         )
+        self.record_owner_cache[uid] = SimpleNamespace(owner=owned)
 
 
 class FakeCommanderApi:

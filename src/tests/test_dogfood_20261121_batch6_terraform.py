@@ -33,7 +33,9 @@ _MAIN_TF_PATH = _REPO_ROOT / "integrations/terraform/modules/keeper_pam_environm
 
 
 def _write_stub_km(tmp_path: Path, body: str) -> Path:
-    stub = tmp_path / "stub-keeper-manifest"
+    bin_dir = tmp_path / "km-bin"
+    bin_dir.mkdir(exist_ok=True)
+    stub = bin_dir / "keeper-manifest"
     py_script = tmp_path / "stub-keeper-manifest.py"
     py_script.write_text(f"{body}\n", encoding="utf-8")
     # Use /bin/sh wrapper so paths containing spaces (e.g. "Cursor tests") work cleanly.
@@ -174,7 +176,7 @@ def test_tf07_bridge_validate_command_and_missing_binary_and_conflicts(
         {
             "manifest_path": str(tmp_path / "m.yaml"),
             "provider": "mock",
-            "keeper_manifest_bin": str(tmp_path / "does-not-exist-km"),
+            "keeper_manifest_bin": str(tmp_path / "missing-bin" / "keeper-manifest"),
         }
     )
     assert missing.returncode == 1

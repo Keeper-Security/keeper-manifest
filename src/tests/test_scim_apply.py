@@ -49,7 +49,9 @@ def _plan(*changes: Change) -> Plan:
 
 def _provider(monkeypatch: pytest.MonkeyPatch) -> CommanderCliProvider:
     provider = CommanderCliProvider.__new__(CommanderCliProvider)
-    params = object()
+    params = types.SimpleNamespace(
+        enterprise={"scims": [{"scim_id": 777, "node_id": 55, "status": "ACTIVE"}]}
+    )
     monkeypatch.setattr(commander_cli, "_ensure_keepercommander_version_for_apply", lambda: None)
     monkeypatch.setattr(provider, "_get_keeper_params", lambda: params)
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda operation: operation())
@@ -280,6 +282,7 @@ def test_apply_scim_plan_push_invokes_commander_scim_push(monkeypatch: pytest.Mo
             uid_ref="ep1",
             resource_type="scim_push",
             title="push",
+            keeper_uid="777",
             before={},
             after={
                 "node_id": "55",
@@ -292,7 +295,7 @@ def test_apply_scim_plan_push_invokes_commander_scim_push(monkeypatch: pytest.Mo
     )
     provider.apply_scim_plan(plan, dry_run=False)
     assert len(calls) == 1
-    assert calls[0][1]["target"] == "55"
+    assert calls[0][1]["target"] == "777"
     assert calls[0][1]["source"] == "ad"
     assert calls[0][1]["record"] == "AD-CREDS-1"
     assert calls[0][1]["auto_approve"] == "off"

@@ -8,7 +8,9 @@
 set -euo pipefail
 
 GW_CONTAINER="${KEEPER_GW_CONTAINER:-keeper-gateway}"
-GW_IMAGE="${KEEPER_GW_IMAGE:-keepersecurity/keeper-gateway:latest}"
+# Pin immutable image digests instead of :latest.
+GW_IMAGE="${KEEPER_GW_IMAGE:-keepersecurity/keeper-gateway@sha256:REPLACE_WITH_VERIFIED_GATEWAY_DIGEST}"
+PROBE_IMAGE="${KEEPER_PROBE_IMAGE:-alpine@sha256:REPLACE_WITH_VERIFIED_ALPINE_DIGEST}"
 VPC_DNS="${KEEPER_GW_DOCKER_DNS_PRIMARY:-REPLACE_WITH_VPC_DNS}"
 if [[ "$VPC_DNS" == "REPLACE_WITH_VPC_DNS" ]]; then
   echo "ERROR: set KEEPER_GW_DOCKER_DNS_PRIMARY before running" >&2
@@ -52,10 +54,10 @@ if ! systemctl is-active docker >/dev/null 2>&1; then
 fi
 
 # ── 3. DNS resolution test ────────────────────────────────────────────────
-if ! docker run --rm --pull never alpine:latest nslookup connect.keepersecurity.com >/dev/null 2>&1; then
-  # Pull alpine if missing, then retry
-  docker pull alpine:latest >/dev/null 2>&1 || true
-  if ! docker run --rm alpine:latest nslookup connect.keepersecurity.com >/dev/null 2>&1; then
+if ! docker run --rm --pull never "$PROBE_IMAGE" nslookup connect.keepersecurity.com >/dev/null 2>&1; then
+  # Pull pinned probe image if missing, then retry
+  docker pull "$PROBE_IMAGE" >/dev/null 2>&1 || true
+  if ! docker run --rm "$PROBE_IMAGE" nslookup connect.keepersecurity.com >/dev/null 2>&1; then
     fixed "DNS still broken - re-applying daemon.json and restarting Docker"
     echo "$DOCKER_DNS" > "$DAEMON_JSON"
     systemctl restart docker

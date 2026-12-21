@@ -62,9 +62,14 @@ variable "folder_uid" {
 }
 
 variable "target_mc" {
-  description = "Optional MSP managed company ID or name (recorded in trigger scope)"
+  description = "Unsupported on this module (kept empty; nonempty values are rejected by validation and the bridge). Declare target_mc in the manifest YAML or use a target MC-scoped KEEPER_CONFIG."
   type        = string
   default     = ""
+
+  validation {
+    condition     = trimspace(var.target_mc) == ""
+    error_message = "target_mc is not supported by keeper_pam_environment (keeper-manifest plan/apply does not accept --target-mc). Leave target_mc empty and declare target_mc in the manifest YAML or use a target MC-scoped KEEPER_CONFIG."
+  }
 }
 
 variable "extra_args" {
@@ -125,6 +130,7 @@ data "external" "keeper_manifest_plan" {
     keeper_manifest_bin   = var.keeper_manifest_bin
     config_path           = var.config_path
     folder_uid            = var.folder_uid
+    target_mc             = var.target_mc
     extra_args            = var.extra_args
     allow_delete          = var.allow_delete ? "true" : "false"
     fail_on_conflict      = var.fail_on_conflict ? "true" : "false"
@@ -246,7 +252,7 @@ resource "null_resource" "keeper_manifest_destroy_hook" {
 }
 
 output "plan_summary" {
-  description = "Keeper Manifest plan/validate summary (create/update/delete/conflict/noop/skip/plan_digest)"
+  description = "Keeper Manifest plan/validate allowlisted status and counts (create/update/delete/conflict/noop/skip/plan_digest; raw child stderr is suppressed)"
   value       = data.external.keeper_manifest_plan.result
 }
 

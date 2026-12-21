@@ -70,6 +70,44 @@ def _validate_manifest_path(manifest_path: str) -> str:
     return str(path)
 
 
+_SAFE_ENV_EXACT = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "TERM",
+        "VIRTUAL_ENV",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "KEEPER_MANIFEST_WORKSPACE_ROOT",
+    }
+)
+_SAFE_ENV_PREFIXES = ("LC_", "SSL_CERT_", "KEEPER_", "KSM_")
+
+
+def _sanitized_env() -> dict[str, str]:
+    """Return a minimal environment without unrelated host secrets."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() in _SAFE_ENV_EXACT
+        or any(key.upper().startswith(prefix) for prefix in _SAFE_ENV_PREFIXES)
+    }
+
+
 def _safe_output(value: str | None) -> str:
     """Redact child stdout/stderr before it is returned to the model.
 
@@ -149,7 +187,7 @@ class KeeperManifestPlanTool(BaseTool):
                 ["keeper-manifest", "plan", safe_path, "--json"],
                 capture_output=True,
                 text=True,
-                env={**os.environ},
+                env=_sanitized_env(),
                 timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )
@@ -158,17 +196,19 @@ class KeeperManifestPlanTool(BaseTool):
         if result.returncode in (0, 2):
             try:
                 data = json.loads(result.stdout)
-                summary = data.get("summary", {})
-                return (
-                    f"PLAN OK (exit {result.returncode}): "
-                    f"create={summary.get('create', 0)} "
-                    f"update={summary.get('update', 0)} "
-                    f"delete={summary.get('delete', 0)} "
-                    f"conflict={summary.get('conflict', 0)} "
-                    f"noop={summary.get('noop', 0)}"
-                )
             except (json.JSONDecodeError, ValueError):
-                return _safe_output(result.stdout)
+                return f"PLAN ERROR (exit {result.returncode}): invalid plan JSON"
+            if not isinstance(data, dict) or not isinstance(data.get("summary"), dict):
+                return f"PLAN ERROR (exit {result.returncode}): plan JSON missing summary object"
+            summary = data["summary"]
+            return (
+                f"PLAN OK (exit {result.returncode}): "
+                f"create={summary.get('create', 0)} "
+                f"update={summary.get('update', 0)} "
+                f"delete={summary.get('delete', 0)} "
+                f"conflict={summary.get('conflict', 0)} "
+                f"noop={summary.get('noop', 0)}"
+            )
         return f"PLAN ERROR (exit {result.returncode}): {_safe_output(result.stderr)}"
 
     async def _arun(self, manifest_path: str) -> str:
@@ -222,7 +262,7 @@ class KeeperManifestApplyTool(BaseTool):
                 cmd,
                 capture_output=True,
                 text=True,
-                env={**os.environ},
+                env=_sanitized_env(),
                 timeout=_KEEPER_MANIFEST_SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )

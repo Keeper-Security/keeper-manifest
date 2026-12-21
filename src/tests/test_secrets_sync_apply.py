@@ -142,6 +142,9 @@ def test_mock_discover_returns_empty() -> None:
 # ── commander provider ────────────────────────────────────────────────────────
 def test_commander_apply_add_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, params = _provider(monkeypatch)
+    net_uid = "PAM_AWS_PROD_AAAAAAAAA"
+    params.record_cache = {net_uid: {"record_uid": net_uid}}  # type: ignore[attr-defined]
+    params.record_owner_cache = {net_uid: types.SimpleNamespace(owner=True)}  # type: ignore[attr-defined]
     calls: list[tuple[object, dict[str, Any]]] = []
 
     class FakeAdd:
@@ -155,7 +158,7 @@ def test_commander_apply_add_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
         resource_type="secrets_sync_config",
         title="pam.aws.prod",
         after={
-            "network_uid_ref": "pam.aws.prod",
+            "network_uid_ref": net_uid,
             "enabled": True,
             "dry_run": False,
             "folders": ["F1", "F2"],
@@ -170,7 +173,7 @@ def test_commander_apply_add_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
         (
             params,
             {
-                "network": "pam.aws.prod",
+                "network": net_uid,
                 "enabled": "true",
                 "dry_run": "false",
                 "folder": ["F1", "F2"],

@@ -23,6 +23,8 @@ eso_stores:
   - name: keeper-prod
     ks_uid: keeper-ksm-cluster-secret
     namespace: external-secrets
+    allowed_namespaces:
+      - external-secrets
 
 external_secrets:
   - name: payments-api-database

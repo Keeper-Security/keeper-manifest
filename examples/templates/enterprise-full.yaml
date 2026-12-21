@@ -103,7 +103,7 @@ resources:
     shared_folder: resources
     host: 10.70.10.21
     port: "3389"
-    ssl_verification: false
+    ssl_verification: true
     operating_system: Windows
     pam_settings:
       options:

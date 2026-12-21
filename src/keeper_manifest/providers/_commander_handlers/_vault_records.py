@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
 import os
+import re
+import stat
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -82,6 +85,38 @@ def _strip_field_generate(fields: list[Any]) -> list[Any]:
 _INSTALL_COMMANDER_NEXT_ACTION = (
     "install Commander Python package in the same interpreter as the SDK"
 )
+_CANONICAL_KEEPER_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+
+
+def _is_canonical_keeper_uid(value: Any) -> bool:
+    if not isinstance(value, str) or not _CANONICAL_KEEPER_UID_RE.fullmatch(value):
+        return False
+    try:
+        raw = base64.urlsafe_b64decode((value + "==").encode("ascii"))
+    except Exception:  # noqa: BLE001
+        return False
+    return len(raw) == 16
+
+
+def _require_canonical_vault_uid(
+    uid: Any,
+    *,
+    label: str,
+    uid_ref: str = "",
+    resource_type: str | None = None,
+) -> str:
+    if not _is_canonical_keeper_uid(uid):
+        raise CapabilityError.from_command(
+            family="keeper-vault.v1",
+            reason=(
+                f"{label} must be a canonical 22-character Keeper UID; "
+                "names, paths, and non-canonical identifiers are refused"
+            ),
+            uid_ref=uid_ref,
+            resource_type=resource_type or "",
+            next_action="pin an exact 22-character Keeper UID owned by the signed-in account",
+        )
+    return str(uid)
 
 
 class _VaultRecordsMixin:
@@ -430,14 +465,57 @@ class _VaultRecordsMixin:
             record_data["notes"] = notes
         known_secrets = extract_structured_secrets(after) | extract_structured_secrets(record_data)
 
-        def _run_add() -> Any:
+        folder_uid = _require_canonical_vault_uid(
+            self._get_folder_uid(),
+            label="vault_add_login_record folder_uid",
+            resource_type=str(after.get("type") or "login"),
+        )
+
+        def _preflight_folder() -> Any:
+            from keeper_manifest.providers._commander_cli_helpers import (  # noqa: PLC0415
+                _pam_shared_folder_owner_uids,
+            )
+            from keeper_manifest.providers._commander_handlers._sharing_discover import (  # noqa: PLC0415
+                _SharingDiscoverMixin,
+            )
+
             params = self._get_keeper_params()
+            api = keeper_api_module()
+            api.sync_down(params)
+            folders = getattr(params, "folder_cache", None)
+            node = folders.get(folder_uid) if isinstance(folders, Mapping) else None
+            node_type = getattr(node, "type", None)
+            if node_type == "user_folder":
+                owned = _SharingDiscoverMixin._sharing_native_folder_owned(
+                    params, folder_uid, "sharing_folder", {}
+                )
+            elif node_type == "shared_folder":
+                owner_uids = _pam_shared_folder_owner_uids(params)
+                owned = _SharingDiscoverMixin._sharing_native_folder_owned(
+                    params, folder_uid, "sharing_shared_folder", owner_uids
+                )
+            else:
+                owned = False
+            if not owned:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="record-add",
+                    reason=(
+                        f"vault_add_login_record target folder {folder_uid!r} is missing from "
+                        "folder_cache or native ownership is unverified"
+                    ),
+                    next_action="pin an owned 22-character user_folder or shared_folder UID",
+                )
+            return params
+
+        try:
+            verified_params = self._with_keeper_session_refresh(_preflight_folder)
             buf_out = io.StringIO()
             buf_err = io.StringIO()
             execute_kwargs: dict[str, Any] = {
                 "data": json.dumps(record_data),
                 "force": False,
-                "folder": self._get_folder_uid(),
+                "folder": folder_uid,
                 "attach": [],
                 "labels": after.get("labels"),
             }
@@ -446,10 +524,7 @@ class _VaultRecordsMixin:
                 # a password from the ``generate`` kwarg (it does not expand "$GEN").
                 execute_kwargs["generate"] = True
             with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
-                return record_add_command_cls().execute(params, **execute_kwargs)
-
-        try:
-            uid = self._with_keeper_session_refresh(_run_add)
+                uid = record_add_command_cls().execute(verified_params, **execute_kwargs)
         except CapabilityError:
             raise
         except Exception as exc:
@@ -519,6 +594,100 @@ class _VaultRecordsMixin:
             )
         return outcomes
 
+    def _resolve_manifest_base_dir(self) -> Path:
+        candidates: list[Any] = [
+            getattr(self, "_apply_manifest_path", None),
+            getattr(getattr(self, "_state_owner", None), "_apply_manifest_path", None),
+        ]
+        closure = getattr(self._get_manifest_source, "__closure__", None) or ()
+        for cell in closure:
+            try:
+                contents = cell.cell_contents
+            except ValueError:
+                continue
+            cand = getattr(contents, "_apply_manifest_path", None)
+            if cand:
+                candidates.append(cand)
+        try:
+            source = self._get_manifest_source()
+        except Exception:  # noqa: BLE001
+            source = None
+        if isinstance(source, Mapping):
+            for key in ("_manifest_path", "__manifest_path__"):
+                if source.get(key):
+                    candidates.append(source.get(key))
+        try:
+            import click  # noqa: PLC0415
+
+            ctx = click.get_current_context(silent=True)
+        except Exception:  # noqa: BLE001
+            ctx = None
+        if ctx is not None:
+            obj = getattr(ctx, "obj", None)
+            if isinstance(obj, Mapping):
+                for key in ("_merged_manifest_base_path", "_prebuilt_manifest_path"):
+                    if obj.get(key):
+                        candidates.append(obj.get(key))
+            params = getattr(ctx, "params", None)
+            if isinstance(params, Mapping):
+                for key in ("manifest_path", "manifest"):
+                    if params.get(key):
+                        candidates.append(params.get(key))
+        for raw in candidates:
+            if isinstance(raw, (str, os.PathLike)) and str(raw).strip():
+                return Path(raw).expanduser().resolve(strict=False).parent
+        return Path.cwd()
+
+    def _confined_symlink_free_attachment_path(
+        self,
+        raw_path: str,
+        *,
+        uid_ref: str,
+        resource_type: str,
+    ) -> str:
+        raw_clean = raw_path.strip()
+        base_dir = self._resolve_manifest_base_dir().expanduser().resolve()
+        try:
+            resolved = confined_path(raw_clean, base_dir, label="attachment path")
+            cur = base_dir
+            for part in Path(raw_clean).parts:
+                if part in ("", "."):
+                    continue
+                if part == "..":
+                    raise ValueError("attachment path escapes the manifest directory")
+                cur = cur / part
+                if cur.is_symlink():
+                    raise ValueError("attachment path must not be or traverse a symlink")
+        except ValueError as exc:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                reason=str(exc),
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="use a symlink-free relative attachment path inside the manifest directory",
+            ) from exc
+
+        file_path = str(resolved)
+        try:
+            st = os.lstat(file_path)
+        except OSError as exc:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                reason=f"attachments: file missing on disk: {file_path!r}",
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="ensure attachment paths exist before apply",
+            ) from exc
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                reason=f"attachments: path must be a regular non-symlink file: {file_path!r}",
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+                next_action="use a regular file inside the manifest directory",
+            )
+        return file_path
+
     def apply_rotation_scripts(
         self,
         live_records: list[LiveRecord],
@@ -526,13 +695,10 @@ class _VaultRecordsMixin:
         """Apply ``rotation_scripts`` attachments for nested pamUser records.
 
         Calls ``pam rotation script add <user-uid> --script-uid <script_uid>``
-        for every entry.  Readback is unavailable in Commander 17.x so the
-        attachment is unconditional (idempotent on the Commander side).
+        for every entry after verifying canonical 22-char UIDs and native
+        record ownership.
         """
         source = self._get_manifest_source()
-        live_by_title: dict[tuple[str, str], LiveRecord] = {
-            (r.resource_type, str((r.marker or {}).get("title") or "")): r for r in live_records
-        }
         outcomes: list[ApplyOutcome] = []
         for resource in source.get("resources") or []:
             if not isinstance(resource, dict):
@@ -545,21 +711,31 @@ class _VaultRecordsMixin:
                 scripts = user.get("rotation_scripts") or []
                 if not scripts:
                     continue
-                # Resolve user UID from live records
                 user_uid_ref = _non_empty_str(user.get("uid_ref"))
                 user_title = _non_empty_str(user.get("title")) or ""
-                live = None
                 if user_uid_ref:
-                    live = next(
-                        (
-                            r
-                            for r in live_records
-                            if (r.marker or {}).get("uid_ref") == user_uid_ref
+                    matches = [
+                        r for r in live_records if (r.marker or {}).get("uid_ref") == user_uid_ref
+                    ]
+                else:
+                    matches = [
+                        r
+                        for r in live_records
+                        if r.resource_type == "pamUser"
+                        and str((r.marker or {}).get("title") or r.title or "") == user_title
+                    ]
+                if len(matches) > 1:
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        reason=(
+                            f"rotation_scripts: ambiguous live pamUser matches for "
+                            f"uid_ref={user_uid_ref!r} title={user_title!r}"
                         ),
-                        None,
+                        uid_ref=user_uid_ref or "",
+                        resource_type="pamUser",
+                        next_action="deduplicate conflicting pamUser records and pin uid_ref",
                     )
-                if live is None:
-                    live = live_by_title.get(("pamUser", user_title))
+                live = matches[0] if len(matches) == 1 else None
                 if live is None or not live.keeper_uid:
                     raise CapabilityError.from_command(
                         family="keeper-vault.v1",
@@ -574,15 +750,39 @@ class _VaultRecordsMixin:
                             "rotation_scripts"
                         ),
                     )
-                user_uid = live.keeper_uid
+                if live.owned is not True:
+                    raise CapabilityError.from_command(
+                        family="keeper-vault.v1",
+                        reason=(
+                            f"rotation_scripts: pamUser {live.keeper_uid!r} native ownership "
+                            "is unverified; marker/title is not proof"
+                        ),
+                        uid_ref=user_uid_ref or "",
+                        resource_type="pamUser",
+                        next_action="use a pamUser record owned by the signed-in Keeper account",
+                    )
+                user_uid = _require_canonical_vault_uid(
+                    live.keeper_uid,
+                    label="rotation_scripts user_uid",
+                    uid_ref=user_uid_ref or "",
+                    resource_type="pamUser",
+                )
+                self._require_vault_record_owner(user_uid, resource_type="pamUser")
                 for script_entry in scripts:
-                    script_uid = (
+                    raw_script_uid = (
                         script_entry.get("script_uid")
                         if isinstance(script_entry, dict)
                         else getattr(script_entry, "script_uid", None)
                     )
-                    if not script_uid:
+                    if not raw_script_uid:
                         continue
+                    script_uid = _require_canonical_vault_uid(
+                        raw_script_uid,
+                        label="rotation_scripts script_uid",
+                        uid_ref=user_uid_ref or "",
+                        resource_type="pamUser",
+                    )
+                    self._require_vault_record_owner(script_uid, resource_type="pamScript")
                     argv = [
                         "pam",
                         "rotation",
@@ -630,17 +830,6 @@ class _VaultRecordsMixin:
             ) from exc
 
         outcomes: list[ApplyOutcome] = []
-        live_by_uid_ref: dict[str, LiveRecord] = {}
-        live_by_title: dict[tuple[str, str], LiveRecord] = {}
-        for record in live_records:
-            ref = _non_empty_str((record.marker or {}).get("uid_ref"))
-            if ref:
-                live_by_uid_ref[ref] = record
-            rt = record.resource_type or ""
-            title = str(record.title or "").strip()
-            if rt and title:
-                live_by_title[(rt, title)] = record
-
         for resource in source.get("resources") or []:
             if not isinstance(resource, dict):
                 continue
@@ -652,11 +841,32 @@ class _VaultRecordsMixin:
                 continue
             uid_ref = _non_empty_str(resource.get("uid_ref")) or ""
             title_res = str(resource.get("title") or "").strip()
-            live: LiveRecord | None = None
             if uid_ref:
-                live = live_by_uid_ref.get(uid_ref)
-            if live is None and isinstance(rtype, str) and title_res:
-                live = live_by_title.get((rtype, title_res))
+                matches = [
+                    r
+                    for r in live_records
+                    if _non_empty_str((r.marker or {}).get("uid_ref")) == uid_ref
+                ]
+            elif isinstance(rtype, str) and title_res:
+                matches = [
+                    r
+                    for r in live_records
+                    if (r.resource_type or "") == rtype and str(r.title or "").strip() == title_res
+                ]
+            else:
+                matches = []
+            if len(matches) > 1:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    reason=(
+                        f"attachments: ambiguous live {rtype!r} matches for "
+                        f"uid_ref={uid_ref!r} title={title_res!r}"
+                    ),
+                    uid_ref=uid_ref,
+                    resource_type=str(rtype),
+                    next_action="deduplicate conflicting records and pin uid_ref",
+                )
+            live = matches[0] if len(matches) == 1 else None
             if live is None or not live.keeper_uid:
                 raise CapabilityError.from_command(
                     family="keeper-vault.v1",
@@ -670,30 +880,32 @@ class _VaultRecordsMixin:
                         "ensure the resource exists in the vault before uploading attachments"
                     ),
                 )
-            keeper_uid = live.keeper_uid
+            if live.owned is not True:
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    reason=(
+                        f"attachments: record {live.keeper_uid!r} native ownership is unverified; "
+                        "marker/title is not proof"
+                    ),
+                    uid_ref=uid_ref,
+                    resource_type=str(rtype),
+                    next_action="upload attachments only to records owned by the signed-in account",
+                )
+            keeper_uid = _require_canonical_vault_uid(
+                live.keeper_uid,
+                label="attachments keeper_uid",
+                uid_ref=uid_ref,
+                resource_type=str(rtype),
+            )
+            self._require_vault_record_owner(keeper_uid, resource_type=str(rtype))
             for raw_path in paths:
                 if not isinstance(raw_path, str) or not raw_path.strip():
                     continue
-                try:
-                    file_path = str(
-                        confined_path(raw_path.strip(), Path.cwd(), label="attachment path")
-                    )
-                except ValueError as exc:
-                    raise CapabilityError.from_command(
-                        family="keeper-vault.v1",
-                        reason=str(exc),
-                        uid_ref=uid_ref,
-                        resource_type=str(rtype),
-                        next_action="use a relative attachment path inside the manifest workspace",
-                    ) from exc
-                if not os.path.isfile(file_path):
-                    raise CapabilityError.from_command(
-                        family="keeper-vault.v1",
-                        reason=f"attachments: file missing on disk: {file_path!r}",
-                        uid_ref=uid_ref,
-                        resource_type=str(rtype),
-                        next_action="ensure attachment paths exist before apply",
-                    )
+                file_path = self._confined_symlink_free_attachment_path(
+                    raw_path,
+                    uid_ref=uid_ref,
+                    resource_type=str(rtype),
+                )
                 argv = ["upload-attachment", keeper_uid, "--file", file_path]
                 self._run_cmd(argv)
                 outcomes.append(
@@ -715,6 +927,10 @@ class _VaultRecordsMixin:
         live_records: list[LiveRecord],
     ) -> list[ApplyOutcome]:
         """Apply ``resources[].users[].saas_plugins`` via Commander ``pam action saas``."""
+        from keeper_manifest.providers._commander.saas import (  # noqa: PLC0415
+            _verify_saas_binding_postcondition,
+            _verify_saas_command_output,
+        )
 
         source = self._get_manifest_source()
         outcomes: list[ApplyOutcome] = []
@@ -723,10 +939,6 @@ class _VaultRecordsMixin:
             source, live_records
         ):
             if argv[:4] == ["pam", "action", "saas", "set"]:
-                kwargs = {
-                    "user_uid": argv[argv.index("--user-uid") + 1],
-                    "config_record_uid": argv[argv.index("--config-record-uid") + 1],
-                }
                 self._ensure_keepercommander_version_for_apply()
                 try:
                     saas_set_command_cls = pam_action_saas_set_command_class()
@@ -743,22 +955,62 @@ class _VaultRecordsMixin:
                             "keepercommander.commands.pam_saas.set.PAMActionSaasSetCommand"
                         ),
                     ) from exc
+                checked_user_uid = _require_canonical_vault_uid(
+                    argv[argv.index("--user-uid") + 1],
+                    label="saas_plugins user_uid",
+                    uid_ref=uid_ref_val,
+                    resource_type="pamUser",
+                )
+                checked_cfg_uid = _require_canonical_vault_uid(
+                    argv[argv.index("--config-record-uid") + 1],
+                    label="saas_plugins config_record_uid",
+                    uid_ref=uid_ref_val,
+                    resource_type="pamUser",
+                )
+                kwargs = {
+                    "user_uid": checked_user_uid,
+                    "config_record_uid": checked_cfg_uid,
+                }
 
-                def _run_set(
-                    kwargs: Any = kwargs, saas_set_command_cls: Any = saas_set_command_cls
+                def _preflight_set(
+                    u_uid: str = checked_user_uid, c_uid: str = checked_cfg_uid
                 ) -> Any:
-                    return saas_set_command_cls().execute(self._get_keeper_params(), **kwargs)
+                    params = self._get_keeper_params()
+                    keeper_api_module().sync_down(params)
+                    self._assert_vault_record_owner(params, u_uid)
+                    self._assert_vault_record_owner(params, c_uid)
+                    return params
 
                 try:
-                    self._with_keeper_session_refresh(_run_set)
+                    verified_params = self._with_keeper_session_refresh(_preflight_set)
+                    buf_out = io.StringIO()
+                    buf_err = io.StringIO()
+                    with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                        saas_set_command_cls().execute(verified_params, **kwargs)
+                    _verify_saas_command_output(
+                        action="set",
+                        stdout=buf_out.getvalue(),
+                        stderr=buf_err.getvalue(),
+                        command_cls=saas_set_command_cls,
+                        uid_ref=uid_ref_val,
+                        resource_type="pamUser",
+                    )
+                    _verify_saas_binding_postcondition(
+                        verified_params,
+                        user_uid=checked_user_uid,
+                        expected_config_uid=checked_cfg_uid,
+                        uid_ref=uid_ref_val,
+                        resource_type="pamUser",
+                    )
                 except CapabilityError:
                     raise
                 except Exception as exc:
+                    clean_msg = redact_command_output(None, str(exc))
                     raise CapabilityError.from_command(
                         family="pamUser",
                         command="pam action saas set",
                         exc=exc,
-                        reason=f"pamUser saas_plugins set failed: {type(exc).__name__}: {exc}",
+                        reason=f"pamUser saas_plugins set failed: {type(exc).__name__}: {clean_msg}",
                         uid_ref=uid_ref_val,
                         next_action=(
                             "verify pamUser + SaaS config record UIDs and Commander session permissions"
@@ -767,7 +1019,7 @@ class _VaultRecordsMixin:
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=uid_ref_val,
-                        keeper_uid=user_uid,
+                        keeper_uid=checked_user_uid,
                         action="saas_plugin_set",
                         details={"command": argv, "kwargs": kwargs},
                     )
@@ -791,10 +1043,6 @@ class _VaultRecordsMixin:
         for uid_ref_val, argv in build_pam_user_saas_plugin_remove_argvs(
             plan, source, live_records
         ):
-            kwargs = {
-                "user_uid": argv[argv.index("--user-uid") + 1],
-                "resource_uid": argv[argv.index("--resource-uid") + 1],
-            }
             self._ensure_keepercommander_version_for_apply()
             try:
                 saas_remove_command_cls = pam_action_saas_remove_command_class()
@@ -811,22 +1059,63 @@ class _VaultRecordsMixin:
                         "keepercommander.commands.pam_saas.remove.PAMActionSaasRemoveCommand"
                     ),
                 ) from exc
+            checked_user_uid = _require_canonical_vault_uid(
+                argv[argv.index("--user-uid") + 1],
+                label="saas_plugins user_uid",
+                uid_ref=uid_ref_val,
+                resource_type="pamUser",
+            )
+            checked_res_uid = _require_canonical_vault_uid(
+                argv[argv.index("--resource-uid") + 1],
+                label="saas_plugins resource_uid",
+                uid_ref=uid_ref_val,
+                resource_type="pamUser",
+            )
+            kwargs = {
+                "user_uid": checked_user_uid,
+                "resource_uid": checked_res_uid,
+            }
 
-            def _run_remove(
-                kwargs: Any = kwargs, saas_remove_command_cls: Any = saas_remove_command_cls
+            def _preflight_remove(
+                u_uid: str = checked_user_uid, r_uid: str = checked_res_uid
             ) -> Any:
-                return saas_remove_command_cls().execute(self._get_keeper_params(), **kwargs)
+                params = self._get_keeper_params()
+                keeper_api_module().sync_down(params)
+                self._assert_vault_record_owner(params, u_uid)
+                self._assert_vault_record_owner(params, r_uid)
+                return params
 
             try:
-                self._with_keeper_session_refresh(_run_remove)
+                verified_params = self._with_keeper_session_refresh(_preflight_remove)
+                buf_out = io.StringIO()
+                buf_err = io.StringIO()
+                with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                    saas_remove_command_cls().execute(verified_params, **kwargs)
+                _verify_saas_command_output(
+                    action="remove",
+                    stdout=buf_out.getvalue(),
+                    stderr=buf_err.getvalue(),
+                    command_cls=saas_remove_command_cls,
+                    uid_ref=uid_ref_val,
+                    resource_type="pamUser",
+                )
+                _verify_saas_binding_postcondition(
+                    verified_params,
+                    user_uid=checked_user_uid,
+                    expected_config_uid=None,
+                    resource_uid=checked_res_uid,
+                    uid_ref=uid_ref_val,
+                    resource_type="pamUser",
+                )
             except CapabilityError:
                 raise
             except Exception as exc:
+                clean_msg = redact_command_output(None, str(exc))
                 raise CapabilityError.from_command(
                     family="pamUser",
                     command="pam action saas remove",
                     exc=exc,
-                    reason=f"pamUser saas_plugins remove failed: {type(exc).__name__}: {exc}",
+                    reason=f"pamUser saas_plugins remove failed: {type(exc).__name__}: {clean_msg}",
                     uid_ref=uid_ref_val,
                     next_action=(
                         "verify pamUser, parent resource UIDs, and Commander session permissions"
@@ -835,7 +1124,7 @@ class _VaultRecordsMixin:
             outcomes.append(
                 ApplyOutcome(
                     uid_ref=uid_ref_val,
-                    keeper_uid=kwargs["user_uid"],
+                    keeper_uid=checked_user_uid,
                     action="saas_plugin_remove",
                     details={"command": argv, "kwargs": kwargs},
                 )

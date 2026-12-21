@@ -12,6 +12,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.errors import CapabilityError
@@ -1077,10 +1078,41 @@ class _TransportMixin(_ServiceModeTransportMixin):
         helper_path = os.environ.get("KEEPER_MANIFEST_LOGIN_HELPER")
         helper: LoginHelper
 
-        # Temporarily override KEEPER_CONFIG if the provider is initialized with self._config
+        # Reject conflicting explicit env credentials when a login helper is selected
+        # so an ambient helper or env var cannot silently switch execution identity.
+        if helper_path:
+            conflicting_env_creds = [
+                var
+                for var in ("KEEPER_EMAIL", "KEEPER_PASSWORD", "KEEPER_TOTP_SECRET")
+                if os.environ.get(var, "").strip()
+            ]
+            if conflicting_env_creds:
+                raise CapabilityError(
+                    reason=(
+                        f"KEEPER_MANIFEST_LOGIN_HELPER={helper_path!r} conflicts with explicit "
+                        f"environment credential(s): {', '.join(conflicting_env_creds)}"
+                    ),
+                    next_action=(
+                        "unset KEEPER_MANIFEST_LOGIN_HELPER to use KEEPER_EMAIL/KEEPER_PASSWORD/"
+                        "KEEPER_TOTP_SECRET, or unset those env vars when using the login helper"
+                    ),
+                )
+
+        # Temporarily override KEEPER_CONFIG if the provider is initialized with self._config,
+        # and fail closed if ambient KEEPER_COMMANDER_CONFIG points at a different file.
         old_keeper_config = os.environ.get("KEEPER_CONFIG")
+        old_commander_config = os.environ.get("KEEPER_COMMANDER_CONFIG")
         if self._config:
+            if old_commander_config and (
+                Path(old_commander_config).expanduser().resolve()
+                != Path(self._config).expanduser().resolve()
+            ):
+                raise CapabilityError(
+                    reason="explicit provider config conflicts with ambient KEEPER_COMMANDER_CONFIG",
+                    next_action="unset KEEPER_COMMANDER_CONFIG or align it with the provider config",
+                )
             os.environ["KEEPER_CONFIG"] = self._config
+            os.environ.pop("KEEPER_COMMANDER_CONFIG", None)
 
         try:
             if helper_path == "ksm":
@@ -1115,6 +1147,10 @@ class _TransportMixin(_ServiceModeTransportMixin):
                     os.environ.pop("KEEPER_CONFIG", None)
                 else:
                     os.environ["KEEPER_CONFIG"] = old_keeper_config
+                if old_commander_config is None:
+                    os.environ.pop("KEEPER_COMMANDER_CONFIG", None)
+                else:
+                    os.environ["KEEPER_COMMANDER_CONFIG"] = old_commander_config
 
         # BUG-37 guard: verify the authenticated identity matches the requested
         # credentials.  Commander device tokens are bound to a specific user; if

@@ -196,7 +196,10 @@ def test_bootstrap_idempotent_returns_existing_app_uid(
 ) -> None:
     params = _params_with_admin()
     params.add_app(uid="APPEXISTING1", title="keeper-manifest-service-admin")
-    params.record_owner_cache = {"APPEXISTING1": SimpleNamespace(owner=True)}
+    params.record_owner_cache = {
+        ADMIN_UID: SimpleNamespace(owner=True),
+        "APPEXISTING1": SimpleNamespace(owner=True),
+    }
     _install_admin_ksm(monkeypatch)
 
     with caplog.at_level(logging.INFO, logger="keeper_manifest.secrets.bootstrap"):
@@ -218,7 +221,10 @@ def test_bootstrap_refuses_foreign_name_matched_app_before_sharing(
 ) -> None:
     params = _params_with_admin()
     params.add_app(uid="FOREIGNAPP", title="keeper-manifest-service-admin")
-    params.record_owner_cache = {"FOREIGNAPP": SimpleNamespace(owner=False)}
+    params.record_owner_cache = {
+        ADMIN_UID: SimpleNamespace(owner=True),
+        "FOREIGNAPP": SimpleNamespace(owner=False),
+    }
     with pytest.raises(CapabilityError, match="owned"):
         bootstrap_ksm_application(
             params=params,
@@ -237,6 +243,7 @@ def test_bootstrap_refuses_duplicate_name_matched_apps_before_sharing(
     params.add_app(uid="FIRSTAPP", title="keeper-manifest-service-admin")
     params.add_app(uid="SECONDAPP", title="keeper-manifest-service-admin")
     params.record_owner_cache = {
+        ADMIN_UID: SimpleNamespace(owner=True),
         "FIRSTAPP": SimpleNamespace(owner=True),
         "SECONDAPP": SimpleNamespace(owner=False),
     }
@@ -255,7 +262,10 @@ def test_bootstrap_refuses_foreign_bus_directory_before_editable_share(
 ) -> None:
     params = _params_with_admin()
     params.add_record(uid="FOREIGNBUS", title="keeper-manifest-agent-bus-directory")
-    params.record_owner_cache = {"FOREIGNBUS": SimpleNamespace(owner=False)}
+    params.record_owner_cache = {
+        ADMIN_UID: SimpleNamespace(owner=True),
+        "FOREIGNBUS": SimpleNamespace(owner=False),
+    }
     with pytest.raises(CapabilityError, match="owned"):
         bootstrap_ksm_application(
             params=params,
@@ -274,6 +284,7 @@ def test_bootstrap_refuses_duplicate_bus_directory_titles_before_editable_share(
     params.add_record(uid="BUS1", title="keeper-manifest-agent-bus-directory")
     params.add_record(uid="BUS2", title="keeper-manifest-agent-bus-directory")
     params.record_owner_cache = {
+        ADMIN_UID: SimpleNamespace(owner=True),
         "BUS1": SimpleNamespace(owner=True),
         "BUS2": SimpleNamespace(owner=False),
     }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -232,12 +233,12 @@ def test_create_and_push_branch_nonzero_exit_returns_false() -> None:
 
 
 def test_create_and_push_branch_all_git_steps_succeed() -> None:
-    """All three git commands succeeding must return True."""
+    """All git validation + branch/commit/push/restore commands succeeding must return True."""
     ok_result = MagicMock(returncode=0, stderr="", stdout="")
     with patch("subprocess.run", return_value=ok_result) as mock_run:
         ok = _create_and_push_branch("feature/x", "dir/manifest.yaml", {"GIT": "1"}, "main")
     assert ok is True
-    assert mock_run.call_count == 4
+    assert mock_run.call_count == 6
 
 
 def test_open_github_pr_warns_and_skips_without_credentials() -> None:
@@ -289,7 +290,7 @@ def test_open_github_pr_returns_none_when_gh_fails() -> None:
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, git_ok, gh_fail],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
     ):
         assert _open_github_pr(drift, cfg, "br") is None
 
@@ -314,7 +315,7 @@ def test_open_github_pr_returns_url_when_gh_succeeds() -> None:
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, git_ok, gh_ok],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_ok],
     ):
         url = _open_github_pr(drift, cfg, "br")
     assert url == "https://github.com/o/r/pull/99"
@@ -492,7 +493,7 @@ def test_b2_10_drift_watch_redacts_secrets_allows_localhost_slack_and_sanitizes_
     )
     with patch(
         "keeper_manifest_drift_watch.drift_watch.subprocess.run",
-        side_effect=[git_ok, git_ok, git_ok, git_ok, gh_fail],
+        side_effect=[git_ok, git_ok, git_ok, git_ok, git_ok, git_ok, gh_fail],
     ):
         assert _open_github_pr(DriftResult("m.yaml", True, {"create": 1}), cfg_pr, "br") is None
     assert canary_gh not in caplog.text
@@ -552,3 +553,80 @@ def test_b2_10_drift_watch_redacts_secrets_allows_localhost_slack_and_sanitizes_
     assert ".." not in branch_arg
     assert "~" not in branch_arg
     assert ":" not in branch_arg
+
+
+def test_drift_watch_security_sweep_regressions(
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    """#3 High & #5 Medium: scrubbed exceptions, leading-dash guards, shlex PR body, ServiceNow host."""
+    import logging
+
+    from keeper_manifest_drift_watch.drift_watch import (
+        _format_pr_body,
+        _notify_servicenow,
+        _run_keeper_manifest_plan,
+        _validate_git_branch_name,
+    )
+
+    caplog.set_level(logging.ERROR, logger="keeper_manifest_drift_watch.drift_watch")
+
+    # 1. #3 High: watch_loop logs scrubbed error, not raw exception traceback containing secrets.
+    canary = "DriftLoopTracebackSecret999"  # pragma: allowlist secret
+    cfg = WatchConfig(
+        manifest_paths=["a.yaml"],
+        poll_interval_seconds=1,
+        github_token=canary,
+        slack_webhook_url=f"https://hooks.slack.com/services/T0/B0/{canary}",
+        state_file=str(tmp_path / "loop-state.json"),
+    )
+    caplog.clear()
+    with (
+        patch(
+            "keeper_manifest_drift_watch.drift_watch._run_keeper_manifest_plan",
+            side_effect=RuntimeError(f"boom {canary}"),
+        ),
+        patch(
+            "keeper_manifest_drift_watch.drift_watch.time.sleep",
+            side_effect=KeyboardInterrupt,
+        ),
+    ):
+        with pytest.raises(KeyboardInterrupt):
+            watch_loop(cfg)
+    assert canary not in caplog.text
+    assert "Unexpected error watching a.yaml" in caplog.text
+    assert "Traceback" not in caplog.text
+
+    # 2. #5 Medium: leading '-' manifest_path rejected before subprocess.
+    with patch("subprocess.run") as mock_plan_run:
+        res = _run_keeper_manifest_plan("--evil.yaml")
+    mock_plan_run.assert_not_called()
+    assert res.error is not None and "must not start with '-'" in res.error
+
+    # 3. #5 Medium: invalid/flag-like git branch names rejected before checkout.
+    with patch("subprocess.run") as mock_git_run:
+        assert _validate_git_branch_name("-b") is False
+        assert _validate_git_branch_name("--orphan") is False
+    mock_git_run.assert_not_called()
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_git_run:
+        assert _create_and_push_branch("valid-branch", "m.yaml", {}, "--orphan") is False
+    assert all("checkout" not in c.args[0] for c in mock_git_run.call_args_list)
+
+    # 4. #5 Medium: _format_pr_body quotes manifest_path for shell safety.
+    body = _format_pr_body(
+        DriftResult(manifest_path="dir/foo$(id).yaml", has_drift=True, plan_summary={"create": 1})
+    )
+    assert "keeper-manifest apply 'dir/foo$(id).yaml' --auto-approve" in body
+
+    # 5. #5 Medium: _notify_servicenow rejects userinfo URLs and scrubs warning log.
+    sn_secret = "SnowPassLeak123"  # pragma: allowlist secret
+    sn_cfg = WatchConfig(
+        manifest_paths=["m.yaml"],
+        servicenow_instance=f"https://admin:{sn_secret}@dev.service-now.com",
+        servicenow_api_key="k",
+    )
+    caplog.clear()
+    with patch("keeper_manifest.core.url_guard.safe_urlopen") as mock_sn:
+        assert _notify_servicenow(DriftResult("m.yaml", True, {"create": 1}), sn_cfg) is None
+    mock_sn.assert_not_called()
+    assert sn_secret not in caplog.text

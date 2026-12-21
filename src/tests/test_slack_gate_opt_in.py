@@ -92,13 +92,20 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
         enterprise_queries.append(params)
         params.enterprise = {"nodes": [{"node_id": 1, "data": {}}]}
 
+    rec_uid = "REC_UID_1_AAAAAAAAAAAA"
     monkeypatch.setattr("keepercommander.api.query_enterprise", fake_query_enterprise)
-    monkeypatch.setattr(
-        "keepercommander.api.sync_down",
-        lambda p: p.record_cache.setdefault("REC_UID_1", {"record_uid": "REC_UID_1"}),
-    )
+
+    def _sync_cold(p: Any) -> None:
+        p.record_cache.setdefault(rec_uid, {"record_uid": rec_uid})
+        owners = getattr(p, "record_owner_cache", None)
+        if not isinstance(owners, dict):
+            p.record_owner_cache = {}
+        p.record_owner_cache[rec_uid] = types.SimpleNamespace(owner=True)
+
+    monkeypatch.setattr("keepercommander.api.sync_down", _sync_cold)
 
     alert_calls: list[tuple[str, dict[str, Any]]] = []
+    live_alerts: list[dict[str, Any]] = []
 
     class FakeWorkflowCmd:
         def execute(self, params: Any, **kwargs: Any) -> None:
@@ -111,6 +118,14 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
                 f"unsupported AuditAlertAdd kwargs: {set(kwargs) - add_dests}"
             )
             alert_calls.append(("AuditAlertAdd", dict(kwargs)))
+            live_alerts.append(
+                {
+                    "id": 1,
+                    "name": str(kwargs.get("name") or ""),
+                    "filter": {},
+                    "recipients": [],
+                }
+            )
 
     class CheckingAuditAlertEdit:
         def execute(self, params: Any, **kwargs: Any) -> None:
@@ -127,6 +142,14 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
                 f"unsupported AuditAlertRecipients kwargs: {set(kwargs) - recip_dests}"
             )
             alert_calls.append(("AuditAlertRecipients", dict(kwargs)))
+            if live_alerts and kwargs.get("action") == "add" and kwargs.get("webhook"):
+                live_alerts[0]["recipients"] = [
+                    {
+                        "id": 1,
+                        "name": str(kwargs.get("name") or "prod-gate-webhook"),
+                        "webhook": {"url": str(kwargs["webhook"])},
+                    }
+                ]
 
     fake_wf = types.ModuleType("keepercommander.commands.workflow.config_commands")
     fake_wf.WorkflowCreateCommand = FakeWorkflowCmd  # type: ignore[attr-defined]
@@ -139,20 +162,19 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
             return None
 
         @staticmethod
+        def load_settings(params: Any, reload: bool = False) -> dict[str, Any]:
+            _ = reload
+            assert params.enterprise is not None
+            return {"AuditAlertFilter": [dict(row) for row in live_alerts]}
+
+        @staticmethod
         def get_alert_configuration(params: Any, target: str) -> dict[str, Any]:
             assert params.enterprise is not None
-            return {
-                "id": 1,
-                "name": str(target),
-                "filter": {},
-                "recipients": [
-                    {
-                        "id": 1,
-                        "name": f"{target}-webhook",
-                        "webhook": {"url": "https://hooks.slack.example/old"},
-                    }
-                ],
-            }
+            return (
+                dict(live_alerts[0])
+                if live_alerts
+                else {"id": 1, "name": str(target), "recipients": []}
+            )
 
     fake_alerts = types.ModuleType("keepercommander.commands.audit_alerts")
     fake_alerts.AuditSettingMixin = FakeAuditSettingMixin  # type: ignore[attr-defined]
@@ -176,7 +198,7 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
                 title="Prod Gate",
                 after={
                     "name": "prod-gate",
-                    "record_uid": "REC_UID_1",
+                    "record_uid": rec_uid,
                     "webhook_url": webhook_url,
                 },
             )
@@ -189,10 +211,17 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
     assert ("AuditAlertAdd", {"name": "prod-gate"}) in alert_calls
     recip_create = [kw for name, kw in alert_calls if name == "AuditAlertRecipients"]
     assert len(recip_create) == 1
-    assert recip_create[0]["target"] == "prod-gate"
+    assert recip_create[0]["target"] == "1"
     assert recip_create[0]["action"] == "add"
     assert recip_create[0]["webhook"] == webhook_url
 
+    live_alerts[0]["recipients"] = [
+        {
+            "id": 1,
+            "name": "prod-gate-webhook",
+            "webhook": {"url": "https://hooks.slack.example/old"},
+        }
+    ]
     alert_calls.clear()
     update_plan = build_plan(
         "slack-gates",
@@ -202,11 +231,11 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
                 uid_ref="gate.prod",
                 resource_type="slack_gate",
                 title="Prod Gate",
-                keeper_uid="REC_UID_1",
+                keeper_uid=rec_uid,
                 before={"name": "prod-gate", "webhook_url": "https://hooks.slack.example/old"},
                 after={
                     "name": "prod-gate",
-                    "record_uid": "REC_UID_1",
+                    "record_uid": rec_uid,
                     "webhook_url": webhook_url,
                 },
             )
@@ -217,7 +246,7 @@ def test_a2_01_slack_gate_apply_uses_audit_alert_recipients_and_hydrates_enterpr
     assert upd_outcomes[0].action == "update"
     recip_update = [kw for name, kw in alert_calls if name == "AuditAlertRecipients"]
     assert len(recip_update) == 1
-    assert recip_update[0]["target"] == "prod-gate"
+    assert recip_update[0]["target"] == "1"
     assert recip_update[0]["webhook"] == webhook_url
 
 
@@ -271,7 +300,11 @@ def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pin
     fake_wf.WorkflowUpdateCommand = RecordingWorkflowUpdate  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander.commands.workflow.config_commands", fake_wf)
 
-    def _communicate(_params: Any, rq: dict[str, Any]) -> dict[str, str]:
+    def _communicate(_params: Any, rq: dict[str, Any]) -> Any:
+        if rq.get("command") == "get_audit_event_dimensions":
+            return {"dimensions": {"audit_event_type": []}}
+        if rq.get("command") == "get_enterprise_setting":
+            return {"AuditAlertFilter": [copy.deepcopy(state)]}
         if rq.get("command") == "put_enterprise_setting" and rq.get("type") == "AuditAlertFilter":
             put_settings_calls.append(copy.deepcopy(rq["settings"]))
             state.clear()
@@ -285,6 +318,11 @@ def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pin
 
     monkeypatch.setattr(
         audit_alerts.AuditSettingMixin,
+        "load_settings",
+        staticmethod(lambda _params, reload=False: {"AuditAlertFilter": [copy.deepcopy(state)]}),
+    )
+    monkeypatch.setattr(
+        audit_alerts.AuditSettingMixin,
         "get_alert_configuration",
         staticmethod(_get_alert_cfg),
     )
@@ -295,11 +333,14 @@ def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pin
     )
     monkeypatch.setattr(audit_alerts.AuditAlertView, "execute", lambda *_a, **_k: None)
     monkeypatch.setattr(audit_alerts.api, "communicate", _communicate)
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
 
+    rec_uid = "REC_UID_1_AAAAAAAAAAAA"
     params = KeeperParams()
     params.session_token = "slack-c1b04-session"  # pragma: allowlist secret
     params.enterprise = {"nodes": [{"node_id": 1, "data": {}}]}
-    params.record_cache = {"REC_UID_1": {"record_uid": "REC_UID_1"}}
+    params.record_cache = {rec_uid: {"record_uid": rec_uid}}
+    params.record_owner_cache = {rec_uid: types.SimpleNamespace(owner=True)}
 
     provider = types.SimpleNamespace(
         _with_keeper_session_refresh=lambda fn: fn(),
@@ -316,9 +357,9 @@ def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pin
                     uid_ref="gate.prod",
                     resource_type="slack_gate",
                     title=gate_name,
-                    keeper_uid="REC_UID_1",
-                    before={"name": gate_name, "record_uid": "REC_UID_1", "webhook_url": prev_url},
-                    after={"name": gate_name, "record_uid": "REC_UID_1", "webhook_url": target_url},
+                    keeper_uid=rec_uid,
+                    before={"name": gate_name, "record_uid": rec_uid, "webhook_url": prev_url},
+                    after={"name": gate_name, "record_uid": rec_uid, "webhook_url": target_url},
                 )
             ],
             ["gate.prod"],
@@ -345,9 +386,9 @@ def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pin
                 uid_ref="gate.prod",
                 resource_type="slack_gate",
                 title=renamed_gate,
-                keeper_uid="REC_UID_1",
-                before={"name": gate_name, "record_uid": "REC_UID_1", "webhook_url": new_url_2},
-                after={"name": renamed_gate, "record_uid": "REC_UID_1", "webhook_url": renamed_url},
+                keeper_uid=rec_uid,
+                before={"name": gate_name, "record_uid": rec_uid, "webhook_url": new_url_2},
+                after={"name": renamed_gate, "record_uid": rec_uid, "webhook_url": renamed_url},
             )
         ],
         ["gate.prod"],
@@ -377,9 +418,9 @@ def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pin
                 uid_ref="gate.fresh",
                 resource_type="slack_gate",
                 title="fresh-gate",
-                keeper_uid="REC_UID_1",
-                before={"name": "fresh-gate", "record_uid": "REC_UID_1"},
-                after={"name": "fresh-gate", "record_uid": "REC_UID_1", "webhook_url": new_url_1},
+                keeper_uid=rec_uid,
+                before={"name": "fresh-gate", "record_uid": rec_uid},
+                after={"name": "fresh-gate", "record_uid": rec_uid, "webhook_url": new_url_1},
             )
         ],
         ["gate.fresh"],
@@ -413,9 +454,9 @@ def test_c1b_04_slack_gate_webhook_update_reconciles_owned_recipient_against_pin
                 uid_ref="gate.ambig",
                 resource_type="slack_gate",
                 title="ambig-gate",
-                keeper_uid="REC_UID_1",
-                before={"name": "ambig-gate", "record_uid": "REC_UID_1", "webhook_url": old_url},
-                after={"name": "ambig-gate", "record_uid": "REC_UID_1", "webhook_url": new_url_2},
+                keeper_uid=rec_uid,
+                before={"name": "ambig-gate", "record_uid": rec_uid, "webhook_url": old_url},
+                after={"name": "ambig-gate", "record_uid": rec_uid, "webhook_url": new_url_2},
             )
         ],
         ["gate.ambig"],
@@ -499,11 +540,14 @@ def test_c1b_04_r3_slack_gate_provider_route_fails_closed_before_workflow_or_ale
     monkeypatch.setattr(audit_alerts.api, "communicate", _communicate)
     monkeypatch.setattr(audit_alerts.AuditAlertView, "execute", lambda *_a, **_k: None)
 
+    rec_r3 = "REC_UID_1_AAAAAAAAAAAA"
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     params = SimpleNamespace(
         enterprise={},
         license={"enterprise_id": 1},
         user="slack-admin",
-        record_cache={"REC_UID_1": {"record_uid": "REC_UID_1"}},
+        record_cache={rec_r3: {"record_uid": rec_r3}},
+        record_owner_cache={rec_r3: SimpleNamespace(owner=True)},
     )
     cli_provider = CommanderCliProvider(keeper_bin="keeper")
     cli_provider._keeper_params = params
@@ -518,9 +562,9 @@ def test_c1b_04_r3_slack_gate_provider_route_fails_closed_before_workflow_or_ale
                 uid_ref="gate.ambig",
                 resource_type="slack_gate",
                 title="renamed-slack",
-                keeper_uid="REC_UID_1",
-                before={"name": "ambig-slack", "record_uid": "REC_UID_1", "webhook_url": old_url},
-                after={"name": "renamed-slack", "record_uid": "REC_UID_1", "webhook_url": new_url},
+                keeper_uid=rec_r3,
+                before={"name": "ambig-slack", "record_uid": rec_r3, "webhook_url": old_url},
+                after={"name": "renamed-slack", "record_uid": rec_r3, "webhook_url": new_url},
             )
         ],
         ["gate.ambig"],
@@ -541,9 +585,9 @@ def test_c1b_04_r3_slack_gate_provider_route_fails_closed_before_workflow_or_ale
                 uid_ref="gate.a",
                 resource_type="slack_gate",
                 title="gate-b",
-                keeper_uid="REC_UID_1",
-                before={"name": "gate-a", "record_uid": "REC_UID_1", "webhook_url": old_url},
-                after={"name": "gate-b", "record_uid": "REC_UID_1", "webhook_url": new_url},
+                keeper_uid=rec_r3,
+                before={"name": "gate-a", "record_uid": rec_r3, "webhook_url": old_url},
+                after={"name": "gate-b", "record_uid": rec_r3, "webhook_url": new_url},
             )
         ],
         ["gate.a"],
@@ -559,7 +603,8 @@ def test_c1b_04_r3_slack_gate_provider_route_fails_closed_before_workflow_or_ale
         enterprise=None,
         license={"enterprise_id": 1},
         user="slack-admin",
-        record_cache={"REC_UID_1": {"record_uid": "REC_UID_1"}},
+        record_cache={rec_r3: {"record_uid": rec_r3}},
+        record_owner_cache={rec_r3: SimpleNamespace(owner=True)},
     )
     single_upd_plan = build_plan(
         "slack-r3",
@@ -569,9 +614,9 @@ def test_c1b_04_r3_slack_gate_provider_route_fails_closed_before_workflow_or_ale
                 uid_ref="gate.a",
                 resource_type="slack_gate",
                 title="gate-a",
-                keeper_uid="REC_UID_1",
-                before={"name": "gate-a", "record_uid": "REC_UID_1", "webhook_url": old_url},
-                after={"name": "gate-a", "record_uid": "REC_UID_1", "webhook_url": new_url},
+                keeper_uid=rec_r3,
+                before={"name": "gate-a", "record_uid": rec_r3, "webhook_url": old_url},
+                after={"name": "gate-a", "record_uid": rec_r3, "webhook_url": new_url},
             )
         ],
         ["gate.a"],
@@ -629,6 +674,9 @@ def test_slack_poll_reactions_rejection_beats_quorum(monkeypatch: pytest.MonkeyP
     class _Resp:
         headers: dict[str, str] = {}
 
+        def raise_for_status(self) -> None:
+            return None
+
         def json(self) -> dict[str, object]:
             return {
                 "ok": True,
@@ -665,10 +713,12 @@ def test_slack_poll_reactions_handles_ratelimited_and_raises_other_errors(
         [
             types.SimpleNamespace(
                 headers={"Retry-After": "2"},
+                raise_for_status=lambda: None,
                 json=lambda: {"ok": False, "error": "ratelimited"},
             ),
             types.SimpleNamespace(
                 headers={},
+                raise_for_status=lambda: None,
                 json=lambda: {
                     "ok": True,
                     "message": {
@@ -692,7 +742,9 @@ def test_slack_poll_reactions_handles_ratelimited_and_raises_other_errors(
         "requests",
         types.SimpleNamespace(
             get=lambda *a, **kw: types.SimpleNamespace(
-                headers={}, json=lambda: {"ok": False, "error": "channel_not_found"}
+                headers={},
+                raise_for_status=lambda: None,
+                json=lambda: {"ok": False, "error": "channel_not_found"},
             )
         ),
     )

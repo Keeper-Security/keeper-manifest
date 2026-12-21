@@ -175,15 +175,29 @@ def _execute_keeper_manifest_raw(
     manifest_path: str,
     env_vars: Mapping[str, str],
     extra_args: list[str] | None = None,
+    *,
+    provider: str = "commander",
 ) -> tuple[int, str, str, bool]:
     """Execute Keeper Manifest CLI and return ``(returncode, stdout, stderr, timed_out)``."""
-    args = ["keeper-manifest", cmd, manifest_path]
+    if (
+        not isinstance(manifest_path, str)
+        or not manifest_path.strip()
+        or manifest_path.startswith("-")
+    ):
+        raise ValueError(f"invalid manifest_path: {manifest_path!r}")
+    if not isinstance(provider, str) or not provider.strip() or provider.startswith("-"):
+        raise ValueError(f"invalid provider: {provider!r}")
+    args = ["keeper-manifest", cmd, manifest_path, "--provider", provider]
     if cmd == "plan":
         args.append("--json")
     if extra_args:
         args.extend(extra_args)
 
-    env = os.environ.copy()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(("KEEPER_", "KSM_"))
+    }
     env.update(env_vars)
     try:
         result = subprocess.run(

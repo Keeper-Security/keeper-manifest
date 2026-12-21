@@ -300,14 +300,22 @@ def test_sharing_apply_dry_run_returns_all_outcome_kinds(
 def test_sharing_record_share_only_applies_without_sidecar_folder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from types import SimpleNamespace
+
+    rec_uid = "REC_UID_AAAAAAAAAAAAAA"
     provider, calls = _sharing_provider(monkeypatch)
     provider._folder_uid = None
+    provider._keeper_params = SimpleNamespace(
+        record_cache={rec_uid: {"record_uid": rec_uid}},
+        record_owner_cache={rec_uid: SimpleNamespace(owner=True)},
+    )
+    monkeypatch.setattr("keepercommander.api.sync_down", lambda _p: None)
     monkeypatch.setattr(
         provider,
         "_ensure_operator_project_folder",
         lambda **_kw: (_ for _ in ()).throw(CapabilityError("folder unavailable")),
     )
-    monkeypatch.setattr(provider, "_sharing_resolve_record_ref", lambda _ref: "REC_UID")
+    monkeypatch.setattr(provider, "_sharing_resolve_record_ref", lambda _ref: rec_uid)
     monkeypatch.setattr(
         provider,
         "_vault_add_login_record",
@@ -334,9 +342,7 @@ def test_sharing_record_share_only_applies_without_sidecar_folder(
 
     assert outcomes[0].action == "create"
     assert outcomes[0].keeper_uid == "vault:rec.db:user@example.com"
-    assert calls == [
-        ["share-record", "-a", "grant", "-e", "user@example.com", "-f", "-w", "REC_UID"]
-    ]
+    assert calls == [["share-record", "-a", "grant", "-e", "user@example.com", "-f", "-w", rec_uid]]
 
 
 def test_sharing_sidecar_delete_and_ksm_share_error_filter(
@@ -362,6 +368,19 @@ def test_sharing_sidecar_delete_and_ksm_share_error_filter(
             )
         ],
     )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_facade.keeper_api_module",
+        lambda: types.SimpleNamespace(sync_down=lambda _p: None),
+    )
+    monkeypatch.setattr(
+        provider,
+        "_get_keeper_params",
+        lambda: types.SimpleNamespace(
+            record_cache={"SIDE_UID": {"record_uid": "SIDE_UID"}},
+            record_owner_cache={"SIDE_UID": types.SimpleNamespace(owner=True)},
+        ),
+    )
+    monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
 
     provider._sharing_delete_sidecar("sf.main", "sharing_shared_folder")
     provider._sharing_delete_sidecar(None, "sharing_shared_folder")

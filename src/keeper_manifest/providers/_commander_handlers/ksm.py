@@ -5,6 +5,7 @@ Private implementation module. Not a public API.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +18,7 @@ from keeper_manifest.core.outcome_helpers import (
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.providers._commander.ksm import (
     _ksm_change_name,
+    _require_ksm_client_delete_id,
 )
 from keeper_manifest.providers._commander.msp import (
     _msp_plan_changes,
@@ -30,6 +32,7 @@ from keeper_manifest.providers._commander_facade import (
 )
 from keeper_manifest.providers._commander_handlers._ksm_apply import (
     _KsmApplyMixin,
+    _require_ksm_uid,
 )
 from keeper_manifest.providers._commander_handlers._ksm_discover import (
     _KsmDiscoverMixin,
@@ -64,6 +67,82 @@ if TYPE_CHECKING:
 def _ksm_command() -> Any:
     """Return Commander's ``KSMCommand`` class via the typed facade."""
     return ksm_command_class()
+
+
+def _encode_ksm_raw_uid(value: Any) -> str:
+    if isinstance(value, bytes | bytearray):
+        return base64.urlsafe_b64encode(bytes(value)).decode("ascii").rstrip("=")
+    return str(value or "")
+
+
+def _read_ksm_app_shares_map(cmd: Any, params: Any, app_uid: str) -> dict[str, bool]:
+    """Read authoritative ``{secret_uid: editable}`` map via ``cmd.get_app_info``."""
+    get_info = getattr(cmd, "get_app_info", None)
+    if not callable(get_info):
+        raise CapabilityError(
+            reason="KSM share verification requires native KSMCommand.get_app_info readback",
+            next_action="upgrade keepercommander and retry",
+        )
+    app_infos_raw = get_info(params, app_uid)
+    if app_infos_raw is None:
+        raise CapabilityError(
+            reason="KSM get_app_info returned no application state for share verification",
+            next_action="inspect live application shares and re-plan",
+        )
+    app_infos = list(app_infos_raw)
+    if not app_infos:
+        raise CapabilityError(
+            reason="KSM get_app_info returned empty application list for share verification",
+            next_action="inspect live application shares and re-plan",
+        )
+    shares_map: dict[str, bool] = {}
+    for ai in app_infos:
+        raw_shares = ai.get("shares") if isinstance(ai, Mapping) else getattr(ai, "shares", None)
+        for share in raw_shares or []:
+            if isinstance(share, Mapping):
+                sec_uid = _encode_ksm_raw_uid(share.get("secretUid") or share.get("secret_uid"))
+                is_edit = bool(share.get("editable", False))
+            else:
+                sec_uid = _encode_ksm_raw_uid(getattr(share, "secretUid", None))
+                is_edit = bool(getattr(share, "editable", False))
+            if sec_uid:
+                shares_map[sec_uid] = is_edit
+    return shares_map
+
+
+def _read_ksm_app_clients(cmd: Any, params: Any, app_uid: str) -> list[tuple[str, str]]:
+    """Read authoritative ``[(full_client_id, display_name), ...]`` via ``cmd.get_app_info``."""
+    get_info = getattr(cmd, "get_app_info", None)
+    if not callable(get_info):
+        raise CapabilityError(
+            reason="KSM client deletion requires native KSMCommand.get_app_info readback",
+            next_action="upgrade keepercommander and retry",
+        )
+    app_infos_raw = get_info(params, app_uid)
+    if app_infos_raw is None:
+        raise CapabilityError(
+            reason="KSM get_app_info returned no application state for client verification",
+            next_action="inspect live application clients and re-plan",
+        )
+    app_infos = list(app_infos_raw)
+    if not app_infos:
+        raise CapabilityError(
+            reason="KSM get_app_info returned empty application list for client verification",
+            next_action="inspect live application clients and re-plan",
+        )
+    clients: list[tuple[str, str]] = []
+    for ai in app_infos:
+        raw_clients = ai.get("clients") if isinstance(ai, Mapping) else getattr(ai, "clients", None)
+        for client in raw_clients or []:
+            if isinstance(client, Mapping):
+                cid = _encode_ksm_raw_uid(client.get("clientId") or client.get("client_id"))
+                cname = str(client.get("id") or client.get("name") or "")
+            else:
+                cid = _encode_ksm_raw_uid(getattr(client, "clientId", None))
+                cname = str(getattr(client, "id", "") or "")
+            if cid:
+                clients.append((cid, cname))
+    return clients
 
 
 def _commander_api_or_none() -> Any:
@@ -396,22 +475,72 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         secret_uids: list[str],
         editable: bool,
     ) -> None:
-        self._run_owned_ksm_mutation(
-            app_uid,
-            "KSMCommand.update_app_share",
-            lambda cmd, params, api: cmd.update_app_share(params, secret_uids, app_uid, editable),
-        )
+        if not secret_uids:
+            raise CapabilityError(
+                reason="KSM share update requires at least one canonical secret UID",
+                next_action="pin native record/shared-folder UIDs and re-plan",
+            )
+        validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
+        desired_editable = bool(editable)
+
+        def update(cmd: Any, params: Any, api: Any) -> None:
+            if callable(getattr(cmd, "resolve_secret_uids", None)):
+                resolved = cmd.resolve_secret_uids(params, list(validated_uids))
+                if not resolved or set(resolved) != set(validated_uids):
+                    raise CapabilityError(
+                        reason="KSM share update targets must resolve to the exact requested native UIDs",
+                        next_action="pin native record/shared-folder UIDs and re-plan",
+                    )
+            cmd.update_app_share(params, list(validated_uids), app_uid, desired_editable)
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            observed_shares = _read_ksm_app_shares_map(cmd, params, app_uid)
+            for sec_uid in validated_uids:
+                if (
+                    sec_uid not in observed_shares
+                    or observed_shares[sec_uid] is not desired_editable
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            "KSM share permission readback failed or did not match requested "
+                            "editable state"
+                        ),
+                        next_action="inspect live application shares and permissions, then re-plan",
+                    )
+
+        self._run_owned_ksm_mutation(app_uid, "KSMCommand.update_app_share", update)
 
     def ksm_app_share_remove(
         self,
         app_uid: str,
         secret_uids: list[str],
     ) -> None:
-        self._run_owned_ksm_mutation(
-            app_uid,
-            "KSMCommand.remove_share",
-            lambda cmd, params, api: cmd.remove_share(params, app_uid, secret_uids),
-        )
+        if not secret_uids:
+            raise CapabilityError(
+                reason="KSM share removal requires at least one canonical secret UID",
+                next_action="pin native record/shared-folder UIDs and re-plan",
+            )
+        validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
+
+        def remove(cmd: Any, params: Any, api: Any) -> None:
+            if callable(getattr(cmd, "resolve_secret_uids", None)):
+                resolved = cmd.resolve_secret_uids(params, list(validated_uids))
+                if not resolved or set(resolved) != set(validated_uids):
+                    raise CapabilityError(
+                        reason="KSM share removal targets must resolve to the exact requested native UIDs",
+                        next_action="pin native record/shared-folder UIDs and re-plan",
+                    )
+            cmd.remove_share(params, app_uid, list(validated_uids))
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            observed_shares = _read_ksm_app_shares_map(cmd, params, app_uid)
+            if any(sec_uid in observed_shares for sec_uid in validated_uids):
+                raise CapabilityError(
+                    reason="KSM share removal readback failed: secret remains shared with application",
+                    next_action="inspect live application shares and permissions, then re-plan",
+                )
+
+        self._run_owned_ksm_mutation(app_uid, "KSMCommand.remove_share", remove)
 
     def ksm_app_share_add(
         self,
@@ -420,11 +549,17 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         editable: bool,
     ) -> None:
         """Split the SDK's internal sync so ownership is checked after it too."""
+        if not secret_uids:
+            raise CapabilityError(
+                reason="KSM share add requires at least one canonical secret UID",
+                next_action="pin native record/shared-folder UIDs and re-plan",
+            )
+        validated_uids = [_require_ksm_uid(uid) for uid in secret_uids]
 
         def add(cmd: Any, params: Any, api: Any) -> None:
             record = cmd.get_app_record(params, app_uid)
-            resolved = cmd.resolve_secret_uids(params, secret_uids)
-            if not resolved or set(resolved) != set(secret_uids):
+            resolved = cmd.resolve_secret_uids(params, list(validated_uids))
+            if not resolved or set(resolved) != set(validated_uids):
                 raise CapabilityError(
                     reason="KSM share targets must resolve to the exact requested native UIDs",
                     next_action="pin native record/shared-folder UIDs and re-plan",
@@ -492,11 +627,42 @@ class KsmHandler(_KsmDiscoverMixin, _KsmApplyMixin):
         *,
         force: bool = True,
     ) -> None:
+        if len(client_identifiers) != 1:
+            raise CapabilityError(
+                reason="KSM client deletion requires exactly one validated full client_id",
+                next_action="specify a single full client_id; bulk or wildcard deletion is refused",
+            )
+        target_client_id = _require_ksm_client_delete_id(client_identifiers[0])
+
         def remove(cmd: Any, params: Any, api: Any) -> None:
-            if any(item in {"*", "all"} for item in client_identifiers):
-                cmd.remove_all_clients(params, app_uid, force)
-            else:
-                cmd.remove_client(params, app_uid, client_identifiers, force=force)
+            before_clients = _read_ksm_app_clients(cmd, params, app_uid)
+            exact_matches = [cid for cid, _cname in before_clients if cid == target_client_id]
+            if len(exact_matches) != 1:
+                raise CapabilityError(
+                    reason="KSM client full ID is missing or ambiguous in live application state",
+                    next_action="re-discover KSM application clients and re-plan before deleting",
+                )
+            if any(
+                cid != target_client_id
+                and (cname == target_client_id or cid.startswith(target_client_id))
+                for cid, cname in before_clients
+            ):
+                raise CapabilityError(
+                    reason=(
+                        "KSM client deletion refused: another client's display name or ID prefix "
+                        "collides with the target client_id"
+                    ),
+                    next_action="rename or inspect colliding KSM clients in Keeper Vault before deleting",
+                )
+            cmd.remove_client(params, app_uid, [target_client_id], force=force)
+            api.sync_down(params)
+            self._assert_owned_ksm_app(params, cmd, app_uid)
+            after_clients = _read_ksm_app_clients(cmd, params, app_uid)
+            if any(cid == target_client_id for cid, _cname in after_clients):
+                raise CapabilityError(
+                    reason="KSM client removal readback failed: target client_id remains active",
+                    next_action="inspect live application clients and permissions, then re-plan",
+                )
 
         self._run_owned_ksm_mutation(app_uid, "KSMCommand.remove_client", remove)
 

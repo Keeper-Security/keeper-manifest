@@ -529,7 +529,14 @@ def test_k8s_eso_provider_enforces_0600_on_temp_yaml(monkeypatch: pytest.MonkeyP
     manifest = K8sEsoManifestV1.model_validate(
         {
             "schema": "keeper-k8s-eso.v1",
-            "eso_stores": [{"name": "keeper-store", "ks_uid": "UID_STORE", "namespace": "default"}],
+            "eso_stores": [
+                {
+                    "name": "keeper-store",
+                    "ks_uid": "UID_STORE",
+                    "namespace": "default",
+                    "allowed_namespaces": ["default"],
+                }
+            ],
             "external_secrets": [
                 {
                     "name": "app-sec",

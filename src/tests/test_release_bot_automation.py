@@ -63,6 +63,15 @@ def verification():
     return {"verified": True, "reason": "valid"}
 
 
+def bot_commit(sha=HEAD):
+    return {
+        "sha": sha,
+        "author": {"login": "github-actions[bot]"},
+        "committer": {"login": "web-flow"},
+        "commit": {"verification": verification()},
+    }
+
+
 def run(run_id=11, **updates):
     data = {
         "id": run_id,
@@ -89,7 +98,7 @@ class GitHub:
             "total_commits": 1,
             "ahead_by": 1,
             "behind_by": 0,
-            "commits": [{"sha": HEAD, "commit": {"verification": verification()}}],
+            "commits": [bot_commit(HEAD)],
         }
         self.dispatched = set()
         self.polls = {}
@@ -135,12 +144,7 @@ class GitHub:
                 for item in mutation["fileChanges"]["additions"]:
                     self.after[item["path"]] = base64.b64decode(item["contents"]).decode()
                 self.pr["head"]["sha"] = SYNC_HEAD
-                self.comparison["commits"].append(
-                    {
-                        "sha": SYNC_HEAD,
-                        "commit": {"verification": verification()},
-                    }
-                )
+                self.comparison["commits"].append(bot_commit(SYNC_HEAD))
                 self.comparison.update(total_commits=2, ahead_by=2)
                 self.new_runs = {workflow: [run(head_sha=SYNC_HEAD)] for workflow in bot.WORKFLOWS}
                 value = {"createCommitOnBranch": {"commit": {"oid": SYNC_HEAD}}}
@@ -195,7 +199,7 @@ class GitHub:
             assert path == f"compare/{BASE}...{self.pr['head']['sha']}"
             value = self.comparison
         elif path == f"commits/{self.pr['head']['sha']}":
-            value = {"sha": self.pr["head"]["sha"], "commit": {"verification": verification()}}
+            value = bot_commit(self.pr["head"]["sha"])
         elif path.startswith("contents/"):
             filename = path.removeprefix("contents/")
             ref = parse_qs(split.query)["ref"][0]
@@ -288,6 +292,9 @@ def test_pr_guards(github, mutate):
         lambda d: d["merge_base_commit"].update(sha="d" * 40),
         lambda d: d["commits"][0]["commit"]["verification"].update(verified=False),
         lambda d: d["commits"][0]["commit"]["verification"].update(reason="unsigned"),
+        lambda d: d["commits"][0].update(author={"login": "human"}),
+        lambda d: d["commits"][0].update(author=None),
+        lambda d: d["commits"][0].update(committer={"login": "human"}),
         lambda d: d["commits"][0].update(sha="d" * 40),
     ],
 )
@@ -531,7 +538,17 @@ def test_queued_run_is_polled_until_success(github, monkeypatch):
     assert github.polls["ci.yml"] == 3
 
 
-@pytest.mark.parametrize("mode", ["truncated", "bad_base64", "unsigned_head", "truncated_page"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "truncated",
+        "bad_base64",
+        "unsigned_head",
+        "non_bot_head_author",
+        "non_bot_head_committer",
+        "truncated_page",
+    ],
+)
 def test_content_signature_and_pagination_rejections(github, monkeypatch, mode):
     def respond(args, **kwargs):
         result = github(args, **kwargs)
@@ -545,6 +562,14 @@ def test_content_signature_and_pagination_rejections(github, monkeypatch, mode):
         if "/commits/" in args[2] and mode == "unsigned_head":
             value = json.loads(result.stdout)
             value["commit"]["verification"]["verified"] = False
+            result.stdout = json.dumps(value)
+        if "/commits/" in args[2] and mode == "non_bot_head_author":
+            value = json.loads(result.stdout)
+            value["author"] = {"login": "human"}
+            result.stdout = json.dumps(value)
+        if "/commits/" in args[2] and mode == "non_bot_head_committer":
+            value = json.loads(result.stdout)
+            value["committer"] = {"login": "human"}
             result.stdout = json.dumps(value)
         if "/runs?" in args[2] and mode == "truncated_page":
             value = json.loads(result.stdout)

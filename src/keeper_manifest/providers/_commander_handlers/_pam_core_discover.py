@@ -9,6 +9,7 @@ from typing import Any
 
 from keeper_manifest.core.errors import (
     CapabilityError,
+    OwnershipError,
     translates_commander_errors,
 )
 from keeper_manifest.core.interfaces import LiveRecord
@@ -515,22 +516,41 @@ class _PamCoreDiscoverMixin:
             ) from exc
 
         alias_rows: list[dict[str, Any]] = []
-        try:
-            from keeper_manifest.providers._commander.enterprise import (
-                _apply_enterprise_ownership_markers,
-                _enterprise_aliases_from_params,
-                _enterprise_role_enforcements_from_params,
-                _enterprise_role_managed_nodes_and_privileges_from_params,
-            )
+        from keeper_manifest.providers._commander.enterprise import (
+            _apply_enterprise_ownership_markers,
+            _enterprise_aliases_from_params,
+            _enterprise_role_enforcements_from_params,
+            _enterprise_role_managed_nodes_and_privileges_from_params,
+        )
 
+        # Build a temporary users projection so aliases and ownership markers align.
+        provisional = _enterprise_manifest_from_commander_rows(
+            nodes=node_rows,
+            users=user_rows,
+            roles=role_rows,
+            teams=team_rows,
+        )
+        try:
             params = mc_params if mc_params is not None else self._get_keeper_params()
-            # Build a temporary users projection so aliases can resolve emails.
-            provisional = _enterprise_manifest_from_commander_rows(
-                nodes=node_rows,
-                users=user_rows,
-                roles=role_rows,
-                teams=team_rows,
+        except (CapabilityError, OwnershipError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise CapabilityError(
+                reason=(
+                    "Enterprise discovery could not acquire authenticated session params "
+                    f"for ownership verification: {type(exc).__name__}: {exc}"
+                ),
+                next_action="verify authentication and re-run enterprise discovery",
+            ) from exc
+        if params is None:
+            raise CapabilityError(
+                reason=(
+                    "Enterprise discovery requires authenticated session params for "
+                    "ownership verification"
+                ),
+                next_action="verify authentication and re-run enterprise discovery",
             )
+        try:
             alias_rows = _enterprise_aliases_from_params(
                 params, users=list(provisional.get("users") or [])
             )
@@ -590,29 +610,33 @@ class _PamCoreDiscoverMixin:
                             )
                         if "privileges" in matched_admin:
                             role["privileges"] = list(matched_admin["privileges"])
-            manifest_name = str(self._get_manifest_name() or "keeper-enterprise")
-            # PY-11: Cold CLI `plan --allow-delete` only queries enterprise state and
-            # leaves `params.record_cache` empty, so `_load_enterprise_ownership_index`
-            # cannot see its own vault sidecar (`km_sidecar_index::enterprise::...`).
-            # Hydrate `record_cache` once on live authenticated sessions before reading
-            # ownership markers.
-            if not getattr(params, "record_cache", None) and getattr(params, "session_token", None):
-                try:
-                    import keepercommander.api as _kc_api  # type: ignore[import-not-found]
+        except (CapabilityError, OwnershipError):
+            raise
+        except Exception:  # noqa: BLE001 - best-effort alias/enforcement readback
+            pass
 
-                    _kc_api.sync_down(params)
-                except Exception:  # noqa: BLE001 - best-effort sidecar cache hydration
-                    pass
-            _apply_enterprise_ownership_markers(provisional, params, manifest_name)
-            return provisional
-        except Exception:  # noqa: BLE001 - best-effort alias readback
-            return _enterprise_manifest_from_commander_rows(
-                nodes=node_rows,
-                users=user_rows,
-                roles=role_rows,
-                teams=team_rows,
-                aliases=alias_rows,
-            )
+        manifest_name = str(self._get_manifest_name() or "keeper-enterprise")
+        # PY-11: Cold CLI `plan --allow-delete` only queries enterprise state and
+        # leaves `params.record_cache` empty, so `_load_enterprise_ownership_index`
+        # cannot see its own vault sidecar (`km_sidecar_index::enterprise::...`).
+        # Hydrate `record_cache` once on live authenticated sessions before reading
+        # ownership markers.
+        if not getattr(params, "record_cache", None) and getattr(params, "session_token", None):
+            try:
+                import keepercommander.api as _kc_api  # type: ignore[import-not-found]
+
+                _kc_api.sync_down(params)
+            except Exception as exc:  # noqa: BLE001
+                raise CapabilityError(
+                    reason=(
+                        "Enterprise discovery failed to hydrate native vault "
+                        f"sidecar cache: {type(exc).__name__}: {exc}"
+                    ),
+                    next_action="verify vault connectivity and re-run enterprise discovery",
+                ) from exc
+        # Ownership-authority failures MUST propagate (never fall back to unmarked inventory).
+        _apply_enterprise_ownership_markers(provisional, params, manifest_name)
+        return provisional
 
     def discover_enterprise_for_target_mc(
         self,

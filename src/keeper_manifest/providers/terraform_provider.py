@@ -256,7 +256,24 @@ def _render_mapping(row: TerraformResourceMapping) -> str:
 
 
 def _hcl_string(value: str) -> str:
-    return value.replace("\\", "\\\\").replace('"', '\\"')
+    escaped: list[str] = []
+    for ch in value:
+        code = ord(ch)
+        if ch == "\\":
+            escaped.append("\\\\")
+        elif ch == '"':
+            escaped.append('\\"')
+        elif ch == "\n":
+            escaped.append("\\n")
+        elif ch == "\r":
+            escaped.append("\\r")
+        elif ch == "\t":
+            escaped.append("\\t")
+        elif code < 0x20 or code == 0x7F or (0x80 <= code <= 0x9F):
+            escaped.append(f"\\u{code:04x}")
+        else:
+            escaped.append(ch)
+    return "".join(escaped).replace("${", "$${").replace("%{", "%%{")
 
 
 def _create_plan(manifest: TerraformIntegrationManifestV1) -> Plan:

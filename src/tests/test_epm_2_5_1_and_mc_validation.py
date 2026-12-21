@@ -238,6 +238,11 @@ def test_epm_policy_schema_and_diff_support_kepm_2_5_1_types_and_zero_drift() ->
             "PolicyType": "AgenticPrivilegeElevation",
             "Status": "enforce",
             "Controls": ["DENY"],
+            "marker": {
+                "manager": "keeper-manifest",
+                "manifest": "kepm-251-policies",
+                "uid_ref": "pol.agentic.elev",
+            },
         },
         {
             "policy_uid": "UID_AG_AI",
@@ -245,6 +250,11 @@ def test_epm_policy_schema_and_diff_support_kepm_2_5_1_types_and_zero_drift() ->
             "PolicyType": "AgenticAi",
             "Status": "monitor",
             "Controls": ["APPROVAL"],
+            "marker": {
+                "manager": "keeper-manifest",
+                "manifest": "kepm-251-policies",
+                "uid_ref": "pol.agentic.ai",
+            },
         },
         {
             "policy_uid": "UID_AG_ACC",
@@ -252,6 +262,11 @@ def test_epm_policy_schema_and_diff_support_kepm_2_5_1_types_and_zero_drift() ->
             "PolicyType": "AgenticAccess",
             "Status": "monitor",
             "Controls": ["OPERATORAPPROVAL"],
+            "marker": {
+                "manager": "keeper-manifest",
+                "manifest": "kepm-251-policies",
+                "uid_ref": "pol.agentic.access",
+            },
         },
         {
             "policy_uid": "UID_KUPD",
@@ -259,13 +274,20 @@ def test_epm_policy_schema_and_diff_support_kepm_2_5_1_types_and_zero_drift() ->
             "PolicyType": "KeeperUpdate",
             "Status": "enforce",
             "Controls": ["ALLOW"],
+            "marker": {
+                "manager": "keeper-manifest",
+                "manifest": "kepm-251-policies",
+                "uid_ref": "pol.keeper.update",
+            },
         },
     ]
     desired_by_name = {p.name: p.uid_ref or p.name for p in manifest.policies}
     live_map = {
         row["uid_ref"]: row
         for row in (
-            _epm_policy_row_for_policy_manifest(r, desired_by_name=desired_by_name)
+            _epm_policy_row_for_policy_manifest(
+                r, desired_by_name=desired_by_name, manifest_name="kepm-251-policies"
+            )
             for r in live_rows
         )
     }
@@ -284,12 +306,20 @@ def test_kepm_2_5_1_policy_create_and_update_use_direct_plugin_api(
 ) -> None:
     provider, _ = _make_provider(monkeypatch, session_token="live-tok")  # pragma: allowlist secret
 
+    pol_existing_uid = "POL_EXIST_AAAAAAAAAAAA"
     existing_entity = types.SimpleNamespace(
-        policy_uid="POL_EXISTING_ACC",
+        policy_uid=pol_existing_uid,
+        admin_data={
+            "keeper_manifest_marker": {
+                "manager": "keeper-manifest",
+                "manifest": "kepm-251-suite",
+                "uid_ref": "pol.access",
+            }
+        },
         data={
             "PolicyName": "Agentic Access Gate",
             "PolicyType": "AgenticAccess",
-            "PolicyId": "POL_EXISTING_ACC",
+            "PolicyId": pol_existing_uid,
             "Status": "monitor",
             "Actions": {"OnSuccess": {"Controls": ["AUDIT"]}, "OnFailure": {"Command": ""}},
         },
@@ -303,7 +333,7 @@ def test_kepm_2_5_1_policy_create_and_update_use_direct_plugin_api(
             self.sync_count = 0
             self.all_agents = b"ALL_AGENTS"
             self.policies = types.SimpleNamespace(
-                get_entity=lambda uid: existing_entity if uid == "POL_EXISTING_ACC" else None,
+                get_entity=lambda uid: existing_entity if uid == pol_existing_uid else None,
                 get_all_entities=lambda: [existing_entity],
             )
             self.collections = types.SimpleNamespace(get_all_entities=lambda: [])
@@ -366,7 +396,7 @@ def test_kepm_2_5_1_policy_create_and_update_use_direct_plugin_api(
                 uid_ref="pol.access",
                 resource_type="epm_policy_rule",
                 title="Agentic Access Gate",
-                keeper_uid="POL_EXISTING_ACC",
+                keeper_uid=pol_existing_uid,
                 after={
                     "name": "Agentic Access Gate",
                     "policy_type": "agentic_access",
@@ -395,20 +425,35 @@ def test_watchlist_update_updates_full_payload_and_guards_1000_to_1999_plaintext
 ) -> None:
     provider, _ = _make_provider(monkeypatch, session_token="live-tok")  # pragma: allowlist secret
 
+    wl_102_uid = "WL_102_UID_AAAAAAAAAAA"
+    cfg_1001_uid = "CFG_1001_UID_AAAAAAAAA"
     coll_102 = types.SimpleNamespace(
-        collection_uid="WL_102_UID",
+        collection_uid=wl_102_uid,
         collection_type=102,
         collection_data={
             "Name": "dev-tools",
             "Description": "old desc",
             "PolicyType": "allowlist",
             "Entries": json.dumps(["/usr/bin/old"]),
+            "keeper_manifest_marker": {
+                "manager": "keeper-manifest",
+                "manifest": "kepm-251-suite",
+                "uid_ref": "wl.dev",
+            },
         },
     )
     coll_1001 = types.SimpleNamespace(
-        collection_uid="CFG_1001_UID",
+        collection_uid=cfg_1001_uid,
         collection_type=1001,
-        collection_data={"Name": "legacy-preset", "Description": "preset"},
+        collection_data={
+            "Name": "legacy-preset",
+            "Description": "preset",
+            "keeper_manifest_marker": {
+                "manager": "keeper-manifest",
+                "manifest": "kepm-251-suite",
+                "uid_ref": "cfg.preset",
+            },
+        },
     )
     api_calls: list[tuple[str, Any]] = []
 
@@ -440,7 +485,7 @@ def test_watchlist_update_updates_full_payload_and_guards_1000_to_1999_plaintext
                 uid_ref="wl.dev",
                 resource_type="epm_watchlist",
                 title="dev-tools",
-                keeper_uid="WL_102_UID",
+                keeper_uid=wl_102_uid,
                 after={
                     "name": "dev-tools",
                     "description": "new desc",
@@ -453,7 +498,7 @@ def test_watchlist_update_updates_full_payload_and_guards_1000_to_1999_plaintext
                 uid_ref="cfg.preset",
                 resource_type="epm_watchlist",
                 title="legacy-preset",
-                keeper_uid="CFG_1001_UID",
+                keeper_uid=cfg_1001_uid,
                 after={
                     "name": "legacy-preset",
                     "collection_type": 1001,
@@ -468,7 +513,7 @@ def test_watchlist_update_updates_full_payload_and_guards_1000_to_1999_plaintext
 
     assert [o.action for o in outcomes] == ["update", "update"]
     assert len(plugin.updated_collections) == 1
-    assert plugin.updated_collections[0].collection_uid == "WL_102_UID"
+    assert plugin.updated_collections[0].collection_uid == wl_102_uid
     updated_102 = json.loads(plugin.updated_collections[0].collection_data)
     assert updated_102["Description"] == "new desc"
     assert json.loads(updated_102["Entries"]) == ["/usr/bin/git", "/usr/bin/curl"]
@@ -539,11 +584,13 @@ def test_epm_discover_watchlists_accepts_lowercase_rust_payload_and_pops_stale_o
         _epm_update_collection_direct,
     )
 
+    wl_rs_uid = "WL_RS_1_AAAAAAAAAAAAAA"
+
     class LowercasePlugin:
         def __init__(self) -> None:
             self.updated: list[Any] = []
             self._coll = types.SimpleNamespace(
-                collection_uid="WL_RS_1",
+                collection_uid=wl_rs_uid,
                 collection_type=102,
                 collection_data={
                     "km_kind": "epm_watchlist",
@@ -568,7 +615,7 @@ def test_epm_discover_watchlists_accepts_lowercase_rust_payload_and_pops_stale_o
             self.updated.extend(update_collections)
             return types.SimpleNamespace(
                 add=[],
-                update=[types.SimpleNamespace(entity_uid="WL_RS_1", success=True, message="ok")],
+                update=[types.SimpleNamespace(entity_uid=wl_rs_uid, success=True, message="ok")],
                 remove=[],
             )
 
@@ -589,7 +636,7 @@ def test_epm_discover_watchlists_accepts_lowercase_rust_payload_and_pops_stale_o
         uid_ref="wl.rs",
         resource_type="epm_watchlist",
         title="rs-wl",
-        keeper_uid="WL_RS_1",
+        keeper_uid=wl_rs_uid,
         after={
             "name": "rs-wl",
             "description": "updated-by-py",
@@ -600,8 +647,9 @@ def test_epm_discover_watchlists_accepts_lowercase_rust_payload_and_pops_stale_o
     _epm_update_collection_direct(
         params,
         chg,
-        {"collection": "WL_RS_1", "name": "rs-wl", "type": 102},
+        {"collection": wl_rs_uid, "name": "rs-wl", "type": 102},
         marker={"manager": "keeper-manifest", "manifest": "epm-matrix", "uid_ref": "wl.rs"},
+        expected_manifest="epm-matrix",
     )
     assert len(plugin.updated) == 1
     written = json.loads(plugin.updated[0].collection_data)
@@ -619,10 +667,18 @@ def test_epm_update_collection_direct_fails_closed_on_empty_router_response(
         _epm_update_collection_direct,
     )
 
+    cfg_empty_uid = "CFG_EMPTY_AAAAAAAAAAAA"
     coll_1001 = types.SimpleNamespace(
-        collection_uid="CFG_1001_EMPTY",
+        collection_uid=cfg_empty_uid,
         collection_type=1001,
-        collection_data={"Name": "legacy-preset"},
+        collection_data={
+            "Name": "legacy-preset",
+            "keeper_manifest_marker": {
+                "manager": "keeper-manifest",
+                "manifest": "epm-matrix",
+                "uid_ref": "cfg.empty",
+            },
+        },
     )
     plugin = types.SimpleNamespace(
         collections=types.SimpleNamespace(get_all_entities=lambda: [coll_1001]),
@@ -638,12 +694,13 @@ def test_epm_update_collection_direct_fails_closed_on_empty_router_response(
         uid_ref="cfg.empty",
         resource_type="epm_watchlist",
         title="legacy-preset",
-        keeper_uid="CFG_1001_EMPTY",
+        keeper_uid=cfg_empty_uid,
         after={"name": "legacy-preset", "collection_type": 1001, "entries": ["a"]},
     )
     with pytest.raises(CapabilityError, match="empty router response"):
         _epm_update_collection_direct(
             params,
             chg,
-            {"collection": "CFG_1001_EMPTY", "name": "legacy-preset", "type": 1001},
+            {"collection": cfg_empty_uid, "name": "legacy-preset", "type": 1001},
+            expected_manifest="epm-matrix",
         )

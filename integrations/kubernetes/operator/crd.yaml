@@ -35,9 +35,8 @@ spec:
                 dryRun:
                   type: boolean
                   default: true
-                allowDelete:
-                  type: boolean
-                  default: false
+                # Note: spec.allowDelete was removed because operator.py does not
+                # currently implement or forward --allow-delete during reconciliation.
             status:
               type: object
               x-kubernetes-preserve-unknown-fields: true

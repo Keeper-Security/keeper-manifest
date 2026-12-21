@@ -42,7 +42,7 @@ Or use a secrets manager integration (Vault, AWS Secrets Manager, KSM) to inject
 | `keeper_manifest_bin` | string | `"keeper-manifest"` | Path or command name of the `keeper-manifest` CLI binary |
 | `config_path` | string | `""` | Optional Commander config path (`--config`) |
 | `folder_uid` | string | `""` | Optional target Vault folder UID (`--folder-uid`) |
-| `target_mc` | string | `""` | Optional MSP Managed Company name or ID (`--target-mc`) |
+| `target_mc` | string | `""` | Unsupported (must remain empty; rejected by module validation and bridge). Declare `target_mc` in the manifest YAML or use a target MC-scoped `KEEPER_CONFIG`. |
 | `extra_args` | string | `""` | Extra shell-quoted CLI arguments forwarded to `keeper-manifest` |
 | `fail_on_conflict` | bool | `true` | Fail on exit code `4` (set `false` to inspect `has_conflicts`) |
 | `destroy_behavior` | string | `"none"` | Destroy behavior: `"none"` or `"apply_destroy_manifest"` |

@@ -334,15 +334,16 @@ def test_email_config_handler_discovers_and_normalises_rows() -> None:
 
 def test_email_config_handler_resolves_secret_ref_from_vault_record() -> None:
     calls: list[list[str]] = []
+    rec_uid = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
 
     def run_cmd(args: list[str]) -> str:
         calls.append(args)
-        return '{"password":"smtp-secret"}'
+        return f'{{"record_uid":"{rec_uid}","password":"smtp-secret"}}'
 
     handler = EmailConfigHandler(run_cmd=run_cmd, get_keeper_params=object)
 
-    assert handler.resolve_email_secret_ref("keeper-vault:records:REC_UID") == "smtp-secret"
-    assert calls == [["get", "REC_UID", "--format", "json"]]
+    assert handler.resolve_email_secret_ref(f"keeper-vault:records:{rec_uid}") == "smtp-secret"
+    assert calls == [["get", rec_uid, "--format", "json"]]
 
 
 def test_email_native_update_preserves_unrelated_fields_and_commits_reference_after_readback(
@@ -896,6 +897,18 @@ def email_guard_env(monkeypatch):
     params = SimpleNamespace(record_cache={}, record_owner_cache={})
     writes, secrets, sync_hooks = [], [], []
 
+    def add_secret(uid="CCCCCCCCCCCCCCCCCCCCCA", owner=True):
+        secret_rec = TypedRecord()
+        secret_rec.record_uid, secret_rec.title, secret_rec.type_name = (
+            uid,
+            "SMTP Secret",
+            "login",
+        )
+        records[uid] = secret_rec
+        params.record_cache[uid] = {}
+        params.record_owner_cache[uid] = RecordOwner(owner, "self")
+        return secret_rec
+
     def add(uid, name="Acme SMTP", owner=True, managed=True):
         record = TypedRecord()
         record.record_uid, record.title, record.type_name = uid, name, "login"
@@ -983,6 +996,9 @@ def email_guard_env(monkeypatch):
 
     def plan(kind=ChangeKind.CREATE, **after):
         payload = load_email_manifest(_smtp_doc()).configs[0].model_dump(exclude_none=True)
+        payload["secret_ref"] = (
+            "keeper-vault:records:CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
+        )
         payload.update(after)
         return Plan(
             "acme-email",
@@ -1005,6 +1021,7 @@ def email_guard_env(monkeypatch):
         handler=handler,
         params=params,
         add=add,
+        add_secret=add_secret,
         plan=plan,
         writes=writes,
         secrets=secrets,
@@ -1203,6 +1220,7 @@ def test_email_root_create_preserves_native_uid_and_only_then_marks_owned_record
     import json
 
     env = email_guard_env
+    env.add_secret()
     outcome = env.handler.apply_email_config_plan(env.plan())[0]
     assert outcome.action == "create" and outcome.keeper_uid == "NEW"
     assert len(env.secrets) == 1

@@ -182,11 +182,8 @@ def test_keeper_drive_nested_share_cache_fallback() -> None:
         nested_share_records={"ns-folder-1": ["ns-rec-1"]},
         nested_share_record_data={"ns-rec-1": {"title": "Runbook Doc"}},
     )
-    assert (
-        _resolve_keeper_drive_folder_uid(fake_kd_mod, params, "Shared Architecture")
-        == "ns-folder-1"
-    )
-    assert _resolve_keeper_drive_record_uid(fake_kd_mod, params, "Runbook Doc") == "ns-rec-1"
+    assert _resolve_keeper_drive_folder_uid(fake_kd_mod, params, "Shared Architecture") is None
+    assert _resolve_keeper_drive_record_uid(fake_kd_mod, params, "Runbook Doc") is None
 
 
 def test_connection_profile_delete_and_dag_enrichment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -289,9 +286,9 @@ def test_pam_extended_service_mapping_and_rotation_schedule(
                 uid_ref="svc-1",
                 resource_type="pam_extended_service_mapping",
                 after={
-                    "gateway_uid": "gw-1",
-                    "machine_uid": "mach-1",
-                    "user_uid": "usr-1",
+                    "gateway_uid": "GW_1_AAAAAAAAAAAAAAAAA",
+                    "machine_uid": "MACH_1_AAAAAAAAAAAAAAA",
+                    "user_uid": "USR_1_AAAAAAAAAAAAAAAA",
                     "mapping_type": "service",
                 },
             ),
@@ -300,9 +297,9 @@ def test_pam_extended_service_mapping_and_rotation_schedule(
                 uid_ref="svc-2",
                 resource_type="pam_extended_service_mapping",
                 before={
-                    "gateway_uid": "gw-1",
-                    "machine_uid": "mach-1",
-                    "user_uid": "usr-1",
+                    "gateway_uid": "GW_1_AAAAAAAAAAAAAAAAA",
+                    "machine_uid": "MACH_1_AAAAAAAAAAAAAAA",
+                    "user_uid": "USR_1_AAAAAAAAAAAAAAAA",
                     "mapping_type": "task",
                 },
             ),
@@ -311,13 +308,14 @@ def test_pam_extended_service_mapping_and_rotation_schedule(
                 uid_ref="sched-1",
                 resource_type="pam_extended_rotation_schedule",
                 after={
-                    "record_uid": "rec-rot-1",
-                    "configuration_uid": "cfg-1",
+                    "record_uid": "REC_ROT_1_AAAAAAAAAAAA",
+                    "configuration_uid": "CFG_1_AAAAAAAAAAAAAAAA",
                     "cron": "0 3 * * *",
                 },
             ),
-        ]
+        ],
     )
+    plan.allow_delete = True
     fake_api_mod = ModuleType("keepercommander.api")
     fake_api_mod.sync_down = lambda params: None  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander.api", fake_api_mod)
@@ -325,7 +323,24 @@ def test_pam_extended_service_mapping_and_rotation_schedule(
         monkeypatch.setattr(sys.modules["keepercommander"], "api", fake_api_mod, raising=False)
 
     handler = RotationHandler(
-        get_keeper_params=lambda: SimpleNamespace(sync_down_token="tok", batch_mode=True),
+        get_keeper_params=lambda: SimpleNamespace(
+            sync_down_token="tok",
+            batch_mode=True,
+            record_cache={
+                "REC_ROT_1_AAAAAAAAAAAA": {"record_uid": "REC_ROT_1_AAAAAAAAAAAA"},
+                "CFG_1_AAAAAAAAAAAAAAAA": {"record_uid": "CFG_1_AAAAAAAAAAAAAAAA"},
+                "GW_1_AAAAAAAAAAAAAAAAA": {"record_uid": "GW_1_AAAAAAAAAAAAAAAAA"},
+                "MACH_1_AAAAAAAAAAAAAAA": {"record_uid": "MACH_1_AAAAAAAAAAAAAAA"},
+                "USR_1_AAAAAAAAAAAAAAAA": {"record_uid": "USR_1_AAAAAAAAAAAAAAAA"},
+            },
+            record_owner_cache={
+                "REC_ROT_1_AAAAAAAAAAAA": SimpleNamespace(owner=True),
+                "CFG_1_AAAAAAAAAAAAAAAA": SimpleNamespace(owner=True),
+                "GW_1_AAAAAAAAAAAAAAAAA": SimpleNamespace(owner=True),
+                "MACH_1_AAAAAAAAAAAAAAA": SimpleNamespace(owner=True),
+                "USR_1_AAAAAAAAAAAAAAAA": SimpleNamespace(owner=True),
+            },
+        ),
         with_keeper_session_refresh=lambda fn: fn(),
         discover_privileged_access=lambda _m: {},
         ensure_keepercommander_version_for_apply=lambda: None,
@@ -339,14 +354,12 @@ def test_pam_extended_service_mapping_and_rotation_schedule(
 
 def test_epm_watchlist_and_approval_apply(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, dict[str, Any]]] = []
+    coll_del_uid = "COLL_UID_2_AAAAAAAAAAA"
+    req_uid = "REQ_99_AAAAAAAAAAAAAAA"
 
     class FakeCollAdd:
         def execute(self, params: Any, **kwargs: Any) -> None:
             calls.append(("coll_add", kwargs))
-
-    class FakeCollDel:
-        def execute(self, params: Any, **kwargs: Any) -> None:
-            calls.append(("coll_del", kwargs))
 
     class FakeApprovalAction:
         def execute(self, params: Any, **kwargs: Any) -> None:
@@ -354,12 +367,57 @@ def test_epm_watchlist_and_approval_apply(monkeypatch: pytest.MonkeyPatch) -> No
 
     fake_pedm = ModuleType("keepercommander.commands.pedm.pedm_admin")
     fake_pedm.PedmCollectionAddCommand = FakeCollAdd  # type: ignore[attr-defined]
-    fake_pedm.PedmCollectionDeleteCommand = FakeCollDel  # type: ignore[attr-defined]
     fake_pedm.PedmApprovalStatusCommand = FakeApprovalAction  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "keepercommander.commands.pedm.pedm_admin", fake_pedm)
 
-    plan = _plan(
-        [
+    coll_entity = SimpleNamespace(
+        collection_uid=coll_del_uid,
+        collection_type=202,
+        collection_data={
+            "Name": "Old Watchlist",
+            "keeper_manifest_marker": {
+                "manager": "keeper-manifest",
+                "manifest": "test-manifest",
+                "uid_ref": "wl-2",
+            },
+        },
+    )
+
+    class _FakePedmPlugin:
+        collections = SimpleNamespace(
+            get_entity=lambda uid: coll_entity if uid == coll_del_uid else None,
+            get_all_entities=lambda: [coll_entity],
+        )
+
+        def sync_down(self) -> None:
+            return None
+
+        def modify_collections(
+            self, *, remove_collections: list[str] | None = None, **_kw: Any
+        ) -> Any:
+            calls.append(("coll_del", {"remove_collections": list(remove_collections or [])}))
+            return SimpleNamespace(
+                add=[],
+                update=[],
+                remove=[
+                    SimpleNamespace(entity_uid=u, success=True, message="")
+                    for u in (remove_collections or [])
+                ],
+            )
+
+    kc_pkg = sys.modules.get("keepercommander") or ModuleType("keepercommander")
+    pedm_pkg = ModuleType("keepercommander.pedm")
+    admin_plugin_mod = ModuleType("keepercommander.pedm.admin_plugin")
+    admin_plugin_mod.get_pedm_plugin = lambda _p: _FakePedmPlugin()  # type: ignore[attr-defined]
+    pedm_pkg.admin_plugin = admin_plugin_mod  # type: ignore[attr-defined]
+    setattr(kc_pkg, "pedm", pedm_pkg)
+    monkeypatch.setitem(sys.modules, "keepercommander", kc_pkg)
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm", pedm_pkg)
+    monkeypatch.setitem(sys.modules, "keepercommander.pedm.admin_plugin", admin_plugin_mod)
+
+    plan = Plan(
+        manifest_name="test-manifest",
+        changes=[
             _change(
                 kind=ChangeKind.CREATE,
                 uid_ref="wl-1",
@@ -370,15 +428,17 @@ def test_epm_watchlist_and_approval_apply(monkeypatch: pytest.MonkeyPatch) -> No
                 kind=ChangeKind.DELETE,
                 uid_ref="wl-2",
                 resource_type="epm_watchlist",
-                before={"collection_uid": "coll-uid-2"},
+                before={"collection_uid": coll_del_uid},
             ),
             _change(
                 kind=ChangeKind.UPDATE,
                 uid_ref="appr-1",
                 resource_type="epm_approver",
-                after={"approve": "req-99"},
+                after={"approve": req_uid},
             ),
-        ]
+        ],
+        order=["wl-1", "wl-2", "appr-1"],
+        allow_delete=True,
     )
     outcomes = apply_epm_policy_plan(
         _fake_provider(),
@@ -427,7 +487,21 @@ def test_jit_and_ai_policy_pam_dag_helpers(monkeypatch: pytest.MonkeyPatch) -> N
         sys.modules, "keepercommander.commands.pam_import.keeper_ai_settings", fake_ai_mod
     )
 
-    fake_prov = _fake_provider()
+    res_uid = "RES_1_AAAAAAAAAAAAAAAA"
+    cfg_uid = "CFG_1_AAAAAAAAAAAAAAAA"
+    owned_params = SimpleNamespace(
+        sync_down_token="tok",
+        batch_mode=True,
+        record_cache={res_uid: {}, cfg_uid: {}},
+        record_owner_cache={
+            res_uid: SimpleNamespace(owner=True),
+            cfg_uid: SimpleNamespace(owner=True),
+        },
+    )
+    fake_prov = SimpleNamespace(
+        _get_keeper_params=lambda: owned_params,
+        _with_keeper_session_refresh=lambda fn: fn(),
+    )
     jit_outcomes: list[ApplyOutcome] = []
     apply_jit_dag_settings(
         fake_prov,
@@ -436,8 +510,8 @@ def test_jit_and_ai_policy_pam_dag_helpers(monkeypatch: pytest.MonkeyPatch) -> N
             uid_ref="jit-1",
             resource_type="jit_policy",
             after={
-                "record_uid": "res-1",
-                "pam_config_uid": "cfg-1",
+                "record_uid": res_uid,
+                "pam_config_uid": cfg_uid,
                 "jit_settings": {"autoApprove": True},
             },
         ),
@@ -455,8 +529,8 @@ def test_jit_and_ai_policy_pam_dag_helpers(monkeypatch: pytest.MonkeyPatch) -> N
             uid_ref="jit-1",
             resource_type="jit_policy",
             before={
-                "record_uid": "res-1",
-                "pam_config_uid": "cfg-1",
+                "record_uid": res_uid,
+                "pam_config_uid": cfg_uid,
                 "jit_settings": {"autoApprove": True},
             },
         ),
@@ -471,19 +545,19 @@ def test_jit_and_ai_policy_pam_dag_helpers(monkeypatch: pytest.MonkeyPatch) -> N
         {
             "policies": [
                 {
-                    "pam_config_uid": "cfg-1",
-                    "resources": [{"record_uid": "res-1"}],
+                    "pam_config_uid": cfg_uid,
+                    "resources": [{"record_uid": res_uid}],
                 }
             ]
         },
-    ) == {"res-1": {"autoApprove": True, "maxDurationSeconds": 1800}}
+    ) == {res_uid: {"autoApprove": True, "maxDurationSeconds": 1800}}
 
     provider = AiPolicyProvider(
         manifest_source={
-            "policies": [{"uid_ref": "pol-1", "resource_uid": "res-1", "config_uid": "cfg-1"}]
+            "policies": [{"uid_ref": "pol-1", "resource_uid": res_uid, "config_uid": cfg_uid}]
         },
     )
-    monkeypatch.setattr(provider, "_get_keeper_params", lambda: SimpleNamespace())
+    monkeypatch.setattr(provider, "_get_keeper_params", lambda: owned_params)
     discovered = provider.discover_ai_policy_configuration()
     assert len(discovered["policies"]) == 1
     assert discovered["policies"][0]["uid_ref"] == "pol-1"
@@ -494,7 +568,7 @@ def test_jit_and_ai_policy_pam_dag_helpers(monkeypatch: pytest.MonkeyPatch) -> N
                 kind=ChangeKind.CREATE,
                 uid_ref="pol-1",
                 resource_type="ai_policy",
-                after={"resource_uid": "res-1", "config_uid": "cfg-1", "risk_threshold": "low"},
+                after={"resource_uid": res_uid, "config_uid": cfg_uid, "risk_threshold": "low"},
             )
         ]
     )
@@ -506,6 +580,30 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
+    live_alerts: list[dict[str, Any]] = []
+    r1_uid = "RES_1_AAAAAAAAAAAAAAAA"
+    c1_uid = "CFG_1_AAAAAAAAAAAAAAAA"
+
+    def _seed_bridge_params(p: Any) -> None:
+        if not isinstance(getattr(p, "record_cache", None), dict):
+            p.record_cache = {}
+        if not isinstance(getattr(p, "record_owner_cache", None), dict):
+            p.record_owner_cache = {}
+        p.record_cache.setdefault(r1_uid, {"record_uid": r1_uid})
+        p.record_cache.setdefault(c1_uid, {"record_uid": c1_uid})
+        p.record_owner_cache.setdefault(r1_uid, SimpleNamespace(owner=True))
+        p.record_owner_cache.setdefault(c1_uid, SimpleNamespace(owner=True))
+        if not getattr(p, "enterprise", None):
+            p.enterprise = {"nodes": [{"node_id": 1, "data": {}}]}
+
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins.workflow_epm_bridges._hydrate_cold_vault_params",
+        _seed_bridge_params,
+    )
+    monkeypatch.setattr(
+        "keeper_manifest.providers._commander_mixins._shared._ensure_enterprise_session_queried",
+        lambda p, **_kw: _seed_bridge_params(p) or False,
+    )
 
     class FakeWorkflowCmd:
         def execute(self, params: Any, **kwargs: Any) -> dict[str, str]:
@@ -520,12 +618,24 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
     class FakeAuditAlertAddCmd:
         def execute(self, params: Any, **kwargs: Any) -> None:
             calls.append("audit_alert")
+            live_alerts.append({"id": 1, "name": str(kwargs.get("name") or ""), "recipients": []})
 
     class FakeConnEditCmd:
         def execute(self, params: Any, **kwargs: Any) -> None:
             calls.append("conn_edit")
 
+    app_1 = "AAAAAAAAAAAAAAAAAAAAAA"
+    sec_1 = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
+
     class FakeKSMCmd:
+        @staticmethod
+        def get_app_record(params: Any, uid: str) -> Any:
+            return params.record_cache.get(uid)
+
+        @staticmethod
+        def resolve_secret_uids(params: Any, secret_uids: list[str]) -> list[str]:
+            return list(secret_uids)
+
         @staticmethod
         def add_client(params: Any, **kwargs: Any) -> None:
             calls.append("ksm_add_client")
@@ -533,6 +643,23 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
         @staticmethod
         def add_app_share(params: Any, *args: Any, **kwargs: Any) -> None:
             calls.append("ksm_add_share")
+
+        @staticmethod
+        def share_secret(**kwargs: Any) -> None:
+            calls.append("ksm_add_share")
+
+        @staticmethod
+        def update_secrets_user_permissions(params: Any, app_uid: str) -> None:
+            return None
+
+        @staticmethod
+        def get_app_info(params: Any, app_uids: Any) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    appRecordUid=app_1,
+                    shares=[SimpleNamespace(secretUid=sec_1, editable=False)],
+                )
+            ]
 
     fake_wf = ModuleType("keepercommander.commands.workflow.config_commands")
     fake_wf.WorkflowCreateCommand = FakeWorkflowCmd  # type: ignore[attr-defined]
@@ -549,6 +676,15 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
 
     fake_alerts = ModuleType("keepercommander.commands.audit_alerts")
     fake_alerts.AuditAlertAdd = FakeAuditAlertAddCmd  # type: ignore[attr-defined]
+    fake_alerts.AuditAlertRecipients = type(  # type: ignore[attr-defined]
+        "FakeAuditAlertRecipientsCmd",
+        (),
+        {"execute": lambda self, params, **kwargs: calls.append("audit_alert_recip")},
+    )
+    fake_alerts.AuditSettingMixin = SimpleNamespace(  # type: ignore[attr-defined]
+        invalidate_alerts=lambda: None,
+        load_settings=lambda params, reload=False: {"AuditAlertFilter": list(live_alerts)},
+    )
     monkeypatch.setitem(sys.modules, "keepercommander.commands.audit_alerts", fake_alerts)
 
     fake_cfg = ModuleType("keepercommander.commands.tunnel_and_connections")
@@ -569,7 +705,23 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
         sys.modules, "keepercommander.commands.pam_import.keeper_ai_settings", fake_ai
     )
 
-    prov = _fake_provider()
+    from keepercommander.params import RecordOwner
+
+    prov = _fake_provider(
+        SimpleNamespace(
+            enterprise={"nodes": []},
+            record_cache={
+                app_1: {
+                    "record_uid": app_1,
+                    "version": 5,
+                    "data_unencrypted": b'{"type":"app","title":"App"}',
+                    "record_key_unencrypted": b"k" * 32,
+                },
+                sec_1: {"record_uid": sec_1},
+            },
+            record_owner_cache={app_1: RecordOwner(True, b"self")},
+        )
+    )
 
     assert (
         apply_ai_policy_plan(
@@ -580,7 +732,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         kind=ChangeKind.CREATE,
                         uid_ref="aip-1",
                         resource_type="ai_policy",
-                        after={"resource_uid": "r1", "config_uid": "c1"},
+                        after={"resource_uid": r1_uid, "config_uid": c1_uid},
                     )
                 ]
             ),
@@ -592,7 +744,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
         len(
             discover_ai_policy(
                 prov,
-                {"policies": [{"uid_ref": "aip-1", "resource_uid": "r1", "config_uid": "c1"}]},
+                {"policies": [{"uid_ref": "aip-1", "resource_uid": r1_uid, "config_uid": c1_uid}]},
             )["policies"]
         )
         == 1
@@ -608,8 +760,8 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         uid_ref="cj-1",
                         resource_type="cloud_jit_grant",
                         after={
-                            "config_uid": "c1",
-                            "resource_uid": "r1",
+                            "config_uid": c1_uid,
+                            "resource_uid": r1_uid,
                             "username": "alice@example.com",
                         },
                     )
@@ -628,7 +780,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         kind=ChangeKind.CREATE,
                         uid_ref="itsm-1",
                         resource_type="itsm_gate",
-                        after={"record_uid": "r1", "title": "ServiceNow Gate"},
+                        after={"record_uid": r1_uid, "title": "ServiceNow Gate"},
                     )
                 ]
             ),
@@ -646,7 +798,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         uid_ref="slk-1",
                         resource_type="slack_gate",
                         after={
-                            "record_uid": "r1",
+                            "record_uid": r1_uid,
                             "title": "Slack SecOps",
                             "webhook_url": "https://hooks.slack.com/x",
                         },
@@ -666,7 +818,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         kind=ChangeKind.CREATE,
                         uid_ref="db-1",
                         resource_type="db_access_policy",
-                        after={"record_uid": "rec-db", "configuration_uid": "cfg-db"},
+                        after={"record_uid": r1_uid, "configuration_uid": c1_uid},
                     )
                 ]
             ),
@@ -683,7 +835,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         kind=ChangeKind.CREATE,
                         uid_ref="pipe-1",
                         resource_type="pipeline_env",
-                        after={"app_uid": "app-1"},
+                        after={"app_uid": app_1},
                     )
                 ]
             ),
@@ -700,7 +852,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         kind=ChangeKind.CREATE,
                         uid_ref="mcp-1",
                         resource_type="mcp_binding",
-                        after={"app_uid": "app-1", "record_uid": "sec-1"},
+                        after={"app_uid": app_1, "record_uid": sec_1},
                     )
                 ]
             ),
@@ -717,7 +869,7 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
                         kind=ChangeKind.CREATE,
                         uid_ref="spiffe-1",
                         resource_type="spiffe_binding",
-                        after={"app_uid": "app-1", "spiffe_id": "spiffe://prod/ns/default/sa/web"},
+                        after={"app_uid": app_1, "spiffe_id": "spiffe://prod/ns/default/sa/web"},
                     )
                 ]
             ),
@@ -735,28 +887,56 @@ def test_direct_commander_bridges_in_workflow_epm_bridges(
     } <= set(calls)
 
 
-def test_compliance_attestation_vault_record_and_evidence_webhook() -> None:
+def test_compliance_attestation_vault_record_and_evidence_webhook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from keepercommander.commands import audit_alerts
+
+    load_calls = {"n": 0}
+
+    def _fake_load_settings(cls: Any, params: Any, reload: bool = False) -> dict[str, Any]:
+        load_calls["n"] += 1
+        if load_calls["n"] == 1:
+            return {"AuditAlertFilter": []}
+        return {"AuditAlertFilter": [{"id": 42, "name": "Hourly Audit Stream"}]}
+
+    monkeypatch.setattr(
+        audit_alerts.AuditSettingMixin,
+        "load_settings",
+        classmethod(_fake_load_settings),
+    )
     cmd_calls: list[list[str]] = []
 
     def fake_run_cmd(argv: list[str]) -> str:
         cmd_calls.append(argv)
         return "created-uid-123"
 
-    handler = ComplianceHandler(run_cmd=fake_run_cmd, apply_manifest_path=None)
+    comp_folder_uid = "FLD_SOC2_AAAAAAAAAAAAA"
+    comp_params = SimpleNamespace(
+        sync_down_token="tok",
+        enterprise={"alerts": []},
+        folder_cache={comp_folder_uid: SimpleNamespace(uid=comp_folder_uid, type="user_folder")},
+        shared_folder_cache={},
+    )
+    handler = ComplianceHandler(
+        run_cmd=fake_run_cmd,
+        apply_manifest_path=None,
+        get_keeper_params=lambda: comp_params,
+    )
     comp_plan = _plan(
         [
             _change(
                 kind=ChangeKind.CREATE,
                 uid_ref="att-1",
                 resource_type="compliance_attestation_record",
-                after={"title": "SOC2 Attestation", "folder_uid": "fld-soc2"},
+                after={"title": "SOC2 Attestation", "folder_uid": comp_folder_uid},
             )
         ]
     )
     comp_outcomes = handler.apply_compliance_m_plan(comp_plan, dry_run=False)
     assert comp_outcomes[0].action == "create"
     assert comp_outcomes[0].keeper_uid == "created-uid-123"
-    assert cmd_calls[0][:2] == ["record-add", "--title"]
+    assert cmd_calls[0][:2] == ["record-add", "--title=SOC2 Attestation"]
 
     ev_plan = _plan(
         [
@@ -1087,12 +1267,24 @@ def test_live_diff_unblocked_for_all_19_previously_offline_families() -> None:
 
 
 def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
+    from keepercommander.params import RecordOwner
+
     from keeper_manifest.providers.ai_token_provider import AiTokenProvider
     from keeper_manifest.providers.commander_cli import CommanderCliProvider
 
+    app_1 = "AAAAAAAAAAAAAAAAAAAAAA"
+    rec_1 = "CCCCCCCCCCCCCCCCCCCCCA"  # pragma: allowlist secret
     ksm_calls: list[tuple[str, Any]] = []
 
     class FakeKSMCmd:
+        @staticmethod
+        def get_app_record(params: Any, uid: str) -> Any:
+            return params.record_cache.get(uid)
+
+        @staticmethod
+        def resolve_secret_uids(params: Any, secret_uids: list[str]) -> list[str]:
+            return list(secret_uids)
+
         @staticmethod
         def add_client(params: Any, **kwargs: Any) -> None:
             ksm_calls.append(("add_client", kwargs))
@@ -1100,6 +1292,23 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
         @staticmethod
         def add_app_share(params: Any, *args: Any, **kwargs: Any) -> None:
             ksm_calls.append(("add_app_share", (args, kwargs)))
+
+        @staticmethod
+        def share_secret(**kwargs: Any) -> None:
+            ksm_calls.append(("share_secret", kwargs))
+
+        @staticmethod
+        def update_secrets_user_permissions(params: Any, app_uid: str) -> None:
+            return None
+
+        @staticmethod
+        def get_app_info(params: Any, app_uids: Any) -> list[Any]:
+            return [
+                SimpleNamespace(
+                    appRecordUid=app_1,
+                    shares=[SimpleNamespace(secretUid=rec_1, editable=False)],
+                )
+            ]
 
     fake_ksm = ModuleType("keepercommander.commands.ksm")
     fake_ksm.KSMCommand = FakeKSMCmd  # type: ignore[attr-defined]
@@ -1109,19 +1318,30 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
     monkeypatch.setattr(
         provider,
         "_get_keeper_params",
-        lambda: SimpleNamespace(record_cache={"app-1": {}, "rec-1": {}}),
+        lambda: SimpleNamespace(
+            record_cache={
+                app_1: {
+                    "record_uid": app_1,
+                    "version": 5,
+                    "data_unencrypted": b'{"type":"app","title":"App"}',
+                    "record_key_unencrypted": b"k" * 32,
+                },
+                rec_1: {"record_uid": rec_1},
+            },
+            record_owner_cache={app_1: RecordOwner(True, b"self")},
+        ),
     )
     monkeypatch.setattr(provider, "_with_keeper_session_refresh", lambda fn: fn())
 
     with pytest.raises(CapabilityError, match="readback"):
         provider.discover_nhi(
-            {"resources": [{"uid_ref": "nhi.1", "name": "Bot", "ksm_app_uid": "app-1"}]}
+            {"resources": [{"uid_ref": "nhi.1", "name": "Bot", "ksm_app_uid": app_1}]}
         )
     with pytest.raises(CapabilityError, match="readback"):
         provider.discover_ai_agent(
             {
                 "schema": "ai-agent.v1",
-                "resources": [{"uid_ref": "ai.1", "name": "Agent", "ksm_app_uid": "app-1"}],
+                "resources": [{"uid_ref": "ai.1", "name": "Agent", "ksm_app_uid": app_1}],
             }
         )
 
@@ -1132,7 +1352,7 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
                     kind=ChangeKind.CREATE,
                     uid_ref="nhi.1",
                     resource_type="nhi_agent",
-                    after={"name": "Bot", "ksm_app_uid": "app-1", "scope": ["rec-1"]},
+                    after={"name": "Bot", "ksm_app_uid": app_1, "scope": [rec_1]},
                 )
             ]
         ),
@@ -1147,7 +1367,7 @@ def test_commander_nhi_ai_agent_and_governance_bridges(monkeypatch: pytest.Monke
                     kind=ChangeKind.CREATE,
                     uid_ref="ai.1",
                     resource_type="ai_agent",
-                    after={"name": "Agent", "ksm_app_uid": "app-1", "scope": ["rec-1"]},
+                    after={"name": "Agent", "ksm_app_uid": app_1, "scope": [rec_1]},
                 )
             ]
         ),

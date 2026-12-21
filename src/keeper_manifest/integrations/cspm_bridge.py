@@ -14,6 +14,8 @@ import hashlib
 import hmac
 import json
 import os
+import threading
+import time
 from typing import Any
 
 from keeper_manifest.core.resource_limits import (
@@ -22,6 +24,60 @@ from keeper_manifest.core.resource_limits import (
     json_loads_limited,
     positive_int_env,
 )
+
+# Replay-protection cache: canonical payload hash -> monotonic timestamp of first sighting.
+_REPLAY_CACHE: dict[str, float] = {}
+_REPLAY_LOCK = threading.Lock()
+_REPLAY_CACHE_MAX_ENTRIES = 4096
+DEFAULT_REPLAY_WINDOW_SECONDS = 24 * 60 * 60
+
+
+def _replay_window_seconds() -> int:
+    return positive_int_env(
+        "KEEPER_MANIFEST_CSPM_REPLAY_WINDOW_SECONDS",
+        DEFAULT_REPLAY_WINDOW_SECONDS,
+    )
+
+
+def _replay_key(raw_body: bytes) -> str:
+    """Return canonical payload hash used to detect replayed CSPM webhooks."""
+    digest_bytes = raw_body
+    try:
+        parsed = json_loads_limited(
+            raw_body,
+            max_bytes=_max_webhook_payload_bytes(),
+            max_depth=_max_webhook_json_depth(),
+            label="CSPM webhook payload",
+            byte_limit_name="KEEPER_MANIFEST_CSPM_MAX_WEBHOOK_BYTES",
+            depth_limit_name="KEEPER_MANIFEST_CSPM_MAX_JSON_DEPTH",
+        )
+        digest_bytes = json.dumps(
+            parsed,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+    except (json.JSONDecodeError, ResourceLimitError, UnicodeDecodeError):
+        pass
+    return "payload:" + hashlib.sha256(digest_bytes).hexdigest()
+
+
+def _seen_recently(key: str) -> bool:
+    """Record *key* and report whether it was already seen inside the TTL window."""
+    ttl = _replay_window_seconds()
+    now = time.monotonic()
+    with _REPLAY_LOCK:
+        for cached_key, seen_at in list(_REPLAY_CACHE.items()):
+            if now - seen_at > ttl:
+                del _REPLAY_CACHE[cached_key]
+        if key in _REPLAY_CACHE:
+            return True
+        if len(_REPLAY_CACHE) >= _REPLAY_CACHE_MAX_ENTRIES:
+            oldest = min(_REPLAY_CACHE, key=lambda k: _REPLAY_CACHE[k])
+            del _REPLAY_CACHE[oldest]
+        _REPLAY_CACHE[key] = now
+        return False
+
 
 DEFAULT_WEBHOOK_PAYLOAD_BYTES = 1_048_576
 DEFAULT_WEBHOOK_JSON_DEPTH = 32
@@ -127,10 +183,13 @@ def normalize_payload(payload: dict[str, Any], source: str = "generic") -> list[
 
 
 def verify_hmac(body: bytes, signature: str, secret: str) -> bool:
-    """Verify HMAC-SHA256 webhook signature."""
-    expected = hmac.new(secret.encode("utf-8"), body, digestmod=hashlib.sha256).hexdigest()
-    prefixed = signature if signature.startswith("sha256=") else f"sha256={signature}"
-    return hmac.compare_digest(f"sha256={expected}", prefixed)
+    """Verify HMAC-SHA256 webhook signature (requires strict ``sha256=`` prefix)."""
+    if not isinstance(signature, str) or not signature.startswith("sha256="):
+        return False
+    expected = (
+        "sha256=" + hmac.new(secret.encode("utf-8"), body, digestmod=hashlib.sha256).hexdigest()
+    )
+    return hmac.compare_digest(expected, signature)
 
 
 def _severity_at_least(actual: str, minimum: str) -> bool:
@@ -179,6 +238,19 @@ def handle_webhook(
         )
     if not verify_hmac(raw_body, signature, secret):
         raise CspmBridgeError("HMAC verification failed - CSPM webhook rejected")
+
+    replay_key = _replay_key(raw_body)
+    if _seen_recently(replay_key):
+        return {
+            "action": "skip",
+            "reason": "duplicate_delivery",
+            "dry_run": dry_run,
+            "source": source,
+            "findings": 0,
+            "remediations": [],
+            "skipped": [],
+            "exit_code": 0,
+        }
 
     try:
         payload = json_loads_limited(

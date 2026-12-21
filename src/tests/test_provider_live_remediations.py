@@ -359,8 +359,16 @@ def test_live02b_workflow_epm_handler_forwards_folder_uid_and_run_cmd(
         params.root_folder = SimpleNamespace(uid="ROOT", subfolders=["FOLDER_POLICY_1"])
         params.folder_cache = {
             "ROOT": params.root_folder,
-            "FOLDER_POLICY_1": SimpleNamespace(uid="FOLDER_POLICY_1", subfolders=[]),
+            "FOLDER_POLICY_1": SimpleNamespace(
+                uid="FOLDER_POLICY_1",
+                name="Policy Folder",
+                parent_uid="",
+                type="user_folder",
+                subfolders=[],
+            ),
         }
+        if not hasattr(params, "record_owner_cache"):
+            params.record_owner_cache = {}
         params.subfolder_record_cache.setdefault("FOLDER_POLICY_1", set())
 
     monkeypatch.setattr("keepercommander.api.sync_down", fake_sync_down)
@@ -382,6 +390,9 @@ def test_live02b_workflow_epm_handler_forwards_folder_uid_and_run_cmd(
         assert target_folder == "FOLDER_POLICY_1"
         records_mem[record.record_uid] = record
         params.subfolder_record_cache.setdefault(target_folder, set()).add(record.record_uid)
+        if not hasattr(params, "record_owner_cache"):
+            params.record_owner_cache = {}
+        params.record_owner_cache[record.record_uid] = SimpleNamespace(owner=True)
         params.record_cache[record.record_uid] = {
             "version": 3,
             "data_unencrypted": json.dumps(
