@@ -84,6 +84,10 @@ def _init_git_repo(repo_dir: Path, files: dict[str, str]) -> str:
         ".github/actions/keeper-manifest-plan/action.yml",
         ".github/actions/keeper-manifest-plan-comment/action.yml",
         ".github/actions/keeper-manifest/action.yml",
+        ".github/actions/generate-sbom/action.yml",
+        ".github/actions/publish-sbom/action.yml",
+        ".github/actions/resolve-products/action.yml",
+        ".github/actions/link-sbom/action.yml",
     ],
 )
 def test_touched_workflows_and_actions_parse_and_pin_external_shas(rel_path: str) -> None:
@@ -1040,9 +1044,11 @@ def test_sbom_pipeline_validates_dispatch_ref_release_and_branch_ancestry(
 
 def test_sbom_pipeline_detects_tag_move_toctou_across_checkouts(tmp_path: Path) -> None:
     sbom = _load_yaml(".github/workflows/keeper-manifest-sbom-pipeline.yml")
+    gen_steps = sbom["jobs"]["generate-keeper-manifest"]["steps"]
+    gen_checkout = next(s for s in gen_steps if s.get("name") == "Check out repository")
     for checkout_step in (
         sbom["jobs"]["version"]["steps"][1],
-        sbom["jobs"]["generate-keeper-manifest"]["steps"][0],
+        gen_checkout,
     ):
         assert str(checkout_step["with"]["ref"]).startswith("refs/tags/")
 
@@ -1069,7 +1075,11 @@ def test_sbom_pipeline_detects_tag_move_toctou_across_checkouts(tmp_path: Path) 
     assert mismatch.returncode != 0
 
     # Also verify generate-keeper-manifest post-checkout commit guard rejects diverged source checkout
-    verify_gen_run = sbom["jobs"]["generate-keeper-manifest"]["steps"][2]["run"]
+    verify_gen_run = next(
+        s
+        for s in gen_steps
+        if s.get("name") == "Verify SBOM source commit matches authorized version"
+    )["run"]
     source_parent = tmp_path / "gen"
     source_parent.mkdir()
     os.symlink(repo, source_parent / "source")

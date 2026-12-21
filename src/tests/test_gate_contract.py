@@ -200,11 +200,12 @@ def test_release_workflows_build_all_packages_and_selected_revision() -> None:
     sbom = yaml.safe_load(
         (ROOT / ".github/workflows/keeper-manifest-sbom-pipeline.yml").read_text()
     )
-    checkout = sbom["jobs"]["generate-keeper-manifest"]["steps"][0]
+    gen_steps = sbom["jobs"]["generate-keeper-manifest"]["steps"]
+    checkout = next(s for s in gen_steps if s.get("name") == "Check out repository")
     assert "inputs.tag" in checkout["with"]["ref"]
     assert checkout["with"]["persist-credentials"] is False
     assert checkout["with"]["path"] == "source"
-    generator = sbom["jobs"]["generate-keeper-manifest"]["steps"][1]
+    generator = next(s for s in gen_steps if s.get("name") == "Generate SBOM")
     assert generator["with"]["path"] == "source"
     assert not (ROOT / ".github/workflows/sbom.yml").exists()
 
@@ -275,13 +276,30 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
     assert generation["permissions"] == {"contents": "read"}
     assert "secrets." not in str(generation)
     assert "secrets." not in str(job)
+    expected_vendored_actions = {
+        "./ci-actions/.github/actions/generate-sbom",
+        "./ci-actions/.github/actions/publish-sbom",
+        "./ci-actions/.github/actions/resolve-products",
+        "./ci-actions/.github/actions/link-sbom",
+    }
+    # PR #51 vendored SBOM actions in-repo after the repo became public.
+    # Privileged jobs may only sparse-check out .github/actions at workflow_sha.
     for name in ("publish", "resolve-products", "link"):
-        assert not any(
-            s.get("uses", "").startswith("actions/checkout@") for s in sbom["jobs"][name]["steps"]
-        )
+        checkouts = [
+            s
+            for s in sbom["jobs"][name]["steps"]
+            if s.get("uses", "").startswith("actions/checkout@")
+        ]
+        assert len(checkouts) == 1
+        assert checkouts[0]["with"] == {
+            "persist-credentials": False,
+            "ref": "${{ github.workflow_sha }}",
+            "sparse-checkout": ".github/actions",
+            "path": "ci-actions",
+        }
     assert "generate-keeper-manifest" in sbom["jobs"]["publish"]["needs"]
     assert set(sbom["jobs"]["link"]["needs"]) == {"publish", "resolve-products"}
-    resolver = sbom["jobs"]["resolve-products"]["steps"][0]
+    resolver = next(s for s in sbom["jobs"]["resolve-products"]["steps"] if s.get("id") == "plan")
     assert "KeeperManifest/PROD" in resolver["with"]["products"]
     assert "KeeperManifest/NEXT" in resolver["with"]["products"]
     downloader = sbom["jobs"]["publish"]["steps"][0]
@@ -290,9 +308,14 @@ def test_release_dry_run_and_sbom_boundaries() -> None:
     )
     for job in sbom["jobs"].values():
         for step in job["steps"]:
-            if "uses" in step:
-                ref = step["uses"].rsplit("@", 1)[-1]
-                assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
+            uses = step.get("uses")
+            if not uses:
+                continue
+            if uses.startswith("./"):
+                assert uses in expected_vendored_actions
+                continue
+            ref = uses.rsplit("@", 1)[-1]
+            assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref)
 
 
 def test_composite_action_installs_only_from_hash_locked_requirements(tmp_path) -> None:
