@@ -709,10 +709,7 @@ def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
         or parsed.username is not None
         or parsed.password is not None
     ):
-        logger.warning(
-            "ServiceNow notify skipped: invalid servicenow_instance %r",
-            _scrub_drift_text(instance_value),
-        )
+        logger.warning("ServiceNow notify skipped: invalid servicenow_instance")
         return None
     formatted_host = (
         f"[{hostname}]" if ":" in hostname and not hostname.startswith("[") else hostname
@@ -720,10 +717,7 @@ def _notify_servicenow(drift: DriftResult, config: WatchConfig) -> str | None:
     try:
         port = parsed.port
     except ValueError:
-        logger.warning(
-            "ServiceNow notify skipped: invalid servicenow_instance %r",
-            _scrub_drift_text(instance_value),
-        )
+        logger.warning("ServiceNow notify skipped: invalid servicenow_instance port")
         return None
     instance_host = f"{formatted_host}:{port}" if port is not None else formatted_host
     summary = drift.plan_summary

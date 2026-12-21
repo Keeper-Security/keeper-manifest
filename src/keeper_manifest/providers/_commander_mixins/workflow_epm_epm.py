@@ -511,7 +511,7 @@ def _write_epm_policy_marker(
         plugin._need_sync = True
         return True
     except Exception as exc:  # noqa: BLE001
-        logger.debug("could not persist PEDM ownership marker for %s: %s", policy_uid, exc)
+        logger.debug("could not persist PEDM ownership marker (%s)", type(exc).__name__)
         return False
 
 
