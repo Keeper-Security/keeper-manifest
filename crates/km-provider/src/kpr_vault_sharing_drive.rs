@@ -510,6 +510,7 @@ struct SharingOwnershipIndex {
 }
 
 impl SharingOwnershipIndex {
+    #[allow(clippy::too_many_arguments)]
     fn build(
         records: &[Record],
         folders: &[Folder],
@@ -560,6 +561,7 @@ impl SharingOwnershipIndex {
 
         // 2. Discover Python / cross-runtime per-resource sharing marker records
         //    ("Keeper Manifest sharing marker: <manifest>: <uid_ref>")
+        #[allow(clippy::type_complexity)]
         let mut parsed_markers: Vec<(&Record, String, String, Map<String, Value>, Map<String, Value>)> =
             Vec::new();
         for rec in records {
@@ -953,6 +955,7 @@ async fn delete_py_sharing_marker_records(
     Ok(())
 }
 
+#[allow(clippy::type_complexity)]
 fn collect_desired_sharing_targets(
     doc: &Value,
 ) -> (
@@ -1077,6 +1080,11 @@ async fn discover_vault_sharing(
         {
             continue;
         }
+        if !rec.owner {
+            let canonical_uid = format!("keeper-vault:records:{}", rec.uid);
+            rec_ref_by_uid.insert(rec.uid.clone(), canonical_uid);
+            continue;
+        }
         let uref = marker
             .and_then(|m| m.get("uid_ref").and_then(Value::as_str).map(ToOwned::to_owned))
             .filter(|s| !s.trim().is_empty())
@@ -1139,8 +1147,8 @@ async fn discover_vault_sharing(
         let mut row = Map::new();
         row.insert("keeper_uid".into(), Value::String(f.uid.clone()));
         row.insert("path".into(), Value::String(path));
-        if let Some(ref c) = f.color.as_ref().filter(|s| !s.is_empty()) {
-            row.insert("color".into(), Value::String((*c).clone()));
+        if let Some(c) = f.color.as_ref().filter(|s| !s.is_empty()) {
+            row.insert("color".into(), Value::String(c.clone()));
         }
         if let Some(puid) = f.parent_uid.as_deref() {
             if let Some(parent_ref) = folder_ref_by_uid.get(puid) {
@@ -1457,6 +1465,9 @@ async fn apply_vault_sharing(
         {
             continue;
         }
+        if !rec.owner {
+            continue;
+        }
         rec_uid_by_ref.insert(rec.uid.clone(), rec.uid.clone());
         if let Some(uref) = marker
             .and_then(|m| m.get("uid_ref").and_then(Value::as_str).map(ToOwned::to_owned))
@@ -1654,8 +1665,8 @@ async fn apply_vault_sharing(
                                 .unwrap_or_else(|| stable_uid(&format!("dry-fld:{uid_ref}")))
                         } else if is_create {
                             let mut b = keeper.vault().folders().create().name(&name);
-                            if let Some(ref p) = parent_uid.as_deref().or(folder_uid) {
-                                b = b.parent(*p);
+                            if let Some(p) = parent_uid.as_deref().or(folder_uid) {
+                                b = b.parent(p);
                             }
                             if let Some(ref c) = color {
                                 b = b.color(c);
@@ -2962,7 +2973,7 @@ async fn apply_keeper_drive(
                 if !dry_run && !kuid.is_empty() {
                     match change.resource_type.as_str() {
                         "keeper_drive_folder" => {
-                            nsf.delete(&[kuid.clone()], keeper_sdk::NsfDeleteOperation::Trash)
+                            nsf.delete(std::slice::from_ref(&kuid), keeper_sdk::NsfDeleteOperation::Trash)
                                 .await
                                 .map_err(sdk_to_km_error)?;
                             sidecar.remove(&format!("drive_fld:{kuid}"));
@@ -2981,7 +2992,7 @@ async fn apply_keeper_drive(
                             if !fld_uid.is_empty() {
                                 nsf.records()
                                     .delete(
-                                        &[kuid.clone()],
+                                        std::slice::from_ref(&kuid),
                                         &fld_uid,
                                         keeper_sdk::NsfRecordDeleteOperation::Trash,
                                     )
@@ -3136,7 +3147,7 @@ fn parse_marked_record_row(
     let marker = extract_marker_from_sdk_record(rec)?;
     let has_py_fields = has_cross_engine_policy_fields(rec);
     let mgr = marker.get("manager").and_then(Value::as_str);
-    if !is_supported_marker_manager(mgr) && !(mgr.is_none() && has_py_fields) {
+    if !(is_supported_marker_manager(mgr) || mgr.is_none() && has_py_fields) {
         return None;
     }
     let mf = marker
@@ -3322,6 +3333,7 @@ async fn discover_marked_vault_collection(
     Ok(Value::Object(out))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write_or_update_marked_record(
     keeper: &Keeper,
     folder_uid: Option<&str>,
@@ -3708,7 +3720,42 @@ async fn apply_mcp_secrets_binding(
                             (&old_agent_uid, &minted_agent_uid)
                         {
                             if old_uid != new_uid {
-                                keeper.mcp().agent_revoke(old_uid).await.map_err(sdk_to_km_error)?;
+                                let owned_backing = if let Some(existing_kuid) =
+                                    change.keeper_uid.as_deref().filter(|s| !s.trim().is_empty())
+                                {
+                                    keeper
+                                        .vault()
+                                        .records()
+                                        .get(existing_kuid)
+                                        .await
+                                        .ok()
+                                        .is_some_and(|rec| {
+                                            rec.owner
+                                                && parse_marked_record_row(&rec, &plan.manifest_name)
+                                                    .is_some_and(|(_, rt, _)| rt == "mcp_server_binding")
+                                        })
+                                } else {
+                                    false
+                                };
+                                if owned_backing {
+                                    keeper
+                                        .mcp()
+                                        .agent_revoke(old_uid)
+                                        .await
+                                        .map_err(sdk_to_km_error)?;
+                                } else {
+                                    return Err(KmError::Ownership {
+                                        reason: format!(
+                                            "refusing to revoke unmanaged MCP agent '{old_uid}' for '{}'",
+                                            change.title
+                                        ),
+                                        uid_ref: change.uid_ref.clone(),
+                                        next_action: Some(
+                                            "ensure the backing mcp_server_binding record is owned and marked by this manifest"
+                                                .to_string(),
+                                        ),
+                                    });
+                                }
                             }
                         }
                     }
@@ -3764,23 +3811,43 @@ async fn apply_mcp_secrets_binding(
                 }
                 let kuid = change.keeper_uid.clone().unwrap_or_default();
                 if !dry_run && !kuid.is_empty() {
-                    if let Ok(rec) = keeper.vault().records().get(&kuid).await {
-                        for cf in &rec.custom_fields {
-                            if cf.label == MCP_AGENT_UID_FIELD {
-                                if let Some(auid) = cf.first_value_str() {
-                                    keeper.mcp().agent_revoke(auid).await.map_err(sdk_to_km_error)?;
-                                }
+                    let rec = keeper
+                        .vault()
+                        .records()
+                        .get(&kuid)
+                        .await
+                        .map_err(|_| KmError::Ownership {
+                            reason: format!(
+                                "refusing to revoke MCP agent '{kuid}': no owned backing mcp_server_binding record found"
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: None,
+                        })?;
+                    if !rec.owner
+                        || parse_marked_record_row(&rec, &plan.manifest_name)
+                            .is_none_or(|(_, rt, _)| rt != "mcp_server_binding")
+                    {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing to delete or revoke unowned/unmarked MCP binding '{kuid}'"
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: None,
+                        });
+                    }
+                    for cf in &rec.custom_fields {
+                        if cf.label == MCP_AGENT_UID_FIELD {
+                            if let Some(auid) = cf.first_value_str() {
+                                keeper.mcp().agent_revoke(auid).await.map_err(sdk_to_km_error)?;
                             }
                         }
-                        keeper
-                            .vault()
-                            .records()
-                            .delete(&kuid)
-                            .await
-                            .map_err(sdk_to_km_error)?;
-                    } else {
-                        keeper.mcp().agent_revoke(&kuid).await.map_err(sdk_to_km_error)?;
                     }
+                    keeper
+                        .vault()
+                        .records()
+                        .delete(&kuid)
+                        .await
+                        .map_err(sdk_to_km_error)?;
                 }
                 outcomes.push(make_outcome(&change, kuid, "delete", dry_run));
             }

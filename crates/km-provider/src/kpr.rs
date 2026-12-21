@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use keeper_core::entities::AppClientType;
 use keeper_sdk::{
-    AddClientParams, AddShareParams, BreachStatus, CacheMode, ConnectionStateChange, ErrorKind,
+    AddClientParams, AddShareParams, BreachStatus, CacheMode, ErrorKind,
     Keeper, KeeperOptions, NhiCategory, NsfTrashItemKind, PasswordStrength, Record,
     RecordRevision, RecordTypeFieldSpec, SecurityEvent, StatusFilter, VaultEvent,
     keeper_password_meter, password_strength,
@@ -1354,6 +1354,18 @@ impl KprProvider {
                         .get(&keeper_uid)
                         .await
                         .map_err(sdk_to_km_error)?;
+                    if !existing_rec.owner {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing to move or update unowned Vault record '{keeper_uid}'"
+                            ),
+                            uid_ref: change.uid_ref.clone(),
+                            next_action: Some(
+                                "only owner records may be moved or updated by keeper-manifest"
+                                    .to_string(),
+                            ),
+                        });
+                    }
                     let existing_marker = extract_marker_from_sdk_record(&existing_rec);
 
                     let desired_folder = change
@@ -2375,7 +2387,7 @@ impl KprProvider {
         };
 
         if !dry_run {
-            if let Some(cp) = checkpoint.as_deref_mut() {
+            if let Some(cp) = checkpoint {
                 for o in &slice_outs {
                     if matches!(o.action.as_str(), "create" | "update" | "delete")
                         && !o.uid_ref.is_empty()
@@ -3508,6 +3520,47 @@ impl KprProvider {
                 .get(kuid)
                 .await
                 .map_err(sdk_to_km_error)?;
+            if !rec.owner {
+                return Err(KmError::Ownership {
+                    reason: format!("refusing to adopt unowned Vault record '{kuid}'"),
+                    uid_ref: Some(uref.to_string()),
+                    next_action: Some(
+                        "only records owned by the active Keeper identity may be adopted"
+                            .to_string(),
+                    ),
+                });
+            }
+            if let Some(existing_marker) = extract_marker_from_sdk_record(&rec) {
+                if let Some(mgr) = existing_marker.get("manager").and_then(Value::as_str) {
+                    if !mgr.trim().is_empty()
+                        && !km_core::is_supported_marker_manager_name(mgr.trim())
+                    {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing to adopt Vault record '{kuid}': managed by '{mgr}'"
+                            ),
+                            uid_ref: Some(uref.to_string()),
+                            next_action: None,
+                        });
+                    }
+                }
+                if let Some(existing_manifest) =
+                    existing_marker.get("manifest").and_then(Value::as_str)
+                {
+                    if !existing_manifest.trim().is_empty()
+                        && !manifest_trimmed.is_empty()
+                        && existing_manifest.trim() != manifest_trimmed
+                    {
+                        return Err(KmError::Ownership {
+                            reason: format!(
+                                "refusing to adopt Vault record '{kuid}': already owned by manifest '{existing_manifest}'"
+                            ),
+                            uid_ref: Some(uref.to_string()),
+                            next_action: None,
+                        });
+                    }
+                }
+            }
             let rtype = if resource_type.trim().is_empty() {
                 normalize_vault_record_type(&rec.record_type)
             } else {
@@ -4146,17 +4199,8 @@ impl KprProvider {
         if !notifications.is_connected().await {
             if let Some(ref mut rx) = state_rx {
                 if let Err(err) = tokio::time::timeout(Duration::from_secs(3), async {
-                    loop {
-                        if notifications.is_connected().await {
-                            break;
-                        }
-                        match rx.recv().await {
-                            Ok(ConnectionStateChange::Connected)
-                            | Ok(ConnectionStateChange::Disconnected { .. })
-                            | Ok(ConnectionStateChange::Reconnecting { .. })
-                            | Ok(ConnectionStateChange::Closed { .. })
-                            | Err(_) => break,
-                        }
+                    if !notifications.is_connected().await {
+                        let _ = rx.recv().await;
                     }
                 })
                 .await
@@ -4423,6 +4467,7 @@ fn attachment_has_source_or_content(obj: &Map<String, Value>) -> bool {
     has_path || has_inline
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_record_type_spec(
     rt_val: &Value,
 ) -> Result<(String, Option<i32>, String, String, Vec<String>, Vec<RecordTypeFieldSpec>), KmError> {
@@ -4770,6 +4815,7 @@ pub(crate) fn resolve_attachment_path(
     Ok(canon_target)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn reconcile_vault_attachments(
     keeper: &Keeper,
     manifest: &VaultManifestV1,
@@ -5303,7 +5349,7 @@ async fn reconcile_ksm_app_admins(
     Ok(())
 }
 
-fn extract_marker_from_sdk_record(rec: &Record) -> Option<Map<String, Value>> {
+pub(crate) fn extract_marker_from_sdk_record(rec: &Record) -> Option<Map<String, Value>> {
     for cf in &rec.custom_fields {
         if is_vault_marker_label(&cf.label) || is_vault_marker_label(&cf.field_type) {
             if let Some(raw) = cf.first_value_str() {
@@ -5387,7 +5433,7 @@ fn sdk_record_to_live_record(rec: &Record, preferred_folder_uid: Option<&str>) -
         folder_uid,
         payload,
         marker,
-        owned: Some(rec.owner),
+        owned: rec.owner,
     }
 }
 
