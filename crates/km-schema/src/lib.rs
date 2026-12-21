@@ -360,6 +360,156 @@ fn max_manifest_bytes() -> Result<usize, KmError> {
     }
 }
 
+/// Read a regular file safely without following symlinks (`O_NOFOLLOW` on Unix) and enforce `max_bytes`.
+pub fn read_file_nofollow_bounded(
+    path: &Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, KmError> {
+    let symlink_meta = std::fs::symlink_metadata(path).map_err(|e| {
+        KmError::manifest(format!("failed inspecting {label} '{}': {e}", path.display()))
+    })?;
+    if symlink_meta.file_type().is_symlink() {
+        return Err(KmError::manifest(format!(
+            "refusing symlinked {label}: {}",
+            path.display()
+        )));
+    }
+    if !symlink_meta.is_file() {
+        return Err(KmError::manifest(format!(
+            "{label} is not a regular file: {}",
+            path.display()
+        )));
+    }
+    if symlink_meta.len() > max_bytes as u64 {
+        return Err(KmError::manifest(format!(
+            "{label} exceeds byte limit ({} > {max_bytes} bytes)",
+            symlink_meta.len()
+        )));
+    }
+    #[cfg(unix)]
+    let bytes = {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).custom_flags(libc::O_NOFOLLOW);
+        let file = opts.open(path).map_err(|e| {
+            KmError::manifest(format!("failed opening {label} '{}': {e}", path.display()))
+        })?;
+        let file_meta = file.metadata().map_err(|e| {
+            KmError::manifest(format!("failed inspecting {label} '{}': {e}", path.display()))
+        })?;
+        if !file_meta.is_file() {
+            return Err(KmError::manifest(format!(
+                "{label} is not a regular file: {}",
+                path.display()
+            )));
+        }
+        let mut buf = Vec::new();
+        file.take((max_bytes + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| KmError::manifest(format!("failed reading {label}: {e}")))?;
+        buf
+    };
+    #[cfg(not(unix))]
+    let bytes = {
+        use std::io::Read;
+        let file = std::fs::File::open(path).map_err(|e| {
+            KmError::manifest(format!("failed opening {label} '{}': {e}", path.display()))
+        })?;
+        let mut buf = Vec::new();
+        file.take((max_bytes + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| KmError::manifest(format!("failed reading {label}: {e}")))?;
+        buf
+    };
+    if bytes.len() > max_bytes {
+        return Err(KmError::manifest(format!(
+            "{label} exceeds byte limit (> {max_bytes} bytes)"
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| KmError::manifest(format!("{label} is not valid UTF-8: {e}")))
+}
+
+/// Open a regular file for write/truncate without following symlinks (`O_NOFOLLOW` on Unix),
+/// enforcing mode `0o600` on the file descriptor before returning (closing the pre-existing file window).
+pub fn open_file_nofollow_write_0600(path: &Path, label: &str) -> Result<std::fs::File, KmError> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(KmError::manifest(format!(
+                "refusing symlinked {label}: {}",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| {
+                KmError::manifest(format!("failed opening {label} '{}': {e}", path.display()))
+            })?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| {
+                KmError::manifest(format!("failed setting 0600 on {label} '{}': {e}", path.display()))
+            })?;
+        Ok(f)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|e| {
+                KmError::manifest(format!("failed opening {label} '{}': {e}", path.display()))
+            })
+    }
+}
+
+/// Open a regular file for append without following symlinks (`O_NOFOLLOW` on Unix), mode `0o600`.
+pub fn open_file_nofollow_append_0600(path: &Path, label: &str) -> Result<std::fs::File, KmError> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(KmError::manifest(format!(
+                "refusing symlinked {label}: {}",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|e| {
+                KmError::manifest(format!("failed opening {label} '{}': {e}", path.display()))
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| {
+                KmError::manifest(format!("failed opening {label} '{}': {e}", path.display()))
+            })
+    }
+}
+
 /// Read a manifest file safely: reject symlinks (`O_NOFOLLOW`), directories, and oversize inputs.
 pub fn read_manifest_text_safe(path: &Path) -> Result<String, KmError> {
     let max_bytes = max_manifest_bytes()?;
@@ -464,7 +614,7 @@ pub fn read_manifest_text_safe(path: &Path) -> Result<String, KmError> {
 
 fn check_yaml_alias_budget(text: &str) -> Result<(), KmError> {
     static ALIAS_RE: OnceLock<Regex> = OnceLock::new();
-    let re = ALIAS_RE.get_or_init(|| Regex::new(r"(^|[\s,\[\{])\*[A-Za-z0-9_-]+").unwrap());
+    let re = ALIAS_RE.get_or_init(|| Regex::new(r"(^|[\s,:\[\{])\*[A-Za-z0-9_-]+").unwrap());
     let count = re.find_iter(text).count();
     if count > DEFAULT_MAX_YAML_ALIASES {
         return Err(KmError::manifest(format!(

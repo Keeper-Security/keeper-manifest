@@ -21,6 +21,26 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate release tag format
+        if: github.event_name == 'release' || inputs.tag != ''
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            keeper-manifest-v[0-9]*.[0-9]*.[0-9]*|v[0-9]*.[0-9]*.[0-9]*) ;;
+            *)
+              echo "::error::Invalid release tag format: $TAG"
+              exit 1
+              ;;
+          esac
+          git fetch --tags --force origin
+          git rev-parse --verify "refs/tags/${TAG}^{commit}" >/dev/null
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            git fetch origin main
+            git merge-base --is-ancestor "refs/tags/${TAG}^{commit}" origin/main
+          fi
       - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
         with:
           enable-cache: true
@@ -58,4 +78,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload "$TAG" sbom.json --clobber
+        run: gh release upload --clobber -- "$TAG" sbom.json

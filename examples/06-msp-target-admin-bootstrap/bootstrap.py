@@ -195,14 +195,13 @@ def main() -> int:
         mc_params.device_private_key = bound_device["private_key"]
         mc_params.config["device_token"] = bound_device["device_token"]
         mc_params.config["private_key"] = bound_device["private_key"]
-        record_uid, password = _create_user_and_password(mc_params, args.new_email)
+        record_uid, _password = _create_user_and_password(mc_params, args.new_email)
         _promote_to_admin(mc_params, args.new_email, _target_root_node_id(mc_params))
+        # Do not persist plaintext passwords or clone parent MSP device_token/private_key.
+        # Provision the target MC admin with its own dedicated device approval / KSM config.
         payload = {
             "user": args.new_email,
-            "password": password,
             "server": getattr(msp_params, "server", "") or "keepersecurity.com",
-            "device_token": bound_device["device_token"],
-            "private_key": bound_device["private_key"],
         }
         sidecar = {
             "created_by": "keeper-manifest example 05 target-admin bootstrap",

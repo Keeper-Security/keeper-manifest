@@ -11,11 +11,10 @@ tasks:
     silent: true
 
   install:
-    desc: Sync the uv workspace, install local dev tooling hooks (prek), and generate agent rule files (rulesync)
+    desc: Sync the uv workspace and install local dev tooling hooks (prek)
     cmds:
       - uv sync --all-extras --dev
       - uv run prek install --hook-type pre-commit --hook-type commit-msg
-      - task: rulesync
 
   check:
     desc: Ruff lint + format, applying all autofixes
@@ -44,9 +43,9 @@ tasks:
       - uv run mkdocs build --strict
 
   rulesync:
-    desc: Regenerate agent rule/config files from .rulesync/ via rulesync
+    desc: Regenerate agent rule/config files from .rulesync/ via rulesync (manual opt-in)
     cmds:
-      - npx -y rulesync generate
+      - npm_config_ignore_scripts=true npx -y rulesync generate
 
   sbom:
     desc: Generate a CycloneDX SBOM (sbom.json)

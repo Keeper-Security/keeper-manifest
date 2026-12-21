@@ -43,6 +43,7 @@ jobs:
   # Probe credentials in a cheap job and gate the live smoke on its output.
   check-creds:
     name: check live credentials
+    if: github.event_name == 'schedule' || (github.ref_protected && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     outputs:
       ready: ${{ steps.check.outputs.ready }}
@@ -87,8 +88,10 @@ jobs:
         env:
           KEEPER_CONFIG_B64: ${{ secrets.KEEPER_CONFIG_B64 }}
         run: |
+          umask 077
           mkdir -p .live-smoke
           printf '%s' "$KEEPER_CONFIG_B64" | base64 -d > .live-smoke/config.json
+          chmod 600 .live-smoke/config.json
           echo "KEEPER_CONFIG=$PWD/.live-smoke/config.json" >> "$GITHUB_ENV"
       - name: smoke manifest
         run: |
@@ -108,11 +111,11 @@ jobs:
             --schema-version "$SCHEMA_VERSION"
       - name: post-run secret-leak grep (belt + braces)
         run: |
-          if grep -RIE 'BEGIN (RSA )?PRIVATE KEY' evidence/; then
+          if grep -RIEq 'BEGIN (RSA )?PRIVATE KEY' evidence/; then
             echo "::error::PEM block found in evidence file"
             exit 1
           fi
-          if grep -REn '\b[A-Fa-f0-9]{40,}\b' evidence/ ; then
+          if grep -REq '\b[A-Fa-f0-9]{40,}\b' evidence/ ; then
             echo "::error::long hex run found in evidence - possible leaked key"
             exit 1
           fi
@@ -121,12 +124,12 @@ jobs:
           # one-time tokens, and JWT-SVIDs all passed the hex-only check above
           # unchanged. This matters more once the repo is public, because Actions
           # artifacts on a public repo are downloadable by anyone.
-          if grep -REn '[A-Za-z0-9+/_-]{40,}={0,2}' evidence/ ; then
+          if grep -REq '[A-Za-z0-9+/_-]{40,}={0,2}' evidence/ ; then
             echo "::error::long base64/base64url run found in evidence - possible leaked secret"
             exit 1
           fi
           # Raw KSM config keys must never be serialized into evidence.
-          if grep -REn '"(appKey|clientKey|privateKey|clientId|serverPublicKeyId)"' evidence/ ; then
+          if grep -REq '"(appKey|clientKey|privateKey|clientId|serverPublicKeyId)"' evidence/ ; then
             echo "::error::KSM config key found in evidence - possible leaked config"
             exit 1
           fi

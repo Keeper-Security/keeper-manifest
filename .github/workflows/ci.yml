@@ -35,6 +35,24 @@ concurrency:
 # across runs) instead of pip, which is both faster and cache-friendlier.
 
 jobs:
+  rust:
+    name: rust (test + clippy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install 1.93 --component clippy --component rustfmt
+          rustup default 1.93
+      - name: Cargo test (workspace, locked)
+        run: cargo test --workspace --locked
+      - name: Cargo clippy (workspace, locked — advisory until pre-existing debt cleared)
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --locked
+
   sast:
     name: sast (bandit)
     runs-on: ubuntu-latest
