@@ -331,7 +331,7 @@ fn compute_any_family_plan_live_gate_and_vault_ksm_state_roundtrip() {
         }))
         .unwrap(),
         marker: Some(marker),
-        owned: None,
+        owned: true,
     };
     let live_vault_json = serde_json::to_value(vec![live_rec]).unwrap();
     let live_plan = compute_any_family_plan(

@@ -61,6 +61,7 @@ struct MockKeeperServer {
     server: String,
     ca_pem: String,
     public_key: Vec<u8>,
+    #[allow(clippy::type_complexity)]
     calls: Arc<Mutex<Vec<(String, Vec<u8>, Vec<u8>)>>>,
 }
 
@@ -113,8 +114,8 @@ impl MockKeeperServer {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    // Handle multiple HTTP/1.1 keep-alive requests on the same TLS stream.
-                    while let Some((path, body)) = read_http_request(&mut tls).await {
+                    // Handle HTTP/1.1 request on the TLS stream (Connection: close).
+                    if let Some((path, body)) = read_http_request(&mut tls).await {
                         let endpoint = path.trim_start_matches("/api/rest/").to_string();
                         let api_req = ApiRequest::decode(body.as_slice()).unwrap();
                         let transmission_key: [u8; 32] = keeper_crypto::decrypt_ec(
@@ -174,7 +175,6 @@ impl MockKeeperServer {
                         let _ = tls.write_all(header.as_bytes()).await;
                         let _ = tls.write_all(&resp_body).await;
                         let _ = tls.flush().await;
-                        break;
                     }
                 });
             }

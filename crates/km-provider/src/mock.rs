@@ -308,7 +308,7 @@ impl MockProvider {
                                 folder_uid: None,
                                 payload,
                                 marker: Some(marker),
-                                owned: None,
+                                owned: true,
                             },
                         );
                         mutations_done += 1;
@@ -390,7 +390,7 @@ impl MockProvider {
                                 folder_uid: existing.folder_uid,
                                 payload: new_payload,
                                 marker: Some(marker),
-                                owned: None,
+                                owned: true,
                             },
                         );
                         mutations_done += 1;

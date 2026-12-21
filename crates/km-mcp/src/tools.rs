@@ -1582,8 +1582,8 @@ fn tool_list_families(args: &Value) -> Value {
     let filtered: Vec<_> = FAMILY_DESCRIPTORS
         .iter()
         .filter(|d| {
-            tier_filter.map_or(true, |tf| d.public_tier.eq_ignore_ascii_case(tf))
-                && lane_filter.map_or(true, |lf| d.lane.eq_ignore_ascii_case(lf))
+            tier_filter.is_none_or(|tf| d.public_tier.eq_ignore_ascii_case(tf))
+                && lane_filter.is_none_or(|lf| d.lane.eq_ignore_ascii_case(lf))
                 && (!live_only || d.live_plan_apply_supported)
         })
         .collect();

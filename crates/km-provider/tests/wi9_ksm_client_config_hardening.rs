@@ -1,3 +1,4 @@
+#![allow(clippy::await_holding_lock)]
 //! WI-9 Regression Suite: KSM client config discovery, USERPROFILE fallback, exact Keeper host
 //! suffix validation, multi-byte UTF-8 boundary safety, and stderr warning when TLS verification is disabled.
 
@@ -215,6 +216,7 @@ fn make_cred_record(url_val: &str) -> Value {
 
 #[test]
 fn wi9_dev_profile_paths_ignored_userprofile_fallback_and_utf8_hostname_safe() {
+    #[allow(clippy::await_holding_lock)]
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _snap = EnvSnapshot::capture_and_clear();
     let tmp = tempfile::tempdir().unwrap();
@@ -352,6 +354,7 @@ async fn wi9_loopback_ksm_rejects_spoofed_and_multibyte_utf8_urls_and_accepts_ca
     let cfg_path = tmp.path().join("bound-ksm.json");
     srv.write_bound_config(&cfg_path);
 
+    #[allow(clippy::await_holding_lock)]
     let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _snap = EnvSnapshot::capture_and_clear();
 

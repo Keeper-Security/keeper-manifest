@@ -408,7 +408,7 @@ mod tests {
             }))
             .unwrap(),
             marker: None,
-            owned: None,
+            owned: false,
         };
 
         let cfg = McpServerConfig::new()

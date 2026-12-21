@@ -1,3 +1,4 @@
+#![allow(clippy::await_holding_lock)]
 //! WI-7 Regression Suite: Attachment & Keeper Drive `source_path` containment beneath manifest directory.
 
 use std::path::{Path, PathBuf};
@@ -85,7 +86,7 @@ impl MockKeeperServer {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    while let Some((path, body)) = read_http_request(&mut tls).await {
+                    if let Some((path, body)) = read_http_request(&mut tls).await {
                         let endpoint = path.trim_start_matches("/api/rest/").to_string();
                         if let Ok(api_req) = ApiRequest::decode(body.as_slice()) {
                             if let Ok(tk_vec) = keeper_crypto::decrypt_ec(
@@ -113,7 +114,6 @@ impl MockKeeperServer {
                         let _ = tls.write_all(hdr.as_bytes()).await;
                         let _ = tls.write_all(resp_body).await;
                         let _ = tls.flush().await;
-                        break;
                     }
                 });
             }
@@ -351,6 +351,7 @@ async fn wi7_vault_attachments_reject_abs_dotdot_symlinks_and_cwd_fallback() {
 
     // 3. Reject CWD fallback both when workdir=Some(manifest_dir) and when workdir=None.
     {
+        #[allow(clippy::await_holding_lock)]
         let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let _cwd = CwdGuard::enter(&other_cwd);
         let cwd_manifest = vault_manifest_with_attachment("cwd_only.txt");
@@ -378,6 +379,7 @@ async fn wi7_vault_attachments_reject_abs_dotdot_symlinks_and_cwd_fallback() {
     }
 
     {
+        #[allow(clippy::await_holding_lock)]
         let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let _cwd = CwdGuard::enter(&manifest_dir);
         let without_wd_in_mdir = provider
@@ -534,6 +536,7 @@ async fn wi7_keeper_drive_source_path_enforces_containment_and_rejects_whitespac
 
     // 3. Process CWD file absent from manifest_dir must be rejected.
     {
+        #[allow(clippy::await_holding_lock)]
         let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let _cwd = CwdGuard::enter(&other_cwd);
         let (cwd_doc, cwd_plan) = drive_doc_and_plan_with_source(Some("cwd_drive.pdf"));

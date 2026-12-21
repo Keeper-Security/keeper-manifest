@@ -170,7 +170,7 @@ fn vault_orphan_diff_blocks_delete_when_owned_is_explicitly_false() {
         folder_uid: None,
         payload: Map::new(),
         marker: Some(encode_marker("rec.forged", "acme-vault", "login", None)),
-        owned: Some(false),
+        owned: false,
     }];
     let changes = compute_vault_diff(&empty_manifest, &foreign_live, "acme-vault", false, true)
         .expect("diff should succeed with conflict");

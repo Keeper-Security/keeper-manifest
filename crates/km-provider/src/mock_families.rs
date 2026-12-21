@@ -942,7 +942,7 @@ fn apply_shared_record_mutation(
                         folder_uid: None,
                         payload,
                         marker: Some(marker),
-                        owned: None,
+                        owned: true,
                     },
                 );
             }
@@ -990,7 +990,7 @@ fn apply_shared_record_mutation(
                         folder_uid: existing.folder_uid,
                         payload,
                         marker: Some(marker),
-                        owned: None,
+                        owned: true,
                     },
                 );
             }
@@ -998,8 +998,8 @@ fn apply_shared_record_mutation(
         }
         ChangeKind::Delete => {
             let kuid = change.keeper_uid.clone().unwrap_or_default();
-            if !dry_run {
-                if !kuid.is_empty() && records.remove(&kuid).is_none() {
+            if !dry_run
+                && !kuid.is_empty() && records.remove(&kuid).is_none() {
                     if let Some(u) = change.uid_ref.as_deref() {
                         records.retain(|_, r| {
                             r.marker
@@ -1010,7 +1010,6 @@ fn apply_shared_record_mutation(
                         });
                     }
                 }
-            }
             (kuid, details, true)
         }
         _ => unreachable!(),
@@ -1257,12 +1256,11 @@ fn apply_keyed_mutation(
             (kuid, details, true)
         }
         ChangeKind::Delete => {
-            if !dry_run {
-                if bucket.keyed.remove(uid_seed).is_none() {
+            if !dry_run
+                && bucket.keyed.remove(uid_seed).is_none() {
                     bucket.keyed.remove(&kuid);
                     bucket.keyed.retain(|_, r| !row_matches_change(family, r, change, &kuid));
                 }
-            }
             (kuid, details, true)
         }
         _ => unreachable!(),
@@ -1717,6 +1715,22 @@ fn all_plan_changes(plan: &Plan) -> Vec<Change> {
     out
 }
 
+impl MockFamilyStore {
+    pub fn restamp_managed_manifest_name(&mut self, manifest_name: &str, now: &str) {
+        for (_, marker) in self.ksm_markers.iter_mut() {
+            if !marker
+                .get("manager")
+                .and_then(Value::as_str)
+                .is_some_and(km_core::is_supported_marker_manager_name)
+            {
+                continue;
+            }
+            marker.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
+            marker.insert("last_applied_at".to_string(), Value::String(now.to_string()));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2054,21 +2068,5 @@ mod tests {
         let snap1 = store.snapshot_for_family(fam, &env_doc, "envelope", &records);
         let replan = compute_any_family_plan(fam, &env_doc, &snap1, "envelope", false, false).unwrap();
         assert!(replan.is_clean(), "expected clean envelope replan, got {:?}", replan.changes);
-    }
-}
-
-impl MockFamilyStore {
-    pub fn restamp_managed_manifest_name(&mut self, manifest_name: &str, now: &str) {
-        for (_, marker) in self.ksm_markers.iter_mut() {
-            if !marker
-                .get("manager")
-                .and_then(Value::as_str)
-                .is_some_and(km_core::is_supported_marker_manager_name)
-            {
-                continue;
-            }
-            marker.insert("manifest".to_string(), Value::String(manifest_name.to_string()));
-            marker.insert("last_applied_at".to_string(), Value::String(now.to_string()));
-        }
     }
 }

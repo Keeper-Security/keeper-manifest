@@ -87,7 +87,7 @@ impl MockKeeperServer {
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    while let Some((path, body)) = read_http_request(&mut tls).await {
+                    if let Some((path, body)) = read_http_request(&mut tls).await {
                         let endpoint = path.trim_start_matches("/api/rest/").to_string();
                         let api_req = ApiRequest::decode(body.as_slice()).unwrap();
                         let tk: [u8; 32] = keeper_crypto::decrypt_ec(
@@ -131,7 +131,6 @@ impl MockKeeperServer {
                         let _ = tls.write_all(hdr.as_bytes()).await;
                         let _ = tls.write_all(&resp_body).await;
                         let _ = tls.flush().await;
-                        break;
                     }
                 });
             }

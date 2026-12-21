@@ -61,7 +61,7 @@ fn decode_b64_any(raw: &str, field: &str) -> Result<Vec<u8>, KmError> {
         .or_else(|_| BASE64.decode(trimmed))
         .or_else(|_| {
             let mut padded = unpadded.replace('-', "+").replace('_', "/");
-            while padded.len() % 4 != 0 {
+            while !padded.len().is_multiple_of(4) {
                 padded.push('=');
             }
             BASE64.decode(&padded)
