@@ -146,13 +146,65 @@ class SiemHandler:
                 ApplyOutcome(uid_ref=uid_ref, keeper_uid=keeper_uid, action=action, details={})
             ]
 
-            for index, recipient in enumerate(_recipient_payloads(change), start=1):
+            recipients_to_add = _recipient_payloads(change)
+            if change.kind is ChangeKind.UPDATE and "recipients" in change.after:
+                existing_row = existing_alert if change.kind is ChangeKind.UPDATE else {}
+                live_raw_recipients, send_to_originator = _load_live_alert_recipient_rows(
+                    mod,
+                    params,
+                    keeper_uid,
+                    existing_row or {},
+                )
+                if send_to_originator:
+                    raise ValueError(
+                        "audit-alert has sendToOriginator ('*') enabled; "
+                        "unsupported recipient state cannot be reconciled"
+                    )
+                if live_raw_recipients is None:
+                    if not recipients_to_add or (change.before or {}).get("recipients"):
+                        raise ValueError(
+                            "cannot remove or replace SIEM recipients without authoritative "
+                            "AuditSettingMixin recipient readback"
+                        )
+                else:
+                    ids_to_remove, recipients_to_add = _plan_recipient_reconciliation(
+                        live_raw_recipients,
+                        recipients_to_add,
+                    )
+                    for remove_id in ids_to_remove:
+
+                        def _delete_recipient(rid: int = remove_id) -> Any:
+                            return mod.AuditAlertRecipients().execute(
+                                params,
+                                target=keeper_uid,
+                                action="delete",
+                                recipient=str(rid),
+                            )
+
+                        _run_siem_command(
+                            "AuditAlertRecipients",
+                            _delete_recipient,
+                        )
+                        outcomes.append(
+                            ApplyOutcome(
+                                uid_ref=f"{uid_ref}:recipient:removed:{remove_id}",
+                                keeper_uid=keeper_uid,
+                                action="recipient-removed",
+                                details={"recipient_id": str(remove_id)},
+                            )
+                        )
+
+            for index, recipient in enumerate(recipients_to_add, start=1):
                 endpoint = str(recipient.get("endpoint") or "")
-                r_kwargs = _recipient_kwargs(recipient, target=keeper_uid)
+                r_kwargs = _recipient_kwargs(recipient, target=keeper_uid, change=change)
+
+                def _add_recipient(r_kw: dict[str, Any] = r_kwargs) -> Any:
+                    return mod.AuditAlertRecipients().execute(params, **r_kw)
+
                 try:
                     _run_siem_command(
                         "AuditAlertRecipients",
-                        lambda: mod.AuditAlertRecipients().execute(params, **r_kwargs),
+                        _add_recipient,
                     )
                     outcomes.append(
                         ApplyOutcome(
@@ -504,11 +556,16 @@ def _preflight_validate_siem_change(change: Change) -> None:
     if "frequency" in payload and payload["frequency"] is not None:
         _normalise_commander_frequency(payload["frequency"], change=change)
 
+    if "http_body" in payload:
+        _validate_siem_http_body(payload.get("http_body"), change=change, uid_label=uid_label)
+
     recipients = payload.get("recipients")
     if isinstance(recipients, list):
         for rec in recipients:
             if not isinstance(rec, Mapping):
                 continue
+            if "http_body" in rec:
+                _validate_siem_http_body(rec.get("http_body"), change=change, uid_label=uid_label)
             for auth_key in ("token", "auth_header", "headers"):
                 if rec.get(auth_key) not in (None, "", {}, []):
                     raise _siem_refuse(
@@ -524,10 +581,45 @@ def _preflight_validate_siem_change(change: Change) -> None:
                 )
 
 
+def _validate_siem_http_body(
+    http_body: Any,
+    *,
+    change: Change | None = None,
+    uid_label: str = "siem_alert",
+) -> None:
+    """Reject Commander ``@file`` local file-read syntax in webhook ``http_body``."""
+    if http_body is None:
+        return
+    if not isinstance(http_body, str):
+        reason = f"{uid_label}: webhook 'http_body' must be a literal string"
+        if change is not None:
+            raise _siem_refuse(change, reason)
+        raise CapabilityError.from_command(
+            family="keeper-siem.v1",
+            command="AuditAlertRecipients",
+            reason=reason,
+            next_action=_NEXT_ACTION,
+        )
+    if http_body.startswith("@") or http_body.lstrip().startswith("@"):
+        reason = (
+            f"{uid_label}: webhook 'http_body' cannot start with '@'; "
+            "Commander local file-reference syntax is forbidden"
+        )
+        if change is not None:
+            raise _siem_refuse(change, reason)
+        raise CapabilityError.from_command(
+            family="keeper-siem.v1",
+            command="AuditAlertRecipients",
+            reason=reason,
+            next_action="inline the literal webhook body template without a leading '@'",
+        )
+
+
 def _sink_to_alert_change(change: Change) -> Change:
     """Translate a webhook ``siem_sink`` change into an audit-alert change."""
     source = change.before if change.kind is ChangeKind.DELETE else change.after
     name = str(source.get("name") or change.title or change.uid_ref or "")
+    uid_label = change.uid_ref or name or change.resource_type
     alert_payload: dict[str, Any] = {}
     if "native_alert_id" in change.after:
         alert_payload["native_alert_id"] = change.after["native_alert_id"]
@@ -539,6 +631,8 @@ def _sink_to_alert_change(change: Change) -> Change:
         )
     if "active" in source and source["active"] is not None:
         alert_payload["active"] = bool(source["active"])
+    if "http_body" in source:
+        _validate_siem_http_body(source.get("http_body"), change=change, uid_label=uid_label)
     endpoint = source.get("endpoint")
     if endpoint:
         recipient: dict[str, Any] = {"type": "webhook", "endpoint": str(endpoint)}
@@ -552,11 +646,14 @@ def _sink_to_alert_change(change: Change) -> Change:
     events = _collect_event_list(source)
     if events:
         alert_payload["audit_events"] = events
-    before_payload = (
-        {"name": str(change.before["name"])}
-        if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE) and change.before.get("name")
-        else {}
-    )
+    before_payload: dict[str, Any] = {}
+    if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
+        if change.before.get("name"):
+            before_payload["name"] = str(change.before["name"])
+        if change.kind is ChangeKind.UPDATE and change.before.get("endpoint"):
+            before_payload["recipients"] = [
+                {"type": "webhook", "endpoint": str(change.before["endpoint"])}
+            ]
     return Change(
         kind=change.kind,
         uid_ref=change.uid_ref,
@@ -695,12 +792,24 @@ def _recipient_payloads(change: Change) -> list[dict[str, Any]]:
     return [dict(row) for row in recipients if isinstance(row, dict)]
 
 
-def _recipient_kwargs(recipient: dict[str, Any], *, target: str) -> dict[str, Any]:
+def _recipient_kwargs(
+    recipient: dict[str, Any],
+    *,
+    target: str,
+    change: Change | None = None,
+) -> dict[str, Any]:
     r_type = recipient.get("type", "webhook")
     endpoint = str(recipient.get("endpoint") or "")
     kwargs: dict[str, Any] = {"target": target, "action": "add"}
     if r_type == "webhook":
         kwargs["webhook"] = endpoint
+        if "http_body" in recipient:
+            uid_label = (change.uid_ref or change.title) if change is not None else "siem_alert"
+            _validate_siem_http_body(
+                recipient.get("http_body"),
+                change=change,
+                uid_label=str(uid_label or "siem_alert"),
+            )
         if recipient.get("http_body"):
             kwargs["http_body"] = recipient["http_body"]
         if recipient.get("cert_errors"):
@@ -712,6 +821,143 @@ def _recipient_kwargs(recipient: dict[str, Any], *, target: str) -> dict[str, An
     elif r_type == "phone":
         kwargs["phone"] = endpoint
     return kwargs
+
+
+def _recipient_identity_key(recipient: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    r_type = str(recipient.get("type") or "webhook").strip().lower()
+    endpoint = str(recipient.get("endpoint") or "").strip()
+    if r_type == "webhook":
+        http_body = str(recipient.get("http_body") or "")
+        cert_errors = str(recipient.get("cert_errors") or "enforce").strip().lower()
+        return (r_type, endpoint, http_body, cert_errors)
+    return (r_type, endpoint, "", "")
+
+
+def _load_live_alert_recipient_rows(
+    mod: Any,
+    params: Any,
+    keeper_uid: str,
+    existing_alert: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Load raw native recipient rows for *keeper_uid* when AuditSettingMixin is available."""
+    settings_mixin = getattr(mod, "AuditSettingMixin", None)
+    if settings_mixin is not None and callable(getattr(settings_mixin, "load_settings", None)):
+        settings = _run_siem_command(
+            "AuditSettingMixin.load_settings",
+            lambda: settings_mixin.load_settings(params, reload=True),
+        )
+        if isinstance(settings, Mapping) and isinstance(settings.get("AuditAlertFilter"), list):
+            matches = [
+                row
+                for row in settings["AuditAlertFilter"]
+                if isinstance(row, Mapping) and _alert_target(dict(row)) == keeper_uid
+            ]
+            if len(matches) != 1:
+                raise ValueError(
+                    "planned audit-alert recipient state is missing or ambiguous; re-plan before updating"
+                )
+            alert_cfg = matches[0]
+            raw_recs = alert_cfg.get("recipients")
+            if raw_recs is not None and (
+                not isinstance(raw_recs, list)
+                or any(not isinstance(item, Mapping) for item in raw_recs)
+            ):
+                raise ValueError("planned audit-alert recipients state is malformed")
+            return [dict(item) for item in (raw_recs or [])], alert_cfg.get(
+                "sendToOriginator"
+            ) is True
+
+    for holder in (settings_mixin, getattr(mod, "AuditAlertRecipients", None)):
+        getter = getattr(holder, "get_alert_configuration", None) if holder is not None else None
+        if not callable(getter):
+            continue
+
+        def _fetch_cfg(g: Any = getter) -> Any:
+            return g(params, keeper_uid)
+
+        cfg = _run_siem_command(
+            "AuditSettingMixin.get_alert_configuration",
+            _fetch_cfg,
+        )
+        if isinstance(cfg, Mapping):
+            if _alert_target(dict(cfg)) and _alert_target(dict(cfg)) != keeper_uid:
+                raise ValueError("audit-alert configuration readback returned mismatched ID")
+            raw_recs = cfg.get("recipients")
+            if raw_recs is not None and (
+                not isinstance(raw_recs, list)
+                or any(not isinstance(item, Mapping) for item in raw_recs)
+            ):
+                raise ValueError("planned audit-alert recipients state is malformed")
+            return [dict(item) for item in (raw_recs or [])], cfg.get("sendToOriginator") is True
+
+    if "recipients" in existing_alert:
+        raw_recs = existing_alert.get("recipients")
+        if raw_recs is not None and (
+            not isinstance(raw_recs, list)
+            or any(not isinstance(item, Mapping) for item in raw_recs)
+        ):
+            raise ValueError("planned audit-alert recipients state is malformed")
+        return (
+            [dict(item) for item in (raw_recs or [])],
+            existing_alert.get("sendToOriginator") is True,
+        )
+    return None, False
+
+
+def _plan_recipient_reconciliation(
+    live_raw_recipients: list[dict[str, Any]],
+    desired_recipients: list[dict[str, Any]],
+) -> tuple[list[int], list[dict[str, Any]]]:
+    """Match desired recipients against live recipients and return ``(delete_ids, to_add)``."""
+    seen_ids: set[int] = set()
+    parsed_live: list[tuple[int | None, dict[str, Any], tuple[str, str, str, str] | None]] = []
+    for raw_row in live_raw_recipients:
+        r_id = normalise_native_alert_id(raw_row.get("id"))
+        if r_id is not None:
+            if r_id in seen_ids:
+                raise ValueError(
+                    "existing audit-alert recipients contain duplicate native IDs; refusing unsafe removal"
+                )
+            seen_ids.add(r_id)
+        normalised = _recipients_from_alert([raw_row])
+        key = (
+            _recipient_identity_key(normalised[0])
+            if len(normalised) == 1 and raw_row.get("disabled") is not True
+            else None
+        )
+        parsed_live.append((r_id, raw_row, key))
+
+    consumed_live_indices: set[int] = set()
+    to_add: list[dict[str, Any]] = []
+    for desired in desired_recipients:
+        if desired.get("generate_token"):
+            to_add.append(desired)
+            continue
+        desired_key = _recipient_identity_key(desired)
+        matched_idx = next(
+            (
+                idx
+                for idx, (r_id, _raw, live_key) in enumerate(parsed_live)
+                if idx not in consumed_live_indices and r_id is not None and live_key == desired_key
+            ),
+            None,
+        )
+        if matched_idx is not None:
+            consumed_live_indices.add(matched_idx)
+        else:
+            to_add.append(desired)
+
+    ids_to_remove: list[int] = []
+    for idx, (r_id, _raw, _live_key) in enumerate(parsed_live):
+        if idx in consumed_live_indices:
+            continue
+        if r_id is None:
+            raise ValueError(
+                "existing audit-alert recipient has no verifiable numeric ID; refusing unsafe removal"
+            )
+        ids_to_remove.append(r_id)
+
+    return ids_to_remove, to_add
 
 
 def _normalise_live_alert(row: dict[str, Any]) -> dict[str, Any]:

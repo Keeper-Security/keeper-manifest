@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -37,10 +39,12 @@ from keeper_manifest.providers._commander_handlers._integrations_helpers import 
     _applied,
     _audit_alert_kwargs,
     _automator_edit_kwargs,
+    _automator_target,
     _basic_outcome,
     _boolish,
     _consistent_uid,
     _discover_command_rows,
+    _email_config_target_uid,
     _event_types_from_readback,
     _expiry_days_to_expires,
     _find_desired_by_name,
@@ -121,6 +125,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         ensure_enterprise_loaded: EnsureEnterpriseLoaded,
         apply_enterprise_api_key_create: ApplyEnterpriseApiKeyCreate,
         apply_enterprise_api_key_delete: ApplyEnterpriseApiKeyDelete,
+        apply_manifest_path: Callable[[], str | None] | str | None = None,
     ) -> None:
         self._get_keeper_params = get_keeper_params
         self._with_keeper_session_refresh = with_keeper_session_refresh
@@ -128,6 +133,23 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         self._ensure_enterprise_loaded = ensure_enterprise_loaded
         self._apply_enterprise_api_key_create = apply_enterprise_api_key_create
         self._apply_enterprise_api_key_delete = apply_enterprise_api_key_delete
+        self._apply_manifest_path = apply_manifest_path
+
+    def _manifest_base_dir(self) -> Path | None:
+        raw = (
+            self._apply_manifest_path()
+            if callable(self._apply_manifest_path)
+            else self._apply_manifest_path
+        )
+        if not raw:
+            return None
+        candidate = Path(raw).expanduser()
+        if candidate.is_symlink():
+            raise CapabilityError(
+                reason=f"refusing symbolic link for integrations manifest {candidate.name}",
+                next_action="replace the symbolic link with a regular manifest file",
+            )
+        return Path(os.path.abspath(candidate)).parent
 
     # ------------------------------------------------------------------
     # Discover
@@ -154,6 +176,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
 
     def apply_events_plan(self, plan: Plan, *, dry_run: bool = False) -> list[ApplyOutcome]:
         """Apply event routes via audit-alert and API keys via Enterprise Public API."""
+        allow_delete = getattr(plan, "allow_delete", False) is True
         outcomes: list[ApplyOutcome] = []
         for change in _plan_changes(plan):
             base = _basic_outcome(change, dry_run=dry_run)
@@ -161,11 +184,28 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 outcomes.append(base)
                 continue
             if change.resource_type == "events_event_route":
-                outcomes.append(self._apply_event_route(change, dry_run=dry_run))
+                outcomes.append(
+                    self._apply_event_route(change, dry_run=dry_run, allow_delete=allow_delete)
+                )
                 continue
             if change.resource_type == "events_audit_alert":
-                outcomes.append(self._apply_events_audit_alert(change, dry_run=dry_run))
+                outcomes.append(
+                    self._apply_events_audit_alert(
+                        change, dry_run=dry_run, allow_delete=allow_delete
+                    )
+                )
                 continue
+            if change.kind is ChangeKind.DELETE and not dry_run and not allow_delete:
+                raise CapabilityError.from_command(
+                    family="integrations-events.v1",
+                    reason=(
+                        f"keeper-integrations-events.v1 {change.resource_type} delete requires "
+                        "plan.allow_delete=True (--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting integration resources",
+                )
             if change.resource_type == "events_api_key":
                 outcomes.append(self._apply_integration_api_key(change, dry_run=dry_run))
                 continue
@@ -182,6 +222,21 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             if base is not None:
                 outcomes.append(base)
                 continue
+            if (
+                change.kind is ChangeKind.DELETE
+                and not dry_run
+                and getattr(plan, "allow_delete", False) is not True
+            ):
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    reason=(
+                        f"keeper-integrations-identity.v1 {change.resource_type} delete requires "
+                        "plan.allow_delete=True (--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting identity resources",
+                )
             if change.resource_type == "identity_domain":
                 outcomes.append(self._apply_identity_domain(change, dry_run=dry_run))
                 continue
@@ -473,7 +528,13 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 kwargs[dest] = change.after[source]
         return [kwargs]
 
-    def _apply_event_route(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+    def _apply_event_route(
+        self,
+        change: Change,
+        *,
+        dry_run: bool,
+        allow_delete: bool = False,
+    ) -> ApplyOutcome:
         payload = _payload_for(change)
         alert_name = _alert_name(change, payload)
         self._validate_alert_update(change, alert_name, dry_run=dry_run)
@@ -481,6 +542,17 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             kwargs = {"target": alert_name, "force": True}
             if dry_run:
                 return _would(change, "audit_alert_delete", kwargs)
+            if not allow_delete:
+                raise CapabilityError.from_command(
+                    family="integrations-events.v1",
+                    reason=(
+                        "keeper-integrations-events.v1 events_event_route delete requires "
+                        "plan.allow_delete=True (--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting integration resources",
+                )
             self._run_command(
                 module_name=_AUDIT_ALERTS_MODULE,
                 command_name="AuditAlertDelete",
@@ -560,7 +632,13 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             kwargs,
         )
 
-    def _apply_events_audit_alert(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
+    def _apply_events_audit_alert(
+        self,
+        change: Change,
+        *,
+        dry_run: bool,
+        allow_delete: bool = False,
+    ) -> ApplyOutcome:
         payload = _payload_for(change)
         alert_name = _alert_name(change, payload)
         self._validate_alert_update(change, alert_name, dry_run=dry_run)
@@ -568,6 +646,17 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             kwargs = {"target": alert_name, "force": True}
             if dry_run:
                 return _would(change, "audit_alert_delete", kwargs)
+            if not allow_delete:
+                raise CapabilityError.from_command(
+                    family="integrations-events.v1",
+                    reason=(
+                        "keeper-integrations-events.v1 events_audit_alert delete requires "
+                        "plan.allow_delete=True (--allow-delete)"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-run plan/apply with --allow-delete before deleting integration resources",
+                )
             self._run_command(
                 module_name=_AUDIT_ALERTS_MODULE,
                 command_name="AuditAlertDelete",
@@ -666,7 +755,29 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
 
     def _apply_identity_domain(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         payload = _payload_for(change)
-        domain = str(payload.get("name") or change.uid_ref or change.title)
+        raw_domain = _string_or_none(payload.get("name"))
+        if raw_domain is None:
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="ReserveDomainCommand",
+                reason="keeper-integrations-identity.v1 domain apply requires explicit domains[].name",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="set domains[].name to the target enterprise domain",
+            )
+        domain = raw_domain.strip()
+        if (
+            change.keeper_uid not in (None, "")
+            and str(change.keeper_uid).strip().casefold() != domain.casefold()
+        ):
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="ReserveDomainCommand",
+                reason="keeper-integrations-identity.v1 domain keeper_uid does not match domains[].name",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="re-plan from live state before mutating enterprise domains",
+            )
         if change.kind is ChangeKind.DELETE:
             kwargs = {"action": "delete", "domain": domain, "format": "json", "force": True}
             if dry_run:
@@ -786,8 +897,20 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 failure_label="keeper-integrations-identity.v1 scim create",
                 next_action="upgrade keepercommander to a version that ships scim commands",
             )
-            keeper_uid = _result_id(result, "scim_id") or str(node)
-            return _applied(change, "create", keeper_uid, kwargs)
+            keeper_uid = _result_id(result, "scim_id")
+            if not keeper_uid.isdecimal() or int(keeper_uid) <= 0:
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="ScimCreateCommand",
+                    reason=(
+                        "keeper-integrations-identity.v1 SCIM create did not return a verified "
+                        "positive numeric scim_id; refusing node_id fallback"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="inspect existing SCIM endpoints in Keeper Commander and re-plan",
+                )
+            return _applied(change, "create", str(int(keeper_uid)), kwargs)
 
         target = _scim_target(change)
         kwargs = {"target": target}
@@ -806,9 +929,8 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
 
     def _apply_identity_automator(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         payload = _payload_for(change)
-        target = str(change.keeper_uid or payload.get("name") or change.uid_ref or "")
-        assert isinstance(target, str)
         if change.kind is ChangeKind.DELETE:
+            target = _automator_target(change)
             kwargs = {"target": target, "force": True}
             if dry_run:
                 return _would(change, "automator_delete", kwargs)
@@ -823,22 +945,38 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
             return _applied(change, "delete", target, kwargs)
 
         if change.kind is ChangeKind.CREATE:
-            automator_name = str(payload.get("name") or change.title)
+            raw_name = _string_or_none(payload.get("name"))
+            if raw_name is None:
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="AutomatorCreateCommand",
+                    reason="keeper-integrations-identity.v1 automator create requires automators[].name",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="set automators[].name to a non-empty unique automator name",
+                )
+            automator_name = raw_name.strip()
             create_kwargs: dict[str, Any] = {"name": automator_name}
             if payload.get("node_id") is not None:
                 create_kwargs["node"] = str(payload["node_id"])
             if dry_run:
                 return _would(change, "automator_create", create_kwargs)
-            self._run_command(
+            prior_ids = self._prepare_automator_create(change, automator_name)
+            session_guard = self._new_alert_session_guard()
+            create_res = self._run_command(
                 module_name=_AUTOMATOR_MODULE,
                 command_name="AutomatorCreateCommand",
                 kwargs=create_kwargs,
                 change=change,
                 failure_label="keeper-integrations-identity.v1 automator create",
                 next_action="upgrade keepercommander to a version that ships automator commands",
+                before_execute=session_guard,
+            )
+            created_id = self._created_automator_id(
+                change, automator_name, prior_ids, create_result=create_res
             )
             if payload.get("url") or payload.get("skills"):
-                edit_kwargs = _automator_edit_kwargs(target=automator_name, payload=payload)
+                edit_kwargs = _automator_edit_kwargs(target=created_id, payload=payload)
                 self._run_command(
                     module_name=_AUTOMATOR_MODULE,
                     command_name="AutomatorEditCommand",
@@ -846,9 +984,11 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                     change=change,
                     failure_label="keeper-integrations-identity.v1 automator edit",
                     next_action="upgrade keepercommander to a version that ships automator commands",
+                    before_execute=session_guard,
                 )
-            return _applied(change, "create", automator_name, create_kwargs)
+            return _applied(change, "create", created_id, create_kwargs)
 
+        target = _automator_target(change)
         kwargs = _automator_edit_kwargs(target=target, payload=payload)
         if dry_run:
             return _would(change, "automator_edit", kwargs)
@@ -864,8 +1004,8 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
 
     def _apply_identity_sso_provider(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         payload = _payload_for(change)
-        name = str(payload.get("name") or change.uid_ref or change.title)
-        target = _sso_target(change, payload)
+        raw_name = _string_or_none(payload.get("name"))
+        name = (raw_name or change.title or change.uid_ref or "").strip()
         provider_type = str(payload.get("type") or "saml").strip().lower()
         if provider_type != "saml":
             raise CapabilityError.from_command(
@@ -886,6 +1026,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 next_action="remove default_role_uid_ref (Commander SSO Cloud has no default-role setting)",
             )
         if change.kind is ChangeKind.DELETE:
+            target = _sso_target(change, payload)
             kwargs = {"target": target, "force": True}
             if dry_run:
                 return _would(change, "sso_cloud_delete", kwargs)
@@ -903,6 +1044,15 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         metadata_url = _string_or_none(payload.get("metadata_url"))
 
         if change.kind is ChangeKind.CREATE:
+            if not raw_name or not raw_name.strip():
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="SsoCloudCreateCommand",
+                    reason="keeper-integrations-identity.v1 sso_providers create requires sso_providers[].name",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="set sso_providers[].name to a non-empty unique provider name",
+                )
             node = self._sso_create_node(payload)
             create_kwargs = {
                 "name": name,
@@ -923,6 +1073,8 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                     },
                     keeper_uid="",
                 )
+            prior_sso_ids = self._prepare_sso_create(change, name)
+            session_guard = self._new_alert_session_guard()
             self._run_command(
                 module_name=_SSO_CLOUD_SP_MODULE,
                 command_name="SsoCloudCreateCommand",
@@ -930,22 +1082,29 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 change=change,
                 failure_label="keeper-integrations-identity.v1 sso-cloud create",
                 next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+                before_execute=session_guard,
             )
-            keeper_uid = self._sso_refresh_and_resolve(name)
-            target = keeper_uid or name
+            keeper_uid = self._created_sso_id(change, name, prior_sso_ids)
             if settings:
                 self._run_command(
                     module_name=_SSO_CLOUD_CONFIG_MODULE,
                     command_name="SsoCloudSetCommand",
-                    kwargs={"target": target, "setting": list(settings)},
+                    kwargs={"target": keeper_uid, "setting": list(settings)},
                     change=change,
                     failure_label="keeper-integrations-identity.v1 sso-cloud set",
                     next_action="upgrade keepercommander to a version that ships sso-cloud commands",
+                    before_execute=session_guard,
                 )
             if metadata_url:
-                self._upload_sso_metadata(change, target=target, metadata_url=metadata_url)
-            return _applied(change, "create", target, create_kwargs)
+                self._upload_sso_metadata(
+                    change,
+                    target=keeper_uid,
+                    metadata_url=metadata_url,
+                    before_execute=session_guard,
+                )
+            return _applied(change, "create", keeper_uid, create_kwargs)
 
+        target = _sso_target(change, payload)
         if dry_run:
             return outcome(
                 change,
@@ -974,13 +1133,20 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
 
     def _apply_identity_outbound_email(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         payload = _payload_for(change)
-        target_name = str(
-            payload.get("name")
-            or payload.get("from_address")
-            or change.uid_ref
-            or change.title
-            or "outbound_email"
-        )
+        raw_name = _string_or_none(payload.get("name"))
+        if raw_name is None or not raw_name.strip():
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="EmailConfigCreateCommand",
+                reason=(
+                    "keeper-integrations-identity.v1 outbound_email requires an explicit "
+                    "non-empty name; refusing default fallback"
+                ),
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="set outbound_email.name to the exact email configuration name",
+            )
+        target_name = raw_name.strip()
         kwargs: dict[str, Any] = {
             "name": target_name,
             "provider": str(payload.get("provider") or "smtp"),
@@ -993,7 +1159,8 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         if payload.get("smtp_port"):
             kwargs["smtp_port"] = int(payload["smtp_port"])
         if change.kind is ChangeKind.DELETE:
-            del_kwargs = {"config": target_name, "force": True}
+            record_uid = _email_config_target_uid(change)
+            del_kwargs = {"name": target_name, "config": target_name, "force": True}
             if dry_run:
                 return _would(change, "email_config_delete", del_kwargs)
             self._run_command(
@@ -1003,29 +1170,48 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 change=change,
                 failure_label="keeper-integrations-identity.v1 email-config delete",
                 next_action="upgrade keepercommander to 18.0.0+ with email-config commands",
+                before_execute=lambda params: self._validate_email_config_target(
+                    params, expected_uid=record_uid, target_name=target_name
+                ),
             )
-            return _applied(change, "delete", target_name, del_kwargs)
-        cmd_name = (
-            "EmailConfigCreateCommand"
-            if change.kind is ChangeKind.CREATE
-            else "EmailConfigUpdateCommand"
-        )
-        would_name = (
-            "email_config_create" if change.kind is ChangeKind.CREATE else "email_config_update"
-        )
-        if cmd_name == "EmailConfigUpdateCommand":
-            kwargs["config"] = target_name
+            return _applied(change, "delete", record_uid, del_kwargs)
+        if change.kind is ChangeKind.CREATE:
+            if dry_run:
+                return _would(change, "email_config_create", kwargs)
+            session_guard = self._new_alert_session_guard()
+            create_res = self._run_command(
+                module_name=_EMAIL_CONFIG_MODULE,
+                command_name="EmailConfigCreateCommand",
+                kwargs=kwargs,
+                change=change,
+                failure_label="keeper-integrations-identity.v1 email-config create",
+                next_action="upgrade keepercommander to 18.0.0+ with email-config commands",
+                before_execute=lambda params: (
+                    session_guard(params),
+                    self._prepare_email_config_create(params, target_name),
+                )[-1],
+            )
+            created_uid = self._created_email_config_uid(
+                change, target_name=target_name, create_result=create_res
+            )
+            return _applied(change, "create", created_uid, kwargs)
+
+        record_uid = _email_config_target_uid(change)
+        kwargs["config"] = target_name
         if dry_run:
-            return _would(change, would_name, kwargs)
+            return _would(change, "email_config_update", kwargs)
         self._run_command(
             module_name=_EMAIL_CONFIG_MODULE,
-            command_name=cmd_name,
+            command_name="EmailConfigUpdateCommand",
             kwargs=kwargs,
             change=change,
-            failure_label=f"keeper-integrations-identity.v1 email-config {change.kind.value}",
+            failure_label="keeper-integrations-identity.v1 email-config update",
             next_action="upgrade keepercommander to 18.0.0+ with email-config commands",
+            before_execute=lambda params: self._validate_email_config_target(
+                params, expected_uid=record_uid, target_name=target_name
+            ),
         )
-        return _applied(change, change.kind.value, target_name, kwargs)
+        return _applied(change, "update", record_uid, kwargs)
 
     def _apply_integration_api_key(self, change: Change, *, dry_run: bool) -> ApplyOutcome:
         api_change = _api_key_change(change)
@@ -1092,7 +1278,290 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 next_action="inspect SSO configuration and re-plan",
             ) from None
         sp_id = svc.get("sso_service_provider_id") if isinstance(svc, Mapping) else None
-        return "" if sp_id in (None, "") else str(sp_id)
+        if isinstance(sp_id, bool) or sp_id in (None, ""):
+            return ""
+        text = str(sp_id).strip()
+        return str(int(text)) if text.isdecimal() and int(text) > 0 else ""
+
+    def _prepare_sso_create(self, change: Change, name: str) -> set[str]:
+        self._ensure_enterprise_loaded()
+        params = self._get_keeper_params()
+        enterprise = getattr(params, "enterprise", None)
+        rows = enterprise.get("sso_services") if isinstance(enterprise, Mapping) else None
+        if not isinstance(rows, list):
+            return set()
+        prior_ids: set[str] = set()
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            if str(row.get("name") or "").strip().casefold() == name.casefold():
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="SsoCloudCreateCommand",
+                    reason=f"sso-cloud provider {name!r} already exists before CREATE",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="re-plan against live identity configuration before retrying",
+                )
+            raw_id = row.get("sso_service_provider_id") or row.get("sp_id")
+            if (
+                not isinstance(raw_id, bool)
+                and str(raw_id or "").strip().isdecimal()
+                and int(str(raw_id).strip()) > 0
+            ):
+                prior_ids.add(str(int(str(raw_id).strip())))
+        return prior_ids
+
+    def _created_sso_id(self, change: Change, name: str, prior_ids: set[str]) -> str:
+        resolved = self._sso_refresh_and_resolve(name)
+        if not resolved or not resolved.isdecimal() or int(resolved) <= 0 or resolved in prior_ids:
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="SsoCloudCreateCommand",
+                reason=(
+                    "created sso-cloud provider native sp_id is missing or ambiguous; "
+                    "refusing name fallback for post-create configuration"
+                ),
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect created SSO service providers in Keeper Commander and re-plan",
+            )
+        return str(int(resolved))
+
+    def _automator_rows(self, params: Any) -> list[Mapping[str, Any]]:
+        mod = importlib.import_module(_AUTOMATOR_MODULE)
+        mixin = getattr(mod, "AutomatorMixin", None)
+        ensure_loaded = getattr(mixin, "ensure_loaded", None) if mixin is not None else None
+        if callable(ensure_loaded):
+            ensure_loaded(params, True)
+        raw_items = getattr(params, "automators", None)
+        if not isinstance(raw_items, list):
+            raise ValueError("native automator snapshot unavailable")
+        rows: list[Mapping[str, Any]] = []
+        for item in raw_items:
+            if isinstance(item, Mapping):
+                rows.append(item)
+            else:
+                rows.append(
+                    {
+                        "automatorId": getattr(item, "automatorId", None),
+                        "name": getattr(item, "name", None),
+                    }
+                )
+        return rows
+
+    def _prepare_automator_create(self, change: Change, name: str) -> set[str]:
+        try:
+            with _quiet_sdk_output():
+                rows = self._with_keeper_session_refresh(
+                    lambda: self._automator_rows(self._get_keeper_params())
+                )
+        except (Exception, SystemExit):
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="AutomatorCreateCommand",
+                reason="automator apply requires Commander native automator ID readback",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="verify Keeper Commander automator readback support and re-plan",
+            ) from None
+        prior_ids: set[str] = set()
+        for row in rows:
+            if str(row.get("name") or "").strip().casefold() == name.casefold():
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="AutomatorCreateCommand",
+                    reason=f"automator {name!r} already exists before CREATE",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="choose a unique automator name or re-plan against live state",
+                )
+            raw_id = row.get("automatorId") if "automatorId" in row else row.get("automator_id")
+            if (
+                isinstance(raw_id, bool)
+                or not str(raw_id or "").strip().isdecimal()
+                or int(str(raw_id).strip()) <= 0
+            ):
+                raise CapabilityError.from_command(
+                    family="integrations-identity.v1",
+                    command="AutomatorCreateCommand",
+                    reason="automator snapshot contains missing or non-numeric automatorId",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="inspect existing automators in Keeper Commander before creating",
+                )
+            prior_ids.add(str(int(str(raw_id).strip())))
+        return prior_ids
+
+    def _created_automator_id(
+        self,
+        change: Change,
+        name: str,
+        prior_ids: set[str],
+        *,
+        create_result: Any = None,
+    ) -> str:
+        direct_id = _result_id(create_result, "automator_id") or _result_id(
+            create_result, "automatorId"
+        )
+        if direct_id.isdecimal() and int(direct_id) > 0 and direct_id not in prior_ids:
+            return str(int(direct_id))
+        try:
+            with _quiet_sdk_output():
+                rows = self._with_keeper_session_refresh(
+                    lambda: self._automator_rows(self._get_keeper_params())
+                )
+        except (Exception, SystemExit):
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="AutomatorCreateCommand",
+                reason="created automator native ID readback failed",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect the possibly created automator in Keeper Commander and re-plan",
+            ) from None
+        matches: list[str] = []
+        for row in rows:
+            if str(row.get("name") or "").strip().casefold() != name.casefold():
+                continue
+            raw_id = row.get("automatorId") if "automatorId" in row else row.get("automator_id")
+            if (
+                isinstance(raw_id, bool)
+                or not str(raw_id or "").strip().isdecimal()
+                or int(str(raw_id).strip()) <= 0
+            ):
+                continue
+            norm = str(int(str(raw_id).strip()))
+            if norm not in prior_ids:
+                matches.append(norm)
+        if len(matches) == 1:
+            return matches[0]
+        raise CapabilityError.from_command(
+            family="integrations-identity.v1",
+            command="AutomatorCreateCommand",
+            reason="created automator native ID is missing or ambiguous; refusing name fallback",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="inspect the possibly created automator in Keeper Commander and re-plan",
+        )
+
+    def _validate_automator_target(self, params: Any, target: str) -> None:
+        if not target.isdecimal() or int(target) <= 0:
+            raise CapabilityError(reason="automator mutation requires positive numeric automatorId")
+        rows = self._automator_rows(params)
+        matches = [
+            row
+            for row in rows
+            if not isinstance(row.get("automatorId", row.get("automator_id")), bool)
+            and str(row.get("automatorId", row.get("automator_id")) or "").strip().isdecimal()
+            and int(str(row.get("automatorId", row.get("automator_id"))).strip()) == int(target)
+        ]
+        if len(matches) != 1:
+            raise CapabilityError(reason="automator native automatorId is missing or ambiguous")
+
+    @staticmethod
+    def _validate_sso_target(params: Any, target: str) -> None:
+        if not target.isdecimal() or int(target) <= 0:
+            raise CapabilityError(reason="SSO mutation requires positive numeric sp_id")
+        mod = importlib.import_module(_SSO_CLOUD_MIXIN_MODULE)
+        mixin_cls = getattr(mod, "SsoCloudMixin", None)
+        if mixin_cls is None:
+            raise CapabilityError(reason="SSO mutation requires SsoCloudMixin readback")
+        svc = mixin_cls().find_sso_service(params, target)
+        sp_id = svc.get("sso_service_provider_id") if isinstance(svc, Mapping) else None
+        if (
+            isinstance(sp_id, bool)
+            or not str(sp_id or "").strip().isdecimal()
+            or int(str(sp_id).strip()) != int(target)
+        ):
+            raise CapabilityError(reason="SSO native sp_id readback mismatch")
+
+    @staticmethod
+    def _prepare_email_config_create(params: Any, target_name: str) -> None:
+        mod = importlib.import_module(_EMAIL_CONFIG_MODULE)
+        finder = getattr(mod, "find_email_config_record", None)
+        if not callable(finder):
+            raise CapabilityError(reason="email-config create requires find_email_config_record")
+        from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+            _ensure_vault_session_synced,
+            _is_live_commander_params,
+        )
+
+        _ensure_vault_session_synced(params, force=_is_live_commander_params(params))
+        if finder(params, target_name):
+            raise CapabilityError(reason="email-config create name already exists")
+
+    def _created_email_config_uid(
+        self,
+        change: Change,
+        *,
+        target_name: str,
+        create_result: Any,
+    ) -> str:
+        direct = _result_id(create_result, "record_uid") or _result_id(create_result, "uid")
+        if direct and len(direct.strip()) == 22:
+            return direct.strip()
+        try:
+            mod = importlib.import_module(_EMAIL_CONFIG_MODULE)
+            finder = getattr(mod, "find_email_config_record", None)
+            if not callable(finder):
+                raise ValueError("missing find_email_config_record")
+
+            def _read() -> str:
+                params = self._get_keeper_params()
+                from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+                    _ensure_vault_session_synced,
+                    _is_live_commander_params,
+                )
+
+                _ensure_vault_session_synced(params, force=_is_live_commander_params(params))
+                uid = str(finder(params, target_name) or "").strip()
+                owner_cache = getattr(params, "record_owner_cache", None)
+                owner_entry = owner_cache.get(uid) if isinstance(owner_cache, Mapping) else None
+                if len(uid) != 22 or getattr(owner_entry, "owner", None) is not True:
+                    raise ValueError("created email-config UID missing or unowned")
+                return uid
+
+            with _quiet_sdk_output():
+                return self._with_keeper_session_refresh(_read)
+        except (Exception, SystemExit):
+            raise CapabilityError.from_command(
+                family="integrations-identity.v1",
+                command="EmailConfigCreateCommand",
+                reason="created email-config native record_uid is missing or unowned",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="inspect email configurations in Keeper Commander and re-plan",
+            ) from None
+
+    @staticmethod
+    def _validate_email_config_target(
+        params: Any,
+        *,
+        expected_uid: str,
+        target_name: str,
+    ) -> None:
+        from keeper_manifest.providers._commander_mixins._shared import (  # noqa: PLC0415
+            _ensure_vault_session_synced,
+            _is_live_commander_params,
+        )
+
+        _ensure_vault_session_synced(params, force=_is_live_commander_params(params))
+        record_cache = getattr(params, "record_cache", None)
+        owner_cache = getattr(params, "record_owner_cache", None)
+        owner_entry = owner_cache.get(expected_uid) if isinstance(owner_cache, Mapping) else None
+        if (
+            not isinstance(record_cache, Mapping)
+            or expected_uid not in record_cache
+            or getattr(owner_entry, "owner", None) is not True
+        ):
+            raise CapabilityError(reason="email-config target record is missing or not owned")
+        mod = importlib.import_module(_EMAIL_CONFIG_MODULE)
+        finder = getattr(mod, "find_email_config_record", None)
+        if not callable(finder) or str(finder(params, target_name) or "").strip() != expected_uid:
+            raise CapabilityError(
+                reason="email-config name does not resolve to the verified owned record_uid"
+            )
 
     def _upload_sso_metadata(
         self,
@@ -1100,8 +1569,13 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
         *,
         target: str,
         metadata_url: str,
+        before_execute: Callable[[Any], None] | None = None,
     ) -> None:
-        path, cleanup = _resolve_sso_metadata_path(change, metadata_url)
+        path, cleanup = _resolve_sso_metadata_path(
+            change,
+            metadata_url,
+            manifest_dir=self._manifest_base_dir(),
+        )
         try:
             self._run_command(
                 module_name=_SSO_CLOUD_METADATA_MODULE,
@@ -1110,6 +1584,7 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 change=change,
                 failure_label="keeper-integrations-identity.v1 sso-cloud upload",
                 next_action="verify the metadata URL or file path is reachable",
+                before_execute=before_execute,
             )
         finally:
             if cleanup:
@@ -1155,6 +1630,32 @@ class IntegrationsHandler(_IntegrationsDiscoverMixin):
                 "ScimDeleteCommand",
             }:
                 self._validate_scim_target(params, str(kwargs["target"]))
+            if (
+                module_name == _AUTOMATOR_MODULE
+                and command_name
+                in {
+                    "AutomatorEditCommand",
+                    "AutomatorDeleteCommand",
+                }
+                and change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE)
+            ):
+                self._validate_automator_target(params, str(kwargs["target"]))
+            if (
+                module_name
+                in {
+                    _SSO_CLOUD_SP_MODULE,
+                    _SSO_CLOUD_CONFIG_MODULE,
+                    _SSO_CLOUD_METADATA_MODULE,
+                }
+                and command_name
+                in {
+                    "SsoCloudDeleteCommand",
+                    "SsoCloudSetCommand",
+                    "SsoCloudUploadMetadataCommand",
+                }
+                and change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE)
+            ):
+                self._validate_sso_target(params, str(kwargs["target"]))
             if module_name == _AUDIT_ALERTS_MODULE:
                 if change.kind in (ChangeKind.UPDATE, ChangeKind.DELETE):
                     self._validate_alert_update(

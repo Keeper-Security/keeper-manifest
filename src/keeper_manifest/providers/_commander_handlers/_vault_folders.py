@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -37,6 +38,7 @@ from keeper_manifest.providers.commander_cli import (
 _INSTALL_COMMANDER_NEXT_ACTION = (
     "install Commander Python package in the same interpreter as the SDK"
 )
+_CANONICAL_FOLDER_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 
 
 class FolderNameAmbiguousError(CapabilityError):
@@ -227,10 +229,10 @@ class _VaultFoldersMixin:
         self,
         *,
         path: str,
-        manage_records: bool = True,
-        manage_users: bool = True,
-        can_edit: bool = True,
-        can_share: bool = True,
+        manage_records: bool = False,
+        manage_users: bool = False,
+        can_edit: bool = False,
+        can_share: bool = False,
     ) -> str:
         parent_path = self._folder_parent_path(path)
         if parent_path:
@@ -296,6 +298,112 @@ class _VaultFoldersMixin:
     ) -> str:
         return self.convert_records_to_v3(record_uids, folder_uid=folder_uid)
 
+    def _verify_folder_owned_before_nsf_convert(
+        self,
+        source_uid: str,
+        *,
+        dest_folder_uid: str | None,
+        require_owner: bool,
+    ) -> None:
+        if not _CANONICAL_FOLDER_UID_RE.fullmatch(source_uid):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason=(
+                    "nsf-convert-folder requires a canonical 22-character Classic folder UID; "
+                    "titles, paths, and option-like values are refused"
+                ),
+                next_action="supply a canonical 22-character Classic folder UID owned by this account",
+            )
+        if dest_folder_uid is not None and not _CANONICAL_FOLDER_UID_RE.fullmatch(dest_folder_uid):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason="nsf-convert-folder --folder destination must be a canonical 22-character Keeper UID",
+                next_action="supply a canonical 22-character destination NSF folder UID",
+            )
+        if not require_owner:
+            return
+
+        get_params = getattr(self, "_get_keeper_params", None)
+        if not callable(get_params):
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason="refusing nsf-convert-folder --force without an authenticated Commander session",
+                next_action="authenticate Commander so Classic folder ownership can be verified",
+            )
+
+        def _load_hydrated_params() -> Any:
+            params = get_params()
+            _ensure_vault_session_synced(params, force=_is_live_commander_params(params))
+            return params
+
+        refresh = getattr(self, "_with_keeper_session_refresh", None)
+        try:
+            params = (
+                refresh(_load_hydrated_params) if callable(refresh) else _load_hydrated_params()
+            )
+        except CapabilityError:
+            raise
+        except Exception:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason="refusing nsf-convert-folder --force: could not verify live folder ownership",
+                next_action="verify Commander login and vault sync before converting folders",
+            ) from None
+
+        folder_cache = getattr(params, "folder_cache", None)
+        shared_folder_cache = getattr(params, "shared_folder_cache", None)
+        if not isinstance(folder_cache, Mapping) or source_uid not in folder_cache:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason=f"refusing nsf-convert-folder --force: folder {source_uid!r} not found in synced folder_cache",
+                next_action="sync the Commander vault session and confirm the Classic folder UID exists",
+            )
+
+        from keeper_manifest.providers._commander_cli_helpers import (  # noqa: PLC0415
+            _pam_shared_folder_owner_uids,
+        )
+        from keeper_manifest.providers._commander_handlers._sharing_discover import (  # noqa: PLC0415
+            _SharingDiscoverMixin,
+        )
+
+        folder_node = folder_cache.get(source_uid)
+        folder_type = str(getattr(folder_node, "type", "") or "")
+        is_shared = folder_type == "shared_folder" or (
+            isinstance(shared_folder_cache, Mapping) and source_uid in shared_folder_cache
+        )
+        if is_shared:
+            try:
+                owner_uids = _pam_shared_folder_owner_uids(params)
+            except Exception:  # noqa: BLE001
+                raise CapabilityError.from_command(
+                    family="keeper-vault.v1",
+                    command="nsf-convert-folder",
+                    reason=f"refusing nsf-convert-folder --force: shared-folder ownership cannot be verified for {source_uid!r}",
+                    next_action="convert only folders proven owned by the logged-in account",
+                ) from None
+            owned_ok = _SharingDiscoverMixin._sharing_native_folder_owned(
+                params, source_uid, "sharing_shared_folder", owner_uids
+            )
+        else:
+            owned_ok = _SharingDiscoverMixin._sharing_native_folder_owned(
+                params, source_uid, "sharing_folder", {}
+            )
+        if not owned_ok:
+            raise CapabilityError.from_command(
+                family="keeper-vault.v1",
+                command="nsf-convert-folder",
+                reason=(
+                    f"refusing nsf-convert-folder --force for {source_uid!r}: "
+                    "folder native ownership is unverified or belongs to another account"
+                ),
+                next_action="convert only Classic folders owned by the logged-in account",
+            )
+
     def convert_folder_to_nsf(
         self,
         source: str,
@@ -325,9 +433,12 @@ class _VaultFoldersMixin:
             raise CapabilityError.from_command(
                 family="keeper-vault.v1",
                 command="nsf-convert-folder",
-                reason="nsf-convert-folder requires a Classic folder UID, title, or path",
-                next_action="supply a Classic folder UID, title, or path to convert",
+                reason="nsf-convert-folder requires a canonical Classic folder UID",
+                next_action="supply a canonical 22-character Classic folder UID to convert",
             )
+        dest_uid = (
+            str(folder_uid).strip() if folder_uid is not None and str(folder_uid).strip() else None
+        )
         effective_force = (not dry_run and not retry) if force is None else bool(force)
         if retry and effective_force:
             raise CapabilityError.from_command(
@@ -336,6 +447,11 @@ class _VaultFoldersMixin:
                 reason="--retry cannot be combined with --force in nsf-convert-folder",
                 next_action="run nsf-convert-folder with either --retry or --force, not both",
             )
+        self._verify_folder_owned_before_nsf_convert(
+            source_val,
+            dest_folder_uid=dest_uid,
+            require_owner=effective_force,
+        )
         cmd = ["nsf-convert-folder"]
         if effective_force:
             cmd.append("--force")
@@ -343,9 +459,9 @@ class _VaultFoldersMixin:
             cmd.append("--dry-run")
         if retry:
             cmd.append("--retry")
-        if folder_uid:
-            cmd += ["--folder", str(folder_uid)]
-        cmd.append(source_val)
+        if dest_uid:
+            cmd.append(f"--folder={dest_uid}")
+        cmd.extend(["--", source_val] if source_val.startswith("-") else [source_val])
         return self._run_cmd(cmd)
 
     def nsf_convert_folder(

@@ -212,34 +212,83 @@ def _filter_pending_devices(
 
     target_token = _normalise_device_id(device_id)
 
-    out: list[dict[str, Any]] = []
+    user_rows: list[dict[str, Any]] = []
     for row in raw:
         if not isinstance(row, Mapping):
             continue
         if int(row.get("enterprise_user_id") or 0) != int(enterprise_user_id):
             continue
-        if target_token is not None:
-            row_token = str(row.get("encrypted_device_token") or "")
-            if not row_token.startswith(target_token):
-                continue
-        out.append(dict(row))
-    return out
+        user_rows.append(dict(row))
+
+    if target_token is None:
+        return user_rows
+
+    exact_matches = [
+        row
+        for row in user_rows
+        if str(row.get("encrypted_device_token") or "").strip() == target_token
+    ]
+    if len(exact_matches) > 1:
+        raise CapabilityError(
+            reason=(
+                f"multiple pending devices match exact device_id for "
+                f"enterprise_user_id={enterprise_user_id}; refusing bulk approval"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action="inspect pending devices via `enterprise-info --device` and approve manually",
+        )
+    if len(exact_matches) == 1:
+        return exact_matches
+
+    prefix_matches = [
+        row
+        for row in user_rows
+        if str(row.get("encrypted_device_token") or "").strip()
+        and str(row.get("encrypted_device_token") or "").strip().startswith(target_token)
+    ]
+    if len(prefix_matches) > 1:
+        raise CapabilityError(
+            reason=(
+                f"device_id prefix {target_token!r} is ambiguous across "
+                f"{len(prefix_matches)} pending devices for enterprise_user_id={enterprise_user_id}"
+            ),
+            resource_type=_RESOURCE_TYPE,
+            next_action="specify the full encrypted_device_token instead of a short prefix",
+        )
+    return prefix_matches
 
 
 def _normalise_device_id(device_id: bytes | str | None) -> str | None:
-    """Return a string prefix usable for ``encrypted_device_token`` matching."""
+    """Return a validated non-empty token/prefix for ``encrypted_device_token`` matching."""
     if device_id is None:
         return None
     if isinstance(device_id, bytes):
-        # The pending-row stores the token base64-url-encoded; for tests we
-        # accept either bytes (raw) or str (already encoded) - translate to
-        # str either way so .startswith works uniformly.
+        if len(device_id) == 0:
+            raise CapabilityError(
+                reason="device_id must not be empty when specified",
+                resource_type=_RESOURCE_TYPE,
+                next_action="provide a non-empty device_id token or omit device_id",
+            )
         try:
-            return device_id.decode("ascii")
+            decoded = device_id.decode("ascii")
         except UnicodeDecodeError:
-            # Hex-encode a raw token to make matching deterministic.
-            return device_id.hex()
-    return str(device_id)
+            decoded = device_id.hex()
+        normalized = decoded.strip()
+    elif isinstance(device_id, str):
+        normalized = device_id.strip()
+    else:
+        raise CapabilityError(
+            reason=f"device_id must be bytes, str, or None (got {type(device_id).__name__})",
+            resource_type=_RESOURCE_TYPE,
+            next_action="provide a non-empty string/bytes device_id or omit device_id",
+        )
+    if not normalized:
+        raise CapabilityError(
+            reason="device_id must not be empty or whitespace-only",
+            resource_type=_RESOURCE_TYPE,
+            next_action="provide a non-empty device_id token or omit device_id",
+        )
+    return normalized
 
 
 def _empty_approve_response() -> Any:

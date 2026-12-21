@@ -107,6 +107,38 @@ def _advance_verified_runtime_context(
                 journal_ctxs[op_id] = new_runtime
 
 
+def _require_pam_config_uid(cfg: Mapping[str, Any] | None, *, dry_run: bool) -> str:
+    """Return the verified PAM configuration UID; refuse name-only live extension."""
+    uid = str((cfg or {}).get("config_uid") or "").strip()
+    if uid:
+        return uid
+    if dry_run:
+        return str((cfg or {}).get("config_name") or "").strip()
+    raise CapabilityError(
+        reason="PAM project extend requires a verified configuration UID; refusing name-only extension",
+        next_action="pin an explicit PAM configuration keeper_uid or rediscover the config row",
+    )
+
+
+def _assert_pam_record_owned_for_delete(params: Any, keeper_uid: str) -> None:
+    """Sync and reprove exact native record ownership before deleting a PAM record."""
+    api = _runtime_pam_core().keeper_api_module()
+    api.sync_down(params)
+    cache = getattr(params, "record_cache", None)
+    if not isinstance(cache, Mapping) or keeper_uid not in cache:
+        raise CapabilityError(
+            reason="PAM delete lacks authoritative exact UID cache readback; refusing before effects"
+        )
+    owners = getattr(params, "record_owner_cache", None)
+    if (
+        not isinstance(owners, Mapping)
+        or getattr(owners.get(keeper_uid), "owner", None) is not True
+    ):
+        raise OwnershipError(
+            reason="PAM delete native record ownership is unproven; refusing before effects"
+        )
+
+
 def _runtime_pam_core() -> Any:
     from keeper_manifest.providers._commander_handlers import pam_core
 
@@ -360,8 +392,29 @@ class _PamCoreApplyMixin:
                 )
                 outcomes.append(del_outcome)
                 try:
-                    self._run_cmd(["rm", "--force", change.keeper_uid])
-                except CapabilityError:
+                    get_params = getattr(self, "_get_keeper_params", None)
+                    get_attr = getattr(self, "_get_provider_attr", None)
+                    run_cmd_attr = get_attr("_run_cmd") if callable(get_attr) else None
+                    if callable(get_params):
+                        delete_params = get_params()
+                        _assert_pam_record_owned_for_delete(delete_params, change.keeper_uid)
+                        if run_cmd_attr is not None and _is_default_run_cmd_fn(run_cmd_attr):
+                            from keeper_manifest.providers._commander import (  # noqa: PLC0415
+                                transport_helpers as _th_mod,
+                            )
+
+                            rm_cmd = _th_mod._make_vault_command_instance("rm")
+                            rm_parsed = vars(
+                                rm_cmd.get_parser().parse_args(["--force", change.keeper_uid])
+                            )
+                            rm_cmd.execute(delete_params, **rm_parsed)
+                        else:
+                            self._run_cmd(["rm", "--force", change.keeper_uid])
+                    else:
+                        raise CapabilityError(
+                            reason="PAM delete requires an authenticated session to prove native ownership"
+                        )
+                except (CapabilityError, OwnershipError):
                     raise
                 del_outcome.details["removed"] = True
                 if checkpoint and ck_uid:
@@ -592,7 +645,7 @@ class _PamCoreApplyMixin:
                         "project",
                         "extend",
                         "--config",
-                        ref_cfg_info["config_name"],
+                        _require_pam_config_uid(ref_cfg_info, dry_run=dry_run),
                         "--file",
                     ]
                 elif (
@@ -641,7 +694,7 @@ class _PamCoreApplyMixin:
                                 "project",
                                 "extend",
                                 "--config",
-                                synthetic_config["config_name"],
+                                _require_pam_config_uid(synthetic_config, dry_run=dry_run),
                                 "--file",
                             ]
                         else:
@@ -694,7 +747,7 @@ class _PamCoreApplyMixin:
                             "project",
                             "extend",
                             "--config",
-                            synthetic_config["config_name"],
+                            _require_pam_config_uid(synthetic_config, dry_run=dry_run),
                             "--file",
                         ]
                 os.chmod(temp_path, 0o600)
@@ -792,6 +845,20 @@ class _PamCoreApplyMixin:
             )
             if use_fast_batch:
                 params = self._get_keeper_params()
+                api = _runtime_pam_core().keeper_api_module()
+                api.sync_down(params)
+                fb_res_uid = str(self._get_last_resolved_folder_uid())
+                fb_usr_uid = str(self._get_last_resolved_users_folder_uid())
+                if fb_res_uid == fb_usr_uid:
+                    raise OwnershipError(reason="PAM scaffold resources and users must be distinct")
+                owner_uids = _pam_shared_folder_owner_uids(params, api)
+                for _uid in (fb_res_uid, fb_usr_uid):
+                    _assert_pam_scaffold_shared_folder(
+                        params,
+                        _uid,
+                        owner_uids=owner_uids,
+                        allow_shared_members=True,
+                    )
                 existing_user_uids = {
                     c.uid_ref: c.keeper_uid
                     for c in plan.changes
@@ -802,8 +869,8 @@ class _PamCoreApplyMixin:
                     self._get_manifest_source(),
                     manifest_name=plan.manifest_name,
                     config_uid=str(synthetic_config["config_uid"]),  # type: ignore[index]
-                    resources_folder_uid=str(self._get_last_resolved_folder_uid()),
-                    users_folder_uid=str(self._get_last_resolved_users_folder_uid()),
+                    resources_folder_uid=fb_res_uid,
+                    users_folder_uid=fb_usr_uid,
                     timestamp=self._utc_timestamp(),
                     create_uid_refs=fast_batch_create_refs,
                     existing_user_uids_by_ref=existing_user_uids,

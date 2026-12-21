@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+from collections.abc import Mapping
 from typing import Any
 
-from keeper_manifest.core.diff import ChangeKind
+from keeper_manifest.core.diff import Change, ChangeKind
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.planner import Plan
 from keeper_manifest.core.redact import extract_structured_secrets, redact_command_output
 from keeper_manifest.providers._commander.saas import (
+    _require_canonical_saas_uid,
     _saas_config_kwargs,
     _saas_dry_run_outcome,
     _saas_remove_kwargs,
     _saas_set_kwargs,
     _saas_update_kwargs,
+    _verify_saas_binding_postcondition,
+    _verify_saas_command_output,
 )
 from keeper_manifest.providers._commander_mixins._shared import (
+    _coalesced_sync_down,
     _ensure_keepercommander_version_for_apply,
     _ensure_vault_session_synced,
     _is_live_commander_params,
@@ -33,6 +40,42 @@ _SAAS_REMOVE_COMMAND_MODULE = "keepercommander.commands.pam_saas.remove"
 _UPGRADE_KEEPERCOMMANDER = (
     "upgrade keepercommander to 18.0.0+ and verify Commander session permissions"
 )
+
+
+def _preflight_owned_saas_uids(
+    provider: Any,
+    uids: tuple[str, ...],
+    *,
+    change: Change,
+) -> Any:
+    for uid in uids:
+        _require_canonical_saas_uid(
+            uid,
+            field_name="record_uid",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+        )
+
+    def _check() -> Any:
+        params = provider._get_keeper_params()
+        if _is_live_commander_params(params):
+            _coalesced_sync_down(params, force=True)
+        owners = getattr(params, "record_owner_cache", None)
+        for uid in uids:
+            owner_entry = owners.get(uid) if isinstance(owners, Mapping) else None
+            if getattr(owner_entry, "owner", None) is not True:
+                raise CapabilityError(
+                    reason=(
+                        f"keeper-saas-rotation.v1 record {uid!r} native ownership is "
+                        "unverified in record_owner_cache"
+                    ),
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="use PAM user and SaaS configuration records owned by the signed-in account",
+                )
+        return params
+
+    return provider._with_keeper_session_refresh(_check)
 
 
 def apply_saas_rotation_plan(
@@ -61,17 +104,43 @@ def apply_saas_rotation_plan(
             if dry_run:
                 outcomes.append(_saas_dry_run_outcome(change, kwargs, "create"))
                 continue
-            _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
-                command_module=_SAAS_CONFIG_COMMAND_MODULE,
-                command_name="PAMActionSaasConfigCommand",
-                kwargs=kwargs,
-                change=change,
-                cache=command_classes,
-                cache_key="config",
-                failure_label="keeper-saas-rotation.v1 config create",
-                next_action=_UPGRADE_KEEPERCOMMANDER,
+            cfg_uids: tuple[str, ...] = ()
+            if "configuration_uid" in kwargs:
+                cfg_uids = (
+                    _require_canonical_saas_uid(
+                        kwargs["configuration_uid"],
+                        field_name="configuration_uid",
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                    ),
+                )
+                kwargs["configuration_uid"] = cfg_uids[0]
+            verified_params = (
+                _preflight_owned_saas_uids(provider, cfg_uids, change=change)
+                if cfg_uids
+                else provider._with_keeper_session_refresh(provider._get_keeper_params)
+            )
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                _run_commander_verb(
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
+                    command_module=_SAAS_CONFIG_COMMAND_MODULE,
+                    command_name="PAMActionSaasConfigCommand",
+                    kwargs=kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="config",
+                    failure_label="keeper-saas-rotation.v1 config create",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+            _verify_saas_command_output(
+                action="config",
+                stdout=buf_out.getvalue(),
+                stderr=buf_err.getvalue(),
+                command_cls=command_classes.get("config"),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
             )
             outcomes.append(
                 ApplyOutcome(
@@ -88,17 +157,39 @@ def apply_saas_rotation_plan(
             if dry_run:
                 outcomes.append(_saas_dry_run_outcome(change, kwargs, "set"))
                 continue
-            _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
-                command_module=_SAAS_SET_COMMAND_MODULE,
-                command_name="PAMActionSaasSetCommand",
-                kwargs=kwargs,
+            verified_params = _preflight_owned_saas_uids(
+                provider,
+                (str(kwargs["user_uid"]), str(kwargs["config_record_uid"])),
                 change=change,
-                cache=command_classes,
-                cache_key="set",
-                failure_label="keeper-saas-rotation.v1 binding set",
-                next_action=_UPGRADE_KEEPERCOMMANDER,
+            )
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                _run_commander_verb(
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
+                    command_module=_SAAS_SET_COMMAND_MODULE,
+                    command_name="PAMActionSaasSetCommand",
+                    kwargs=kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="set",
+                    failure_label="keeper-saas-rotation.v1 binding set",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+            _verify_saas_command_output(
+                action="set",
+                stdout=buf_out.getvalue(),
+                stderr=buf_err.getvalue(),
+                command_cls=command_classes.get("set"),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+            _verify_saas_binding_postcondition(
+                verified_params,
+                user_uid=str(kwargs["user_uid"]),
+                expected_config_uid=str(kwargs["config_record_uid"]),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
             )
             outcomes.append(
                 ApplyOutcome(
@@ -115,22 +206,36 @@ def apply_saas_rotation_plan(
             if dry_run:
                 outcomes.append(_saas_dry_run_outcome(change, kwargs, "update"))
                 continue
-            _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
-                command_module=_SAAS_UPDATE_COMMAND_MODULE,
-                command_name="PAMActionSaasUpdateCommand",
-                kwargs=kwargs,
-                change=change,
-                cache=command_classes,
-                cache_key="update",
-                failure_label="keeper-saas-rotation.v1 update",
-                next_action=_UPGRADE_KEEPERCOMMANDER,
+            upd_uids = [str(kwargs["config_uid"])]
+            if "configuration_uid" in kwargs:
+                upd_uids.append(str(kwargs["configuration_uid"]))
+            verified_params = _preflight_owned_saas_uids(provider, tuple(upd_uids), change=change)
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                _run_commander_verb(
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
+                    command_module=_SAAS_UPDATE_COMMAND_MODULE,
+                    command_name="PAMActionSaasUpdateCommand",
+                    kwargs=kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="update",
+                    failure_label="keeper-saas-rotation.v1 update",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+            _verify_saas_command_output(
+                action="update",
+                stdout=buf_out.getvalue(),
+                stderr=buf_err.getvalue(),
+                command_cls=command_classes.get("update"),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
             )
             outcomes.append(
                 ApplyOutcome(
                     uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or "",
+                    keeper_uid=str(kwargs["config_uid"]),
                     action="update",
                     details={"dry_run": False, "kwargs": kwargs},
                 )
@@ -142,17 +247,39 @@ def apply_saas_rotation_plan(
             if dry_run:
                 outcomes.append(_saas_dry_run_outcome(change, kwargs, "delete"))
                 continue
-            _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                provider._get_keeper_params,
-                command_module=_SAAS_REMOVE_COMMAND_MODULE,
-                command_name="PAMActionSaasRemoveCommand",
-                kwargs=kwargs,
-                change=change,
-                cache=command_classes,
-                cache_key="remove",
-                failure_label="keeper-saas-rotation.v1 remove",
-                next_action=_UPGRADE_KEEPERCOMMANDER,
+            rem_uids = [str(kwargs["user_uid"])]
+            if "resource_uid" in kwargs:
+                rem_uids.append(str(kwargs["resource_uid"]))
+            verified_params = _preflight_owned_saas_uids(provider, tuple(rem_uids), change=change)
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                _run_commander_verb(
+                    lambda fn: fn(),
+                    lambda verified_params=verified_params: verified_params,
+                    command_module=_SAAS_REMOVE_COMMAND_MODULE,
+                    command_name="PAMActionSaasRemoveCommand",
+                    kwargs=kwargs,
+                    change=change,
+                    cache=command_classes,
+                    cache_key="remove",
+                    failure_label="keeper-saas-rotation.v1 remove",
+                    next_action=_UPGRADE_KEEPERCOMMANDER,
+                )
+            _verify_saas_command_output(
+                action="remove",
+                stdout=buf_out.getvalue(),
+                stderr=buf_err.getvalue(),
+                command_cls=command_classes.get("remove"),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+            )
+            _verify_saas_binding_postcondition(
+                verified_params,
+                user_uid=str(kwargs["user_uid"]),
+                expected_config_uid=None,
+                resource_uid=str(kwargs["resource_uid"]) if "resource_uid" in kwargs else None,
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
             )
             outcomes.append(
                 ApplyOutcome(

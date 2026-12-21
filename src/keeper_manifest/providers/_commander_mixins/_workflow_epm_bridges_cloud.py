@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import importlib
-from collections.abc import Mapping
+import io
+import logging
+import re
+from collections.abc import Callable, Mapping
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from typing import Any
 
@@ -23,6 +28,172 @@ from keeper_manifest.providers._commander_mixins.workflow_epm_command import (
 from keeper_manifest.providers.commander_cli import _plan_changes, _source_dict
 
 _UPGRADE_MSG = "upgrade keepercommander to 18.1.9+ and verify Commander session permissions"
+_CANONICAL_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+
+
+def _require_canonical_ksm_uid(uid: str, *, label: str, family: str) -> str:
+    """Require an exact 22-character canonical Keeper base64url UID (never a name)."""
+    if not isinstance(uid, str) or not _CANONICAL_UID_RE.fullmatch(uid):
+        raise CapabilityError(
+            reason=(
+                f"{family}: {label} must be a canonical 22-character Keeper UID; "
+                "names and non-canonical selectors are not accepted"
+            ),
+            next_action="pin the exact 22-character native UID in the manifest before live apply",
+        )
+    try:
+        canonical = (
+            base64.urlsafe_b64encode(base64.urlsafe_b64decode(uid + "==")).decode().rstrip("=")
+        )
+    except Exception:  # noqa: BLE001
+        canonical = ""
+    if canonical != uid:
+        raise CapabilityError(
+            reason=f"{family}: {label} is not a canonical 22-character Keeper UID",
+            next_action="pin the exact 22-character native UID in the manifest before live apply",
+        )
+    return uid
+
+
+def _assert_owned_ksm_app_for_bridge(
+    params: Any,
+    ksm_cmd: Any,
+    app_uid: str,
+    *,
+    family: str,
+) -> Mapping[str, Any]:
+    """Require fresh native v5 KSM application ownership on the active session."""
+    _require_canonical_ksm_uid(app_uid, label="KSM application UID", family=family)
+    owners = getattr(params, "record_owner_cache", None)
+    owner = owners.get(app_uid) if isinstance(owners, Mapping) else None
+    records = getattr(params, "record_cache", None)
+    record = records.get(app_uid) if isinstance(records, Mapping) else None
+    if (
+        getattr(owner, "owner", None) is not True
+        or not isinstance(record, Mapping)
+        or record.get("version") != 5
+        or record.get("record_uid") != app_uid
+        or (
+            callable(getattr(ksm_cmd, "get_app_record", None))
+            and ksm_cmd.get_app_record(params, app_uid) is not record
+        )
+    ):
+        raise CapabilityError(
+            reason=(
+                f"{family}: KSM native application ownership or exact UID identity is unverified"
+            ),
+            next_action=(
+                "use a canonical KSM v5 application UID owned by the signed-in account; "
+                "names and foreign/shared apps are refused"
+            ),
+        )
+    return record
+
+
+def _sync_ksm_bridge_session(api: Any, params: Any) -> None:
+    if api is None or not callable(getattr(api, "sync_down", None)):
+        return
+    if getattr(api, "__file__", None) is not None and not hasattr(params, "session_token"):
+        return
+    api.sync_down(params)
+
+
+def _run_owned_ksm_bridge_mutation(
+    provider: Any,
+    *,
+    app_uid: str,
+    family: str,
+    operation: Callable[[Any, Any, Any], Any],
+) -> Any:
+    """Sync, prove native KSM app ownership on the active session, and forbid replay."""
+    _require_canonical_ksm_uid(app_uid, label="KSM application UID", family=family)
+    started = False
+
+    def _run_once() -> Any:
+        nonlocal started
+        if started:
+            raise CapabilityError(
+                reason=f"{family}: KSM mutation result is uncertain; automatic replay refused",
+                next_action="inspect native KSM state and re-plan before retrying",
+            )
+        params = provider._get_keeper_params()
+        api: Any = None
+        try:
+            api = importlib.import_module("keepercommander.api")
+        except ImportError:
+            api = None
+        _sync_ksm_bridge_session(api, params)
+        ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
+        ksm_cmd: Any = ksm_mod.KSMCommand
+        _assert_owned_ksm_app_for_bridge(params, ksm_cmd, app_uid, family=family)
+        started = True
+        return operation(ksm_cmd, params, api)
+
+    root = logging.getLogger()
+    previous_handlers = root.handlers[:]
+    with io.StringIO() as sink:
+        capture = logging.StreamHandler(sink)
+        root.handlers = [capture]
+        try:
+            with redirect_stdout(sink), redirect_stderr(sink):
+                try:
+                    return provider._with_keeper_session_refresh(_run_once)
+                except CapabilityError:
+                    raise
+                except (Exception, SystemExit) as exc:
+                    raise CapabilityError(
+                        reason=(
+                            f"{family}: KSM bridge mutation failed ({type(exc).__name__}); "
+                            "SDK diagnostics suppressed"
+                        ),
+                        next_action="inspect native application ownership and state before retrying",
+                    ) from None
+        finally:
+            root.handlers = previous_handlers
+            capture.close()
+
+
+def _share_verified_ksm_secrets_for_bridge(
+    ksm_cmd: Any,
+    params: Any,
+    api: Any,
+    *,
+    app_uid: str,
+    secret_uids: list[str],
+    is_editable: bool,
+    family: str,
+) -> None:
+    for secret_uid in secret_uids:
+        _require_canonical_ksm_uid(secret_uid, label="secret UID", family=family)
+    if callable(getattr(ksm_cmd, "resolve_secret_uids", None)):
+        resolved = ksm_cmd.resolve_secret_uids(params, list(secret_uids))
+        if not resolved or set(resolved) != set(secret_uids):
+            raise CapabilityError(
+                reason=f"{family}: KSM share targets must resolve to the exact requested native UIDs",
+                next_action="pin canonical native record/shared-folder UIDs and re-plan",
+            )
+    if callable(getattr(ksm_cmd, "share_secret", None)) and callable(
+        getattr(ksm_cmd, "get_app_record", None)
+    ):
+        record = ksm_cmd.get_app_record(params, app_uid)
+        ksm_cmd.share_secret(
+            params=params,
+            app_uid=app_uid,
+            master_key=record["record_key_unencrypted"],
+            secret_uids=list(secret_uids),
+            is_editable=is_editable,
+        )
+        _sync_ksm_bridge_session(api, params)
+        _assert_owned_ksm_app_for_bridge(params, ksm_cmd, app_uid, family=family)
+        if callable(getattr(ksm_cmd, "update_secrets_user_permissions", None)):
+            ksm_cmd.update_secrets_user_permissions(params, app_uid)
+    else:
+        ksm_cmd.add_app_share(
+            params,
+            list(secret_uids),
+            app_name_or_uid=app_uid,
+            is_editable=is_editable,
+        )
 
 
 def discover_pipeline_env(provider: Any, manifest_source: Any) -> dict[str, Any]:
@@ -47,8 +218,32 @@ def apply_pipeline_env_plan(
             reason="bridge UPDATE/DELETE lifecycle has no verified native identity/readback contract",
             next_action="use keeper-ksm.v1 for managed clients and shares; mock mode supports offline rehearsal",
         )
+    ordered_changes = _plan_changes(plan)
+    if not dry_run:
+        for change in ordered_changes:
+            if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                payload = _payload(change)
+                cand_uid = _clean_ref(
+                    payload.get("ksm_app_uid")
+                    or payload.get("ksm_app_uid_ref")
+                    or payload.get("app_uid")
+                )
+                if not cand_uid:
+                    raise CapabilityError(
+                        reason=(
+                            "pipeline-ephemeral-environment.v1 live apply requires an explicit "
+                            "canonical ksm_app_uid"
+                        ),
+                        next_action="use keeper-ksm.v1 for managed clients or --provider mock",
+                    )
+                _require_canonical_ksm_uid(
+                    cand_uid,
+                    label="ksm_app_uid",
+                    family="pipeline-ephemeral-environment.v1",
+                )
+
     outcomes: list[ApplyOutcome] = []
-    for change in _plan_changes(plan):
+    for change in ordered_changes:
         if change.kind is ChangeKind.CONFLICT:
             outcomes.append(_outcome(change, "conflict", {"reason": change.reason or "blocked"}))
             continue
@@ -60,6 +255,7 @@ def apply_pipeline_env_plan(
             payload.get("ksm_app_uid") or payload.get("ksm_app_uid_ref") or payload.get("app_uid")
         )
         ttl_minutes = int(payload.get("ttl_minutes") or 60)
+        unlock_ip = bool(payload.get("unlock_ip", False))
         client_name = str(payload.get("name") or change.title or change.uid_ref or "pipeline-env")
         if dry_run:
             outcomes.append(
@@ -77,22 +273,33 @@ def apply_pipeline_env_plan(
                 )
             )
             continue
-        if app_uid and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
+        if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
 
-            params = provider._get_keeper_params()
-            provider._with_keeper_session_refresh(
-                lambda params=params, app_uid=app_uid, client_name=client_name, ttl_minutes=ttl_minutes: (
-                    ksm_mod.KSMCommand.add_client(
-                        params,
-                        app_name_or_uid=app_uid,
-                        client_name=client_name,
-                        unlock_ip=True,
-                        first_access_expire_on=ttl_minutes,
-                        access_expire_in_min=ttl_minutes,
-                        count=1,
-                    )
+            def _add_pipeline_client(
+                ksm_cmd: Any,
+                params: Any,
+                _api: Any,
+                app_uid: str = app_uid,
+                client_name: str = client_name,
+                ttl_minutes: int = ttl_minutes,
+                unlock_ip: bool = unlock_ip,
+            ) -> None:
+                ksm_cmd.add_client(
+                    params,
+                    app_name_or_uid=app_uid,
+                    client_name=client_name,
+                    unlock_ip=unlock_ip,
+                    first_access_expire_on=ttl_minutes,
+                    access_expire_in_min=ttl_minutes,
+                    count=1,
+                    silent=True,
                 )
+
+            _run_owned_ksm_bridge_mutation(
+                provider,
+                app_uid=app_uid,
+                family="pipeline-ephemeral-environment.v1",
+                operation=_add_pipeline_client,
             )
         outcomes.append(
             _outcome(
@@ -125,6 +332,22 @@ def discover_mcp_binding(provider: Any, manifest_source: Any) -> dict[str, Any]:
     )
 
 
+def _extract_mcp_binding_targets(payload: Mapping[str, Any]) -> tuple[str, list[str]]:
+    app_uid = _clean_ref(
+        payload.get("ksm_app_uid") or payload.get("ksm_app_uid_ref") or payload.get("app_uid")
+    )
+    secret_refs = [
+        _clean_ref(r)
+        for r in (
+            payload.get("secret_uid_refs")
+            or payload.get("record_uid_refs")
+            or ([payload["record_uid"]] if payload.get("record_uid") else [])
+        )
+        if _clean_ref(r)
+    ]
+    return app_uid, secret_refs
+
+
 def apply_mcp_binding_plan(
     provider: Any,
     plan: Plan,
@@ -132,8 +355,48 @@ def apply_mcp_binding_plan(
     dry_run: bool = False,
 ) -> list[ApplyOutcome]:
     """Apply ``mcp-secrets-binding.v1`` via ``KSMCommand.add_app_share`` / ``remove_share``."""
+    ordered_changes = _plan_changes(plan)
+    if (
+        not dry_run
+        and any(change.kind is ChangeKind.DELETE for change in ordered_changes)
+        and getattr(plan, "allow_delete", False) is not True
+    ):
+        raise CapabilityError(
+            reason="mcp-secrets-binding.v1 DELETE requires explicit allow_delete=True",
+            next_action="re-plan with allow_delete=True before removing KSM shares",
+        )
+    if not dry_run:
+        for change in ordered_changes:
+            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE, ChangeKind.DELETE):
+                continue
+            app_uid, secret_refs = _extract_mcp_binding_targets(_payload(change))
+            if not app_uid or not secret_refs:
+                raise CapabilityError(
+                    reason=(
+                        "mcp-secrets-binding.v1 live apply is unsupported without explicit "
+                        "canonical ksm_app_uid and secret_uid_refs; typed MCP server bindings "
+                        "are declaration/plan/mock only"
+                    ),
+                    uid_ref=change.uid_ref,
+                    next_action=(
+                        "use keeper-ksm.v1 for live KSM application shares or "
+                        "--provider mock for offline MCP binding rehearsal"
+                    ),
+                )
+            _require_canonical_ksm_uid(
+                app_uid,
+                label="ksm_app_uid",
+                family="mcp-secrets-binding.v1",
+            )
+            for secret_ref in secret_refs:
+                _require_canonical_ksm_uid(
+                    secret_ref,
+                    label="secret_uid_ref",
+                    family="mcp-secrets-binding.v1",
+                )
+
     outcomes: list[ApplyOutcome] = []
-    for change in _plan_changes(plan):
+    for change in ordered_changes:
         if change.kind is ChangeKind.CONFLICT:
             outcomes.append(_outcome(change, "conflict", {"reason": change.reason or "blocked"}))
             continue
@@ -141,18 +404,7 @@ def apply_mcp_binding_plan(
             outcomes.append(_outcome(change, "noop", {"dry_run": dry_run}))
             continue
         payload = _payload(change)
-        app_uid = _clean_ref(
-            payload.get("ksm_app_uid") or payload.get("ksm_app_uid_ref") or payload.get("app_uid")
-        )
-        secret_refs = [
-            _clean_ref(r)
-            for r in (
-                payload.get("secret_uid_refs")
-                or payload.get("record_uid_refs")
-                or ([payload["record_uid"]] if payload.get("record_uid") else [])
-            )
-            if _clean_ref(r)
-        ]
+        app_uid, secret_refs = _extract_mcp_binding_targets(payload)
         if dry_run:
             outcomes.append(
                 _outcome(
@@ -169,32 +421,72 @@ def apply_mcp_binding_plan(
                 )
             )
             continue
-        if app_uid and secret_refs:
-            from keepercommander.commands.ksm import KSMCommand  # noqa: PLC0415
 
-            params = provider._get_keeper_params()
-            if change.kind is ChangeKind.DELETE:
-                provider._with_keeper_session_refresh(
-                    lambda params=params, app_uid=app_uid, secret_refs=secret_refs: (
-                        KSMCommand.remove_share(params, app_uid, secret_refs)
-                    )
-                )
-            else:
-                is_editable = str(payload.get("access_mode") or "read").lower() in {
-                    "write",
-                    "read_write",
-                    "edit",
-                }
-                provider._with_keeper_session_refresh(
-                    lambda params=params, app_uid=app_uid, secret_refs=secret_refs, is_editable=is_editable: (
-                        KSMCommand.add_app_share(
-                            params,
-                            secret_refs,
-                            app_name_or_uid=app_uid,
-                            is_editable=is_editable,
+        if change.kind is ChangeKind.DELETE:
+
+            def _remove_mcp_shares(
+                ksm_cmd: Any,
+                params: Any,
+                api: Any,
+                app_uid: str = app_uid,
+                secret_refs: list[str] = secret_refs,
+            ) -> None:
+                if callable(getattr(ksm_cmd, "resolve_secret_uids", None)):
+                    resolved = ksm_cmd.resolve_secret_uids(params, list(secret_refs))
+                    if not resolved or set(resolved) != set(secret_refs):
+                        raise CapabilityError(
+                            reason=(
+                                "mcp-secrets-binding.v1: KSM share removal targets must resolve "
+                                "to the exact requested native UIDs"
+                            ),
+                            next_action="pin canonical native secret UIDs and re-plan",
                         )
-                    )
+                ksm_cmd.remove_share(params, app_uid, list(secret_refs))
+                _sync_ksm_bridge_session(api, params)
+                _assert_owned_ksm_app_for_bridge(
+                    params,
+                    ksm_cmd,
+                    app_uid,
+                    family="mcp-secrets-binding.v1",
                 )
+
+            _run_owned_ksm_bridge_mutation(
+                provider,
+                app_uid=app_uid,
+                family="mcp-secrets-binding.v1",
+                operation=_remove_mcp_shares,
+            )
+        else:
+            is_editable = str(payload.get("access_mode") or "read").lower() in {
+                "write",
+                "read_write",
+                "edit",
+            }
+
+            def _share_mcp_secrets(
+                ksm_cmd: Any,
+                params: Any,
+                api: Any,
+                app_uid: str = app_uid,
+                secret_refs: list[str] = secret_refs,
+                is_editable: bool = is_editable,
+            ) -> None:
+                _share_verified_ksm_secrets_for_bridge(
+                    ksm_cmd,
+                    params,
+                    api,
+                    app_uid=app_uid,
+                    secret_uids=secret_refs,
+                    is_editable=is_editable,
+                    family="mcp-secrets-binding.v1",
+                )
+
+            _run_owned_ksm_bridge_mutation(
+                provider,
+                app_uid=app_uid,
+                family="mcp-secrets-binding.v1",
+                operation=_share_mcp_secrets,
+            )
         outcomes.append(
             _outcome(
                 change,
@@ -238,8 +530,33 @@ def apply_spiffe_plan(
             reason="bridge UPDATE/DELETE lifecycle has no verified native identity/readback contract",
             next_action="use keeper-ksm.v1 for managed clients and shares; mock mode supports offline rehearsal",
         )
+    ordered_changes = _plan_changes(plan)
+    if not dry_run:
+        for change in ordered_changes:
+            if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                payload = _payload(change)
+                cand_spiffe = str(payload.get("spiffe_id") or "").strip()
+                cand_uid = _clean_ref(
+                    payload.get("ksm_app_uid")
+                    or payload.get("ksm_app_uid_ref")
+                    or payload.get("app_uid")
+                )
+                if not cand_uid or not cand_spiffe:
+                    raise CapabilityError(
+                        reason=(
+                            "spiffe-binding.v1 live apply requires explicit canonical "
+                            "ksm_app_uid and spiffe_id"
+                        ),
+                        next_action="use keeper-ksm.v1 for managed clients or --provider mock",
+                    )
+                _require_canonical_ksm_uid(
+                    cand_uid,
+                    label="ksm_app_uid",
+                    family="spiffe-binding.v1",
+                )
+
     outcomes: list[ApplyOutcome] = []
-    for change in _plan_changes(plan):
+    for change in ordered_changes:
         if change.kind is ChangeKind.CONFLICT:
             outcomes.append(_outcome(change, "conflict", {"reason": change.reason or "blocked"}))
             continue
@@ -247,7 +564,7 @@ def apply_spiffe_plan(
             outcomes.append(_outcome(change, "noop", {"dry_run": dry_run}))
             continue
         payload = _payload(change)
-        spiffe_id = str(payload.get("spiffe_id") or change.title or change.uid_ref or "")
+        spiffe_id = str(payload.get("spiffe_id") or "").strip()
         app_uid = _clean_ref(
             payload.get("ksm_app_uid") or payload.get("ksm_app_uid_ref") or payload.get("app_uid")
         )
@@ -267,22 +584,31 @@ def apply_spiffe_plan(
                 )
             )
             continue
-        if app_uid and spiffe_id and change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
+        if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
 
-            params = provider._get_keeper_params()
-            provider._with_keeper_session_refresh(
-                lambda params=params, app_uid=app_uid, spiffe_id=spiffe_id: (
-                    ksm_mod.KSMCommand.add_client(
-                        params,
-                        app_name_or_uid=app_uid,
-                        client_name=f"spiffe:{spiffe_id}",
-                        unlock_ip=False,
-                        first_access_expire_on=60,
-                        access_expire_in_min=None,
-                        count=1,
-                    )
+            def _add_spiffe_client(
+                ksm_cmd: Any,
+                params: Any,
+                _api: Any,
+                app_uid: str = app_uid,
+                spiffe_id: str = spiffe_id,
+            ) -> None:
+                ksm_cmd.add_client(
+                    params,
+                    app_name_or_uid=app_uid,
+                    client_name=f"spiffe:{spiffe_id}",
+                    unlock_ip=False,
+                    first_access_expire_on=60,
+                    access_expire_in_min=None,
+                    count=1,
+                    silent=True,
                 )
+
+            _run_owned_ksm_bridge_mutation(
+                provider,
+                app_uid=app_uid,
+                family="spiffe-binding.v1",
+                operation=_add_spiffe_client,
             )
         outcomes.append(
             _outcome(
@@ -434,6 +760,39 @@ def _apply_agent_identity_plan(
             reason="bridge UPDATE/DELETE lifecycle has no verified native identity/readback contract",
             next_action="use keeper-ksm.v1 for managed clients and shares; mock mode supports offline rehearsal",
         )
+    if not dry_run:
+        for change in changes:
+            if change.kind not in (ChangeKind.CREATE, ChangeKind.UPDATE):
+                continue
+            payload = _payload(change)
+            cand_uid = _clean_ref(
+                payload.get("credential_ref")
+                or payload.get("ksm_app_uid")
+                or payload.get("app_uid")
+                or payload.get("record_uid")
+            )
+            if not cand_uid:
+                raise CapabilityError(
+                    reason=(
+                        f"{family} live apply requires a target "
+                        "credential_ref/ksm_app_uid/app_uid/record_uid"
+                    ),
+                    next_action="set credential_ref or ksm_app_uid on the manifest entry before live apply",
+                )
+            _require_canonical_ksm_uid(
+                cand_uid,
+                label="credential_ref/ksm_app_uid",
+                family=family,
+            )
+            for scope_item in payload.get("scope") or []:
+                cleaned_scope = _clean_ref(scope_item)
+                if cleaned_scope:
+                    _require_canonical_ksm_uid(
+                        cleaned_scope,
+                        label="scope secret UID",
+                        family=family,
+                    )
+
     outcomes: list[ApplyOutcome] = []
     for change in changes:
         if change.kind is ChangeKind.CONFLICT:
@@ -468,38 +827,45 @@ def _apply_agent_identity_plan(
                 )
             )
             continue
-        if not app_uid:
-            raise CapabilityError(
-                reason=f"{family} live apply requires a target credential_ref/ksm_app_uid/app_uid/record_uid",
-                next_action="set credential_ref or ksm_app_uid on the manifest entry before live apply",
-            )
         if change.kind in (ChangeKind.CREATE, ChangeKind.UPDATE):
-            ksm_mod: Any = importlib.import_module("keepercommander.commands.ksm")
-            params = provider._get_keeper_params()
-            provider._with_keeper_session_refresh(
-                lambda params=params, app_uid=app_uid, agent_name=agent_name: (
-                    ksm_mod.KSMCommand.add_client(
+
+            def _apply_agent_ksm(
+                ksm_cmd: Any,
+                params: Any,
+                api: Any,
+                app_uid: str = app_uid,
+                agent_name: str = agent_name,
+                scope_refs: list[str] = scope_refs,
+            ) -> None:
+                ksm_cmd.add_client(
+                    params,
+                    app_name_or_uid=app_uid,
+                    client_name=f"{prefix}:{agent_name}",
+                    unlock_ip=False,
+                    first_access_expire_on=60,
+                    access_expire_in_min=None,
+                    count=1,
+                    silent=True,
+                )
+                if scope_refs:
+                    _sync_ksm_bridge_session(api, params)
+                    _assert_owned_ksm_app_for_bridge(params, ksm_cmd, app_uid, family=family)
+                    _share_verified_ksm_secrets_for_bridge(
+                        ksm_cmd,
                         params,
-                        app_name_or_uid=app_uid,
-                        client_name=f"{prefix}:{agent_name}",
-                        unlock_ip=False,
-                        first_access_expire_on=60,
-                        access_expire_in_min=None,
-                        count=1,
+                        api,
+                        app_uid=app_uid,
+                        secret_uids=scope_refs,
+                        is_editable=False,
+                        family=family,
                     )
-                )
+
+            _run_owned_ksm_bridge_mutation(
+                provider,
+                app_uid=app_uid,
+                family=family,
+                operation=_apply_agent_ksm,
             )
-            if scope_refs:
-                provider._with_keeper_session_refresh(
-                    lambda params=params, app_uid=app_uid, scope_refs=scope_refs: (
-                        ksm_mod.KSMCommand.add_app_share(
-                            params,
-                            scope_refs,
-                            app_name_or_uid=app_uid,
-                            is_editable=False,
-                        )
-                    )
-                )
         outcomes.append(
             _outcome(
                 change,

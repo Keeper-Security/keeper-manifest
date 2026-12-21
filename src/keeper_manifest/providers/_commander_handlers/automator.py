@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
+from keeper_manifest.core.domains.automation.models_automator import normalise_automator_id
 from keeper_manifest.core.errors import CapabilityError
 from keeper_manifest.core.interfaces import ApplyOutcome
 from keeper_manifest.core.outcome_helpers import (
@@ -125,7 +126,9 @@ class AutomatorHandler:
                 next_action="verify Commander enterprise admin permissions, then retry",
                 exc=exc,
             ) from exc
-        return _normalise_list_result(result)
+        rows = _normalise_list_result(result)
+        _reject_ambiguous_live_automators(rows)
+        return rows
 
     def apply_automator_plan(
         self,
@@ -135,6 +138,17 @@ class AutomatorHandler:
     ) -> list[ApplyOutcome]:
         """Apply automator CREATE/UPDATE/DELETE rows via Commander."""
         changes = _automator_plan_changes(plan)
+        if (
+            not dry_run
+            and any(change.kind is ChangeKind.DELETE for change in changes)
+            and getattr(plan, "allow_delete", False) is not True
+        ):
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                reason="keeper-automator.v1 DELETE requires explicit allow_delete=True",
+                resource_type=_RESOURCE_TYPE,
+                next_action="re-plan with allow_delete=True before deleting automators",
+            )
         outcomes: list[ApplyOutcome] = []
         for change in changes:
             if change.kind in (ChangeKind.NOOP, ChangeKind.SKIP):
@@ -164,7 +178,25 @@ class AutomatorHandler:
         dry_run: bool,
     ) -> ApplyOutcome:
         payload = dict(change.after or {})
-        name = str(payload.get("name") or change.title or change.uid_ref or "")
+        if payload.get("automator_id") is not None:
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorCreateCommand",
+                reason="keeper-automator.v1 CREATE must not carry an existing automator_id pin",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="remove automator_id for new automators or re-plan against live state",
+            )
+        name = str(payload.get("name") or change.title or change.uid_ref or "").strip()
+        if not name:
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorCreateCommand",
+                reason="keeper-automator.v1 CREATE requires a non-empty name",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="set automators[].name before applying",
+            )
         node_id = payload.get("node_id")
         url = payload.get("url")
         skills = list(payload.get("skills") or [])
@@ -175,41 +207,174 @@ class AutomatorHandler:
         create_kwargs: dict[str, Any] = {"name": name}
         if node_id is not None:
             create_kwargs["node"] = str(node_id)
-        created_res = self._run_command(
-            command_name="AutomatorCreateCommand",
-            kwargs=create_kwargs,
-            change=change,
+
+        create_cmd_cls = _load_automator_command_class(
+            "AutomatorCreateCommand",
             failure_label="keeper-automator.v1 create",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
         )
-        created_uid = ""
-        if isinstance(created_res, Mapping):
-            raw_id = (
-                created_res.get("automator_id")
-                or created_res.get("automatorId")
-                or created_res.get("id")
-                or created_res.get("uid")
-            )
-            if raw_id is not None:
-                created_uid = str(raw_id)
-        if url or skills:
-            edit_kwargs: dict[str, Any] = {"target": name}
-            if url:
-                edit_kwargs["url"] = url
-            if skills:
-                edit_kwargs["skill"] = skills
-            self._run_command(
-                command_name="AutomatorEditCommand",
-                kwargs=edit_kwargs,
-                change=change,
+        list_cmd_cls = _optional_automator_command_class("AutomatorListCommand")
+        edit_cmd_cls = (
+            _load_automator_command_class(
+                "AutomatorEditCommand",
                 failure_label="keeper-automator.v1 edit after create",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
             )
-        if not enabled:
-            self._run_command(
-                command_name="AutomatorActionCommand",
-                kwargs={"target": name, "action": "disable"},
-                change=change,
+            if (url or skills)
+            else None
+        )
+        action_cmd_cls = (
+            _load_automator_command_class(
+                "AutomatorActionCommand",
                 failure_label="keeper-automator.v1 disable after create",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
             )
+            if not enabled
+            else None
+        )
+
+        started = False
+
+        def _run_create_flow() -> str:
+            nonlocal started
+            if started:
+                raise CapabilityError.from_command(
+                    family="keeper-automator.v1",
+                    command="AutomatorCreateCommand",
+                    reason="automator create result is uncertain; automatic replay refused",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="inspect live automators and re-plan before retrying",
+                )
+            params = self._get_keeper_params()
+            _ensure_enterprise_session_queried(params)
+            prior_ids: set[str] = set()
+            if list_cmd_cls is not None:
+                before_rows = _normalise_list_result(list_cmd_cls().execute(params, format="json"))
+                _reject_ambiguous_live_automators(before_rows)
+                if any(
+                    str(row.get("name") or "").strip().casefold() == name.casefold()
+                    for row in before_rows
+                ):
+                    raise CapabilityError.from_command(
+                        family="keeper-automator.v1",
+                        command="AutomatorCreateCommand",
+                        reason=f"automator name {name!r} already exists; re-plan before creating",
+                        uid_ref=change.uid_ref or "",
+                        resource_type=change.resource_type,
+                        next_action="pin automator_id to manage the existing automator or choose a unique name",
+                    )
+                prior_ids = {
+                    str(row["automator_id"]) for row in before_rows if row.get("automator_id")
+                }
+
+            started = True
+            created_res = create_cmd_cls().execute(params, **create_kwargs)
+            created_uid = ""
+            if isinstance(created_res, Mapping):
+                raw_id = (
+                    created_res.get("automator_id")
+                    or created_res.get("automatorId")
+                    or created_res.get("id")
+                    or created_res.get("uid")
+                )
+                parsed_id = normalise_automator_id(raw_id)
+                if parsed_id is not None and str(parsed_id) not in prior_ids:
+                    created_uid = str(parsed_id)
+
+            if list_cmd_cls is not None:
+                after_rows = _normalise_list_result(list_cmd_cls().execute(params, format="json"))
+                _reject_ambiguous_live_automators(after_rows)
+                candidates = [
+                    row
+                    for row in after_rows
+                    if row.get("automator_id")
+                    and row["automator_id"] not in prior_ids
+                    and str(row.get("name") or "").strip().casefold() == name.casefold()
+                ]
+                if created_uid:
+                    if after_rows and not any(
+                        row.get("automator_id") == created_uid for row in after_rows
+                    ):
+                        raise CapabilityError.from_command(
+                            family="keeper-automator.v1",
+                            command="AutomatorCreateCommand",
+                            reason="created automator ID was not observed in post-create readback",
+                            uid_ref=change.uid_ref or "",
+                            resource_type=change.resource_type,
+                            next_action="inspect live automators and re-plan",
+                        )
+                elif len(candidates) == 1:
+                    created_uid = str(candidates[0]["automator_id"])
+
+            if not created_uid and (edit_cmd_cls is not None or action_cmd_cls is not None):
+                raise CapabilityError.from_command(
+                    family="keeper-automator.v1",
+                    command="AutomatorCreateCommand",
+                    reason=(
+                        "automator created without verifiable native automator_id; "
+                        "refusing post-create name targeting"
+                    ),
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="discover the created automator_id, pin it in the manifest, and re-plan",
+                )
+            if not created_uid and list_cmd_cls is not None:
+                raise CapabilityError.from_command(
+                    family="keeper-automator.v1",
+                    command="AutomatorCreateCommand",
+                    reason="automator create readback did not return a unique new automator_id",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="inspect live automators and re-plan before retrying",
+                )
+
+            if edit_cmd_cls is not None:
+                if list_cmd_cls is not None:
+                    _verify_live_automator_target(
+                        list_cmd_cls,
+                        params,
+                        target_id=created_uid,
+                        change=change,
+                        command_name="AutomatorEditCommand",
+                    )
+                edit_kwargs: dict[str, Any] = {"target": created_uid, "name": name}
+                if url:
+                    edit_kwargs["url"] = url
+                if skills:
+                    edit_kwargs["skill"] = skills
+                edit_cmd_cls().execute(params, **edit_kwargs)
+
+            if action_cmd_cls is not None:
+                if list_cmd_cls is not None:
+                    _verify_live_automator_target(
+                        list_cmd_cls,
+                        params,
+                        target_id=created_uid,
+                        change=change,
+                        command_name="AutomatorActionCommand",
+                    )
+                action_cmd_cls().execute(params, target=created_uid, action="disable")
+
+            return created_uid
+
+        try:
+            created_uid = self._with_keeper_session_refresh(_run_create_flow)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorCreateCommand",
+                reason=f"keeper-automator.v1 create failed: {type(exc).__name__}: {exc}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="verify Commander enterprise admin permissions, then retry",
+                exc=exc,
+            ) from exc
         return outcome(change, "create", {"name": name, "node_id": node_id}, keeper_uid=created_uid)
 
     def apply_automator_update(
@@ -219,38 +384,111 @@ class AutomatorHandler:
         dry_run: bool,
     ) -> ApplyOutcome:
         payload = dict(change.after or {})
-        keeper_uid = str(change.keeper_uid or "")
-        target = keeper_uid or str(payload.get("name") or change.title or change.uid_ref or "")
+        target_id = _require_verified_automator_update_id(change, payload)
+        desired_name = str(payload.get("name") or change.title or "").strip()
+        before_name = str((change.before or {}).get("name") or "").strip()
         url = payload.get("url")
         skills = list(payload.get("skills") or [])
         enabled_desired = bool(payload.get("enabled", True))
         enabled_live = bool((change.before or {}).get("enabled", True))
         if dry_run:
             return outcome(
-                change, "update", {"dry_run": True, "target": target}, keeper_uid=keeper_uid
+                change, "update", {"dry_run": True, "target": target_id}, keeper_uid=target_id
             )
         self._ensure_keepercommander_version_for_apply()
-        edit_kwargs: dict[str, Any] = {"target": target}
+
+        edit_kwargs: dict[str, Any] = {"target": target_id}
+        if desired_name and desired_name != before_name:
+            edit_kwargs["name"] = desired_name
+        elif "url" in payload or "skills" in payload:
+            # Commander AutomatorEditCommand accesses kwargs['name'] unconditionally!
+            edit_kwargs["name"] = desired_name or before_name or None
         if url:
             edit_kwargs["url"] = url
         if skills:
             edit_kwargs["skill"] = skills
-        if len(edit_kwargs) > 1:
-            self._run_command(
-                command_name="AutomatorEditCommand",
-                kwargs=edit_kwargs,
-                change=change,
+        needs_edit = bool(url or skills or (desired_name and desired_name != before_name))
+        needs_action = enabled_desired != enabled_live
+
+        edit_cmd_cls = (
+            _load_automator_command_class(
+                "AutomatorEditCommand",
                 failure_label="keeper-automator.v1 edit",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
             )
-        if enabled_desired != enabled_live:
-            action = "enable" if enabled_desired else "disable"
-            self._run_command(
-                command_name="AutomatorActionCommand",
-                kwargs={"target": target, "action": action},
+            if needs_edit
+            else None
+        )
+        action_cmd_cls = (
+            _load_automator_command_class(
+                "AutomatorActionCommand",
+                failure_label="keeper-automator.v1 action",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+            )
+            if needs_action
+            else None
+        )
+        list_cmd_cls = _load_automator_command_class(
+            "AutomatorListCommand",
+            failure_label="keeper-automator.v1 target preflight",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+        )
+        started = False
+
+        def _run_update_flow() -> None:
+            nonlocal started
+            if started:
+                raise CapabilityError.from_command(
+                    family="keeper-automator.v1",
+                    command="AutomatorEditCommand",
+                    reason="automator update result is uncertain; automatic replay refused",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="inspect live automators and re-plan before retrying",
+                )
+            params = self._get_keeper_params()
+            _ensure_enterprise_session_queried(params)
+            _verify_live_automator_target(
+                list_cmd_cls,
+                params,
+                target_id=target_id,
                 change=change,
-                failure_label=f"keeper-automator.v1 {action}",
+                command_name="AutomatorEditCommand",
+                desired_name=desired_name or None,
             )
-        return outcome(change, "update", {"target": target}, keeper_uid=keeper_uid)
+            started = True
+            if edit_cmd_cls is not None:
+                edit_cmd_cls().execute(params, **edit_kwargs)
+            if action_cmd_cls is not None:
+                if edit_cmd_cls is not None:
+                    _verify_live_automator_target(
+                        list_cmd_cls,
+                        params,
+                        target_id=target_id,
+                        change=change,
+                        command_name="AutomatorActionCommand",
+                    )
+                action = "enable" if enabled_desired else "disable"
+                action_cmd_cls().execute(params, target=target_id, action=action)
+
+        try:
+            self._with_keeper_session_refresh(_run_update_flow)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorEditCommand",
+                reason=f"keeper-automator.v1 update failed: {type(exc).__name__}: {exc}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="verify Commander enterprise admin permissions, then retry",
+                exc=exc,
+            ) from exc
+        return outcome(change, "update", {"target": target_id}, keeper_uid=target_id)
 
     def apply_automator_delete(
         self,
@@ -258,20 +496,74 @@ class AutomatorHandler:
         *,
         dry_run: bool,
     ) -> ApplyOutcome:
-        keeper_uid = str(change.keeper_uid or "")
-        target = keeper_uid or str((change.before or {}).get("name") or change.uid_ref or "")
+        target_id = _require_verified_automator_delete_id(change)
         if dry_run:
             return outcome(
-                change, "delete", {"dry_run": True, "target": target}, keeper_uid=keeper_uid
+                change, "delete", {"dry_run": True, "target": target_id}, keeper_uid=target_id
             )
         self._ensure_keepercommander_version_for_apply()
-        self._run_command(
-            command_name="AutomatorDeleteCommand",
-            kwargs={"target": target, "force": True},
-            change=change,
+        delete_cmd_cls = _load_automator_command_class(
+            "AutomatorDeleteCommand",
             failure_label="keeper-automator.v1 delete",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
         )
-        return outcome(change, "delete", {"target": target}, keeper_uid=keeper_uid)
+        list_cmd_cls = _load_automator_command_class(
+            "AutomatorListCommand",
+            failure_label="keeper-automator.v1 delete preflight",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+        )
+        started = False
+
+        def _run_delete_flow() -> None:
+            nonlocal started
+            if started:
+                raise CapabilityError.from_command(
+                    family="keeper-automator.v1",
+                    command="AutomatorDeleteCommand",
+                    reason="automator delete result is uncertain; automatic replay refused",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="inspect live automators and re-plan before retrying",
+                )
+            params = self._get_keeper_params()
+            _ensure_enterprise_session_queried(params)
+            _verify_live_automator_target(
+                list_cmd_cls,
+                params,
+                target_id=target_id,
+                change=change,
+                command_name="AutomatorDeleteCommand",
+            )
+            started = True
+            delete_cmd_cls().execute(params, target=target_id, force=True)
+            after_rows = _normalise_list_result(list_cmd_cls().execute(params, format="json"))
+            if any(row.get("automator_id") == target_id for row in after_rows):
+                raise CapabilityError.from_command(
+                    family="keeper-automator.v1",
+                    command="AutomatorDeleteCommand",
+                    reason="automator delete readback failed: target automator_id is still present",
+                    uid_ref=change.uid_ref or "",
+                    resource_type=change.resource_type,
+                    next_action="inspect live automators and verify admin delete permissions",
+                )
+
+        try:
+            self._with_keeper_session_refresh(_run_delete_flow)
+        except CapabilityError:
+            raise
+        except Exception as exc:
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorDeleteCommand",
+                reason=f"keeper-automator.v1 delete failed: {type(exc).__name__}: {exc}",
+                uid_ref=change.uid_ref or "",
+                resource_type=change.resource_type,
+                next_action="verify Commander enterprise admin permissions, then retry",
+                exc=exc,
+            ) from exc
+        return outcome(change, "delete", {"target": target_id}, keeper_uid=target_id)
 
     def _run_command(
         self,
@@ -320,12 +612,142 @@ def _normalise_list_result(result: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _optional_automator_command_class(command_name: str) -> Any | None:
+    try:
+        return _load_automator_command_class(command_name)
+    except CapabilityError:
+        return None
+
+
+def _reject_ambiguous_live_automators(rows: Sequence[Mapping[str, Any]]) -> None:
+    seen_ids: set[str] = set()
+    seen_names: set[str] = set()
+    for row in rows:
+        aid = str(row.get("automator_id") or "")
+        if not aid:
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorListCommand",
+                reason="live automator row is missing a valid positive numeric automator_id",
+                resource_type=_RESOURCE_TYPE,
+                next_action="inspect Commander automator list output before planning or applying",
+            )
+        if aid in seen_ids:
+            raise CapabilityError.from_command(
+                family="keeper-automator.v1",
+                command="AutomatorListCommand",
+                reason=f"duplicate live automator_id {aid!r}; discovery is ambiguous",
+                resource_type=_RESOURCE_TYPE,
+                next_action="resolve duplicate automator IDs before planning or applying",
+            )
+        seen_ids.add(aid)
+        name_folded = str(row.get("name") or "").strip().casefold()
+        if name_folded:
+            if name_folded in seen_names:
+                raise CapabilityError.from_command(
+                    family="keeper-automator.v1",
+                    command="AutomatorListCommand",
+                    reason="duplicate case-insensitive automator names; target selection is ambiguous",
+                    resource_type=_RESOURCE_TYPE,
+                    next_action="resolve duplicate automator names in Keeper Admin Console before applying",
+                )
+            seen_names.add(name_folded)
+
+
+def _require_verified_automator_update_id(change: Change, payload: Mapping[str, Any]) -> str:
+    pin = payload.get("automator_id")
+    parsed_pin = normalise_automator_id(pin) if type(pin) is int else None
+    parsed_keeper_uid = normalise_automator_id(change.keeper_uid)
+    if parsed_pin is None or parsed_keeper_uid is None or parsed_pin != parsed_keeper_uid:
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command="AutomatorEditCommand",
+            reason=(
+                "keeper-automator.v1 UPDATE requires an explicit positive integer automator_id "
+                "matching the planned keeper_uid; name targeting is refused"
+            ),
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="pin automator_id in the manifest, re-plan, and retry",
+        )
+    return str(parsed_pin)
+
+
+def _require_verified_automator_delete_id(change: Change) -> str:
+    parsed_keeper_uid = normalise_automator_id(change.keeper_uid)
+    if parsed_keeper_uid is None:
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command="AutomatorDeleteCommand",
+            reason=(
+                "keeper-automator.v1 DELETE requires a verified positive numeric keeper_uid; "
+                "name targeting is refused"
+            ),
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="re-discover live automators so change.keeper_uid carries automator_id",
+        )
+    return str(parsed_keeper_uid)
+
+
+def _verify_live_automator_target(
+    list_cmd_cls: Any,
+    params: Any,
+    *,
+    target_id: str,
+    change: Change,
+    command_name: str,
+    desired_name: str | None = None,
+) -> dict[str, Any]:
+    rows = _normalise_list_result(list_cmd_cls().execute(params, format="json"))
+    _reject_ambiguous_live_automators(rows)
+    matches = [row for row in rows if row.get("automator_id") == target_id]
+    if len(matches) != 1:
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command=command_name,
+            reason=f"planned automator_id {target_id!r} is missing or ambiguous in live readback",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="re-discover live automators and re-plan before applying",
+        )
+    if any(
+        row.get("automator_id") != target_id
+        and str(row.get("name") or "").strip().casefold() == target_id.casefold()
+        for row in rows
+    ):
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command=command_name,
+            reason=(
+                f"planned automator_id {target_id!r} collides with another automator's name "
+                "in Commander lookup"
+            ),
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="rename colliding automators in Keeper Admin Console before applying",
+        )
+    if desired_name and any(
+        row.get("automator_id") != target_id
+        and str(row.get("name") or "").strip().casefold() == desired_name.strip().casefold()
+        for row in rows
+    ):
+        raise CapabilityError.from_command(
+            family="keeper-automator.v1",
+            command=command_name,
+            reason=f"automator rename to {desired_name!r} would collide with an existing automator",
+            uid_ref=change.uid_ref or "",
+            resource_type=change.resource_type,
+            next_action="choose a unique automator name before applying",
+        )
+    return matches[0]
+
+
 def _normalise_row(row: Any) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         return {}
-    automator_id = (
-        row.get("automator_id") or row.get("automatorId") or row.get("id") or row.get("uid")
-    )
+    raw_id = row.get("automator_id") or row.get("automatorId") or row.get("id") or row.get("uid")
+    parsed_id = normalise_automator_id(raw_id)
     node_id = row.get("node_id") or row.get("nodeId")
     name = row.get("name") or ""
     skills_raw = row.get("skills") or row.get("automatorSkills") or []
@@ -356,7 +778,7 @@ def _normalise_row(row: Any) -> dict[str, Any]:
             if alias:
                 skills.append(alias)
     return {
-        "automator_id": str(automator_id or ""),
+        "automator_id": str(parsed_id) if parsed_id is not None else "",
         "name": str(name),
         "node_id": int(node_id) if node_id is not None else 0,
         "url": row.get("url"),

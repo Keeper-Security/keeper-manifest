@@ -22,6 +22,38 @@ from keeper_manifest.integrations.k8s import (
 )
 
 _KUBECTL_TIMEOUT_SECONDS = 120
+_KUBECONFIG_ENV = "KEEPER_MANIFEST_KUBECONFIG"
+
+
+def _kubectl_command_and_env(*args: str) -> tuple[list[str], dict[str, str]]:
+    """Build ``kubectl`` argv and env honoring ``KEEPER_MANIFEST_KUBECONFIG``.
+
+    When ``KEEPER_MANIFEST_KUBECONFIG`` is set in the environment, fail closed
+    if it is empty or does not point to an existing file, and pass both
+    ``--kubeconfig <path>`` and ``KUBECONFIG=<path>`` so ``kubectl`` cannot
+    fall back to an ambient cluster configuration.
+    """
+    env = os.environ.copy()
+    raw = env.get(_KUBECONFIG_ENV)
+    if raw is None:
+        return ["kubectl", *args], env
+    cleaned = raw.strip()
+    if not cleaned:
+        raise CapabilityError(
+            reason=f"{_KUBECONFIG_ENV} is set but empty",
+            next_action=f"set {_KUBECONFIG_ENV} to an existing kubeconfig file path or unset it",
+            resource_type="keeper-k8s-eso.v1",
+        )
+    kubeconfig_path = Path(cleaned).expanduser()
+    if not kubeconfig_path.is_file():
+        raise CapabilityError(
+            reason=f"{_KUBECONFIG_ENV} path does not exist or is not a file: {kubeconfig_path}",
+            next_action=f"point {_KUBECONFIG_ENV} at a valid kubeconfig file or unset it",
+            resource_type="keeper-k8s-eso.v1",
+        )
+    resolved = str(kubeconfig_path)
+    env["KUBECONFIG"] = resolved
+    return ["kubectl", "--kubeconfig", resolved, *args], env
 
 
 class K8sEsoProvider(Provider):
@@ -92,10 +124,21 @@ class K8sEsoProvider(Provider):
         manifest = getattr(plan, "_k8s_eso_manifest", None)
         if not isinstance(manifest, K8sEsoManifestV1):
             manifest = _manifest_from_plan(plan)
-        resources = _desired_resources(manifest)
-        command = ["kubectl", "apply"]
+        try:
+            resources = _desired_resources(manifest)
+        except ValueError as exc:
+            raise CapabilityError(
+                reason=str(exc),
+                next_action=(
+                    "declare a non-empty allowed_namespaces list or explicit "
+                    "allow_cluster_wide: true on every eso_store"
+                ),
+                resource_type="keeper-k8s-eso.v1",
+            ) from exc
+        kubectl_args = ["apply"]
         if dry_run:
-            command.append("--dry-run=client")
+            kubectl_args.append("--dry-run=client")
+        command, kubectl_env = _kubectl_command_and_env(*kubectl_args)
         with tempfile.NamedTemporaryFile(
             "w", suffix=".yaml", delete=False, encoding="utf-8"
         ) as tmp:
@@ -108,6 +151,7 @@ class K8sEsoProvider(Provider):
                 [*command, "-f", str(tmp_path)],
                 check=True,
                 text=True,
+                env=kubectl_env,
                 timeout=_KUBECTL_TIMEOUT_SECONDS,
             )
 
@@ -186,12 +230,14 @@ class K8sEsoProvider(Provider):
         return live
 
     def _read_live_cluster_secret_stores(self) -> dict[tuple[str, str, str], dict[str, Any]]:
+        command, kubectl_env = _kubectl_command_and_env("get", "clustersecretstore", "-o", "json")
         try:
             result = subprocess.run(
-                ["kubectl", "get", "clustersecretstore", "-o", "json"],
+                command,
                 check=False,
                 capture_output=True,
                 text=True,
+                env=kubectl_env,
                 timeout=_KUBECTL_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired as exc:
@@ -212,12 +258,16 @@ class K8sEsoProvider(Provider):
         self,
         namespace: str,
     ) -> dict[tuple[str, str, str], dict[str, Any]]:
+        command, kubectl_env = _kubectl_command_and_env(
+            "get", "externalsecret", "-n", namespace, "-o", "json"
+        )
         try:
             result = subprocess.run(
-                ["kubectl", "get", "externalsecret", "-n", namespace, "-o", "json"],
+                command,
                 check=False,
                 capture_output=True,
                 text=True,
+                env=kubectl_env,
                 timeout=_KUBECTL_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired as exc:

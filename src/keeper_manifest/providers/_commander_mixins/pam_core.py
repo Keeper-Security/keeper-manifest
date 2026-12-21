@@ -789,7 +789,15 @@ class _PamCoreMixin:
         config_rows = self._pam_config_rows()
 
         gateway_row = self._resolve_reference_gateway(payload)
-        config_row = next((row for row in config_rows if row["config_name"] == config_name), None)
+        name_matches = [row for row in config_rows if row.get("config_name") == config_name]
+        if len(name_matches) > 1:
+            raise OwnershipError(
+                reason=(
+                    f"reference-existing PAM configuration title '{config_name}' is ambiguous "
+                    f"({len(name_matches)} matches); pin an explicit keeper_uid"
+                ),
+            )
+        config_row = name_matches[0] if len(name_matches) == 1 else None
         if config_row is None and not config_name and gateway_row is not None:
             matches = [
                 row for row in config_rows if row["gateway_uid"] == gateway_row["gateway_uid"]
@@ -827,7 +835,15 @@ class _PamCoreMixin:
         """
         gateway_rows = self._pam_gateway_rows()
         config_rows = self._pam_config_rows()
-        config_row = next((row for row in config_rows if row.get("config_uid") == keeper_uid), None)
+        config_matches = [row for row in config_rows if row.get("config_uid") == keeper_uid]
+        if len(config_matches) > 1:
+            raise OwnershipError(
+                reason=(
+                    f"pam_configuration with keeper_uid='{keeper_uid}' matched multiple rows "
+                    f"({len(config_matches)}); refusing ambiguous configuration resolution"
+                ),
+            )
+        config_row = config_matches[0] if config_matches else None
         if config_row is None:
             raise CapabilityError(
                 reason=f"pam_configuration with keeper_uid='{keeper_uid}' not found in `keeper pam config list`",

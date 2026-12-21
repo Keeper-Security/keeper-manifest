@@ -401,7 +401,13 @@ class _SharingMixin:
         ):
             prior_sidecar_uid = str((prior.payload or {}).get("_sidecar_uid") or "")
             if prior_sidecar_uid:
-                self._run_cmd(["rm", "--force", prior_sidecar_uid])
+                handler = self._sharing_handler()
+                handler._verify_sidecar_record_owned(
+                    prior_sidecar_uid,
+                    uid_ref=uid_ref,
+                    resource_type=resource_type,
+                )
+                self._run_cmd(handler._rm_force_sidecar_argv(prior_sidecar_uid))
                 for cached_row in list(sidecars):
                     if (
                         str((cached_row.payload or {}).get("_sidecar_uid") or "")
@@ -421,7 +427,13 @@ class _SharingMixin:
         target_sidecar = matches[0]
         sidecar_uid = str(target_sidecar.payload.get("_sidecar_uid") or "")
         if sidecar_uid:
-            self._run_cmd(["rm", "--force", sidecar_uid])
+            handler = self._sharing_handler()
+            handler._verify_sidecar_record_owned(
+                sidecar_uid,
+                uid_ref=uid_ref,
+                resource_type=resource_type,
+            )
+            self._run_cmd(handler._rm_force_sidecar_argv(sidecar_uid))
             if target_sidecar in sidecars:
                 sidecars.remove(target_sidecar)
 

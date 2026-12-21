@@ -128,6 +128,7 @@ class _IntegrationsMixin:
                     change, dry_run=dry_run
                 )
             ),
+            apply_manifest_path=lambda: getattr(self, "_apply_manifest_path", None),
         )
 
     # ------------------------------------------------------------------

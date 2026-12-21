@@ -11,7 +11,7 @@ injected as callables so class- or instance-level monkeypatches on
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from keeper_manifest.core.diff import Change, ChangeKind
@@ -78,6 +78,17 @@ from keeper_manifest.providers._commander_handlers._enterprise_mutations import 
 
 if TYPE_CHECKING:
     pass
+
+
+def _strict_scim_positive_int(value: Any) -> int | None:
+    if type(value) is int:
+        return value if value > 0 else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.isascii() and stripped.isdecimal():
+            parsed = int(stripped)
+            return parsed if parsed > 0 else None
+    return None
 
 
 def _ensure_enterprise_snapshot_for_role_enforcement(
@@ -183,13 +194,16 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
         after = change.after or {}
         push_type = after.get("push_type", "all")
         source = after.get("source", "record")
+        planned_scim_raw = (
+            change.keeper_uid if change.keeper_uid not in (None, "") else after.get("scim_id")
+        )
         if dry_run:
             return outcome(
                 change,
                 "update",
                 {"dry_run": True, "push_type": push_type, "source": source},
                 uid_ref=uid_key,
-                keeper_uid=str(after.get("node_id") or ""),
+                keeper_uid=str(planned_scim_raw or after.get("node_id") or ""),
             )
         node_id = after.get("node_id")
         if not node_id:
@@ -206,6 +220,16 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
                     "add node_id to the manifest endpoint or align the push change payload"
                 ),
             )
+        node_id_int = _strict_scim_positive_int(node_id)
+        if node_id_int is None:
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="scim push",
+                reason="keeper-scim.v1 apply: scim_push node_id must be a positive integer",
+                uid_ref=uid_key,
+                resource_type=change.resource_type,
+                next_action="set endpoints[].node_id to the numeric enterprise node ID",
+            )
         creds_record_uid = after.get("creds_record_uid")
         self._validate_scim_push_source_creds(
             change,
@@ -213,27 +237,136 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
             creds_record_uid=creds_record_uid,
             uid_key=uid_key,
         )
+        scim_id_int = _strict_scim_positive_int(planned_scim_raw)
+        if scim_id_int is None:
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="scim push",
+                reason=(
+                    "keeper-scim.v1 apply: scim_push requires a planned native SCIM endpoint ID "
+                    "(keeper_uid); node_id alone cannot select a SCIM endpoint"
+                ),
+                uid_ref=uid_key,
+                resource_type=change.resource_type,
+                next_action=(
+                    "discover live SCIM endpoints before planning so change.keeper_uid carries "
+                    "the exact numeric scim_id"
+                ),
+            )
+        before_node_raw = (change.before or {}).get("node_id")
+        if before_node_raw not in (None, "") and (
+            _strict_scim_positive_int(before_node_raw) != node_id_int
+        ):
+            raise CapabilityError.from_command(
+                family="keeper-scim.v1",
+                command="scim push",
+                reason="keeper-scim.v1 apply: planned SCIM endpoint node_id does not match before state",
+                uid_ref=uid_key,
+                resource_type=change.resource_type,
+                next_action="re-plan against fresh SCIM endpoint discovery before applying",
+            )
         self._ensure_keepercommander_version_for_apply()
+        started = False
 
         def _run_push(
             creds_record_uid: Any = creds_record_uid,
-            node_id: Any = node_id,
+            node_id_int: int = node_id_int,
+            scim_id_int: int = scim_id_int,
             source: Any = source,
         ) -> Any:
+            nonlocal started
+            if started:
+                raise CapabilityError.from_command(
+                    family="keeper-scim.v1",
+                    command="scim push",
+                    reason="SCIM push result is uncertain; automatic replay refused",
+                    uid_ref=uid_key,
+                    resource_type=change.resource_type,
+                    next_action="inspect target SCIM endpoint state and re-plan before retrying",
+                )
             scim_push_command_cls = scim_push_command_class()
             params = self._get_keeper_params()
             try:
                 _km_api = keeper_api_module()
-                try:
-                    _km_api.sync_down(params)
-                except Exception:  # noqa: BLE001 - best-effort cache refresh
-                    pass
-                try:
-                    _km_api.query_enterprise(params)
-                except Exception:  # noqa: BLE001 - best-effort enterprise warmup
-                    pass
-            except Exception:  # noqa: BLE001 - intentional broad catch: best-effort enterprise warmup
-                pass
+            except CapabilityError:
+                _km_api = None
+            if _km_api is not None:
+                sync_fn = getattr(_km_api, "sync_down", None)
+                if callable(sync_fn):
+                    try:
+                        sync_fn(params)
+                    except Exception:  # noqa: BLE001 - best-effort vault cache warmup
+                        pass
+                qe_fn = getattr(_km_api, "query_enterprise", None)
+                if callable(qe_fn) and (
+                    getattr(_km_api, "__file__", None) is None
+                    or hasattr(params, "enterprise_loader")
+                ):
+                    qe_fn(params)
+
+            ent = getattr(params, "enterprise", None)
+            scims = ent.get("scims") if isinstance(ent, Mapping) else None
+            if not isinstance(scims, list) or any(not isinstance(row, Mapping) for row in scims):
+                raise CapabilityError.from_command(
+                    family="keeper-scim.v1",
+                    command="scim push",
+                    reason=(
+                        "keeper-scim.v1 apply: authoritative enterprise SCIM endpoint readback "
+                        "is unavailable"
+                    ),
+                    uid_ref=uid_key,
+                    resource_type=change.resource_type,
+                    next_action="ensure Commander enterprise admin session can query SCIM endpoints",
+                )
+            exact_matches = [
+                row for row in scims if _strict_scim_positive_int(row.get("scim_id")) == scim_id_int
+            ]
+            if len(exact_matches) != 1:
+                raise CapabilityError.from_command(
+                    family="keeper-scim.v1",
+                    command="scim push",
+                    reason=(
+                        "keeper-scim.v1 apply: planned SCIM endpoint ID is missing or ambiguous "
+                        "in enterprise readback"
+                    ),
+                    uid_ref=uid_key,
+                    resource_type=change.resource_type,
+                    next_action="re-discover SCIM endpoints and re-plan before pushing",
+                )
+            matched_scim = exact_matches[0]
+            if _strict_scim_positive_int(matched_scim.get("node_id")) != node_id_int:
+                raise CapabilityError.from_command(
+                    family="keeper-scim.v1",
+                    command="scim push",
+                    reason=(
+                        "keeper-scim.v1 apply: planned SCIM endpoint ID is bound to a different "
+                        "enterprise node than declared"
+                    ),
+                    uid_ref=uid_key,
+                    resource_type=change.resource_type,
+                    next_action="verify endpoints[].node_id and re-plan against live SCIM state",
+                )
+            if any(
+                row is not matched_scim
+                and (
+                    _strict_scim_positive_int(row.get("node_id")) == node_id_int
+                    or _strict_scim_positive_int(row.get("scim_id")) == scim_id_int
+                    or _strict_scim_positive_int(row.get("node_id")) == scim_id_int
+                )
+                for row in scims
+            ):
+                raise CapabilityError.from_command(
+                    family="keeper-scim.v1",
+                    command="scim push",
+                    reason=(
+                        "keeper-scim.v1 apply: SCIM endpoint ID collides with another endpoint "
+                        "or node_id in Commander mixed lookup"
+                    ),
+                    uid_ref=uid_key,
+                    resource_type=change.resource_type,
+                    next_action="resolve colliding SCIM endpoints in Keeper Admin Console before pushing",
+                )
+
             cmd = scim_push_command_cls()
             exec_kwargs: dict[str, Any] = {
                 "source": str(source),
@@ -242,9 +375,10 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
             }
             if creds_record_uid:
                 exec_kwargs["record"] = str(creds_record_uid)
+            started = True
             return cmd.execute(
                 params,
-                target=str(node_id),
+                target=str(scim_id_int),
                 **exec_kwargs,
             )
 
@@ -269,7 +403,7 @@ class EnterpriseHandler(EnterpriseMutationMixin, _EnterpriseApplyMixin, _Enterpr
             "update",
             {"push_type": push_type, "source": source},
             uid_ref=uid_key,
-            keeper_uid=str(node_id),
+            keeper_uid=str(scim_id_int),
         )
 
     def _apply_scim_node_change(self, change: Change, *, dry_run: bool) -> ApplyOutcome:

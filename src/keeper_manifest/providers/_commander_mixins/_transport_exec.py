@@ -6,10 +6,11 @@ import contextlib
 import io
 import logging
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import keeper_manifest.providers._commander_mixins.transport as _transport_mod
-from keeper_manifest.core.errors import CapabilityError
+from keeper_manifest.core.errors import CapabilityError, OwnershipError
 from keeper_manifest.core.redact import _redact_argv, redact_command_output
 from keeper_manifest.providers._commander.transport_helpers import (
     _STDERR_TAIL_BYTES,
@@ -25,7 +26,11 @@ from keeper_manifest.providers._commander.transport_helpers import (
     _stderr_shows_rotation_set_record_rotation_http_500,
     _write_command_result,
 )
-from keeper_manifest.providers._commander_cli_helpers import _parse_pam_project_args
+from keeper_manifest.providers._commander_cli_helpers import (
+    _assert_pam_scaffold_shared_folder,
+    _pam_shared_folder_owner_uids,
+    _parse_pam_project_args,
+)
 from keeper_manifest.providers._commander_mixins.transport_service_mode import (
     _ServiceModeTransportMixin,
 )
@@ -528,13 +533,113 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
         """Run ``pam project`` apply and KCM helper verbs in-process."""
         subcmd = args[2]
         parsed = _parse_pam_project_args(args[3:]) if subcmd in {"import", "extend"} else None
+        is_mutating_project = subcmd in {"import", "extend"} and not bool(
+            parsed and parsed.get("dry_run", False)
+        )
 
         stdout = ""
         stderr = ""
 
+        def _verify_pam_project_attempt(params: Any) -> None:
+            """Reprove folder ownership and exact config UID on the actual session."""
+            assert parsed is not None
+            from keepercommander import api  # noqa: PLC0415
+
+            api.sync_down(params)
+            if subcmd == "extend":
+                res_uid = str(parsed.get("resources_folder") or "").strip()
+                usr_uid = str(parsed.get("users_folder") or "").strip()
+                if not res_uid or not usr_uid:
+                    raise OwnershipError(
+                        reason="PAM project extend requires explicit owned resources and users folder UIDs"
+                    )
+                if res_uid == usr_uid:
+                    raise OwnershipError(reason="PAM scaffold resources and users must be distinct")
+                owner_uids = _pam_shared_folder_owner_uids(params, api)
+                for uid in (res_uid, usr_uid):
+                    _assert_pam_scaffold_shared_folder(
+                        params,
+                        uid,
+                        owner_uids=owner_uids,
+                        allow_shared_members=True,
+                    )
+                config_uid = str(parsed.get("config") or "").strip()
+                if not config_uid:
+                    raise CapabilityError(
+                        reason="PAM project extend requires an exact verified configuration UID"
+                    )
+                record_cache = getattr(params, "record_cache", None)
+                if not isinstance(record_cache, Mapping) or config_uid not in record_cache:
+                    raise CapabilityError(
+                        reason=(
+                            "PAM project extend requires an exact configuration UID present in "
+                            "the active session; refusing name-only lookup"
+                        )
+                    )
+                from keepercommander import vault  # noqa: PLC0415
+                from keepercommander.commands.pam_import.record_loader import (  # noqa: PLC0415
+                    load_pam_record,
+                )
+
+                cfg_rec = load_pam_record(params, config_uid)
+                if not (
+                    cfg_rec
+                    and isinstance(cfg_rec, vault.TypedRecord)
+                    and getattr(cfg_rec, "version", None) == 6
+                    and getattr(cfg_rec, "record_uid", None) == config_uid
+                ):
+                    raise CapabilityError(
+                        reason=(
+                            "PAM project extend configuration selector did not match an exact "
+                            "version-6 PAM configuration UID"
+                        )
+                    )
+            elif subcmd == "import":
+                project_name = str(parsed.get("name") or "").strip()
+                folders = getattr(params, "folder_cache", None)
+                if not isinstance(folders, Mapping):
+                    raise CapabilityError(
+                        reason="PAM import native folder authority is unavailable"
+                    )
+                if project_name:
+                    import_owner_uids: dict[str, str] | None = None
+
+                    def _find_child(parent: str, name: str, *, shared: bool) -> str | None:
+                        nonlocal import_owner_uids
+                        matches = [
+                            (uid, node)
+                            for uid, node in folders.items()
+                            if (getattr(node, "parent_uid", None) or "") == parent
+                            and str(getattr(node, "name", "")).casefold() == name.casefold()
+                        ]
+                        if len(matches) > 1:
+                            raise OwnershipError(reason=f"ambiguous PAM scaffold folder '{name}'")
+                        if not matches:
+                            return None
+                        uid, node = matches[0]
+                        if not isinstance(uid, str) or not uid or getattr(node, "uid", None) != uid:
+                            raise CapabilityError(reason="PAM scaffold folder identity unavailable")
+                        if shared:
+                            if import_owner_uids is None:
+                                import_owner_uids = _pam_shared_folder_owner_uids(params, api)
+                            _assert_pam_scaffold_shared_folder(
+                                params, uid, owner_uids=import_owner_uids
+                            )
+                        elif getattr(node, "type", None) != "user_folder":
+                            raise OwnershipError(reason="PAM scaffold parent is shared or foreign")
+                        return uid
+
+                    root = _find_child("", "PAM Environments", shared=False)
+                    project = _find_child(root, project_name, shared=False) if root else None
+                    if project:
+                        _find_child(project, f"{project_name} - Resources", shared=True)
+                        _find_child(project, f"{project_name} - Users", shared=True)
+
         def run_once() -> str:
             nonlocal stdout, stderr
             params = self._get_keeper_params()
+            if is_mutating_project:
+                _verify_pam_project_attempt(params)
             buf_out = io.StringIO()
             buf_err = io.StringIO()
             err_log_handler = logging.StreamHandler(buf_err)
@@ -607,7 +712,14 @@ class _TransportExecMixin(_ServiceModeTransportMixin):
             return stdout
 
         try:
+            # Never replay mutating import/extend calls on session refresh:
+            # destination ownership proof is tied to one session attempt and
+            # uncertain writes must not be retried automatically.
+            if is_mutating_project:
+                return run_once()
             return self._with_keeper_session_refresh(run_once)
+        except (CapabilityError, OwnershipError):
+            raise
         except Exception as exc:
             raise CapabilityError(
                 reason=f"in-process keeper pam project {subcmd} failed: {type(exc).__name__}: {exc}",

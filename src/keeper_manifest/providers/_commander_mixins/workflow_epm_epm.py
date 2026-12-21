@@ -179,19 +179,44 @@ def _epm_desired_policy_groups(manifest_source: Any) -> dict[str, set[str]]:
     return out
 
 
-_PEDM_COLLECTION_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}(?:==)?$")
+_PEDM_COLLECTION_UID_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
 
 
 def _is_pedm_collection_uid(value: str) -> bool:
-    """Return True if *value* decodes to a 16-byte URL-safe base64 PEDM collection UID."""
-    if not value or value in {"*", "all"} or not _PEDM_COLLECTION_UID_RE.fullmatch(value):
+    """Return True if *value* is a canonical 22-char 16-byte URL-safe base64 PEDM UID."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in {"*", "all"}
+        or value.startswith("@")
+        or not _PEDM_COLLECTION_UID_RE.fullmatch(value)
+    ):
         return False
     try:
-        padded = value + "=" * (-len(value) % 4)
-        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        raw = base64.urlsafe_b64decode((value + "==").encode("ascii"))
     except Exception:  # noqa: BLE001
         return False
     return len(raw) == 16
+
+
+def _require_canonical_pedm_uid(
+    value: Any,
+    *,
+    label: str,
+    change: Any,
+) -> str:
+    text = str(value or "").strip()
+    if not _is_pedm_collection_uid(text):
+        raise CapabilityError(
+            reason=(
+                f"EPM {label} requires a canonical 22-character PEDM UID; "
+                "names, wildcards, and pseudo-selectors (@orphan_resource) are refused"
+            ),
+            uid_ref=getattr(change, "uid_ref", None),
+            resource_type=getattr(change, "resource_type", None),
+            next_action=f"pin an exact 22-character PEDM {label} UID with verified ownership marker",
+        )
+    return text
 
 
 def _epm_collection_data_name(data: Any) -> str:
@@ -363,26 +388,66 @@ def _epm_elevation_type_from_row(row: Mapping[str, Any]) -> str:
     return "auto"
 
 
-def _epm_policy_uid_ref(row: Mapping[str, Any], desired_by_name: Mapping[str, str]) -> str:
-    marker = row.get("marker")
-    if isinstance(marker, Mapping) and marker.get("uid_ref") not in (None, ""):
+def _epm_marker_matches_manifest(
+    marker: Mapping[str, Any] | None,
+    *,
+    manifest_name: str = "",
+    expected_uid_ref: str | None = None,
+) -> bool:
+    if not isinstance(marker, Mapping) or marker.get("manager") != "keeper-manifest":
+        return False
+    m_name = str(marker.get("manifest") or "").strip()
+    if not m_name:
+        return False
+    if manifest_name and m_name != manifest_name:
+        return False
+    if (
+        expected_uid_ref
+        and marker.get("uid_ref") not in (None, "")
+        and str(marker.get("uid_ref")) != str(expected_uid_ref)
+    ):
+        return False
+    return True
+
+
+def _epm_policy_uid_ref(
+    row: Mapping[str, Any],
+    desired_by_name: Mapping[str, str],
+    *,
+    manifest_name: str = "",
+) -> str:
+    _ = desired_by_name
+    marker = _epm_extract_marker_dict(row.get("marker")) or _epm_extract_marker_dict(row)
+    if (
+        _epm_marker_matches_manifest(marker, manifest_name=manifest_name)
+        and isinstance(marker, Mapping)
+        and marker.get("uid_ref") not in (None, "")
+    ):
         return str(marker["uid_ref"])
-    name = _epm_row_value(row, "policy_name", "name", "PolicyName")
-    if name not in (None, "") and str(name) in desired_by_name:
-        return desired_by_name[str(name)]
-    uid = _epm_row_value(row, "uid_ref", "policy_uid", "policy", "keeper_uid", "id")
+    uid = _epm_row_value(row, "policy_uid", "policy", "keeper_uid", "id")
     if uid not in (None, ""):
         return str(uid)
+    name = _epm_row_value(row, "policy_name", "name", "PolicyName")
     if name not in (None, ""):
         return str(name)
     return "unknown-epm-policy"
 
 
 def _epm_extract_marker_dict(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, str) and value.strip():
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return None
     if isinstance(value, Mapping):
         if value.get("manager") == "keeper-manifest" and value.get("manifest"):
             return dict(value)
         nested = value.get(_EPM_MARKER_KEY) or value.get("marker")
+        if isinstance(nested, str) and nested.strip():
+            try:
+                nested = json.loads(nested)
+            except json.JSONDecodeError:
+                nested = None
         if isinstance(nested, Mapping) and nested.get("manager") == "keeper-manifest":
             return dict(nested)
     return None
@@ -654,6 +719,203 @@ def _epm_create_policy_direct(
     return policy_uid
 
 
+def _epm_expected_manifest_name(provider: Any, plan: Any) -> str:
+    get_src = getattr(provider, "_get_manifest_source", None)
+    src_raw = get_src() if callable(get_src) else getattr(provider, "_manifest_source", None)
+    src_dict = _source_dict(src_raw)
+    return str(src_dict.get("name") or getattr(plan, "manifest_name", "") or "").strip()
+
+
+def _epm_require_owned_policy_entity(
+    params: Any,
+    target_uid: str,
+    *,
+    expected_manifest: str,
+    change: Any,
+) -> tuple[Any, Any]:
+    checked_uid = _require_canonical_pedm_uid(target_uid, label="policy", change=change)
+    _hydrate_pedm_session(params)
+    try:
+        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+
+        plugin = admin_plugin.get_pedm_plugin(params)
+    except Exception as exc:
+        raise CapabilityError(
+            reason=f"EPM policy ownership verification unavailable: {type(exc).__name__}",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        ) from exc
+    if callable(getattr(plugin, "sync_down", None)):
+        plugin.sync_down()
+    policies_store = getattr(plugin, "policies", None)
+    policy = None
+    if policies_store is not None:
+        get_entity_fn = getattr(policies_store, "get_entity", None)
+        if callable(get_entity_fn):
+            policy = get_entity_fn(checked_uid)
+        get_all_fn = getattr(policies_store, "get_all_entities", None)
+        if policy is None and callable(get_all_fn):
+            matches = [
+                e for e in get_all_fn() if str(getattr(e, "policy_uid", "") or "") == checked_uid
+            ]
+            if len(matches) == 1:
+                policy = matches[0]
+    if policy is None:
+        raise CapabilityError(
+            reason=f'EPM policy "{checked_uid}" not found in PEDM snapshot',
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="verify policy UID in Keeper EPM and re-plan",
+        )
+    marker = _epm_extract_marker_dict(
+        getattr(policy, "admin_data", None)
+    ) or _epm_extract_marker_dict(getattr(policy, "data", None))
+    if not _epm_marker_matches_manifest(
+        marker,
+        manifest_name=expected_manifest,
+        expected_uid_ref=change.uid_ref,
+    ):
+        raise CapabilityError(
+            reason=(
+                f'EPM policy "{checked_uid}" lacks a verified {_EPM_MARKER_KEY} ownership '
+                "marker for this manifest"
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="refusing to update or delete unmanaged or foreign-owned EPM policy",
+        )
+    return plugin, policy
+
+
+def _epm_require_owned_collection_entity(
+    params: Any,
+    target_uid: str,
+    *,
+    expected_manifest: str,
+    change: Any,
+    require_marker: bool = True,
+) -> tuple[Any, Any]:
+    checked_uid = _require_canonical_pedm_uid(target_uid, label="collection", change=change)
+    _hydrate_pedm_session(params)
+    try:
+        from keepercommander.pedm import admin_plugin  # noqa: PLC0415
+
+        plugin = admin_plugin.get_pedm_plugin(params)
+    except Exception as exc:
+        raise CapabilityError(
+            reason=f"EPM collection ownership verification unavailable: {type(exc).__name__}",
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action=_UPGRADE_KEEPERCOMMANDER,
+        ) from exc
+    if callable(getattr(plugin, "sync_down", None)):
+        plugin.sync_down()
+    colls_store = getattr(plugin, "collections", None)
+    coll = None
+    if colls_store is not None:
+        get_entity_fn = getattr(colls_store, "get_entity", None)
+        if callable(get_entity_fn):
+            coll = get_entity_fn(checked_uid)
+        get_all_fn = getattr(colls_store, "get_all_entities", None)
+        if coll is None and callable(get_all_fn):
+            matches = [
+                c
+                for c in get_all_fn()
+                if str(getattr(c, "collection_uid", "") or "") == checked_uid
+            ]
+            if len(matches) == 1:
+                coll = matches[0]
+    if coll is None:
+        raise CapabilityError(
+            reason=f'EPM watchlist/collection "{checked_uid}" not found in PEDM snapshot',
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="verify watchlist UID in Keeper EPM and re-plan",
+        )
+    if require_marker:
+        marker = _epm_extract_marker_dict(getattr(coll, "collection_data", None))
+        if not _epm_marker_matches_manifest(
+            marker,
+            manifest_name=expected_manifest,
+            expected_uid_ref=change.uid_ref,
+        ):
+            raise CapabilityError(
+                reason=(
+                    f'EPM watchlist/collection "{checked_uid}" lacks a verified '
+                    f"{_EPM_MARKER_KEY} ownership marker for this manifest"
+                ),
+                uid_ref=change.uid_ref,
+                resource_type=change.resource_type,
+                next_action="refusing to update or delete unmanaged or foreign-owned EPM collection",
+            )
+    return plugin, coll
+
+
+def _epm_delete_policy_direct(
+    params: Any,
+    target_uid: str,
+    *,
+    expected_manifest: str,
+    change: Any,
+) -> str:
+    plugin, policy = _epm_require_owned_policy_entity(
+        params,
+        target_uid,
+        expected_manifest=expected_manifest,
+        change=change,
+    )
+    verified_uid = str(policy.policy_uid)
+    rs = plugin.modify_policies(remove_policies=[verified_uid])
+    remove_statuses = getattr(rs, "remove", None)
+    if rs is None or not remove_statuses:
+        raise CapabilityError(
+            reason=f'EPM policy delete for "{verified_uid}" returned no removal confirmation',
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="verify PEDM permissions and inspect policy state in Keeper EPM",
+        )
+    _epm_assert_pedm_statuses(remove_statuses, action_label="EPM policy delete", change=change)
+    if callable(getattr(plugin, "sync_down", None)):
+        plugin.sync_down()
+    return verified_uid
+
+
+def _epm_delete_collection_direct(
+    params: Any,
+    target_uid: str,
+    *,
+    expected_manifest: str,
+    change: Any,
+) -> str:
+    plugin, coll = _epm_require_owned_collection_entity(
+        params,
+        target_uid,
+        expected_manifest=expected_manifest,
+        change=change,
+        require_marker=True,
+    )
+    verified_uid = str(coll.collection_uid)
+    rs = plugin.modify_collections(remove_collections=[verified_uid])
+    remove_statuses = getattr(rs, "remove", None)
+    if rs is None or not remove_statuses:
+        raise CapabilityError(
+            reason=(
+                f'EPM watchlist/collection delete for "{verified_uid}" '
+                "returned no removal confirmation"
+            ),
+            uid_ref=change.uid_ref,
+            resource_type=change.resource_type,
+            next_action="verify PEDM permissions and inspect collection state in Keeper EPM",
+        )
+    _epm_assert_pedm_statuses(
+        remove_statuses, action_label="EPM watchlist/collection delete", change=change
+    )
+    if callable(getattr(plugin, "sync_down", None)):
+        plugin.sync_down()
+    return verified_uid
+
+
 def _epm_update_policy_direct(
     params: Any,
     target: str,
@@ -661,12 +923,17 @@ def _epm_update_policy_direct(
     *,
     change: Any,
     marker: dict[str, Any],
+    expected_manifest: str = "",
 ) -> str:
-    from keepercommander.commands.pedm.pedm_admin import PedmPolicyMixin, PedmUtils  # noqa: PLC0415
-    from keepercommander.pedm import admin_plugin, admin_types  # noqa: PLC0415
+    from keepercommander.commands.pedm.pedm_admin import PedmPolicyMixin  # noqa: PLC0415
+    from keepercommander.pedm import admin_types  # noqa: PLC0415
 
-    plugin = admin_plugin.get_pedm_plugin(params)
-    policy = PedmUtils.resolve_single_policy(plugin, target)
+    plugin, policy = _epm_require_owned_policy_entity(
+        params,
+        target,
+        expected_manifest=expected_manifest or str(marker.get("manifest") or ""),
+        change=change,
+    )
     policy_data = dict(policy.data or {})
     p_type = kwargs.get("policy_type")
     if p_type:
@@ -725,40 +992,31 @@ def _epm_update_collection_direct(
     c_kwargs: Mapping[str, Any],
     *,
     marker: dict[str, Any] | None = None,
+    expected_manifest: str = "",
+    require_existing_marker: bool = True,
 ) -> str | None:
     """Update a PEDM collection's full payload (Name/Description/PolicyType/Entries), preserving plaintext UTF-8 for 1000..1999."""
     from keepercommander import api, utils  # noqa: PLC0415
-    from keepercommander.commands.pedm.pedm_admin import PedmUtils  # noqa: PLC0415
-    from keepercommander.pedm import admin_plugin, admin_types  # noqa: PLC0415
+    from keepercommander.pedm import admin_types  # noqa: PLC0415
     from keepercommander.proto import pedm_pb2  # noqa: PLC0415
 
-    plugin = admin_plugin.get_pedm_plugin(params)
-    target = str(c_kwargs.get("collection") or change.keeper_uid or change.uid_ref or "")
+    raw_target = str(c_kwargs.get("collection") or change.keeper_uid or "")
     coll_type = c_kwargs.get("type")
     coll_type_int = int(coll_type) if isinstance(coll_type, int) else None
-    existing_list = PedmUtils.resolve_existing_collections(
-        plugin, target, collection_type=coll_type_int
+    plugin, coll = _epm_require_owned_collection_entity(
+        params,
+        raw_target,
+        expected_manifest=expected_manifest or str((marker or {}).get("manifest") or ""),
+        change=change,
+        require_marker=require_existing_marker,
     )
-    if not existing_list:
-        raise CapabilityError(
-            reason=f'EPM watchlist/collection "{target}" not found for update',
-            uid_ref=change.uid_ref,
-            resource_type=change.resource_type,
-            next_action="verify watchlist UID or run discover first",
-        )
-    if len(existing_list) > 1:
-        raise CapabilityError(
-            reason=f'Multiple EPM collections matched "{target}"; specify keeper_uid',
-            uid_ref=change.uid_ref,
-            resource_type=change.resource_type,
-            next_action="specify keeper_uid on the watchlist entry",
-        )
-    coll = existing_list[0]
     payload = change.after or change.before or {}
     coll_info = dict(getattr(coll, "collection_data", None) or {})
     for stale_k in ("name", "description", "policy_type", "entries", "marker"):
         coll_info.pop(stale_k, None)
-    name = str(c_kwargs.get("name") or payload.get("name") or coll_info.get("Name") or target)
+    name = str(
+        c_kwargs.get("name") or payload.get("name") or coll_info.get("Name") or coll.collection_uid
+    )
     coll_info["Name"] = name
     if "description" in payload:
         desc = payload.get("description")
@@ -830,10 +1088,11 @@ def _epm_policy_row_for_manifest(
     collection_uid_to_name: Mapping[str, str] | None = None,
     watchlist_name_to_uid_ref: Mapping[str, str] | None = None,
     desired_groups_by_policy: Mapping[str, set[str]] | None = None,
+    manifest_name: str = "",
 ) -> dict[str, Any]:
     name = _epm_row_value(row, "policy_name", "name", "PolicyName")
     uid = _epm_row_value(row, "policy_uid", "policy", "keeper_uid", "id")
-    uid_ref = _epm_policy_uid_ref(row, desired_by_name)
+    uid_ref = _epm_policy_uid_ref(row, desired_by_name, manifest_name=manifest_name)
     raw_groups = _epm_split_list(_epm_row_value(row, "groups", "collections", "Collections"))
     if collection_uid_to_name:
         desired_refs: set[str] = set()
@@ -876,10 +1135,11 @@ def _epm_policy_row_for_policy_manifest(
     collection_uid_to_name: Mapping[str, str] | None = None,
     watchlist_name_to_uid_ref: Mapping[str, str] | None = None,
     desired_groups_by_policy: Mapping[str, set[str]] | None = None,
+    manifest_name: str = "",
 ) -> dict[str, Any]:
     name = _epm_row_value(row, "policy_name", "name", "PolicyName")
     uid = _epm_row_value(row, "policy_uid", "policy", "keeper_uid", "id")
-    uid_ref = _epm_policy_uid_ref(row, desired_by_name)
+    uid_ref = _epm_policy_uid_ref(row, desired_by_name, manifest_name=manifest_name)
     out: dict[str, Any] = {
         "uid_ref": uid_ref,
         "name": str(name or uid or "unknown EPM policy"),
@@ -995,18 +1255,23 @@ def _epm_discover_watchlists(params: Any, source: Mapping[str, Any]) -> list[dic
                 entries = _epm_split_list(entries_raw)
         elif isinstance(entries_raw, list):
             entries = [str(x) for x in entries_raw if str(x).strip()]
+        marker = _epm_extract_marker_dict(data)
+        manifest_name = str(source.get("name") or "").strip()
+        verified_uid_ref = (
+            str(marker["uid_ref"])
+            if _epm_marker_matches_manifest(marker, manifest_name=manifest_name)
+            and isinstance(marker, Mapping)
+            and marker.get("uid_ref") not in (None, "")
+            else str(getattr(coll, "collection_uid", name))
+        )
         row: dict[str, Any] = {
-            "uid_ref": str(
-                data.get("uid_ref")
-                or desired_by_name.get(name, str(getattr(coll, "collection_uid", name)))
-            ),
+            "uid_ref": verified_uid_ref,
             "keeper_uid": str(getattr(coll, "collection_uid", "")),
             "name": name,
             "description": str(data.get("Description") or data.get("description") or ""),
             "policy_type": str(data.get("PolicyType") or data.get("policy_type") or "allowlist"),
             "entries": entries,
         }
-        marker = _epm_extract_marker_dict(data)
         if marker is not None:
             row["marker"] = marker
         out.append(row)
@@ -1049,6 +1314,7 @@ def discover_epm_policies(
                 if uid and str(uid) in live_markers and "marker" not in row:
                     row["marker"] = live_markers[str(uid)]
         source = _source_dict(manifest_source)
+        manifest_name = str(source.get("name") or "").strip()
         desired_by_name = _epm_desired_policy_uids_by_name(manifest_source)
         _, live_uid_to_name = _epm_collection_uid_maps(params, sync=False)
         _, wl_name_to_uid_ref = _epm_manifest_watchlist_name_maps(manifest_source)
@@ -1062,6 +1328,7 @@ def discover_epm_policies(
                         collection_uid_to_name=live_uid_to_name,
                         watchlist_name_to_uid_ref=wl_name_to_uid_ref,
                         desired_groups_by_policy=desired_groups_by_policy,
+                        manifest_name=manifest_name,
                     )
                     for row in rows
                 ]
@@ -1081,6 +1348,7 @@ def discover_epm_policies(
                     collection_uid_to_name=uid_to_name,
                     watchlist_name_to_uid_ref=wl_name_to_uid_ref,
                     desired_groups_by_policy=desired_groups_by_policy,
+                    manifest_name=manifest_name,
                 )
                 for row in rows
             ]
@@ -1137,7 +1405,9 @@ def _resolve_collection_type_int(raw_type: Any) -> int:
     return _COLLECTION_TYPE_MAP.get(text, 102)
 
 
-def _epm_collection_kwargs(change: Any, *, for_update: bool) -> dict[str, Any]:
+def _epm_collection_kwargs(
+    change: Any, *, for_update: bool, marker: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     payload = change.after or change.before
     name = str(
         payload.get("name") or change.title or change.uid_ref or "keeper-manifest-epm-collection"
@@ -1172,6 +1442,8 @@ def _epm_collection_kwargs(change: Any, *, for_update: bool) -> dict[str, Any]:
         data_pairs.append(f"PolicyType={policy_type}")
     if entries:
         data_pairs.append(f"Entries={json.dumps(entries)}")
+    if marker:
+        data_pairs.append(f"{_EPM_MARKER_KEY}={json.dumps(dict(marker), separators=(',', ':'))}")
     return {
         "type": coll_type,
         "data": data_pairs,
@@ -1395,7 +1667,14 @@ def _apply_epm_policy_plan_inner(
 
         if change.resource_type in {"epm_watchlist", "epm_collection"}:
             if change.kind is ChangeKind.CREATE:
-                c_kwargs = _epm_collection_kwargs(change, for_update=False)
+                coll_payload_pre = change.after or change.before or {}
+                coll_name_pre = str(
+                    coll_payload_pre.get("name") or change.title or change.uid_ref or ""
+                )
+                create_marker = _epm_build_policy_marker(
+                    provider, plan, change, coll_name_pre or "watchlist"
+                )
+                c_kwargs = _epm_collection_kwargs(change, for_update=False, marker=create_marker)
                 if dry_run:
                     outcomes.append(_epm_dry_run_outcome(change, c_kwargs, "create"))
                     continue
@@ -1442,6 +1721,7 @@ def _apply_epm_policy_plan_inner(
                                     "type": c_kwargs.get("type"),
                                 },
                                 marker=marker_obj,
+                                require_existing_marker=False,
                             )
                     if coll_name:
                         batch_collection_uids[coll_name] = created_coll_uid
@@ -1461,83 +1741,126 @@ def _apply_epm_policy_plan_inner(
                 if dry_run:
                     outcomes.append(_epm_dry_run_outcome(change, c_kwargs, "update"))
                     continue
-                params_now = get_params_fn()
-                updated_coll_uid: str | None = None
-                if getattr(params_now, "session_token", None):
-                    marker_obj = _epm_build_policy_marker(
-                        provider,
-                        plan,
-                        change,
-                        str(c_kwargs.get("name") or change.uid_ref or ""),
-                    )
-                    updated_coll_uid = _epm_update_collection_direct(
-                        params_now,
-                        change,
-                        c_kwargs,
-                        marker=marker_obj,
-                    )
-                else:
-                    _run_commander_verb(
-                        provider._with_keeper_session_refresh,
-                        get_params_fn,
-                        command_module=_EPM_COMMAND_MODULE,
-                        command_name="PedmCollectionUpdateCommand",
-                        kwargs=c_kwargs,
-                        change=change,
-                        cache=command_classes,
-                        cache_key="coll_update",
-                        failure_label="EPM watchlist/collection update",
-                        next_action=_UPGRADE_KEEPERCOMMANDER,
-                    )
+                coll_target = _require_canonical_pedm_uid(
+                    change.keeper_uid
+                    or (change.before or {}).get("collection_uid")
+                    or (change.after or {}).get("collection_uid"),
+                    label="collection",
+                    change=change,
+                )
+                c_kwargs["collection"] = coll_target
+                expected_manifest = _epm_expected_manifest_name(provider, plan)
+                params_now = provider._with_keeper_session_refresh(get_params_fn)
+                marker_obj = _epm_build_policy_marker(
+                    provider,
+                    plan,
+                    change,
+                    str(c_kwargs.get("name") or change.uid_ref or ""),
+                )
+                updated_coll_uid = _epm_update_collection_direct(
+                    params_now,
+                    change,
+                    c_kwargs,
+                    marker=marker_obj,
+                    expected_manifest=expected_manifest,
+                    require_existing_marker=True,
+                )
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=change.uid_ref or "",
-                        keeper_uid=updated_coll_uid
-                        or change.keeper_uid
-                        or str(c_kwargs.get("collection") or ""),
+                        keeper_uid=updated_coll_uid or coll_target,
                         action="update",
                         details={"dry_run": False, "kwargs": c_kwargs},
                     )
                 )
                 continue
             if change.kind is ChangeKind.DELETE:
-                target = _epm_policy_target(change)
-                c_kwargs = {"collection": [target], "force": True}
+                if getattr(plan, "allow_delete", False) is not True:
+                    raise CapabilityError(
+                        reason="EPM watchlist/collection DELETE requires --allow-delete",
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="rerun plan/apply with --allow-delete",
+                    )
+                raw_target = (
+                    change.keeper_uid
+                    or (change.before or {}).get("collection_uid")
+                    or (change.before or {}).get("collection")
+                    or ""
+                )
                 if dry_run:
-                    outcomes.append(_epm_dry_run_outcome(change, c_kwargs, "delete"))
+                    outcomes.append(
+                        _epm_dry_run_outcome(
+                            change,
+                            {"collection": [str(raw_target or _epm_policy_target(change))]},
+                            "delete",
+                        )
+                    )
                     continue
-                _run_commander_verb(
-                    provider._with_keeper_session_refresh,
-                    get_params_fn,
-                    command_module=_EPM_COMMAND_MODULE,
-                    command_name="PedmCollectionDeleteCommand",
-                    kwargs=c_kwargs,
+                target_uid = _require_canonical_pedm_uid(
+                    raw_target, label="collection", change=change
+                )
+                expected_manifest = _epm_expected_manifest_name(provider, plan)
+                params_now = provider._with_keeper_session_refresh(get_params_fn)
+                deleted_coll_uid = _epm_delete_collection_direct(
+                    params_now,
+                    target_uid,
+                    expected_manifest=expected_manifest,
                     change=change,
-                    cache=command_classes,
-                    cache_key="coll_delete",
-                    failure_label="EPM watchlist/collection delete",
-                    next_action=_UPGRADE_KEEPERCOMMANDER,
                 )
                 outcomes.append(
                     ApplyOutcome(
                         uid_ref=change.uid_ref or "",
-                        keeper_uid=change.keeper_uid or target,
+                        keeper_uid=deleted_coll_uid,
                         action="delete",
-                        details={"dry_run": False, "kwargs": c_kwargs},
+                        details={"dry_run": False, "kwargs": {"collection": [deleted_coll_uid]}},
                     )
                 )
                 continue
 
         if change.resource_type in {"epm_approver", "epm_approval"}:
-            payload = change.after or change.before
+            if change.kind is ChangeKind.DELETE:
+                if getattr(plan, "allow_delete", False) is not True:
+                    raise CapabilityError(
+                        reason=f"{change.resource_type} DELETE requires --allow-delete",
+                        uid_ref=change.uid_ref,
+                        resource_type=change.resource_type,
+                        next_action="rerun plan/apply with --allow-delete",
+                    )
+                for src_map in (change.after or {}, change.before or {}):
+                    if isinstance(src_map, Mapping) and _epm_split_list(
+                        src_map.get("approve") or src_map.get("approve_uids")
+                    ):
+                        raise CapabilityError(
+                            reason=(
+                                f"{change.resource_type} DELETE cannot dispatch approve_uids; "
+                                "approving requests during DELETE is forbidden"
+                            ),
+                            uid_ref=change.uid_ref,
+                            resource_type=change.resource_type,
+                            next_action="use an explicit deny action instead of deleting an approval row",
+                        )
+                payload = change.after or {}
+            else:
+                payload = change.after or change.before or {}
             approve_uids = _epm_split_list(payload.get("approve") or payload.get("approve_uids"))
             deny_uids = _epm_split_list(payload.get("deny") or payload.get("deny_uids"))
             if approve_uids or deny_uids:
                 a_kwargs: dict[str, Any] = {}
                 if approve_uids:
-                    a_kwargs["approve"] = approve_uids
+                    a_kwargs["approve"] = [
+                        _require_canonical_pedm_uid(u, label="approval request", change=change)
+                        if not dry_run
+                        else u
+                        for u in approve_uids
+                    ]
                 if deny_uids:
-                    a_kwargs["deny"] = deny_uids
+                    a_kwargs["deny"] = [
+                        _require_canonical_pedm_uid(u, label="approval request", change=change)
+                        if not dry_run
+                        else u
+                        for u in deny_uids
+                    ]
                 if dry_run:
                     outcomes.append(_epm_dry_run_outcome(change, a_kwargs, change.kind.value))
                     continue
@@ -1707,25 +2030,41 @@ def _apply_epm_policy_plan_inner(
             if dry_run:
                 outcomes.append(_epm_dry_run_outcome(change, kwargs, "update"))
                 continue
-            params_now_pre = get_params_fn()
+            pol_target_uid = _require_canonical_pedm_uid(
+                change.keeper_uid
+                or (change.before or {}).get("policy_uid")
+                or (change.after or {}).get("policy_uid"),
+                label="policy",
+                change=change,
+            )
+            kwargs["policy"] = pol_target_uid
+            expected_manifest = _epm_expected_manifest_name(provider, plan)
+            params_now_pre = provider._with_keeper_session_refresh(get_params_fn)
+            marker_obj = _epm_build_policy_marker(
+                provider,
+                plan,
+                change,
+                str(kwargs.get("policy_name") or change.uid_ref or ""),
+            )
             if _epm_should_use_direct_plugin(params_now_pre, kwargs):
-                marker_obj = _epm_build_policy_marker(
-                    provider,
-                    plan,
-                    change,
-                    str(kwargs.get("policy_name") or change.uid_ref or ""),
-                )
                 target_uid = _epm_update_policy_direct(
                     params_now_pre,
-                    str(kwargs.get("policy") or _epm_policy_target(change)),
+                    pol_target_uid,
                     kwargs,
                     change=change,
                     marker=marker_obj,
+                    expected_manifest=expected_manifest,
                 )
             else:
+                _epm_require_owned_policy_entity(
+                    params_now_pre,
+                    pol_target_uid,
+                    expected_manifest=expected_manifest,
+                    change=change,
+                )
                 _run_commander_verb(
-                    provider._with_keeper_session_refresh,
-                    get_params_fn,
+                    lambda fn: fn(),
+                    lambda params_now_pre=params_now_pre: params_now_pre,
                     command_module=_EPM_COMMAND_MODULE,
                     command_name="PedmPolicyEditCommand",
                     kwargs=kwargs,
@@ -1735,7 +2074,7 @@ def _apply_epm_policy_plan_inner(
                     failure_label="EPM policy update",
                     next_action=_UPGRADE_KEEPERCOMMANDER,
                 )
-                target_uid = change.keeper_uid or _epm_policy_target(change)
+                target_uid = pol_target_uid
             assigned = []
             if explicit_collections and target_uid:
                 resolved_collections = _resolve_policy_collections(
@@ -1769,28 +2108,45 @@ def _apply_epm_policy_plan_inner(
             continue
 
         if change.kind is ChangeKind.DELETE:
-            kwargs = {"policy": [_epm_policy_target(change)], "force": True}
+            if getattr(plan, "allow_delete", False) is not True:
+                raise CapabilityError(
+                    reason="EPM policy DELETE requires --allow-delete",
+                    uid_ref=change.uid_ref,
+                    resource_type=change.resource_type,
+                    next_action="rerun plan/apply with --allow-delete",
+                )
+            raw_pol_target = (
+                change.keeper_uid
+                or (change.before or {}).get("policy_uid")
+                or (change.before or {}).get("policy")
+                or ""
+            )
             if dry_run:
-                outcomes.append(_epm_dry_run_outcome(change, kwargs, "delete"))
+                outcomes.append(
+                    _epm_dry_run_outcome(
+                        change,
+                        {"policy": [str(raw_pol_target or _epm_policy_target(change))]},
+                        "delete",
+                    )
+                )
                 continue
-            _run_commander_verb(
-                provider._with_keeper_session_refresh,
-                get_params_fn,
-                command_module=_EPM_COMMAND_MODULE,
-                command_name="PedmPolicyDeleteCommand",
-                kwargs=kwargs,
+            pol_target_uid = _require_canonical_pedm_uid(
+                raw_pol_target, label="policy", change=change
+            )
+            expected_manifest = _epm_expected_manifest_name(provider, plan)
+            params_now_del = provider._with_keeper_session_refresh(get_params_fn)
+            deleted_uid = _epm_delete_policy_direct(
+                params_now_del,
+                pol_target_uid,
+                expected_manifest=expected_manifest,
                 change=change,
-                cache=command_classes,
-                cache_key="delete",
-                failure_label="EPM policy delete",
-                next_action=_UPGRADE_KEEPERCOMMANDER,
             )
             outcomes.append(
                 ApplyOutcome(
                     uid_ref=change.uid_ref or "",
-                    keeper_uid=change.keeper_uid or kwargs["policy"][0],
+                    keeper_uid=deleted_uid,
                     action="delete",
-                    details={"dry_run": False, "kwargs": kwargs},
+                    details={"dry_run": False, "kwargs": {"policy": [deleted_uid]}},
                 )
             )
             continue
